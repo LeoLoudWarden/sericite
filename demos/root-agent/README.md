@@ -28,12 +28,10 @@ uv sync --extra demo
 Copy `.env.example` to `.env` in this directory and configure the OpenAI-compatible `API_URL` / `API_KEY` / `API_MODEL`, then run:
 
 ```bash
-uv run --extra demo sericite \
-  --addons demos/root-agent/addons.py \
-  demos/root-agent/agent.sericite
+uv run --extra demo sericite demos/root-agent/agent.sericite
 ```
 
-`MAX_ROUNDS` at the top of `addons.py` controls the outer LLM session's round limit and defaults to 80.
+`MAX_ROUNDS` at the top of `__addon__.py` controls the outer LLM session's round limit and defaults to 80.
 
 `DEMO_ENV` can select another environment file. Never commit API keys; for the addon configuration file's trust boundary, see the [CLI reference](../../docs/manual/cli/reference/01-cli.md#data-and-trust-boundary).
 
@@ -49,9 +47,7 @@ Run the same root application in another:
 
 ```bash
 API_URL=http://127.0.0.1:8399/v1/chat/completions API_KEY=mock API_MODEL=mock \
-  uv run --extra demo sericite \
-  --addons demos/root-agent/addons.py \
-  demos/root-agent/agent.sericite
+  uv run --extra demo sericite demos/root-agent/agent.sericite
 ```
 
 The stub follows a fixed script as the outer and child models, covering file writes, `run(path)`, imports, rerun after module edits, preserved failure artifacts, and the complete chain in which the outer model writes and runs child-agent source before entering a deeper VM. It proves repeatability, not that every real model will use the tools equally smoothly. `tests/test_demos.py` runs this chain automatically on a temporary port.
@@ -78,14 +74,12 @@ Default stdout shows only the execution story: one heading per round, compact to
 - Neither display path changes the raw tool results sent back to the model. VM stdout remains buffered because `run()` also returns that text as the tool result; see the [VM reference](../../docs/manual/scripting/reference/06-vm.md) for buffering semantics.
 
 ```bash
-uv run --extra demo sericite \
-  --addons demos/root-agent/addons.py \
-  demos/root-agent/agent.sericite --verbose
+uv run --extra demo sericite demos/root-agent/agent.sericite --verbose
 ```
 
 ### stderr logging
 
-Two constants at the top of `addons.py` control low-level **stderr** logging:
+Two constants at the top of `__addon__.py` control low-level **stderr** logging:
 
 ```python
 LOG_LLM = False
@@ -107,7 +101,7 @@ Full JSON contains prompts, model-generated code, and tool results; review it be
 - `agentkit/workspace.sericite`: persistent workspace, file tools, and the exclusive VM-transfer loop behind `run(path)`.
 - `agentkit/runtime.sericite`: outer-agent assembly; it does not generate a child agent.
 - `agentkit/display.sericite`: live-output folding, result-truncation feedback, and terminal presentation.
-- `addons.py`: trusted host adapter. It loads the environment, performs HTTP requests and protocol normalization, handles terminal colors, and returns `addons`, a demo-specific instruction budget, and initial root VFS files (including the complete Chinese scripting manual) through `configure()`. It has no application session loop.
+- `__addon__.py`: trusted host adapter. It loads the environment, performs HTTP requests and protocol normalization, handles terminal colors, and returns `addons`, a demo-specific instruction budget, and initial root VFS files (including the complete Chinese scripting manual) through `configure()`. It has no application session loop.
 - `prompt_outer.txt`: outer prompt kept in the control area; `prompt_inner.txt`: inner prompt seeded into the model workspace and read by the model-written child agent.
 - `mock_server.py`: local OpenAI-compatible stub; `.env.example`: environment template.
 

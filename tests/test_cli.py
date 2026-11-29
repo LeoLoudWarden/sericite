@@ -123,7 +123,7 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0)
                 self.assertIn("--addons", result.stdout)
                 self.assertNotIn("--capabilities", result.stdout)
-                self.assertNotIn("--include", result.stdout)
+                self.assertNotIn("--include ", result.stdout)
                 self.assertIn("--command", result.stdout)
         result = self.run_cli("--version")
         self.assertEqual(result.returncode, 0)
@@ -146,6 +146,15 @@ class CliTests(unittest.TestCase):
             result = self.run_cli("--", script, "a")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, f"{[str(script), 'a']!r}\n")
+
+            result = self.run_cli(
+                script, "--no-addon", "--include-files", "*.txt", "--exclude-files=x"
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout,
+                f"{[str(script), '--no-addon', '--include-files', '*.txt', '--exclude-files=x']!r}\n",
+            )
 
         result = self.run_cli("-c", "print(argv)", "first", "--flag", "世界")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -656,6 +665,248 @@ class CliTests(unittest.TestCase):
             result = self.run_cli("--addons", addons, main)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "1\n")
+
+    def test_project_discovers_default_addons_and_honors_override_and_disable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            marker = directory / "default-loaded.txt"
+            self.write(
+                directory,
+                "__addon__.py",
+                "from pathlib import Path\n"
+                "Path(__file__).with_name('default-loaded.txt').write_text('yes')\n"
+                "def configure():\n"
+                "    return {'addons': {'label': lambda: 'default'}}\n",
+            )
+            self.write(
+                directory,
+                "override.py",
+                "from pathlib import Path\n"
+                "Path(__file__).with_name('override-loaded.txt').write_text('yes')\n"
+                "def configure():\n"
+                "    return {'addons': {'label': lambda: 'override'}}\n",
+            )
+            main = self.write(
+                directory,
+                "main.sericite",
+                "from __addon__ import label\nprint(label())\n",
+            )
+
+            result = self.run_cli(main)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "default\n")
+            self.assertTrue(marker.exists())
+
+            marker.unlink()
+            result = self.run_cli("--no-addon", main)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("import_error", result.stderr)
+            self.assertFalse(marker.exists())
+
+            result = self.run_cli("--addons", directory / "override.py", main)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "override\n")
+            self.assertFalse(marker.exists())
+            self.assertTrue((directory / "override-loaded.txt").exists())
+
+            result = self.run_cli(
+                "--addons", directory / "override.py", "--no-addon", main
+            )
+            self.assertEqual(result.returncode, 2)
+
+    def test_default_addons_for_command_stdin_and_repl_use_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.write(
+                directory,
+                "__addon__.py",
+                "def configure():\n"
+                "    return {'addons': {'double': lambda value: value * 2}}\n",
+            )
+            source = "from __addon__ import double\nprint(double(21))"
+            for args, stdin in (
+                (("-c", source), ""),
+                (("-",), source),
+                ((), source + "\n"),
+            ):
+                with self.subTest(args=args):
+                    result = self.run_cli(*args, stdin=stdin, cwd=directory)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("42\n", result.stdout)
+
+    def test_default_addons_do_not_search_parents_or_run_for_frontend_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            marker = directory / "loaded.txt"
+            self.write(
+                directory,
+                "__addon__.py",
+                "from pathlib import Path\n"
+                "Path(__file__).with_name('loaded.txt').write_text('yes')\n"
+                "def configure():\n    return {}\n",
+            )
+            main = self.write(directory, "project/main.sericite", "print('main')\n")
+            result = self.run_cli(main)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "main\n")
+            self.assertFalse(marker.exists())
+
+            for flag in ("--help", "--version"):
+                with self.subTest(flag=flag):
+                    result = self.run_cli(flag, cwd=directory)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(marker.exists())
+
+    def test_invalid_default_addons_and_escaping_symlink_fail_before_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            main = self.write(directory, "project/main.sericite", "print('main')\n")
+            default = self.write(directory, "project/__addon__.py", "value = 1\n")
+            result = self.run_cli(main)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("must define configure()", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+            default.unlink()
+            outside = self.write(
+                directory,
+                "outside.py",
+                "from pathlib import Path\n"
+                "Path(__file__).with_name('loaded.txt').write_text('yes')\n"
+                "def configure():\n    return {}\n",
+            )
+            try:
+                default.symlink_to(outside)
+            except OSError as exc:
+                self.skipTest(f"symlink unavailable: {exc}")
+            result = self.run_cli(main)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("outside the project root", result.stderr)
+            self.assertFalse((directory / "loaded.txt").exists())
+
+    def test_project_include_exclude_and_config_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.write(directory, "assets/root.txt", "project")
+            self.write(directory, "assets/nested/note.txt", "original")
+            self.write(directory, "assets/private/secret.txt", "secret")
+            self.write(directory, "unrelated.txt", "unrelated")
+            self.write(directory, "extra.sericite", "import util\nvalue = 42\n")
+            self.write(directory, "util.sericite", "value = 21\n")
+            self.write(
+                directory,
+                "__addon__.py",
+                "def configure():\n"
+                "    return {'files': {'/assets/root.txt': 'configured'}}\n",
+            )
+            main = self.write(
+                directory,
+                "main.sericite",
+                "print(read_file('/assets/root.txt'))\n"
+                "print(read_file('/assets/nested/note.txt'))\n"
+                "print(path_exists('/assets/private/secret.txt'))\n"
+                "print(path_exists('/unrelated.txt'))\n"
+                "print(path_exists('/extra.sericite'), path_exists('/util.sericite'))\n"
+                "write_file('/assets/nested/note.txt', 'changed')\n",
+            )
+            result = self.run_cli(
+                "--include-files",
+                "assets/**",
+                "--include-files",
+                "assets/*.txt",
+                "--include-files",
+                "extra.sericite",
+                "--exclude-files",
+                "assets/private/**",
+                main,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout, "configured\noriginal\nFalse\nFalse\nTrue True\n"
+            )
+            self.assertEqual(
+                (directory / "assets/nested/note.txt").read_text(encoding="utf-8"),
+                "original",
+            )
+
+    def test_project_exclude_static_module_and_never_excludes_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.write(directory, "util.sericite", "value = 1\n")
+            main = self.write(directory, "main.sericite", "import util\n")
+            result = self.run_cli("--exclude-files", "util.sericite", main)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("import_error", result.stderr)
+
+            main.write_text("print(path_exists('/main.sericite'))\n", encoding="utf-8")
+            result = self.run_cli("--exclude-files", "main.sericite", main)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "True\n")
+
+    def test_project_file_filter_errors_and_non_file_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            main = self.write(directory, "main.sericite", "print('main')\n")
+            for pattern in ("missing/**", "../outside.txt", "/absolute.txt"):
+                with self.subTest(pattern=pattern):
+                    result = self.run_cli("--include-files", pattern, main)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("sericite:", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
+            binary = directory / "binary.txt"
+            binary.write_bytes(b"\xff")
+            result = self.run_cli("--include-files", "binary.txt", main)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("unable to read project file", result.stderr)
+
+            for args in (
+                ("--include-files", "*.txt", "-c", "pass"),
+                ("--exclude-files", "*.txt", "-"),
+                ("--include-files", "*.txt"),
+            ):
+                with self.subTest(args=args):
+                    result = self.run_cli(*args)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("require a source file entry", result.stderr)
+
+    def test_project_include_rejects_escaping_file_and_directory_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            project = directory / "project"
+            project.mkdir()
+            main = self.write(project, "main.sericite", "print('main')\n")
+            outside = self.write(directory, "outside.txt", "secret")
+            try:
+                (project / "note.txt").symlink_to(outside)
+                (project / "assets").symlink_to(directory, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"symlink unavailable: {exc}")
+
+            result = self.run_cli("--include-files", "note.txt", main)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("outside the project root", result.stderr)
+
+            result = self.run_cli("--include-files", "assets/**", main)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("matched no files", result.stderr)
+
+    def test_included_project_files_respect_root_vfs_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.write(directory, "note.txt", "text")
+            self.write(
+                directory,
+                "__addon__.py",
+                "from sericite import SericiteLimits\n"
+                "def configure():\n"
+                "    return {'limits': SericiteLimits(max_fs_files=1)}\n",
+            )
+            main = self.write(directory, "main.sericite", "print('main')\n")
+            result = self.run_cli("--include-files", "note.txt", main)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("file_limit_error", result.stderr)
+            self.assertEqual(result.stdout, "")
 
     def test_include_option_is_removed(self):
         result = self.run_cli("--include", "base.sericite")

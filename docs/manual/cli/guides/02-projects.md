@@ -55,7 +55,7 @@ The command line does not expose the whole project directory to the program. Ins
 
 The startup scan copies only the source that is reachable through static imports, including imports inside functions and conditional branches. The actual modules are still loaded from this snapshot only when execution reaches an import statement; the program never returns to the real disk to find files, and changes made to virtual files while the program runs are not written back to the project directory.
 
-The following `note.txt` therefore cannot be read automatically from the project directory:
+The following `note.txt` is therefore absent from the default snapshot:
 
 ```text
 project/
@@ -67,7 +67,23 @@ project/
 text = read_file("/note.txt")
 ```
 
-If the program genuinely needs this initial data, the operator should put it into the workspace explicitly through the addon configuration's `files`; see [Presetting initial files](03-addons.md#presetting-initial-files).
+To provide this initial data, the operator explicitly adds it with a project-relative pattern:
+
+```bash
+sericite --include-files 'note.txt' project/main.sericite
+```
+
+Repeat `--include-files` to form a union, and use `--exclude-files` to filter both default source and explicitly included files. For example:
+
+```bash
+sericite \
+  --include-files 'assets/**' \
+  --include-files '**/*.txt' \
+  --exclude-files 'assets/private/**' \
+  project/main.sericite
+```
+
+Files retain their project-relative paths in the VFS: `project/assets/prompt.txt` becomes `/assets/prompt.txt`. An include with no matches, an unreadable file, or non-UTF-8 text fails startup explicitly instead of leaving a silently missing file. To construct the VFS dynamically from content, use the addon configuration's `files`; see [Presetting initial files](03-addons.md#presetting-initial-files).
 
 ## Other entry points do not scan the current directory
 
@@ -77,4 +93,4 @@ Only a source-file entry builds the directory snapshot above. `-c`, stdin, and t
 sericite -c 'from math_utils import double'
 ```
 
-To use modules from these entry points, preset the source through the addon `files`. For the complete loading boundaries and override order, see the [CLI reference](../reference/01-cli.md#multi-file-projects).
+To use modules from these entry points, preset the source through the addon `files`. `--include-files` and `--exclude-files` require a file entry with a project root and are rejected as command-line usage errors for these three entries. For the complete loading boundaries and override order, see the [CLI reference](../reference/01-cli.md#multi-file-projects).

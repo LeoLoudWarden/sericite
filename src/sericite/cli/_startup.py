@@ -37,6 +37,31 @@ def _load_source(
     return _CombinedSource(parts)
 
 
+def _resolve_addons_path(
+    args: argparse.Namespace, source_name: str | None
+) -> str | None:
+    if args.no_addon:
+        return None
+    if args.addons:
+        return args.addons
+    root = (
+        Path(source_name).resolve().parent
+        if source_name is not None and source_name != "-"
+        else Path.cwd().resolve()
+    )
+    candidate = root / "__addon__.py"
+    if not candidate.exists() and not candidate.is_symlink():
+        return None
+    try:
+        candidate.resolve().relative_to(root)
+    except ValueError as exc:
+        raise _CliError(
+            f"automatic addons '{candidate}' resolve outside the project root; "
+            "use --addons to select an external file explicitly"
+        ) from exc
+    return str(candidate)
+
+
 def _load_addons(path: str) -> dict:
     try:
         namespace = runpy.run_path(path)

@@ -60,7 +60,7 @@ Nine mutually untrusted programs enter a sorting tournament. Correct algorithms 
 ```bash
 git clone https://github.com/LeoLoudWarden/sericite.git
 cd sericite
-sericite --addons demos/sorting-arena/addons.py demos/sorting-arena/arena.sericite
+sericite demos/sorting-arena/arena.sericite
 ```
 
 An output excerpt (each run uses fresh random test cases):

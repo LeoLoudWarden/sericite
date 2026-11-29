@@ -1,9 +1,16 @@
 from __future__ import annotations
 
 import ast
-from pathlib import Path
+import fnmatch
+import glob
+import os
+from pathlib import Path, PurePosixPath
 
 from ..compiler import INTRINSIC_MODULES
+
+
+class _ProjectError(Exception):
+    pass
 
 
 def _module_package(path: str) -> str:
@@ -14,13 +21,104 @@ def _module_package(path: str) -> str:
     return module.rpartition(".")[0]
 
 
+def _pattern_parts(pattern: str) -> tuple[str, ...]:
+    path = PurePosixPath(pattern)
+    if (
+        not pattern
+        or "\0" in pattern
+        or path.is_absolute()
+        or ".." in path.parts
+        or not path.parts
+    ):
+        raise _ProjectError(
+            f"invalid project file pattern {pattern!r}: expected a relative path"
+        )
+    return path.parts
+
+
+def _globstar_closure(indices: set[int], parts: tuple[str, ...]) -> set[int]:
+    expanded = set(indices)
+    pending = list(indices)
+    while pending:
+        index = pending.pop()
+        if index < len(parts) and parts[index] == "**" and index + 1 not in expanded:
+            expanded.add(index + 1)
+            pending.append(index + 1)
+    return expanded
+
+
+def _matches_pattern(parts: tuple[str, ...], virtual_path: str) -> bool:
+    states = _globstar_closure({0}, parts)
+    for component in PurePosixPath(virtual_path.strip("/")).parts:
+        following = set()
+        for index in states:
+            if index >= len(parts):
+                continue
+            pattern = parts[index]
+            if pattern == "**":
+                following.add(index)
+            elif fnmatch.fnmatchcase(component, pattern):
+                following.add(index + 1)
+        states = _globstar_closure(following, parts)
+        if not states:
+            return False
+    return len(parts) in states
+
+
+def _matches_any(patterns: list[tuple[str, ...]], virtual_path: str) -> bool:
+    return any(_matches_pattern(pattern, virtual_path) for pattern in patterns)
+
+
+def _walk_error(exc: OSError) -> None:
+    detail = exc.strerror or str(exc)
+    raise _ProjectError(
+        f"unable to scan project directory '{exc.filename}': {detail}"
+    ) from exc
+
+
+def _candidate_files(root: Path, parts: tuple[str, ...]) -> list[Path]:
+    prefix = []
+    for part in parts:
+        if glob.has_magic(part):
+            break
+        prefix.append(part)
+    if len(prefix) == len(parts):
+        path = root.joinpath(*parts)
+        return [path] if path.is_file() else []
+
+    base = root
+    for part in prefix:
+        base = base / part
+        if base.is_symlink():
+            return []
+    if not base.is_dir():
+        return []
+
+    candidates = []
+    for directory, dirnames, filenames in os.walk(
+        base, followlinks=False, onerror=_walk_error
+    ):
+        dirnames.sort()
+        for filename in sorted(filenames):
+            path = Path(directory) / filename
+            if path.is_file():
+                candidates.append(path)
+    return candidates
+
+
 class _ProjectLoader:
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self, root: Path, exclude_patterns: list[tuple[str, ...]] | None = None
+    ) -> None:
         self.root = root
+        self.exclude_patterns = exclude_patterns or []
         self.files: dict[str, str] = {}
         self.scanned: set[str] = set()
         self.queued: set[str] = set()
         self.pending: list[str] = []
+
+    def excluded(self, virtual_path: str) -> bool:
+        return _matches_any(self.exclude_patterns, virtual_path)
 
     def host_path(self, virtual_path: str) -> Path | None:
         path = self.root.joinpath(*virtual_path.strip("/").split("/")).resolve()
@@ -43,6 +141,8 @@ class _ProjectLoader:
             if virtual_path in self.scanned:
                 continue
             self.scanned.add(virtual_path)
+            if self.excluded(virtual_path):
+                continue
             host = self.host_path(virtual_path)
             if host is None:
                 continue
@@ -98,12 +198,54 @@ class _ProjectLoader:
                         self.load_module_chain(f"{name}.{alias.name}")
 
 
-def _load_project(source_name: str, source_text: str) -> dict[str, str]:
+def _load_project(
+    source_name: str,
+    source_text: str,
+    include_patterns: list[str] | None = None,
+    exclude_patterns: list[str] | None = None,
+) -> dict[str, str]:
     entry = Path(source_name).resolve()
-    loader = _ProjectLoader(entry.parent)
-    path = f"/{entry.name}"
-    loader.files[path] = source_text
-    loader.scanned.add(path)
-    loader.scan(source_text, path)
+    includes = [_pattern_parts(pattern) for pattern in include_patterns or []]
+    excludes = [_pattern_parts(pattern) for pattern in exclude_patterns or []]
+    loader = _ProjectLoader(entry.parent, excludes)
+    entry_path = f"/{entry.name}"
+    loader.files[entry_path] = source_text
+    loader.scanned.add(entry_path)
+    loader.scan(source_text, entry_path)
     loader.process()
-    return loader.files
+
+    for pattern_text, parts in zip(include_patterns or [], includes, strict=True):
+        matched = False
+        for host in _candidate_files(loader.root, parts):
+            relative = host.relative_to(loader.root).as_posix()
+            if not _matches_pattern(parts, relative):
+                continue
+            matched = True
+            virtual_path = f"/{relative}"
+            if loader.excluded(virtual_path) or virtual_path in loader.files:
+                continue
+            resolved = host.resolve()
+            try:
+                resolved.relative_to(loader.root)
+            except ValueError as exc:
+                raise _ProjectError(
+                    f"project file '{host}' resolves outside the project root"
+                ) from exc
+            try:
+                text = resolved.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError) as exc:
+                detail = exc.strerror if isinstance(exc, OSError) else str(exc)
+                raise _ProjectError(
+                    f"unable to read project file '{host}': {detail or 'I/O error'}"
+                ) from exc
+            loader.files[virtual_path] = text
+            if virtual_path.endswith(".sericite"):
+                loader.scanned.add(virtual_path)
+                loader.scan(text, virtual_path)
+        if not matched:
+            raise _ProjectError(
+                f"project file include pattern {pattern_text!r} matched no files"
+            )
+
+    loader.process()
+    return dict(sorted(loader.files.items()))

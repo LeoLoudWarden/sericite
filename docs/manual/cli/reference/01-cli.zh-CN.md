@@ -5,7 +5,8 @@
 ## 命令与参数
 
 ```text
-sericite [-h] [--version] [--addons FILE]
+sericite [-h] [--version] [--addons FILE | --no-addon]
+         [--include-files PATTERN] [--exclude-files PATTERN]
          [(SOURCE_FILE | -c SOURCE) [ARG ...]]
 ```
 
@@ -16,7 +17,10 @@ sericite [-h] [--version] [--addons FILE]
 | `SOURCE_FILE` | 读取并运行 UTF-8 源文件及其静态可达模块；`-` 表示从 stdin 读取完整源码 |
 | `-c SOURCE`, `--command SOURCE` | 直接执行源码字符串 |
 | `ARG ...` | 传给脚本的参数，不再由命令行解释 |
-| `--addons FILE` | 从可信 Python 文件调用 `configure()`，配置入口程序 |
+| `--addons FILE` | 从可信 Python 文件调用 `configure()`，配置入口程序；替代默认配置发现 |
+| `--no-addon` | 不加载任何 Python addon 配置；不能与 `--addons` 同时使用 |
+| `--include-files PATTERN` | 把匹配的项目文本加入 root VFS；可重复使用 |
+| `--exclude-files PATTERN` | 从项目快照排除匹配文件；可重复使用，优先于包含规则 |
 
 省略 `SOURCE_FILE` 和 `-c` 时进入 REPL。`.sericite` 是约定后缀，命令行不强制检查后缀。文件路径按当前工作目录解析。
 
@@ -41,16 +45,19 @@ CLI 选项放在源码入口之前。入口之后的内容全部属于脚本，�
 
 ## 多文件项目
 
-文件模式以入口文件所在目录为项目根。CLI 把入口文件及静态 import 可达的 `.sericite` 文件复制到入口 VM 的虚拟文件系统（VFS），保持相对于项目根的路径，然后执行入口。
+文件模式以入口文件所在目录为项目根。默认情况下，CLI 只把入口文件及静态 import 可达的 `.sericite` 文件复制到入口 VM 的虚拟文件系统（VFS），保持相对于项目根的路径，然后执行入口。`--include-files` 可以显式扩充这份快照，`--exclude-files` 可以排除其中的文件。
 
 项目加载遵循以下规则：
 
-- 只复制静态 import 可达的源码，不复制整个目录。未引用的源码和数据文件不会因此进入 VFS。
+- 默认只复制静态 import 可达的源码，不复制整个目录。未引用的源码和数据文件不会因默认扫描进入 VFS。
+- `--include-files PATTERN` 扩充快照，可重复使用并取并集。例如 `--include-files 'assets/**'` 加载 `assets` 下的全部文本，`--include-files '**/*.txt'` 加载各层目录中的 `.txt` 文件。
+- 模式是项目根相对路径，使用 `/` 分隔；`*` 不跨路径段，`**` 可跨目录。拒绝绝对路径及含 `..` 的越界模式。显式包含的 `.sericite` 文件也会加入静态依赖扫描。
+- `--exclude-files PATTERN` 同时过滤默认源码和显式包含文件，优先于所有包含规则；入口文件始终保留。被排除的模块在实际 import 时按正常规则报错。
+- 显式包含规则无匹配，或匹配文件不可读取、不是 UTF-8 文本、解析后越出项目根时，启动失败。目录遍历不跟随目录符号链接；静态模块候选的符号链接越界时仍不加载。
 - 启动扫描会收集语法中的 import，包括函数和条件分支里的 import；实际模块仍在执行到 import 语句时加载。
-- 符号链接解析后越出入口目录的候选文件不会加载。
 - 实际 import 只读取 VFS，不会回到真实磁盘寻找模块。运行期间修改虚拟文件也不会写回项目目录。
 - 未执行到的 import 保持惰性；缺失、非法或循环模块在实际执行到时按语言规则报错。
-- `-c`、stdin 和 REPL 不扫描当前目录，只从已有 VFS 导入；可以通过 addon 的 `files` 预置模块。
+- `-c`、stdin 和 REPL 不扫描当前目录，只从已有 VFS 导入；可以通过 addon 的 `files` 预置模块。这三种入口不接受 `--include-files` 或 `--exclude-files`。
 
 模块解析和导入语义见[语言与模块](../../scripting/reference/01-language.zh-CN.md#模块与包)。
 
@@ -58,7 +65,9 @@ CLI 选项放在源码入口之前。入口之后的内容全部属于脚本，�
 
 ## addon 配置
 
-`--addons FILE` 指定的 Python 文件必须定义可调用的无参数 `configure()`。加载文件会执行其 Python 顶层代码，随后 CLI 调用一次 `configure()`。
+CLI 默认发现一个名为 `__addon__.py` 的可信 Python 配置文件。文件入口查找入口所在目录，`-c`、stdin 和 REPL 查找当前工作目录；不会向父目录搜索，也不会按 Python 模块名导入。默认文件不存在表示无配置，存在但加载或校验失败则启动失败。
+
+`--addons FILE` 只加载显式指定的文件，完全替代默认发现。`--no-addon` 禁止加载任何 Python 配置，并与 `--addons` 互斥。无论来自默认发现还是显式参数，配置文件都必须定义可调用的无参数 `configure()`。加载文件会执行其 Python 顶层代码，随后 CLI 调用一次 `configure()`。
 
 `configure()` 必须返回 dict。以下三个键都可省略，空 dict 等价于不配置：
 
@@ -90,7 +99,7 @@ CLI 选项放在源码入口之前。入口之后的内容全部属于脚本，�
 
 > **addon 配置文件拥有完整宿主权限。像运行任何 Python 文件一样信任它。**
 
-配置文件及其授予的 Python 函数可以 import 第三方库、读取环境变量和真实磁盘、访问网络。它们运行在 Sericite 沙箱之外，其 CPU、内存、阻塞和外部副作用不受引擎配额约束。只应由操作者选择配置文件，不要让模型或 Sericite 源码决定加载哪一个。
+配置文件及其授予的 Python 函数可以 import 第三方库、读取环境变量和真实磁盘、访问网络。它们运行在 Sericite 沙箱之外，其 CPU、内存、阻塞和外部副作用不受引擎配额约束。运行一个文件入口就意味着默认信任它旁边的 `__addon__.py`；运行陌生项目前应先检查配置，不希望执行配置时使用 `--no-addon`。不要让模型或 Sericite 源码决定加载哪一个配置；需要外部路径时应由操作者通过 `--addons` 显式选择。
 
 宿主与脚本之间的参数和返回值会双向深拷贝，只允许 `None`、布尔值、数值、字符串，以及由这些纯数据递归组成的 list、dict 和 tuple。任意 Python 对象不会因为被 addon 返回就进入脚本。
 

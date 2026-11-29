@@ -11,10 +11,10 @@
 在仓库根目录执行：
 
 ```bash
-uv run sericite \
-  --addons demos/sorting-arena/addons.py \
-  demos/sorting-arena/arena.sericite
+uv run sericite demos/sorting-arena/arena.sericite
 ```
+
+CLI 会自动加载同目录的 `__addon__.py`。
 
 输出依次是每位选手的试跑过程和最终积分榜。每次启动都会生成新题目，因此积分和名次可能不同。下面是一次实际运行；指令数是引擎账本，不是耗时：
 
@@ -59,7 +59,7 @@ uv run sericite \
 
 ## Python 随机性如何进入裁判
 
-Sericite 本身不内置随机数。`addons.py` 把 Python 的 `random.randrange(below)` 包装成 `random_int(below)`，通过 `addons` 显式授予 root 裁判。`arena_lib/cases.sericite` 每次启动构造四类题目，每类 24 个整数：
+Sericite 本身不内置随机数。`__addon__.py` 把 Python 的 `random.randrange(below)` 包装成 `random_int(below)`，通过 `addons` 显式授予 root 裁判。`arena_lib/cases.sericite` 每次启动构造四类题目，每类 24 个整数：
 
 - `mixed`：0～99 的随机整数；
 - `reversed`：生成随机整数，排序后反转；
@@ -86,14 +86,14 @@ Sericite 本身不内置随机数。`addons.py` 把 Python 的 `random.randrange
 
 启动配置按文件名排序播种；裁判显示时会去掉前三位字符和扩展名。因此三位数字前缀适合控制出场顺序。
 
-无需修改 `addons.py` 或裁判模块。可以尝试更快的算法，也可以提交新的捣乱程序，观察裁判是否仍能完成比赛。
+无需修改 `__addon__.py` 或裁判模块。可以尝试更快的算法，也可以提交新的捣乱程序，观察裁判是否仍能完成比赛。
 
 ## 文件与信任边界
 
 - `arena.sericite`：短应用入口，负责比赛流程、验题、计分和排行榜。
 - `arena_lib/cases.sericite`：测试数据、参考排序与预期答案。
 - `arena_lib/judge.sericite`：单个选手 VM 的配额、生命周期与失败分类。
-- `addons.py`：可信的薄启动配置。它读取本目录的 `entries/*.sericite`，作为**文本**放进 root VFS，向 root 授予 `random_int`，并提高可信 root 的总指令预算。它不会执行选手源码。
+- `__addon__.py`：可信的薄启动配置。它读取本目录的 `entries/*.sericite`，作为**文本**放进 root VFS，向 root 授予 `random_int`，并提高可信 root 的总指令预算。它不会执行选手源码。
 - `entries/`：模拟来自不可信数据源的提交，既有正常算法，也有故意失败的选手。
 
 选手是 Sericite，不是 Python，不会经过 `exec`/`eval`。真正执行对抗性代码时，仍应在引擎外增加 OS 级隔离；完整边界见[安全模型](../../docs/security.zh-CN.md)。
