@@ -60,7 +60,7 @@ False
 ```bash
 git clone https://github.com/LeoLoudWarden/sericite.git
 cd sericite
-sericite --addons demos/sorting-arena/addons.py demos/sorting-arena/arena.sericite
+sericite demos/sorting-arena/arena.sericite
 ```
 
 输出节选（每次运行都会生成新的随机测试）：

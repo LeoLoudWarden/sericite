@@ -5,7 +5,8 @@ This document defines the shared behavior of `sericite` and `python -m sericite`
 ## Commands and options
 
 ```text
-sericite [-h] [--version] [--addons FILE]
+sericite [-h] [--version] [--addons FILE | --no-addon]
+         [--include-files PATTERN] [--exclude-files PATTERN]
          [(SOURCE_FILE | -c SOURCE) [ARG ...]]
 ```
 
@@ -16,7 +17,10 @@ sericite [-h] [--version] [--addons FILE]
 | `SOURCE_FILE` | Read and run a UTF-8 source file and its statically reachable modules; `-` reads the complete program from stdin |
 | `-c SOURCE`, `--command SOURCE` | Execute a source string directly |
 | `ARG ...` | Arguments passed to the script, no longer interpreted by the command line |
-| `--addons FILE` | Call `configure()` in a trusted Python file to configure the entry program |
+| `--addons FILE` | Call `configure()` in a trusted Python file to configure the entry program; overrides default discovery |
+| `--no-addon` | Load no Python addon configuration; mutually exclusive with `--addons` |
+| `--include-files PATTERN` | Add matching project text to the root VFS; repeatable |
+| `--exclude-files PATTERN` | Exclude matching files from the project snapshot; repeatable and takes precedence over includes |
 
 Omitting both `SOURCE_FILE` and `-c` enters the REPL. `.sericite` is a conventional suffix; the command line does not enforce it. File paths resolve against the current working directory.
 
@@ -41,16 +45,20 @@ The main file, statically reachable modules, and stdin source are decoded as UTF
 
 ## Multi-file projects
 
-File mode treats the entry file's directory as the project root. The CLI copies the entry file and the statically import-reachable `.sericite` files into the entry VM's virtual file system (VFS), keeping their paths relative to the project root, then executes the entry.
+File mode treats the entry file's directory as the project root. By default, the CLI copies only the entry file and the statically import-reachable `.sericite` files into the entry VM's virtual file system (VFS), keeping their paths relative to the project root, then executes the entry. `--include-files` explicitly expands this snapshot, and `--exclude-files` removes matching files from it.
 
 Project loading follows these rules:
 
-- Only statically import-reachable source is copied, not the whole directory. Unreferenced sources and data files do not enter the VFS through this mechanism.
+- By default, only statically import-reachable source is copied, not the whole directory. Unreferenced sources and data files do not enter the VFS through default discovery.
+- `--include-files PATTERN` expands the snapshot and can be repeated to form a union. For example, `--include-files 'assets/**'` loads all text below `assets`, while `--include-files '**/*.txt'` loads `.txt` files at any depth.
+- Patterns are project-root-relative and use `/` separators. `*` stays within one path component, while `**` crosses directories. Absolute paths and escaping patterns containing `..` are rejected. Explicitly included `.sericite` files also join the static dependency scan.
+- `--exclude-files PATTERN` filters both default source and explicitly included files and takes precedence over every include. The entry is always retained. An excluded module fails according to the normal rules if an import actually executes.
+- An explicit include with no matches, an unreadable or non-UTF-8 matched file, or a matched file resolving outside the project root fails startup. Directory traversal does not follow directory symlinks.
 - The startup scan collects imports from the syntax, including imports inside functions and conditional branches; actual modules are still loaded only when execution reaches the import statement.
 - Candidate files whose resolved symlinks escape the entry directory are not loaded.
 - Actual imports read only the VFS and never return to the real disk to find modules. Changes made to virtual files while running are not written back to the project directory.
 - Imports that are not executed stay lazy; missing, invalid, or circular modules fail according to the language rules only when execution actually reaches them.
-- `-c`, stdin, and the REPL do not scan the current directory and import only from the existing VFS; modules can be preset through the addon `files`.
+- `-c`, stdin, and the REPL do not scan the current directory and import only from the existing VFS; modules can be preset through the addon `files`. These entries reject `--include-files` and `--exclude-files`.
 
 For module resolution and import semantics, see [modules and packages](../../scripting/reference/01-language.md#modules-and-packages).
 
@@ -58,7 +66,9 @@ The file entry writes the project snapshot first, then the addon `files`. When b
 
 ## Addon configuration
 
-The Python file given to `--addons FILE` must define a callable zero-argument `configure()`. Loading the file executes its top-level Python code; the CLI then calls `configure()` once.
+By default, the CLI discovers a trusted Python configuration file named `__addon__.py`. File entries look in the entry file's directory, while `-c`, stdin, and the REPL look in the current working directory. Discovery never searches parent directories or imports a same-named Python module. An absent default means no configuration; a present default that fails to load or validate fails startup.
+
+`--addons FILE` loads only the explicitly selected file and completely replaces default discovery. `--no-addon` loads no Python configuration and is mutually exclusive with `--addons`. Whether discovered or explicit, the file must define a callable zero-argument `configure()`. Loading the file executes its top-level Python code; the CLI then calls `configure()` once.
 
 `configure()` must return a dict. All three keys below are optional; an empty dict is equivalent to no configuration:
 
@@ -90,7 +100,7 @@ The configuration file can only prepare the entry program; it cannot take over t
 
 > **An addon configuration file has full host privileges. Trust it the same way you trust any Python file you run.**
 
-The configuration file and the Python functions it grants can import third-party libraries, read environment variables and the real disk, and access the network. They run outside the Sericite sandbox, and their CPU, memory, blocking, and external side effects are not constrained by engine quotas. Only the operator should select the configuration file; never let a model or Sericite source decide which one to load.
+The configuration file and the Python functions it grants can import third-party libraries, read environment variables and the real disk, and access the network. They run outside the Sericite sandbox, and their CPU, memory, blocking, and external side effects are not constrained by engine quotas. Running a file entry means trusting its adjacent `__addon__.py` by default; inspect unfamiliar projects first and use `--no-addon` when the configuration must not execute. Never let a model or Sericite source decide which configuration to load; an external path requires an explicit operator choice through `--addons`.
 
 Arguments and return values between host and script are deep-copied in both directions; only `None`, booleans, numbers, strings, and lists, dicts, and tuples recursively built from these pure data are allowed. An arbitrary Python object does not enter the script merely because an addon returns it.
 

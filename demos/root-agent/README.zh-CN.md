@@ -28,12 +28,10 @@ uv sync --extra demo
 复制 `.env.example` 为本目录的 `.env`，配置 OpenAI 兼容端点的 `API_URL` / `API_KEY` / `API_MODEL`，然后运行：
 
 ```bash
-uv run --extra demo sericite \
-  --addons demos/root-agent/addons.py \
-  demos/root-agent/agent.sericite
+uv run --extra demo sericite demos/root-agent/agent.sericite
 ```
 
-`addons.py` 顶部的 `MAX_ROUNDS` 控制外层 LLM 会话的最大轮数，默认 80。
+`__addon__.py` 顶部的 `MAX_ROUNDS` 控制外层 LLM 会话的最大轮数，默认 80。
 
 也可以用 `DEMO_ENV` 指定另一个环境文件。不要把 API 密钥提交到仓库；addon 配置文件的信任边界见 [CLI 参考](../../docs/manual/cli/reference/01-cli.zh-CN.md#数据与信任边界)。
 
@@ -49,9 +47,7 @@ uv run --extra demo demos/root-agent/mock_server.py
 
 ```bash
 API_URL=http://127.0.0.1:8399/v1/chat/completions API_KEY=mock API_MODEL=mock \
-  uv run --extra demo sericite \
-  --addons demos/root-agent/addons.py \
-  demos/root-agent/agent.sericite
+  uv run --extra demo sericite demos/root-agent/agent.sericite
 ```
 
 桩按固定脚本扮演外层和子 Agent，覆盖文件写入、`run(path)`、模块导入、修改模块后重跑、失败产物保留，以及外层模型写入并运行子 Agent 源码、再进入更深 VM 的完整链。它证明链路可重复运行，不证明任意真实模型都能同样顺畅地使用工具。`tests/test_demos.py` 会在临时端口自动执行这条链。
@@ -78,14 +74,12 @@ API_URL=http://127.0.0.1:8399/v1/chat/completions API_KEY=mock API_MODEL=mock \
 - 两种展示都不改变传回模型的原始工具结果。VM stdout 仍保留缓冲，因为 `run()` 还要把同一段文本作为工具结果返回；缓冲语义见 [VM 参考](../../docs/manual/scripting/reference/06-vm.zh-CN.md#输出转发与缓冲)。
 
 ```bash
-uv run --extra demo sericite \
-  --addons demos/root-agent/addons.py \
-  demos/root-agent/agent.sericite --verbose
+uv run --extra demo sericite demos/root-agent/agent.sericite --verbose
 ```
 
 ### stderr 日志
 
-`addons.py` 顶部的两个常量控制底层 **stderr** 日志：
+`__addon__.py` 顶部的两个常量控制底层 **stderr** 日志：
 
 ```python
 LOG_LLM = False
@@ -107,7 +101,7 @@ LOG_LLM_FULL_JSON = False
 - `agentkit/workspace.sericite`：持久工作区、文件工具和 `run(path)` 的 VM 独占移交闭环。
 - `agentkit/runtime.sericite`：组装外层 Agent，不生成子 Agent。
 - `agentkit/display.sericite`：实时输出折叠、结果截断反馈和终端展示。
-- `addons.py`：可信宿主适配层。它读取环境、发起 HTTP 请求并规整协议、处理终端颜色，通过 `configure()` 返回 `addons`、demo 专用指令预算和 root VFS 初始文件（包括整套中文脚本手册）。它不包含应用会话循环。
+- `__addon__.py`：可信宿主适配层。它读取环境、发起 HTTP 请求并规整协议、处理终端颜色，通过 `configure()` 返回 `addons`、demo 专用指令预算和 root VFS 初始文件（包括整套中文脚本手册）。它不包含应用会话循环。
 - `prompt_outer.txt`：只放控制区的外层提示词；`prompt_inner.txt`：预置到模型工作区的内层提示词，由模型编写的子 Agent 读取。
 - `mock_server.py`：本地 OpenAI 兼容桩；`.env.example`：环境变量模板。
 

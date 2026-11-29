@@ -1,6 +1,6 @@
 # 配置 addon
 
-Sericite 程序默认无法调用 Python 函数、读取真实磁盘或访问网络。需要这些能力时，操作者可以通过 `--addons` 指定一个可信 Python 文件，为入口程序配置 addon、初始文件和执行限额。
+Sericite 程序默认无法调用 Python 函数、读取真实磁盘或访问网络。需要这些能力时，操作者可以在入口旁放置可信的 `__addon__.py`，为入口程序配置 addon、初始文件和执行限额，CLI 会自动发现并加载它。
 
 这里的“addon”是运行环境显式提供的能力。Sericite 源码仍按自己的语言规则执行，Python 配置文件则运行在沙箱之外。
 
@@ -11,10 +11,10 @@ Sericite 程序默认无法调用 Python 函数、读取真实磁盘或访问网
 ```text
 project/
 ├── main.sericite
-└── addons.py
+└── __addon__.py
 ```
 
-`project/addons.py`：
+`project/__addon__.py`：
 
 ```python
 def double(number):
@@ -35,10 +35,10 @@ from __addon__ import double
 print(double(21))
 ```
 
-运行时，在入口前给出配置文件：
+直接运行入口，CLI 会加载同目录配置：
 
 ```bash
-sericite --addons project/addons.py project/main.sericite
+sericite project/main.sericite
 ```
 
 预期输出：
@@ -54,8 +54,26 @@ addon 不会直接注入脚本的全局命名空间。每个需要它的 Sericit
 `--addons` 同样适用于 `-c`、stdin 和 REPL：
 
 ```bash
-sericite --addons project/addons.py -c 'from __addon__ import double; print(double(21))'
+sericite --addons project/__addon__.py -c 'from __addon__ import double; print(double(21))'
 ```
+
+## 禁用或替换自动配置
+
+默认配置只查入口所在目录，不向父目录搜索。`-c`、stdin 和 REPL 则查找当前工作目录的 `__addon__.py`。
+
+不希望执行任何 Python 配置时：
+
+```bash
+sericite --no-addon project/main.sericite
+```
+
+需要使用其他路径的配置时，用 `--addons` 显式替换默认发现，不会把两份配置合并或重复执行：
+
+```bash
+sericite --addons ./debug_addons.py project/main.sericite
+```
+
+`--addons` 与 `--no-addon` 互斥。运行陌生项目前应先检查默认配置；它拥有完整宿主权限。
 
 ## 预置初始文件
 
@@ -106,6 +124,6 @@ def configure():
 
 > **addon 配置文件拥有完整宿主权限。像运行任何 Python 文件一样信任它。**
 
-配置文件及其授予的 Python 函数可以读取环境变量和真实磁盘、访问网络，其资源消耗和外部副作用也不由引擎配额约束。只应由操作者选择配置文件，并且只授予程序确实需要的函数。
+配置文件及其授予的 Python 函数可以读取环境变量和真实磁盘、访问网络，其资源消耗和外部副作用也不由引擎配额约束。选择运行一个入口即默认信任它旁边的 `__addon__.py`；只授予程序确实需要的函数，并在不希望配置执行时明确使用 `--no-addon`。
 
 引擎保证未授予的能力不可达，但不替能力实现者判断操作是否合理。数据边界、启动顺序和安全责任见[命令行参考](../reference/01-cli.zh-CN.md#addon-配置)；执行不可信代码前还应阅读[手册安全使用总则](../../README.zh-CN.md#安全使用总则)。

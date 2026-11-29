@@ -47,8 +47,6 @@ class RootAgentDemoTests(unittest.TestCase):
                 "utf8",
                 "-m",
                 "sericite",
-                "--addons",
-                str(DEMO_ROOT / "addons.py"),
                 str(DEMO_ROOT / "agent.sericite"),
                 *args,
             ],
@@ -141,7 +139,7 @@ class RootAgentDemoTests(unittest.TestCase):
 class AddonConfigurationTests(unittest.TestCase):
     def test_max_rounds_is_configurable(self):
         spec = importlib.util.spec_from_file_location(
-            "sericite_demo_addons", DEMO_ROOT / "addons.py"
+            "sericite_demo_addons", DEMO_ROOT / "__addon__.py"
         )
         addons = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(addons)
@@ -166,7 +164,7 @@ class AddonConfigurationTests(unittest.TestCase):
 class ManualFileTests(unittest.TestCase):
     def test_all_chinese_scripting_manual_pages_are_seeded(self):
         spec = importlib.util.spec_from_file_location(
-            "sericite_demo_addons", DEMO_ROOT / "addons.py"
+            "sericite_demo_addons", DEMO_ROOT / "__addon__.py"
         )
         addons = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(addons)
@@ -202,7 +200,7 @@ class ManualFileTests(unittest.TestCase):
 class TerminalStyleTests(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location(
-            "sericite_demo_addons", DEMO_ROOT / "addons.py"
+            "sericite_demo_addons", DEMO_ROOT / "__addon__.py"
         )
         self.addons = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.addons)
@@ -239,7 +237,7 @@ class TerminalStyleTests(unittest.TestCase):
 class LlmChatLoggingTests(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location(
-            "sericite_demo_addons", DEMO_ROOT / "addons.py"
+            "sericite_demo_addons", DEMO_ROOT / "__addon__.py"
         )
         self.addons = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.addons)

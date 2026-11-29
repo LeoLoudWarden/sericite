@@ -5,11 +5,11 @@ from ..engine import SericiteEngine, SericiteError, VMHandle
 from ._diagnostics import _format_error
 from ._hostio import _read_stdin, _StdoutClosed, _write_stdout
 from ._options import _parse_args
-from ._project import _load_project
+from ._project import _load_project, _ProjectError
 from ._repl import _repl
 from ._sources import _CombinedSource
 from ._sources import _ReplSourceMap as _ReplSourceMap
-from ._startup import _CliError, _load_addons, _load_source
+from ._startup import _CliError, _load_addons, _load_source, _resolve_addons_path
 
 
 def _run_root(root: VMHandle, source: _CombinedSource) -> bool:
@@ -45,12 +45,18 @@ def _main(argv: Sequence[str] | None = None) -> int:
     try:
         source = _load_source(args, source_name, interactive=interactive)
         project_files = (
-            _load_project(source_name, source.text)
+            _load_project(
+                source_name,
+                source.text,
+                include_patterns=args.include_files,
+                exclude_patterns=args.exclude_files,
+            )
             if source_name is not None and source_name != "-"
             else {}
         )
-        config = _load_addons(args.addons) if args.addons else {}
-    except _CliError as exc:
+        addons_path = _resolve_addons_path(args, source_name)
+        config = _load_addons(addons_path) if addons_path else {}
+    except (_CliError, _ProjectError) as exc:
         print(f"sericite: {exc}", file=sys.stderr)
         return 1
 

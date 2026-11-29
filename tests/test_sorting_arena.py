@@ -16,8 +16,6 @@ class SortingArenaDemoTests(unittest.TestCase):
                 "utf8",
                 "-m",
                 "sericite",
-                "--addons",
-                str(DEMO_ROOT / "addons.py"),
                 str(DEMO_ROOT / "arena.sericite"),
             ],
             capture_output=True,

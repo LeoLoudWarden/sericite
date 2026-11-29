@@ -11,10 +11,10 @@ This is a complete application with no LLM, network access, or third-party depen
 From the repository root:
 
 ```bash
-uv run sericite \
-  --addons demos/sorting-arena/addons.py \
-  demos/sorting-arena/arena.sericite
+uv run sericite demos/sorting-arena/arena.sericite
 ```
+
+The CLI automatically loads the adjacent `__addon__.py`.
 
 The output shows each submission's trial runs followed by the final scoreboard. Every startup generates new problems, so scores and rankings can change. This is one actual run; instruction counts are engine accounting, not elapsed time:
 
@@ -59,7 +59,7 @@ Three normal sorting algorithms in `entries/` are ranked only if they pass every
 
 ## How Python randomness reaches the judge
 
-Sericite has no built-in random number generator. `addons.py` wraps Python's `random.randrange(below)` as `random_int(below)` and explicitly grants it to the root judge through `addons`. On every startup, `arena_lib/cases.sericite` builds four problem types, each with 24 integers:
+Sericite has no built-in random number generator. `__addon__.py` wraps Python's `random.randrange(below)` as `random_int(below)` and explicitly grants it to the root judge through `addons`. On every startup, `arena_lib/cases.sericite` builds four problem types, each with 24 integers:
 
 - `mixed`: random integers from 0 to 99;
 - `reversed`: random integers, sorted and then reversed;
@@ -86,14 +86,14 @@ Drop another `.sericite` file into `entries/`, for example `10-my-sort.sericite`
 
 Startup seeds entries in filename order; the judge removes the first three characters and the extension for display. A three-digit prefix is therefore a convenient way to control running order.
 
-Neither `addons.py` nor the judge modules need to change. Try a faster algorithm or a new troublemaker and watch the judge finish the tournament.
+Neither `__addon__.py` nor the judge modules need to change. Try a faster algorithm or a new troublemaker and watch the judge finish the tournament.
 
 ## Files and trust boundaries
 
 - `arena.sericite`: short application entry for tournament flow, correctness checks, scoring, and the scoreboard.
 - `arena_lib/cases.sericite`: test data, reference sorting, and expected answers.
 - `arena_lib/judge.sericite`: per-entry VM quotas, lifecycle, and failure classification.
-- `addons.py`: a thin trusted startup layer. It reads `entries/*.sericite` from this directory, places them in the root VFS as **text**, grants `random_int` to root, and raises the trusted root's total instruction budget. It never executes an entry.
+- `__addon__.py`: a thin trusted startup layer. It reads `entries/*.sericite` from this directory, places them in the root VFS as **text**, grants `random_int` to root, and raises the trusted root's total instruction budget. It never executes an entry.
 - `entries/`: simulated submissions from an untrusted source, including valid algorithms and deliberately disruptive programs.
 
 Entries are Sericite, not Python, and never pass through `exec`/`eval`. When running genuinely adversarial code, still add an OS-level boundary outside the engine; see the [security model](../../docs/security.md) for the complete boundary.

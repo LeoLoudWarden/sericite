@@ -22,7 +22,7 @@
 | `io` | 每个 VM 独立的虚拟输入与输出（输出字节上限与可选缓冲；脚本输入变更需许可，宿主预置走显式 trusted 通道）。stdout 提交与转发分离：观察事件跟随前者、先于后者。输出可经显式配置的 writer 转发：脚本侧见 [VM 输出参考](manual/scripting/reference/06-vm.zh-CN.md#输出转发与缓冲)，宿主侧 root 回调见[引擎输入与输出参考](manual/host-python/reference/01-engine-and-limits.zh-CN.md#输入与输出) |
 | `errors` | `SericiteError`、集中管理的错误 kind 注册表与固定的编译期 except 过滤组 |
 | `events` | 公开的 `SericiteEvent` 数据与 `SericiteObservation` 会话生命周期、关闭、故障状态、轮询及只读快照入口 |
-| `cli` / `__main__` | 命令行入口：源码读取、静态可达项目模块的 VFS 快照及来源行号映射、可信 addon 文件装载、root argv 初始化、一次性执行与基于持久 `exec()` 的 REPL、宿主侧诊断。不改变编译、调度或隔离不变量（命令行契约见 [CLI 参考](manual/cli/reference/01-cli.zh-CN.md)） |
+| `cli` / `__main__` | 命令行入口：源码读取、静态可达项目模块与显式包含文本的过滤 VFS 快照及来源行号映射、同目录或当前目录的默认可信 addon 发现、显式 addon 覆盖与禁用、root argv 初始化、一次性执行与基于持久 `exec()` 的 REPL、宿主侧诊断。不改变编译、调度或隔离不变量（命令行契约见 [CLI 参考](manual/cli/reference/01-cli.zh-CN.md)） |
 
 `compiler` 包按内聚职责拆分为：
 

@@ -1,6 +1,6 @@
 # Configuring addons
 
-A Sericite program cannot call Python functions, read the real disk, or access the network by default. When a program needs these capabilities, the operator can use `--addons` to point at a trusted Python file that configures addons, initial files, and execution limits for the entry program.
+A Sericite program cannot call Python functions, read the real disk, or access the network by default. When a program needs these capabilities, the operator can place a trusted `__addon__.py` next to the entry to configure addons, initial files, and execution limits; the CLI discovers and loads it automatically.
 
 Here an "addon" is a capability explicitly provided by the runtime environment. Sericite source still executes under its own language rules; the Python configuration file runs outside the sandbox.
 
@@ -11,10 +11,10 @@ Create the following two files:
 ```text
 project/
 ├── main.sericite
-└── addons.py
+└── __addon__.py
 ```
 
-`project/addons.py`:
+`project/__addon__.py`:
 
 ```python
 def double(number):
@@ -35,10 +35,10 @@ from __addon__ import double
 print(double(21))
 ```
 
-When running, give the configuration file before the entry:
+Run the entry directly, and the CLI loads its adjacent configuration:
 
 ```bash
-sericite --addons project/addons.py project/main.sericite
+sericite project/main.sericite
 ```
 
 Expected output:
@@ -54,8 +54,26 @@ An addon is not injected directly into the script's global namespace. Every Seri
 `--addons` works the same way with `-c`, stdin, and the REPL:
 
 ```bash
-sericite --addons project/addons.py -c 'from __addon__ import double; print(double(21))'
+sericite --addons project/__addon__.py -c 'from __addon__ import double; print(double(21))'
 ```
+
+## Disabling or replacing automatic configuration
+
+Default discovery checks only the entry file's directory and never searches parent directories. For `-c`, stdin, and the REPL, it checks `__addon__.py` in the current working directory.
+
+To execute no Python configuration at all:
+
+```bash
+sericite --no-addon project/main.sericite
+```
+
+To use a configuration at another path, explicitly replace default discovery with `--addons`; the two files are not merged or executed twice:
+
+```bash
+sericite --addons ./debug_addons.py project/main.sericite
+```
+
+`--addons` and `--no-addon` are mutually exclusive. Inspect the default configuration before running an unfamiliar project: it has full host privileges.
 
 ## Presetting initial files
 
@@ -106,6 +124,6 @@ The default quotas are intended for development and debugging. When running prog
 
 > **An addon configuration file has full host privileges. Trust it the same way you trust any Python file you run.**
 
-The configuration file and the Python functions it grants can read environment variables and the real disk and access the network; their resource consumption and external side effects are not constrained by engine quotas. Only the operator should select the configuration file, and it should grant only the functions the program actually needs.
+The configuration file and the Python functions it grants can read environment variables and the real disk and access the network; their resource consumption and external side effects are not constrained by engine quotas. Choosing to run an entry means trusting its adjacent `__addon__.py` by default; grant only the functions the program needs, and use `--no-addon` explicitly when the configuration must not execute.
 
 The engine guarantees that ungranted capabilities are unreachable, but it does not judge for the capability implementer whether an operation is reasonable. For the data boundary, startup order, and security responsibilities, see the [CLI reference](../reference/01-cli.md#addon-configuration); before executing untrusted code, also read the manual's [safety essentials](../../README.md#safety-essentials).

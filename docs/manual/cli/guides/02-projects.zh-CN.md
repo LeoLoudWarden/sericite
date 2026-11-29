@@ -55,7 +55,7 @@ sericite project/main.sericite
 
 启动扫描只复制静态 import 可达的源码，包括函数和条件分支里的 import。实际模块仍在执行到 import 语句时才从这份快照加载，不会临时回到真实磁盘寻找文件；程序运行期间对虚拟文件的修改也不会写回项目目录。
 
-因此，下面的 `note.txt` 不能指望从项目目录自动读取：
+因此，默认快照不包含下面的 `note.txt`：
 
 ```text
 project/
@@ -67,7 +67,23 @@ project/
 text = read_file("/note.txt")
 ```
 
-如果程序确实需要这份初始数据，应由操作者通过 addon 配置的 `files` 显式放入工作区，见[预置初始文件](03-addons.zh-CN.md#预置初始文件)。
+需要这份初始数据时，由操作者用项目相对模式显式加入：
+
+```bash
+sericite --include-files 'note.txt' project/main.sericite
+```
+
+`--include-files` 可重复使用并取并集，`--exclude-files` 则从默认源码和显式包含文件中排除匹配项。例如：
+
+```bash
+sericite \
+  --include-files 'assets/**' \
+  --include-files '**/*.txt' \
+  --exclude-files 'assets/private/**' \
+  project/main.sericite
+```
+
+文件按项目相对路径进入 VFS，例如 `project/assets/prompt.txt` 对应 `/assets/prompt.txt`。包含规则无匹配、文件不可读取或不是 UTF-8 文本会在启动时明确报错；不会静默留下一个缺失文件。需要按内容动态构造 VFS 时，仍可使用 addon 配置的 `files`，见[预置初始文件](03-addons.zh-CN.md#预置初始文件)。
 
 ## 其他入口不会扫描当前目录
 
@@ -77,4 +93,4 @@ text = read_file("/note.txt")
 sericite -c 'from math_utils import double'
 ```
 
-需要在这些入口中使用模块时，可以用 addon 的 `files` 预置源码。完整的加载边界和覆盖顺序见[命令行参考](../reference/01-cli.zh-CN.md#多文件项目)。
+需要在这些入口中使用模块时，可以用 addon 的 `files` 预置源码。`--include-files` 和 `--exclude-files` 只适用于有项目根的文件入口，在这三种入口中会作为命令行用法错误拒绝。完整的加载边界和覆盖顺序见[命令行参考](../reference/01-cli.zh-CN.md#多文件项目)。
