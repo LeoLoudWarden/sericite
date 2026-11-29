@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-11-30
+
 ### Added
 - CLI 默认自动发现可信 `__addon__.py`：文件入口查找入口目录，`-c`、stdin 与 REPL 查找当前工作目录；`--addons FILE` 显式替代默认发现，新增 `--no-addon` 完全禁用 Python 配置，两者互斥。自动配置仍拥有完整宿主权限，运行陌生项目时应先检查或禁用。
 - 文件入口新增可重复的 `--include-files PATTERN` 与 `--exclude-files PATTERN`，按项目相对路径把显式选择的 UTF-8 文本加入 root VFS 或从快照排除；默认仍只加载入口及静态可达源码，配置 `files` 继续最后覆盖同名路径。
