@@ -715,3 +715,29 @@ pub fn slice_range(
     };
     (start, length as usize)
 }
+
+impl crate::trace::Trace for SequenceJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        match self.operation {
+            SequenceOperation::Construct { source, .. } => source.trace_handles(visitor),
+            SequenceOperation::Concat { left, right, .. } => {
+                left.trace_handles(visitor);
+                right.trace_handles(visitor);
+            }
+            SequenceOperation::Repeat { source, .. }
+            | SequenceOperation::RepeatString { source, .. }
+            | SequenceOperation::SliceSequence { source, .. }
+            | SequenceOperation::SliceString { source, .. } => source.trace_handles(visitor),
+        }
+        self.output.trace_handles(visitor);
+        for handle in &self.created {
+            handle.trace_handles(visitor);
+        }
+    }
+}
+
+impl crate::trace::Trace for IndexJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+    }
+}

@@ -6,6 +6,7 @@ use crate::heap::{Handle, StringValue, VmState};
 use crate::isa::{NativeFunction, NativeMethod};
 use crate::job::Progress;
 use crate::output::StdoutReader;
+use crate::trace::Trace;
 use crate::value::Value;
 use crate::vm::RegisterVm;
 
@@ -434,6 +435,33 @@ impl NativeCallJob {
                 self.finished = true;
                 Ok(Progress::Done(value))
             }
+        }
+    }
+}
+
+impl Trace for VmRunJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.program.trace_handles(visitor);
+        self.execution.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}
+
+impl Trace for NativeCallJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        match &self.phase {
+            NativePhase::CreateVm { source, output, .. } => {
+                source.trace_handles(visitor);
+                output.trace_handles(visitor);
+            }
+            NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
+            NativePhase::RunVm(job) => job.trace_handles(visitor),
+            NativePhase::Conversion(job) => job.trace_handles(visitor),
+            NativePhase::TerminateVm { target } | NativePhase::DisposeVm { target } => {
+                target.trace_handles(visitor);
+            }
+            NativePhase::Ready(value) => value.trace_handles(visitor),
         }
     }
 }

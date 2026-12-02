@@ -1,6 +1,7 @@
 use crate::accounting::{AccountId, AllocationReceipt};
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
+use crate::trace::Trace;
 use crate::value::{SequenceKind, Value};
 use crate::vm::RegisterVm;
 
@@ -168,6 +169,27 @@ pub enum Object {
     Vm(VmObject),
 }
 
+impl Trace for VmObject {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.program.trace_handles(visitor);
+        self.execution.trace_handles(visitor);
+    }
+}
+
+impl Trace for Object {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        match self {
+            Self::BigInt(_) | Self::String(_) => {}
+            Self::Sequence(sequence) => {
+                for value in &sequence.elements {
+                    value.trace_handles(visitor);
+                }
+            }
+            Self::Vm(vm) => vm.trace_handles(visitor),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct HeapObject {
     pub object: Object,
@@ -217,6 +239,17 @@ impl Heap {
             index,
             generation: slot.generation,
         }
+    }
+
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn live_object_count(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| slot.object.is_some())
+            .count()
     }
 
     pub fn object(&self, handle: Handle) -> Result<&Object, Error> {

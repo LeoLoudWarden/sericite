@@ -343,3 +343,24 @@ impl ConversionJob {
         }
     }
 }
+
+impl crate::trace::Trace for IntegerFromStringJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.source.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}
+
+impl crate::trace::Trace for ConversionJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        match &self.phase {
+            ConversionPhase::IntegerText(job) => job.trace_handles(visitor),
+            ConversionPhase::FloatText(job) => job.trace_handles(visitor),
+            ConversionPhase::FloatFromInteger(job) => job.trace_handles(visitor),
+            ConversionPhase::FloatToInteger(job) => job.trace_handles(visitor),
+            ConversionPhase::CopyInteger(job) => job.trace_handles(visitor),
+            ConversionPhase::Sequence(job) => job.trace_handles(visitor),
+            ConversionPhase::Ready(value) => value.trace_handles(visitor),
+        }
+    }
+}

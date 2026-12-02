@@ -61,6 +61,12 @@
 
 阶段 3.12 的 `max_sequence_length` 是有限 `u64`，默认 1,000,000，限制单个 list/tuple 的元素数；字符串重复也用它约束重复后的码点数，并同时检查 `max_text_codepoints`。序列对象按 `64 + size_of::<Value>() * actual_element_capacity` 计入 live 和累计分配账。构造、拼接、重复和切片逐元素收费，重复计数不先转换为宿主整数。字符串转序列产生的每个单字符对象连同 Handle 缓冲收据显式移交当前 VM，失败或销毁不遗漏新建元素。
 
+阶段 3.13a 将可达 root 与 VM 的显式分配清单分离。`Trace` 统一枚举对象引用边；root 可以包含宿主值以及程序常量与执行现场。寄存器、pending 算术/转换/输出 Job、嵌套 VM 的程序和执行器都递归可见，但 `RegisterVm::owned` 仅用于当前显式清理，不冒充可达性 root。循环和共享引用按 Handle 身份去重，失效 root 产生宿主侧 `InvalidGraph`。
+
+EngineLedger 是独立于所有 VM Account 的真实账本。图遍历每访问一条引用边和一个对象各增加 Engine work；`max_work` 可无本层上限，也可由宿主设置硬上限，耗尽产生 `EngineError::WorkLimitExceeded`。该工作不进入任何 VM 的 `work_used`，不修改 VM 状态，也不能被脚本捕获。宿主在指令片之间释放 Meter 后调用图检查，避免执行中途借用或收集对象。
+
+3.13a 只提供对象图检查、root 和计量基座，不自动回收对象。显式 dispose 和全图销毁仍沿用原路径；增量标记/清扫及回收后的 receipt 回退属于 3.13b。
+
 ## 继承与路由
 
 子 VM 的每项上限由相关 caller、home 和祖先配置共同收紧。数值上限取最小值；`None` 只有在没有有限祖先约束时才保持无本层上限。

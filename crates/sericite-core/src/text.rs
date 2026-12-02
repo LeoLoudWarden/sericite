@@ -126,3 +126,11 @@ impl Job for StringConcatJob {
         self.step_with(meter)
     }
 }
+
+impl crate::trace::Trace for StringConcatJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.left.trace_handles(visitor);
+        self.right.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}

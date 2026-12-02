@@ -212,6 +212,16 @@ Float 以 64 位位型存入立即 `Value`，不分配堆对象，但 `size_of::
 
 序列输出使用显式帧栈，不使用宿主递归。栈固定预留 64 帧并按 `64 * size_of::<SequenceFrame>()` 计入 scratch，完成和 abort 都释放。括号、逗号、空格、引号和转义逐字节收取 work/output；单元素 tuple 带尾逗号，嵌套字符串使用单引号 repr。活跃栈中的循环序列渲染为 `[...]`/`(...)`，达到 64 帧时使用 `<max depth>`。深层结构比较和完整 `str/repr` 内建仍属 3.15，本步只提供序列相等性的同 Handle 快路径。
 
+## 实现附录：阶段 3.13a 对象图、root 与 Engine 计量
+
+`Trace::trace_handles` 只枚举逻辑引用，不把 VM 的显式分配清单当作 root。`EngineRoots` 接受宿主编外 Value 和 `RootSession { program, execution }`；会话覆盖 CodeUnit 常量、寄存器及 pending continuation。`Object::Vm` 继续展开其程序和子 RegisterVm，循环对象通过 Handle 身份去重。
+
+`Kernel::inspect_graph` 是 Engine 管理操作。每实际访问一条 root/对象引用边计 Engine work 1，每实际出队并扫描一个对象计 1。重复边仍按实际访问计量，但不重复展开对象。GraphReport 分别报告可达对象、边、堆对象和本次 Engine work；失效 Handle 为 `InvalidGraph`，不改变任何 VM 的错误状态。
+
+EngineLedger 始终累计实际工作，上限与计量分离。每次收费先检查再加总，被拒绝的单位不提交，已完成的图工作保留。Engine work 不沿 AccountRoute 传播，不计入 caller/home/target 或 root VM，也不影响脚本可捕获错误。宿主应在指令片安全点释放 Meter 后执行图检查；3.13a 不在对象写入中途启动收集。
+
+此步没有标记/清扫和内存回收，也不把图遍历宣称为 GC 完成。3.13b 复用同一 Trace 与 Engine 账，按实际标记对象、扫描边和清扫槽继续计量。
+
 ## 变更与验证
 
 任何成本变化必须同时更新本文件和治理用例。每类可增长操作至少验证：

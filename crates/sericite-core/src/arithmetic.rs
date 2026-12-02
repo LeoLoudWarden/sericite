@@ -1191,3 +1191,69 @@ impl Job for BigIntJob {
         }
     }
 }
+
+use crate::trace::Trace;
+
+impl Trace for BigIntAddJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.left.trace_handles(visitor);
+        self.right.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}
+
+impl Trace for BigIntNegateJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.input.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}
+
+impl Trace for BigIntMultiplyJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.left.trace_handles(visitor);
+        self.right.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}
+
+impl Trace for BigIntDivModJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.dividend.trace_handles(visitor);
+        self.divisor.trace_handles(visitor);
+        self.quotient.trace_handles(visitor);
+        if !self.remainder_detached {
+            self.remainder.trace_handles(visitor);
+        }
+    }
+}
+
+impl Trace for BigIntPowerJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.base.trace_handles(visitor);
+        self.exponent.trace_handles(visitor);
+        self.result.trace_handles(visitor);
+        if let Some(pending) = &self.pending {
+            pending.job.trace_handles(visitor);
+        }
+    }
+}
+
+impl Trace for BigIntShiftJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.input.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}
+
+impl Trace for BigIntJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        match self {
+            Self::Add(job) => job.trace_handles(visitor),
+            Self::Negate(job) => job.trace_handles(visitor),
+            Self::Multiply(job) => job.trace_handles(visitor),
+            Self::DivMod(job) => job.trace_handles(visitor),
+            Self::Power(job) => job.trace_handles(visitor),
+        }
+    }
+}

@@ -418,3 +418,16 @@ impl Kernel {
         }
     }
 }
+
+impl crate::trace::Trace for DecimalParseJob<'_> {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.handle.trace_handles(visitor);
+    }
+}
+
+impl crate::trace::Trace for DecimalRenderJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.input.trace_handles(visitor);
+        self.working.trace_handles(visitor);
+    }
+}

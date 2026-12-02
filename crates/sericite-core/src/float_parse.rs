@@ -770,3 +770,51 @@ impl Job for FloatParseJob<'_> {
         self.step_with(meter)
     }
 }
+
+impl crate::trace::Trace for FloatParseJob<'_> {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        if let FloatInput::String(input) = self.input {
+            input.trace_handles(visitor);
+        }
+        for handle in [
+            self.number,
+            self.denominator,
+            self.auxiliary,
+            self.shifted,
+            self.quotient,
+            self.remainder,
+            self.power_base,
+            self.power_exponent,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            handle.trace_handles(visitor);
+        }
+        match &self.phase {
+            ParsePhase::Power(job) => job.trace_handles(visitor),
+            ParsePhase::MultiplyPower(job) => job.trace_handles(visitor),
+            ParsePhase::LogShift(job)
+            | ParsePhase::ScaleShift(job)
+            | ParsePhase::RoundShift(job) => job.trace_handles(visitor),
+            ParsePhase::Divide(job) => job.trace_handles(visitor),
+            ParsePhase::RoundIncrement(job) => job.trace_handles(visitor),
+            ParsePhase::LogCompare(job)
+            | ParsePhase::RoundGreater(job)
+            | ParsePhase::RoundLess(job) => job.trace_handles(visitor),
+            ParsePhase::Leading
+            | ParsePhase::Start
+            | ParsePhase::Special { .. }
+            | ParsePhase::Digits
+            | ParsePhase::ExponentStart
+            | ParsePhase::ExponentDigits
+            | ParsePhase::Trailing
+            | ParsePhase::MultiplyDigit { .. }
+            | ParsePhase::Finalize
+            | ParsePhase::PrepareScaleShift
+            | ParsePhase::PrepareRoundLess
+            | ParsePhase::PrepareRoundIncrement
+            | ParsePhase::Finish => {}
+        }
+    }
+}

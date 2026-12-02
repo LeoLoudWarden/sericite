@@ -4,6 +4,7 @@ pub mod compare;
 pub mod compiler;
 pub mod conversion;
 pub mod decimal;
+pub mod engine;
 pub mod error;
 pub mod float;
 pub mod float_parse;
@@ -15,6 +16,7 @@ pub mod native;
 pub mod output;
 pub mod sequence;
 pub mod text;
+pub mod trace;
 pub mod value;
 pub mod vm;
 
@@ -22,6 +24,7 @@ pub mod vm;
 mod wasm;
 
 use accounting::{Account, AccountId, AccountRoute, Ledger, Meter, ResourceLimits};
+use engine::EngineLedger;
 use error::Error;
 use heap::{BigInt, Handle, Heap, Object, StringValue};
 
@@ -29,6 +32,7 @@ use heap::{BigInt, Handle, Heap, Object, StringValue};
 pub struct Kernel {
     ledger: Ledger,
     heap: Heap,
+    engine: EngineLedger,
 }
 
 impl Default for Kernel {
@@ -42,6 +46,7 @@ impl Kernel {
         Self {
             ledger: Ledger::new(limits),
             heap: Heap::default(),
+            engine: EngineLedger::default(),
         }
     }
 

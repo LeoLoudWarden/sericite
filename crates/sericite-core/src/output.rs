@@ -820,3 +820,42 @@ impl Kernel {
         }
     }
 }
+
+impl crate::trace::Trace for DecimalPrintJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        match &self.phase {
+            PrintPhase::Render(job) => job.trace_handles(visitor),
+            PrintPhase::Write(_) => {}
+        }
+    }
+}
+
+impl crate::trace::Trace for FloatPrintJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        if let FloatPrintPhase::Render(job) = &self.phase {
+            job.trace_handles(visitor);
+        }
+    }
+}
+
+impl crate::trace::Trace for SequencePrintJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        for frame in &self.frames {
+            frame.handle.trace_handles(visitor);
+        }
+        self.next_value.trace_handles(visitor);
+        self.pending.trace_handles(visitor);
+    }
+}
+
+impl crate::trace::Trace for PrintJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        match &self.phase {
+            ValuePrintPhase::Scalar { .. } => {}
+            ValuePrintPhase::String { handle, .. } => handle.trace_handles(visitor),
+            ValuePrintPhase::Decimal(job) => job.trace_handles(visitor),
+            ValuePrintPhase::Float(job) => job.trace_handles(visitor),
+            ValuePrintPhase::Sequence(job) => job.trace_handles(visitor),
+        }
+    }
+}

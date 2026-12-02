@@ -14,6 +14,7 @@ use crate::native::NativeCallJob;
 use crate::output::{PrintJob, VirtualStdout};
 use crate::sequence::{IndexJob, SequenceJob, set_index};
 use crate::text::StringConcatJob;
+use crate::trace::Trace;
 use crate::value::Value;
 
 const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
@@ -715,5 +716,25 @@ impl RegisterVm {
             meter.release_scratch(receipt);
         }
         Ok(())
+    }
+}
+
+impl Trace for RegisterVm {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        for value in self.registers.iter().flatten() {
+            value.trace_handles(visitor);
+        }
+        if let Some(pending) = &self.pending {
+            match pending {
+                PendingOperation::Arithmetic(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Concat(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Compare(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Print(job) => job.trace_handles(visitor),
+            }
+        }
     }
 }

@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 
 use crate::accounting::{Meter, PrimitiveContext};
 use crate::error::Error;
+use crate::heap::Handle;
 use crate::isa::CompareOp;
 use crate::job::{Job, Progress};
 use crate::value::Value;
@@ -397,6 +398,13 @@ impl CompareJob {
         };
         self.finished = true;
         Ok(Progress::Done(result))
+    }
+}
+
+impl crate::trace::Trace for CompareJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.left.trace_handles(visitor);
+        self.right.trace_handles(visitor);
     }
 }
 

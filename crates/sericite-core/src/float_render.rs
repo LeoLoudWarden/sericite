@@ -872,3 +872,62 @@ impl Job for FloatRenderJob {
         self.step_with(meter)
     }
 }
+
+impl crate::trace::Trace for FloatRenderJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        for handle in [
+            self.r,
+            self.s,
+            self.minus,
+            self.plus,
+            self.source_r,
+            self.source_s,
+            self.source_minus,
+            self.source_plus,
+            self.auxiliary,
+            self.quotient,
+            self.ten,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            handle.trace_handles(visitor);
+        }
+        match &self.phase {
+            RenderPhase::SetupR(job)
+            | RenderPhase::SetupS(job)
+            | RenderPhase::SetupMinus(job)
+            | RenderPhase::SetupPlus(job)
+            | RenderPhase::DigitMidShift(job) => job.trace_handles(visitor),
+            RenderPhase::NormalizeR(job)
+            | RenderPhase::NormalizeMinus(job)
+            | RenderPhase::NormalizePlus(job)
+            | RenderPhase::NormalizeHighMultiply(job)
+            | RenderPhase::DigitMultiply(job)
+            | RenderPhase::DigitScaleMinus(job)
+            | RenderPhase::DigitScalePlus(job) => job.trace_handles(visitor),
+            RenderPhase::DigitDivide(job) => job.trace_handles(visitor),
+            RenderPhase::DigitHighAdd(job) => job.trace_handles(visitor),
+            RenderPhase::NormalizeLess(job)
+            | RenderPhase::NormalizeHighCompare(job)
+            | RenderPhase::DigitLow(job)
+            | RenderPhase::DigitHighCompare(job)
+            | RenderPhase::DigitMidGreater(job)
+            | RenderPhase::DigitMidLess(job) => job.trace_handles(visitor),
+            RenderPhase::Start
+            | RenderPhase::NormalizeDecision { .. }
+            | RenderPhase::NormalizeRestart
+            | RenderPhase::PrepareDigit
+            | RenderPhase::PrepareHighAdd
+            | RenderPhase::PrepareMidShift
+            | RenderPhase::PrepareMidLess
+            | RenderPhase::Carry
+            | RenderPhase::CarryExisting
+            | RenderPhase::AppendAndContinue
+            | RenderPhase::StartDigit
+            | RenderPhase::Format { .. }
+            | RenderPhase::Special { .. }
+            | RenderPhase::Done => {}
+        }
+    }
+}

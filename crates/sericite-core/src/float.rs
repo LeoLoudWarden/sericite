@@ -825,3 +825,38 @@ impl Job for NumericJob {
         self.step_with(meter)
     }
 }
+
+impl crate::trace::Trace for FloatFromIntegerJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.input.trace_handles(visitor);
+    }
+}
+
+impl crate::trace::Trace for FloatToIntegerJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        match &self.phase {
+            Some(ToIntegerPhase::Start { mantissa, .. }) => mantissa.trace_handles(visitor),
+            Some(ToIntegerPhase::Shift { job, mantissa }) => {
+                job.trace_handles(visitor);
+                mantissa.trace_handles(visitor);
+            }
+            None => {}
+        }
+    }
+}
+
+impl crate::trace::Trace for NumericJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.right.trace_handles(visitor);
+        match &self.phase {
+            NumericPhase::ConvertLeft(job) | NumericPhase::ConvertRight(job) => {
+                job.trace_handles(visitor);
+            }
+            NumericPhase::Ready
+            | NumericPhase::Modulo { .. }
+            | NumericPhase::IntegerPower { .. }
+            | NumericPhase::PowerLog { .. }
+            | NumericPhase::PowerExp { .. } => {}
+        }
+    }
+}

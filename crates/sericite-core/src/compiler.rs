@@ -10,6 +10,7 @@ use crate::isa::{
     VARIABLE_SLOT_BYTES,
 };
 use crate::job::Progress;
+use crate::trace::Trace;
 use crate::value::{SequenceKind, Value};
 
 const TOKEN_BYTES: u64 = 32;
@@ -1897,6 +1898,14 @@ pub struct CompiledProgram {
     pub code: CodeUnit,
     receipts: Vec<AllocationReceipt>,
     compile_work: u64,
+}
+
+impl Trace for CompiledProgram {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        for value in &self.code.constants {
+            value.trace_handles(visitor);
+        }
+    }
 }
 
 impl CompiledProgram {
