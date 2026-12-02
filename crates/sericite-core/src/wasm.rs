@@ -126,6 +126,7 @@ fn fail(error: Error) -> u32 {
         ErrorKind::SyntaxError => 5,
         ErrorKind::NameError => 6,
         ErrorKind::TypeError => 7,
+        ErrorKind::RuntimeError => 8,
     }
 }
 

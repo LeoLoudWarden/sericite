@@ -369,6 +369,12 @@ impl Ledger {
     }
 }
 
+pub(crate) struct VmRunParts {
+    pub(crate) program: Box<crate::compiler::CompiledProgram>,
+    pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
+    pub(crate) route: AccountRoute,
+}
+
 pub struct Meter<'a> {
     ledger: &'a mut Ledger,
     heap: &'a mut Heap,
@@ -382,6 +388,26 @@ impl<'a> Meter<'a> {
             heap,
             route,
         }
+    }
+
+    pub(crate) fn current_account(&self) -> AccountId {
+        self.route.accounts[0]
+    }
+
+    pub(crate) fn reborrow(&mut self) -> Meter<'_> {
+        Meter::new(&mut *self.ledger, &mut *self.heap, self.route.clone())
+    }
+
+    pub(crate) fn swap_route(&mut self, route: &mut AccountRoute) {
+        std::mem::swap(&mut self.route, route);
+    }
+
+    pub(crate) fn create_nested_target(&mut self) -> Result<(AccountId, AccountRoute), Error> {
+        let parent = self.route.accounts[0];
+        let limits = self.ledger.account(parent)?.limits();
+        let child = self.ledger.create_child(parent, limits)?;
+        let route = self.ledger.route(&[child])?;
+        Ok((child, route))
     }
 
     pub fn work(&mut self, amount: u64) -> Result<(), Error> {
@@ -507,6 +533,9 @@ impl<'a> Meter<'a> {
         let mut vm = VmObject {
             source: StringValue::default(),
             state: VmState::Allocated,
+            child_account: None,
+            program: None,
+            execution: None,
         };
         if vm.source.bytes.try_reserve_exact(source_capacity).is_err() {
             self.ledger.rollback(&self.route, requested);
@@ -549,20 +578,89 @@ impl<'a> Meter<'a> {
         Ok(&mut vm.source)
     }
 
-    pub fn dispose_vm(&mut self, handle: Handle) -> Result<(), Error> {
-        let (vm, receipt) = self.heap.vm_with_receipt_mut(handle)?;
-        if vm.state == VmState::Disposed {
-            return Ok(());
+    pub fn take_vm_source(&mut self, handle: Handle) -> Result<StringValue, Error> {
+        Ok(std::mem::take(self.vm_source_mut(handle)?))
+    }
+
+    pub fn complete_vm_create(
+        &mut self,
+        handle: Handle,
+        source: StringValue,
+        child: AccountId,
+        program: Box<crate::compiler::CompiledProgram>,
+    ) -> Result<(), Error> {
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        vm.source = source;
+        vm.child_account = Some(child);
+        vm.program = Some(program);
+        vm.state = VmState::Ready;
+        Ok(())
+    }
+
+    pub(crate) fn begin_vm_run(&mut self, handle: Handle) -> Result<VmRunParts, Error> {
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        if !matches!(vm.state, VmState::Ready | VmState::Done) {
+            return Err(Error::new(
+                crate::error::ErrorKind::RuntimeError,
+                "VM is not runnable",
+            ));
         }
-        vm.state = VmState::Disposed;
-        vm.source = StringValue::default();
-        let retained = VM_OVERHEAD_BYTES;
-        let released = receipt
-            .bytes
-            .checked_sub(retained)
-            .ok_or_else(|| Error::internal("VM receipt is smaller than its overhead"))?;
-        self.ledger.release_bytes(&receipt.route, released);
-        receipt.bytes = retained;
+        let child = vm
+            .child_account
+            .ok_or_else(|| Error::internal("VM child account is missing"))?;
+        let program = vm
+            .program
+            .take()
+            .ok_or_else(|| Error::internal("VM program is missing"))?;
+        let execution = vm.execution.take();
+        vm.state = VmState::Running;
+        let route = self.ledger.route(&[child])?;
+        Ok(VmRunParts {
+            program,
+            execution,
+            route,
+        })
+    }
+
+    pub fn finish_vm_run(
+        &mut self,
+        handle: Handle,
+        program: Box<crate::compiler::CompiledProgram>,
+        execution: Option<Box<crate::vm::RegisterVm>>,
+        state: VmState,
+    ) -> Result<(), Error> {
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        vm.program = Some(program);
+        vm.execution = execution;
+        vm.state = state;
+        Ok(())
+    }
+
+    pub fn dispose_vm(&mut self, handle: Handle) -> Result<(), Error> {
+        let (program, execution) = {
+            let (vm, receipt) = self.heap.vm_with_receipt_mut(handle)?;
+            if vm.state == VmState::Disposed {
+                return Ok(());
+            }
+            vm.state = VmState::Disposed;
+            vm.source = StringValue::default();
+            let program = vm.program.take();
+            let execution = vm.execution.take();
+            let retained = VM_OVERHEAD_BYTES;
+            let released = receipt
+                .bytes
+                .checked_sub(retained)
+                .ok_or_else(|| Error::internal("VM receipt is smaller than its overhead"))?;
+            self.ledger.release_bytes(&receipt.route, released);
+            receipt.bytes = retained;
+            (program, execution)
+        };
+        if let Some(execution) = execution {
+            execution.dispose(self)?;
+        }
+        if let Some(program) = program {
+            program.dispose(self)?;
+        }
         Ok(())
     }
 
@@ -608,6 +706,9 @@ impl<'a> Meter<'a> {
     }
 
     pub fn release(&mut self, handle: Handle) -> Result<(), Error> {
+        if matches!(self.heap.object(handle)?, Object::Vm(_)) {
+            self.dispose_vm(handle)?;
+        }
         let object = self.heap.remove(handle)?;
         self.ledger.release(&object.receipt);
         Ok(())

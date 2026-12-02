@@ -63,6 +63,85 @@ impl VirtualStdout {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct StdoutReader {
+    pending: Option<Box<OutputChunk>>,
+    ordered: Option<Box<OutputChunk>>,
+    consumed: Option<Box<OutputChunk>>,
+    len: usize,
+    chunk_position: usize,
+}
+
+impl StdoutReader {
+    pub(crate) fn new(stdout: VirtualStdout) -> Self {
+        Self {
+            pending: stdout.newest,
+            ordered: None,
+            consumed: None,
+            len: stdout.len,
+            chunk_position: 0,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn reverse_step(&mut self) -> bool {
+        let Some(mut chunk) = self.pending.take() else {
+            return false;
+        };
+        self.pending = chunk.previous.take();
+        chunk.previous = self.ordered.take();
+        self.ordered = Some(chunk);
+        true
+    }
+
+    pub(crate) fn read_byte(&mut self) -> Option<u8> {
+        let chunk = self.ordered.as_ref()?;
+        let byte = chunk.bytes[self.chunk_position];
+        self.chunk_position += 1;
+        if self.chunk_position == chunk.len {
+            let mut chunk = self.ordered.take()?;
+            self.ordered = chunk.previous.take();
+            chunk.previous = self.consumed.take();
+            self.consumed = Some(chunk);
+            self.chunk_position = 0;
+        }
+        Some(byte)
+    }
+
+    fn prepend(
+        mut newer: Option<Box<OutputChunk>>,
+        older: Option<Box<OutputChunk>>,
+    ) -> Option<Box<OutputChunk>> {
+        let Some(mut head) = newer.take() else {
+            return older;
+        };
+        let mut tail = &mut head;
+        while tail.previous.is_some() {
+            tail = tail.previous.as_mut().unwrap();
+        }
+        tail.previous = older;
+        Some(head)
+    }
+
+    pub(crate) fn restore(mut self) -> VirtualStdout {
+        let mut reversed = None;
+        while let Some(mut chunk) = self.ordered.take() {
+            self.ordered = chunk.previous.take();
+            chunk.previous = reversed;
+            reversed = Some(chunk);
+        }
+        let processed = Self::prepend(reversed, self.consumed.take());
+        let newest = Self::prepend(self.pending.take(), processed);
+        VirtualStdout {
+            newest,
+            len: self.len,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum OutputPhase {
     Start,

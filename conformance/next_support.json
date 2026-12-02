@@ -31,7 +31,13 @@
     "native_vm_handle_lifecycle",
     "native_vm_handle_identity_and_truthiness",
     "native_vm_constructor_arity_is_type_error",
-    "native_vm_dispose_arity_is_type_error"
+    "native_vm_dispose_arity_is_type_error",
+    "nested_vm_minimal_run_returns_stdout",
+    "nested_vm_repeated_run_returns_retained_stdout",
+    "nested_vm_supports_grandchild_execution",
+    "nested_vm_syntax_error_happens_at_construction",
+    "nested_vm_disposed_handle_cannot_run",
+    "nested_vm_run_rejects_arguments"
   ],
   "unsupported": {
     "arithmetic_precedence_and_right_associative_power": "missing_multiplicative_power_unary_and_multi_argument_print",

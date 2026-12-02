@@ -280,6 +280,14 @@ impl RegisterVm {
         &self.stdout
     }
 
+    pub(crate) fn take_stdout(&mut self) -> VirtualStdout {
+        std::mem::take(&mut self.stdout)
+    }
+
+    pub(crate) fn restore_stdout(&mut self, stdout: VirtualStdout) {
+        self.stdout = stdout;
+    }
+
     pub fn register(&self, program: &CompiledProgram, name: &str) -> Option<Value> {
         let index = program.variable(name)? as usize;
         self.registers.get(index).copied().flatten()

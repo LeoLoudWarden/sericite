@@ -121,13 +121,22 @@ def main() -> None:
     assert strings.stdout == "A绢🙂\n3\nA绢🙂!\nTrue\n", strings
 
     handles = host.execute(
-        "vm = VM('x')\nalias = vm\nprint(vm == alias)\nvm.dispose()\nvm.dispose()\nprint('ok')\n",
+        "vm = VM('x = 1')\nalias = vm\nprint(vm == alias)\nvm.dispose()\nvm.dispose()\nprint('ok')\n",
         compile_work=10000,
         work=10000,
         bits=4096,
     )
     assert handles.status == 0, handles
     assert handles.stdout == "True\nok\n", handles
+
+    nested = host.execute(
+        "vm = VM(\"print('child')\")\nprint(vm.run())\nvm.dispose()\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+    )
+    assert nested.status == 0, nested
+    assert nested.stdout == "child\n\n", nested
 
     output_denied = host.run(
         "result = 1234\nprint(result)\n",

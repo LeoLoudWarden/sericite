@@ -8,6 +8,7 @@ pub enum ErrorKind {
     SyntaxError,
     NameError,
     TypeError,
+    RuntimeError,
     InternalError,
 }
 

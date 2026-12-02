@@ -1,9 +1,187 @@
-use crate::accounting::Meter;
-use crate::error::Error;
-use crate::heap::Handle;
+use crate::accounting::{AccountRoute, Meter};
+use crate::compiler::{CompileLimits, CompiledProgram};
+use crate::error::{Error, ErrorKind};
+use crate::heap::{Handle, StringValue, VmState};
 use crate::isa::{NativeFunction, NativeMethod};
 use crate::job::Progress;
+use crate::output::StdoutReader;
 use crate::value::Value;
+use crate::vm::RegisterVm;
+
+#[derive(Debug)]
+struct VmRunJob {
+    target: Handle,
+    route: AccountRoute,
+    program: Option<Box<CompiledProgram>>,
+    execution: Option<Box<RegisterVm>>,
+    reader: Option<StdoutReader>,
+    output: Option<Handle>,
+}
+
+impl VmRunJob {
+    fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        let parts = meter.begin_vm_run(target)?;
+        let program = parts.program;
+        let execution = parts.execution;
+        let mut route = parts.route;
+        let execution = match execution {
+            Some(execution) => Some(execution),
+            None => {
+                meter.swap_route(&mut route);
+                let created = RegisterVm::new(&program, meter);
+                meter.swap_route(&mut route);
+                match created {
+                    Ok(execution) => Some(Box::new(execution)),
+                    Err(error) => {
+                        let state = if error.kind == ErrorKind::ResourceExhausted {
+                            VmState::ResourceExhausted
+                        } else {
+                            VmState::Error
+                        };
+                        meter.finish_vm_run(target, program, None, state)?;
+                        return Err(error);
+                    }
+                }
+            }
+        };
+        Ok(Self {
+            target,
+            route,
+            program: Some(program),
+            execution,
+            reader: None,
+            output: None,
+        })
+    }
+
+    fn settle(&mut self, meter: &mut Meter<'_>, state: VmState) -> Result<(), Error> {
+        if let Some(reader) = self.reader.take() {
+            self.execution
+                .as_mut()
+                .ok_or_else(|| Error::internal("VM execution is missing"))?
+                .restore_stdout(reader.restore());
+        }
+        let program = self
+            .program
+            .take()
+            .ok_or_else(|| Error::internal("VM run program is missing"))?;
+        meter.finish_vm_run(self.target, program, self.execution.take(), state)
+    }
+
+    fn begin_output(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let stdout = self
+            .execution
+            .as_mut()
+            .ok_or_else(|| Error::internal("VM execution is missing"))?
+            .take_stdout();
+        let reader = StdoutReader::new(stdout);
+        let length = reader.len();
+        match meter.allocate_string(length) {
+            Ok(output) => {
+                self.reader = Some(reader);
+                self.output = Some(output);
+                Ok(())
+            }
+            Err(error) => {
+                self.execution
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("VM execution is missing"))?
+                    .restore_stdout(reader.restore());
+                self.settle(meter, VmState::Done)?;
+                Err(error)
+            }
+        }
+    }
+
+    fn step_output(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        let result = (|| {
+            let output = self
+                .output
+                .ok_or_else(|| Error::internal("VM output string is missing"))?;
+            let reader = self
+                .reader
+                .as_mut()
+                .ok_or_else(|| Error::internal("VM stdout reader is missing"))?;
+            if reader.reverse_step() {
+                meter.work(1)?;
+                return Ok(Progress::Continue);
+            }
+            if let Some(byte) = reader.read_byte() {
+                meter.work(1)?;
+                let string = meter.string_mut(output)?;
+                string.bytes.push(byte);
+                if byte & 0xc0 != 0x80 {
+                    string.codepoints = string
+                        .codepoints
+                        .checked_add(1)
+                        .ok_or_else(|| Error::internal("VM output length overflow"))?;
+                }
+                return Ok(Progress::Continue);
+            }
+            self.settle(meter, VmState::Done)?;
+            let output = self
+                .output
+                .take()
+                .ok_or_else(|| Error::internal("VM output string is missing"))?;
+            Ok(Progress::Done(Value::String(output)))
+        })();
+        if let Err(error) = result {
+            if let Some(output) = self.output.take() {
+                meter.release(output)?;
+            }
+            self.settle(meter, VmState::Done)?;
+            return Err(error);
+        }
+        result
+    }
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if self.reader.is_some() {
+            return self.step_output(meter);
+        }
+        meter.swap_route(&mut self.route);
+        let progress = {
+            let program = self
+                .program
+                .as_ref()
+                .ok_or_else(|| Error::internal("VM run program is missing"))?;
+            let execution = self
+                .execution
+                .as_mut()
+                .ok_or_else(|| Error::internal("VM execution is missing"))?;
+            execution.step(program, meter)
+        };
+        meter.swap_route(&mut self.route);
+        match progress {
+            Ok(Progress::Continue) => Ok(Progress::Continue),
+            Ok(Progress::Done(())) => {
+                self.begin_output(meter)?;
+                Ok(Progress::Continue)
+            }
+            Err(error) => {
+                let state = if error.kind == ErrorKind::ResourceExhausted {
+                    VmState::ResourceExhausted
+                } else {
+                    VmState::Error
+                };
+                self.settle(meter, state)?;
+                Err(error)
+            }
+        }
+    }
+
+    fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let state = if self.reader.is_some() {
+            VmState::Done
+        } else {
+            VmState::Ready
+        };
+        if let Some(output) = self.output.take() {
+            meter.release(output)?;
+        }
+        self.settle(meter, state)
+    }
+}
 
 #[derive(Debug)]
 enum NativePhase {
@@ -12,6 +190,11 @@ enum NativePhase {
         output: Handle,
         position: usize,
     },
+    CompileVm {
+        source: StringValue,
+        output: Handle,
+    },
+    RunVm(VmRunJob),
     DisposeVm {
         target: Handle,
     },
@@ -80,25 +263,28 @@ impl NativeCallJob {
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         meter.work(1)?;
-        match method {
-            NativeMethod::VmDispose => {
-                if !arguments.is_empty() {
-                    return Err(Error::type_error("dispose takes no arguments"));
-                }
-                let target = target
-                    .as_vm()
-                    .ok_or_else(|| Error::type_error("dispose requires a VM handle"))?;
-                Ok(Self {
-                    phase: NativePhase::DisposeVm { target },
-                    finished: false,
-                })
-            }
+        if !arguments.is_empty() {
+            return Err(Error::type_error("native method takes no arguments"));
         }
+        let target = target
+            .as_vm()
+            .ok_or_else(|| Error::type_error("native method requires a VM handle"))?;
+        let phase = match method {
+            NativeMethod::VmRun => NativePhase::RunVm(VmRunJob::new(target, meter)?),
+            NativeMethod::VmDispose => NativePhase::DisposeVm { target },
+        };
+        Ok(Self {
+            phase,
+            finished: false,
+        })
     }
 
     pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
         match self.phase {
-            NativePhase::CreateVm { output, .. } => meter.release(output),
+            NativePhase::CreateVm { output, .. } | NativePhase::CompileVm { output, .. } => {
+                meter.release(output)
+            }
+            NativePhase::RunVm(job) => job.abort(meter),
             NativePhase::Ready(Value::Vm(handle)) => meter.release(handle),
             NativePhase::DisposeVm { .. } | NativePhase::Ready(_) => Ok(()),
         }
@@ -123,7 +309,8 @@ impl NativeCallJob {
                     })
                 };
                 let Some((chunk, width)) = prepared else {
-                    self.phase = NativePhase::Ready(Value::Vm(output));
+                    let source = meter.take_vm_source(output)?;
+                    self.phase = NativePhase::CompileVm { source, output };
                     return Ok(Progress::Continue);
                 };
                 meter.work(1)?;
@@ -138,6 +325,29 @@ impl NativeCallJob {
                 };
                 Ok(Progress::Continue)
             }
+            NativePhase::CompileVm {
+                ref mut source,
+                output,
+            } => {
+                let text = std::str::from_utf8(&source.bytes)
+                    .map_err(|_| Error::internal("VM source is not valid UTF-8"))?;
+                let (child, program) = meter.compile_nested(text, CompileLimits::default())?;
+                let source = std::mem::take(source);
+                meter.complete_vm_create(output, source, child, Box::new(program))?;
+                self.phase = NativePhase::Ready(Value::Vm(output));
+                Ok(Progress::Continue)
+            }
+            NativePhase::RunVm(ref mut job) => match job.step(meter) {
+                Ok(Progress::Continue) => Ok(Progress::Continue),
+                Ok(Progress::Done(value)) => {
+                    self.finished = true;
+                    Ok(Progress::Done(value))
+                }
+                Err(error) => {
+                    self.phase = NativePhase::Ready(Value::None);
+                    Err(error)
+                }
+            },
             NativePhase::DisposeVm { target } => {
                 meter.dispose_vm(target)?;
                 self.finished = true;

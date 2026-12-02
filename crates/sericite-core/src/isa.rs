@@ -38,6 +38,7 @@ pub enum NativeFunction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeMethod {
+    VmRun,
     VmDispose,
 }
 

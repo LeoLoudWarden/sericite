@@ -1,5 +1,7 @@
-use crate::accounting::AllocationReceipt;
+use crate::accounting::{AccountId, AllocationReceipt};
+use crate::compiler::CompiledProgram;
 use crate::error::Error;
+use crate::vm::RegisterVm;
 
 pub const BIGINT_OVERHEAD_BYTES: u64 = 64;
 pub const STRING_OVERHEAD_BYTES: u64 = 64;
@@ -108,6 +110,11 @@ pub(crate) fn decode_codepoint(bytes: &[u8], position: usize) -> Option<(u32, us
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmState {
     Allocated,
+    Ready,
+    Running,
+    Done,
+    Error,
+    ResourceExhausted,
     Disposed,
 }
 
@@ -115,6 +122,9 @@ pub enum VmState {
 pub struct VmObject {
     pub(crate) source: StringValue,
     pub(crate) state: VmState,
+    pub(crate) child_account: Option<AccountId>,
+    pub(crate) program: Option<Box<CompiledProgram>>,
+    pub(crate) execution: Option<Box<RegisterVm>>,
 }
 
 impl VmObject {
@@ -124,6 +134,10 @@ impl VmObject {
 
     pub fn source(&self) -> &StringValue {
         &self.source
+    }
+
+    pub fn child_account(&self) -> Option<AccountId> {
+        self.child_account
     }
 }
 

@@ -24,7 +24,7 @@ python conformance/run_reference.py
 
 ## 验证自有内核
 
-当前包含账户路由、原子收费、统一 Value 与通用堆对象、可续跑任务、增量十进制解析与渲染、虚拟 stdout、最小编译器和寄存器 VM。当前源码子集支持 ASCII 变量、`None`、bool、十进制整数、基础字符串字面量、字符串 `len`/拼接、实验性 `VM(source)` 句柄与 `dispose`、括号、`+`、`not`、`and`/`or` 短路、比较、赋值、单值 `print(value)`，以及空格缩进的 `if`/`elif`/`else`、`while`/`else`、`break` 和 `continue`；宿主可直接执行源码并观察 stdout，另有读取 `result` 的调试入口。共享 JSON 一致性运行器使用显式支持清单，只把实际执行的用例计入通过数。完整脚本语法、`for`、通用 `print` 和函数尚未实现；VM 句柄目前只保存源码，子 VM 编译、`run` 和 `exec` 尚未接入。
+当前包含账户路由、原子收费、统一 Value 与通用堆对象、可续跑任务、增量十进制解析与渲染、虚拟 stdout、最小编译器和寄存器 VM。当前源码子集支持 ASCII 变量、`None`、bool、十进制整数、基础字符串字面量、字符串 `len`/拼接、最小嵌套 `VM(source)`、`run` 与 `dispose`、括号、`+`、`not`、`and`/`or` 短路、比较、赋值、单值 `print(value)`，以及空格缩进的 `if`/`elif`/`else`、`while`/`else`、`break` 和 `continue`；宿主可直接执行源码并观察 stdout，另有读取 `result` 的调试入口。共享 JSON 一致性运行器使用显式支持清单，只把实际执行的用例计入通过数。完整脚本语法、`for`、通用 `print` 和函数尚未实现；嵌套 VM 已支持构造时编译、`run` 和递归销毁，`exec`、输入、VFS、addon 与 VM 树数量/深度配额尚未接入。
 
 ```bash
 rustup target add wasm32-unknown-unknown

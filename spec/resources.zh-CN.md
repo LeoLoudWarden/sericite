@@ -47,7 +47,9 @@
 
 阶段 3.6 的 `max_text_codepoints` 是有限 `u64`，默认本层上限为 1 Mi 码点，限制单个字符串而非账户累计文本量。字面量逐码点构造并在超限时产生编译期资源错误；拼接在入口预检结果大小，超限产生运行期资源错误。字符串 UTF-8 字节容量仍同时受 live heap 和累计分配账约束。
 
-阶段 3.7 的 VM 句柄和源码缓冲进入父 VM 的堆对象与 live 账；显式 dispose 只释放当前源码载荷并保留固定 tombstone，累计资源不退款。它尚未创建子 Account，因此 `max_nesting_depth`、`max_live_descendants`、caller/home/target 编译路由和级联子资源销毁仍未实现，必须在最小嵌套执行阶段接入。
+阶段 3.7 的 VM 句柄和源码缓冲进入父 VM 的堆对象与 live 账；显式 dispose 释放载荷并保留固定 tombstone，累计资源不退款。阶段 3.8 已创建子 Account：嵌套编译 work 计入父及祖先，持久编译产物使用子 AccountRoute，新子初始 runtime work 为 0。子执行和输出沿祖先路由累计，销毁先释放子执行器再释放程序。
+
+当前子限额直接继承父账户配置，尚不支持脚本自定义限额选项；`max_nesting_depth`、`max_live_descendants` 仍未实现。caller/home/target 的最小 caller→child 编译与执行路径已建立，更完整的 home/target、`exec`、VFS 和 addon 路由仍属后续阶段。
 
 ## 继承与路由
 

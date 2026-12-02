@@ -146,7 +146,21 @@ VM 必须先于 CompiledProgram 销毁：VM 释放加法结果、未完成 conti
 
 显式 `dispose` 是幂等状态转换：释放源码缓冲并把 live receipt 缩为 64 字节，累计分配和 output 账不退款。一个固定大小 tombstone 保留到父 VM 清理，以支持重复 dispose 和别名；父 VM 销毁时统一释放 tombstone 和对象数。后续子 Account、程序和后代资源必须挂接到同一销毁路径。
 
-本步只建立实验性句柄与原生调用闭环，**尚未实现参考 VM 的完整构造语义**：`VM(source)` 不创建子 Account、不编译或执行源码，`run`、`exec`、嵌套状态和 VM 树配额仍未接入。因此构造时源码语法检查不属于当前 supported 契约；3.8 必须把编译因果路由、目标产物所有权和子执行接到本步 Job，而不能把仅保存源码误报为完整嵌套 VM。
+阶段 3.7 先建立实验性句柄与原生调用闭环；当时仅保存源码，不代表完整构造语义。阶段 3.8 已把编译因果路由、目标产物所有权和子执行接到同一 Job，见下节。
+
+## 实现附录：阶段 3.8 最小嵌套 VM
+
+`VM(source)` 在源码复制后创建子 Account 和嵌套 CompileSession。局部 compile work 与父 VM runtime work 同时增加，新子 Account 的初始 runtime work 为 0。词法、AST 等临时空间走父路由；CodeUnit、常量和其 receipt 在分配时切换到子 AccountRoute，因此持久产物从创建起归子账户及其祖先约束，不做事后重复分配或免费转移。语法错误在构造调用期间向父程序传播，失败不留下可运行半产品。
+
+当前嵌套编译复用同步 `compile_inner`，其内部每个实际单位收费并可被预算中断，但完整词法/语法/代码生成过程尚未提升为外部可恢复 continuation。不得把这一编译阶段宣称为单条 O(1) 调度片；源码复制片和后续子执行片仍分别保持有界。
+
+`vm.run()` 使用 `VmRunJob`，把 CompiledProgram 和子 RegisterVm 暂时移出句柄。每个外部 step 切换到子 AccountRoute 并推进一个子 VM slice，子 work、内存和 stdout 同时计入全部祖先。子指令自己的长操作仍使用其 continuation；只有父级结果字符串写回后 `NATIVE_METHOD_CALL` 才退休。
+
+子完成后状态为 Done，保留程序和寄存器现场。重复 `run` 不重新执行子程序，而是再次返回保留 stdout。运行错误先恢复程序和执行器，再向父程序传播；Error、ResourceExhausted 和 Disposed 状态不可作为 Ready 重新运行。
+
+返回 stdout 不建立一次性连续快照。`StdoutReader` 每步反转一个固定 64 字节输出块，准备每块计父 work 1；随后每向父账户拥有的结果 String 写入一个 UTF-8 字节计父 work 1。读取器在成功、失败和 abort 后恢复原分块 stdout，结果码点数按 UTF-8 起始字节增量维护。子 print 已计 output；返回字符串本身不再次产生 stdout，父级 print 该字符串时才计父级输出。
+
+显式 dispose 和父 VM 最终清理都先销毁子执行器，再销毁子程序和常量，最后收缩句柄载荷。嵌套子 VM 通过同一 release 路径递归清理，已验证三层执行和 live heap 归零。当前尚未实现 `exec`、run inputs、自定义子限额、VFS、addon、`max_nesting_depth` 和 `max_live_descendants`。
 
 ## 变更与验证
 

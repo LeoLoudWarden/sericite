@@ -68,7 +68,9 @@ class ResultMappingTests(unittest.TestCase):
         compile_error = SimpleNamespace(status=5, stdout="", text="syntax")
         runtime_error = SimpleNamespace(status=1, stdout="prefix", text="limit")
         type_error = SimpleNamespace(status=7, stdout="", text="type")
+        nested_syntax = SimpleNamespace(status=5, stdout="", text="syntax", compile_work=10)
         self.assertIsNone(actual_from_result(compile_error)["state"])
+        self.assertEqual(actual_from_result(nested_syntax)["state"], "error")
         self.assertEqual(actual_from_result(compile_error)["error_kind"], "syntax_error")
         self.assertEqual(actual_from_result(runtime_error)["state"], "error")
         self.assertEqual(

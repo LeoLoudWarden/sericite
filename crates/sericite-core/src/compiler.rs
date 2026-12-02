@@ -41,6 +41,8 @@ pub struct CompileSession<'a> {
     limits: CompileLimits,
     work_used: u64,
     temporary: Vec<AllocationReceipt>,
+    persistent_route: Option<AccountRoute>,
+    charge_runtime: bool,
 }
 
 impl<'a> CompileSession<'a> {
@@ -62,7 +64,22 @@ impl<'a> CompileSession<'a> {
             limits,
             work_used: 0,
             temporary: Vec::new(),
+            persistent_route: None,
+            charge_runtime: false,
         })
+    }
+
+    fn nested(
+        meter: Meter<'a>,
+        owner: AccountId,
+        limits: CompileLimits,
+        source_len: usize,
+        persistent_route: AccountRoute,
+    ) -> Result<Self, Error> {
+        let mut session = Self::new(meter, owner, limits, source_len)?;
+        session.persistent_route = Some(persistent_route);
+        session.charge_runtime = true;
+        Ok(session)
     }
 
     pub fn work_used(&self) -> u64 {
@@ -89,8 +106,22 @@ impl<'a> CompileSession<'a> {
         Ok(())
     }
 
+    fn with_persistent<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Meter<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let Some(mut route) = self.persistent_route.take() else {
+            return operation(&mut self.meter);
+        };
+        self.meter.swap_route(&mut route);
+        let result = operation(&mut self.meter);
+        self.meter.swap_route(&mut route);
+        self.persistent_route = Some(route);
+        result
+    }
+
     fn allocate_persistent(&mut self, bytes: u64) -> Result<AllocationReceipt, Error> {
-        let receipt = self.meter.allocate_scratch(bytes)?;
+        let receipt = self.with_persistent(|meter| meter.allocate_scratch(bytes))?;
         if let Err(error) = self.check_heap() {
             self.meter.release_scratch(receipt);
             return Err(error);
@@ -116,12 +147,15 @@ impl PrimitiveContext for CompileSession<'_> {
                 "compile work limit exceeded",
             ));
         }
+        if self.charge_runtime {
+            self.meter.work(amount)?;
+        }
         self.work_used = work;
         Ok(())
     }
 
     fn allocate_bigint(&mut self, capacity: usize) -> Result<Handle, Error> {
-        let handle = self.meter.allocate_bigint(capacity)?;
+        let handle = self.with_persistent(|meter| meter.allocate_bigint(capacity))?;
         if let Err(error) = self.check_heap() {
             self.meter.release(handle)?;
             return Err(error);
@@ -138,7 +172,7 @@ impl PrimitiveContext for CompileSession<'_> {
     }
 
     fn allocate_string(&mut self, capacity: usize) -> Result<Handle, Error> {
-        let handle = self.meter.allocate_string(capacity)?;
+        let handle = self.with_persistent(|meter| meter.allocate_string(capacity))?;
         if let Err(error) = self.check_heap() {
             self.meter.release(handle)?;
             return Err(error);
@@ -1193,6 +1227,7 @@ impl CodeGenerator<'_, '_> {
                 let target = self.expression(target)?;
                 let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
                 let method = match method.as_str() {
+                    "run" => NativeMethod::VmRun,
                     "dispose" => NativeMethod::VmDispose,
                     _ => return Err(Error::name("unknown native method")),
                 };
@@ -1474,6 +1509,27 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         receipts: generator.receipts,
         compile_work: generator.session.work_used,
     })
+}
+
+impl Meter<'_> {
+    pub fn compile_nested(
+        &mut self,
+        source: &str,
+        limits: CompileLimits,
+    ) -> Result<(AccountId, CompiledProgram), Error> {
+        let owner = self.current_account();
+        let (child, persistent_route) = self.create_nested_target()?;
+        let meter = self.reborrow();
+        let mut session =
+            CompileSession::nested(meter, owner, limits, source.len(), persistent_route)?;
+        match compile_inner(source, &mut session) {
+            Ok(program) => Ok((child, program)),
+            Err(error) => {
+                session.release_temporary();
+                Err(error)
+            }
+        }
+    }
 }
 
 impl Kernel {

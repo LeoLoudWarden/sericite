@@ -26,6 +26,7 @@ ERROR_KINDS = {
     5: "syntax_error",
     6: "name_error",
     7: "type_error",
+    8: "runtime_error",
 }
 COMPILE_ERROR_STATUSES = {4, 5}
 COMPILE_WORK = 10_000_000
@@ -93,7 +94,12 @@ def actual_from_result(result: Any) -> dict[str, Any]:
     else:
         if result.status not in ERROR_KINDS:
             raise ValueError(f"unknown WASM status: {result.status}")
-        state = None if result.status in COMPILE_ERROR_STATUSES else "error"
+        state = (
+            None
+            if result.status in COMPILE_ERROR_STATUSES
+            and getattr(result, "compile_work", 0) == 0
+            else "error"
+        )
         error_kind = ERROR_KINDS[result.status]
         error_message = result.text
     return {
