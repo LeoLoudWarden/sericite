@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "default_argument_is_evaluated_once",
+      "source": "def make_default():\n    print('default')\n    return []\ndef append(value, items=make_default()):\n    items.append(value)\n    return items\nprint(append(1))\nprint(append(2))\n",
+      "expected": {"state": "done", "stdout": "default\n[1]\n[1, 2]\n"}
+    },
+    {
+      "name": "closures_share_cells_within_one_outer_call",
+      "source": "def make_counter():\n    value = 0\n    def next_value():\n        nonlocal value\n        value += 1\n        return value\n    return next_value\nfirst = make_counter()\nsecond = make_counter()\nprint(first(), first(), second())\n",
+      "expected": {"state": "done", "stdout": "1 2 1\n"}
+    },
+    {
+      "name": "variadic_arguments_and_expansion",
+      "source": "def collect(a, *args, **kwargs):\n    return [a, args, kwargs]\nprint(collect(1, *[2, 3], x=4))\n",
+      "expected": {"state": "done", "stdout": "[1, (2, 3), {'x': 4}]\n"}
+    },
+    {
+      "name": "decorators_apply_from_inner_to_outer",
+      "source": "def tag(text):\n    def decorate(function):\n        def wrapped():\n            return text + function()\n        return wrapped\n    return decorate\n@tag('a')\n@tag('b')\ndef value():\n    return 'x'\nprint(value())\n",
+      "expected": {"state": "done", "stdout": "abx\n"}
+    },
+    {
+      "name": "global_declaration_updates_defining_module",
+      "source": "count = 0\ndef increment():\n    global count\n    count += 1\nincrement()\nincrement()\nprint(count)\n",
+      "expected": {"state": "done", "stdout": "2\n"}
+    },
+    {
+      "name": "function_contract_is_checked_at_call",
+      "source": "def identity(value: int) -> int:\n    return value\nprint(identity(3))\nidentity('wrong')\n",
+      "expected": {"state": "error", "stdout": "3\n", "error_kind": "contract_error"}
+    }
+  ]
+}

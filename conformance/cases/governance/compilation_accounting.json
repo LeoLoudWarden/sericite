@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "target": "next",
+  "cases": [
+    {
+      "name": "root_compilation_uses_an_independent_session",
+      "operation": {
+        "kind": "create_root",
+        "source": "x = 1\n",
+        "compile_limits": {"max_compile_work": 1}
+      },
+      "expected": {
+        "error_kind": "compile_resource_exhausted",
+        "vm_created": false,
+        "runtime_work_charged": false
+      }
+    },
+    {
+      "name": "child_local_compile_limit_does_not_exhaust_parent_runtime",
+      "operation": {
+        "kind": "compile_child_from_running_parent",
+        "source": "x = 1\n",
+        "compile_limits": {"max_compile_work": 1}
+      },
+      "expected": {
+        "error_kind": "compile_resource_exhausted",
+        "child_created": false,
+        "parent_can_catch": true,
+        "parent_state_after_catch": "ready"
+      }
+    },
+    {
+      "name": "child_compilation_charges_caller_and_ancestors",
+      "operation": {
+        "kind": "compile_child_from_running_parent",
+        "source_variants": ["pass\n", "value = 1 + 2\n"]
+      },
+      "expected": {
+        "compile_work_is_measured_not_source_length_only": true,
+        "larger_syntax_work_increases_caller_work": true,
+        "all_causal_ancestors_are_charged_once": true,
+        "new_child_initial_runtime_work": 0
+      }
+    },
+    {
+      "name": "exec_and_import_use_the_existing_causal_route",
+      "operations": ["script_exec", "module_import"],
+      "expected": {
+        "caller_home_target_rules_apply": true,
+        "failed_compilation_leaves_no_partial_module": true,
+        "failed_compilation_does_not_consume_vfs": true
+      }
+    },
+    {
+      "name": "compiled_artifact_ownership_is_transferred_at_commit",
+      "operations": ["root_create", "child_create", "script_exec"],
+      "expected": {
+        "temporary_compile_objects_are_accounted": true,
+        "retained_code_unit_has_target_owner": true,
+        "transfer_neither_duplicates_nor_frees_allocation": true
+      }
+    }
+  ]
+}

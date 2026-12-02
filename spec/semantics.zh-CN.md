@@ -1,0 +1,81 @@
+# 语义基线
+
+本文规定新实现与 0.23.1 参考实现之间的语义关系。公开用法的详细参数、示例和错误清单由旧手册对应页面权威展开；本文只固定继承范围，并展开有意改变的部分。
+
+## 继承的公开语言
+
+除后文明确重定义的项目外，以下行为全部继承：
+
+| 范围 | 权威参考 | 继承内容 |
+|---|---|---|
+| 值与字面量 | [语言与模块](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#值与字面量) | 标量、容器、record、schema、函数、模块与句柄的类别和可变性 |
+| 运算与求值 | [运算与求值](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#运算与求值) | 运算分派、结果类别、优先级、求值顺序、真值、短路与结构比较 |
+| 赋值与控制流 | [赋值、索引与切片](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#赋值索引与切片)及后续章节 | 解构、切片、循环、推导式及其作用域 |
+| 函数 | [函数](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#函数) | 参数绑定、默认值、可变参数、词法作用域、闭包与装饰器 |
+| record 与 schema | [record 与 schema](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#record-与-schema) | 当前 `class` 语法、结构契约、宽度检查、诊断标签与跨层结构语义 |
+| 格式化 | [f-string 与格式化](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#f-string-与格式化) | 插值、转换符和格式说明符的语言表面 |
+| 模块与能力入口 | [模块与包](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#模块与包) | 解析、缓存、相对导入、`__addon__` 与失败恢复 |
+| 内建与值方法 | [通用内建](../sericite-0.23.1/docs/manual/scripting/reference/02-builtins.zh-CN.md)、[值类型方法](../sericite-0.23.1/docs/manual/scripting/reference/03-types.zh-CN.md) | 封闭接口集合、参数、返回、浅拷贝和错误规则 |
+| 文件与工作区 | [文件与目录](../sericite-0.23.1/docs/manual/scripting/reference/04-files.zh-CN.md)、[VFS](../sericite-0.23.1/docs/manual/scripting/reference/07-vfs.zh-CN.md) | 逻辑路径、纯文本工作区、排他移交与失败时所有权 |
+| 错误 | [错误与异常](../sericite-0.23.1/docs/manual/scripting/reference/05-errors.zh-CN.md) | 已有 kind、异常展开、可捕获性和跨 VM 脱敏原则 |
+| VM 会话 | [VM](../sericite-0.23.1/docs/manual/scripting/reference/06-vm.zh-CN.md) | 隔离、状态、驱动、断点、快照、终止、销毁与 addon 授予的公开行为 |
+
+“继承”不等于复制旧实现。新引擎可以改变编译产物、对象表示、调度粒度和错误文本，只要不改变这里继承的可观察行为。
+
+## 重定义：数值与文本由 Sericite 定义
+
+### 整数
+
+Sericite 整数是任意精度值，其实际大小受当前 VM 的整数值域限制。字面量和运行期转换都使用 Sericite 自有的十进制解析与渲染，不读取 CPython 的整数字符串阈值，也不建议脚本修改宿主配置。
+
+- 整数字面量按语言词法规则解析；超过当前整数值域时产生 Sericite 定义的编译期资源错误。
+- `int(str)` 继承手册规定的十进制、可带符号和忽略两端空白的表面规则；无效文本报 `conversion_error`，结果超过当前值域报 `resource_exhausted`。
+- Python 未在手册中承诺的额外输入形式不自动进入 Sericite。
+- 整数转字符串的结果只由整数值和 Sericite 数值规范决定。
+
+### 浮点
+
+浮点值采用 IEEE 754 binary64。解析、舍入、NaN 规范化和文本渲染由 Sericite 规定，不能随 Python、Rust 标准库或宿主机 libm 静默漂移。具体算法在数值原语实现时选定，并固定到一致性测试中。
+
+### Unicode 与字符串
+
+字符串仍是由 Unicode 码点组成的文本，没有独立字节类型；旧版允许存在但无法直接 UTF-8 编码的孤立代理仍按原规则处理。语言使用的 Unicode 数据表必须随引擎构件固定版本；标识符、空白、大小写或其他分类不得读取宿主正在使用的 Unicode 表。
+
+字符串的逻辑字符规则继承旧手册；输出和文件的 UTF-8 字节规则也继承。实现可以改变内部编码，但不能让索引、长度、比较和格式化随内部编码改变。
+
+### 哈希与顺序
+
+字典保留插入顺序，键白名单和结构相等规则不变。新实现使用自有哈希表与明确的哈希策略；哈希随机化不得改变字典顺序、渲染或脚本结果。成本确定性要求见[成本模型](cost-v0.zh-CN.md)。
+
+## 重定义：错误是语言数据
+
+错误以 Sericite 的 kind、逻辑源码位置和安全参数构造。脚本可见错误不得直接包含：
+
+- 宿主异常原文或 traceback；
+- 宿主真实路径、模块名或配置入口；
+- 要求修改宿主运行时才能执行的建议；
+- 当前层源码不可见的其他 VM 内部名字。
+
+除规范明确要求稳定的消息外，旧版错误文本不逐字冻结。新的大整数与编译资源错误必须有稳定、可操作的 Sericite 文本；资源耗尽的账户归属与可捕获性按[资源契约](resources.zh-CN.md)处理。
+
+## 不继承的实现表面
+
+以下内容不属于共享语义基线：
+
+- Python `SericiteLimits` 的字段集合、`-1` 无限值写法和默认值；
+- `instruction_count` 同时表示指令与工作量的旧账法；
+- Python 对象大小估值、CPython AST、旧 opcode 和内部帧布局；
+- Python 宿主 API、CLI、观察回调和发布配置的函数签名；
+- 任何只能由 CPython 版本或配置解释的阈值与错误文本。
+
+这些项目需要新规范时，应在资源契约或后续宿主规范中重新定义，而不是从参考代码反推。
+
+## 暂缓
+
+以下事项不属于阶段 0 决定：
+
+- 以 `schema` 或其他关键字替代 `class`；
+- 新增数值转换参数、容器方法或语法；
+- 公开逻辑指令编码；
+- 编译缓存是否跨 VM 或跨引擎共享；
+- 新宿主语言 API 的最终名称与安装形态。

@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "catchable_conversion_error_exposes_kind",
+      "source": "try:\n    int('wrong')\nexcept conversion_error as error:\n    print(error.kind)\n",
+      "expected": {"state": "done", "stdout": "conversion_error\n"}
+    },
+    {
+      "name": "finally_runs_during_return",
+      "source": "def value():\n    try:\n        return 1\n    finally:\n        print('cleanup')\nprint(value())\n",
+      "expected": {"state": "done", "stdout": "cleanup\n1\n"}
+    },
+    {
+      "name": "explicit_raise_can_be_caught",
+      "source": "try:\n    raise 'problem'\nexcept raise_error as error:\n    print(error.kind, error.message)\n",
+      "expected": {"state": "done", "stdout": "raise_error problem\n"}
+    },
+    {
+      "name": "missing_key_and_index_have_distinct_errors",
+      "source": "try:\n    print({}['missing'])\nexcept key_error:\n    print('key')\ntry:\n    print([][0])\nexcept index_error:\n    print('index')\n",
+      "expected": {"state": "done", "stdout": "key\nindex\n"}
+    },
+    {
+      "name": "unsupported_syntax_is_a_compile_error",
+      "source": "value = lambda: 1\n",
+      "expected": {"error_kind": "syntax_error", "stdout": ""}
+    }
+  ]
+}

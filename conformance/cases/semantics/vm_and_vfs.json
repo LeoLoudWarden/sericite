@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "child_vm_does_not_inherit_parent_files",
+      "source": "write_file('/before.txt', 'parent')\nvm = VM(\"print(path_exists('/before.txt'))\")\nprint(vm.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "False\n"}
+    },
+    {
+      "name": "granted_function_retains_definition_environment",
+      "source": "count = 0\ndef increment():\n    global count\n    count += 1\n    return count\nvm = VM(\"from __addon__ import increment\\nprint(increment())\\nprint(increment())\", addons={'increment': increment})\nprint(vm.run(), end='')\nprint(count)\n",
+      "expected": {"state": "done", "stdout": "1\n2\n2\n"}
+    },
+    {
+      "name": "exec_reuses_module_bindings",
+      "source": "vm = VM('value = 40')\nvm.run()\nprint(vm.exec('value += 2\\nprint(value)'), end='')\n",
+      "expected": {"state": "done", "stdout": "42\n"}
+    },
+    {
+      "name": "detached_vfs_moves_into_child_and_returns",
+      "source": "fs = VFS()\nfs.write_file('/main.sericite', \"write_file('/answer.txt', '42')\")\nvm = VM(entry_file='/main.sericite', fs=fs)\nvm.run()\nreturned = vm.take_fs()\nprint(returned.read_file('/answer.txt'))\n",
+      "expected": {"state": "done", "stdout": "42\n"}
+    },
+    {
+      "name": "child_compile_error_can_be_caught_by_parent",
+      "source": "try:\n    VM('value = lambda: 1')\nexcept syntax_error:\n    print('invalid child')\n",
+      "expected": {"state": "done", "stdout": "invalid child\n"}
+    }
+  ]
+}

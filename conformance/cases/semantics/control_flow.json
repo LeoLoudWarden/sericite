@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "while_else_runs_without_break",
+      "source": "i = 0\nwhile i < 3:\n    print(i)\n    i += 1\nelse:\n    print('finished')\n",
+      "expected": {"state": "done", "stdout": "0\n1\n2\nfinished\n"}
+    },
+    {
+      "name": "while_else_is_skipped_by_break",
+      "source": "while True:\n    break\nelse:\n    print('unreachable')\nprint('done')\n",
+      "expected": {"state": "done", "stdout": "done\n"}
+    },
+    {
+      "name": "comprehension_scope_does_not_replace_outer_name",
+      "source": "value = 10\nsquares = [value * value for value in range(4) if value % 2]\nprint(value, squares)\n",
+      "expected": {"state": "done", "stdout": "10 [1, 9]\n"}
+    },
+    {
+      "name": "dict_comprehension_keeps_last_duplicate_value",
+      "source": "result = {key % 2: key for key in range(6)}\nprint(result)\n",
+      "expected": {"state": "done", "stdout": "{0: 4, 1: 5}\n"}
+    },
+    {
+      "name": "conditional_expression_only_evaluates_selected_branch",
+      "source": "def boom():\n    print('boom')\n    return 1\nprint(2 if True else boom())\nprint(3 if False else boom())\n",
+      "expected": {"state": "done", "stdout": "2\nboom\n1\n"}
+    }
+  ]
+}

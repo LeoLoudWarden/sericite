@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "constructors_and_range_follow_closed_interfaces",
+      "source": "print(list('ab'), tuple({'x': 1}), bool(0), range(3, 0, -1))\n",
+      "expected": {"state": "done", "stdout": "['a', 'b'] ('x',) False [3, 2, 1]\n"}
+    },
+    {
+      "name": "string_split_join_and_replace",
+      "source": "print('  a  b '.split())\nprint(','.join(['a', 'b']))\nprint('a,b,c'.replace(',', ';', 1))\n",
+      "expected": {"state": "done", "stdout": "['a', 'b']\na,b\na;b,c\n"}
+    },
+    {
+      "name": "repr_escapes_top_level_strings",
+      "source": "print(repr('a\\n'))\nprint(str('a\\n'))\n",
+      "expected": {"state": "done", "stdout": "'a\\n'\na\n\n"}
+    },
+    {
+      "name": "dict_views_preserve_insertion_order",
+      "source": "data = {'a': 1, 'b': 2}\nprint(data.keys(), data.values(), data.items())\n",
+      "expected": {"state": "done", "stdout": "['a', 'b'] [1, 2] [('a', 1), ('b', 2)]\n"}
+    },
+    {
+      "name": "list_and_tuple_structural_search",
+      "source": "items = [[1], [2], [1]]\nprint(items.count([1]), items.index([2]), (1, 2).index(2))\n",
+      "expected": {"state": "done", "stdout": "2 1 1\n"}
+    },
+    {
+      "name": "input_returns_lines_without_newline",
+      "source": "print(len(input()), input())\n",
+      "inputs": ["abc", "next"],
+      "expected": {"state": "done", "stdout": "3 next\n"}
+    }
+  ]
+}

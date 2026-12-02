@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "successful_module_is_cached_per_vm",
+      "source": "import util\nimport util\nprint(util.answer)\n",
+      "files": {"/util.sericite": "print('load')\nanswer = 42\n"},
+      "expected": {"state": "done", "stdout": "load\n42\n"}
+    },
+    {
+      "name": "package_relative_import_uses_definition_module",
+      "entry_file": "/app/main.sericite",
+      "files": {
+        "/app/main.sericite": "from lib.util import answer\nprint(answer)\n",
+        "/app/lib/__init__.sericite": "",
+        "/app/lib/util.sericite": "from .value import answer\n",
+        "/app/lib/value.sericite": "answer = 42\n"
+      },
+      "expected": {"state": "done", "stdout": "42\n"}
+    },
+    {
+      "name": "package_and_file_with_same_name_are_rejected",
+      "source": "import ambiguous\n",
+      "files": {
+        "/ambiguous.sericite": "answer = 1\n",
+        "/ambiguous/__init__.sericite": "answer = 2\n"
+      },
+      "expected": {"state": "error", "stdout": "", "error_kind": "import_error"}
+    }
+  ]
+}
