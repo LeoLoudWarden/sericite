@@ -83,7 +83,7 @@ The table below lists the concrete kinds a script can write in `except`. "Catcha
 | kind | Typical meaning |
 |---|---|
 | `runtime_error` | general runtime failure, invalid lifecycle, or object-state operation |
-| `syntax_error` | source parsing, language whitelist, or static filter validation failed |
+| `syntax_error` | source encoding, parsing, language whitelist, or static filter validation failed |
 | `type_error` | unsupported type in an operation, call, conversion, or API parameter |
 | `name_error` | the name is undefined in the current lexical scope |
 | `arity_error` | wrong argument count, repeated binding, or unknown keyword for a user function |
@@ -91,7 +91,7 @@ The table below lists the concrete kinds a script can write in `except`. "Catcha
 | `input_error` | the input source is clearly closed and there will be no more input |
 | `import_error` | module, package, relative import, circular import, or export resolution failed |
 | `zero_division` | division by zero, modulo by zero, or zero to a negative power |
-| `conversion_error` | numeric conversion or format-specifier conversion failed |
+| `conversion_error` | numeric conversion, format-specifier conversion, or strict UTF-8 text encoding failed |
 | `index_error` | a sequence subscript or `list.pop()` index is out of bounds |
 | `key_error` | a dict key is missing, or `dict.pop()` without a default has a missing key |
 | `value_error` | destructuring length mismatch, or a sequence `index()` did not find the value |

@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-02
+
+### Fixed
+- 孤立代理字符串在文件、输出和源码的 UTF-8 检查中分别产生可捕获的 `conversion_error` 或 `syntax_error`，宿主入口不再漏出原生编码异常；CLI 无法解码的 stdin 数据转为可捕获的 `input_error`，不再误报不可捕获的 `internal_error`。
+
 ## [0.23.0] - 2026-11-30
 
 ### Added

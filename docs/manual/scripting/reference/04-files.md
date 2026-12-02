@@ -59,6 +59,7 @@ Writes `text` to the file. If the file exists, its whole content is replaced; if
 | Target path is a directory | `is_directory` |
 | An intermediate path segment is a file | `not_directory` |
 | `text` is not a string | `type_error` |
+| `text` contains content that cannot be encoded as UTF-8 | `conversion_error` |
 | File-count, per-file, or total-storage limit refuses the change | `file_limit_error` |
 
 ## `delete_file`

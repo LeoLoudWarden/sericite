@@ -123,7 +123,7 @@ The REPL provides no history, completion, advanced line editing, or debugging co
 
 The CLI standard streams inherit the runtime environment's encoding and are not actively reconfigured. In a non-UTF-8 environment such as Windows, set `$env:PYTHONUTF8 = "1"` in the current PowerShell session; the UTF-8 reading rules for source files are unaffected by this setting.
 
-- Script `input()` reads stdin line by line and strips the trailing newline; EOF raises a catchable `input_error`.
+- Script `input()` reads stdin line by line and strips the trailing newline; EOF or input that cannot be decoded with the current standard-stream encoding raises a catchable `input_error`.
 - `sericite -` first consumes all of stdin as source and only then starts executing, so `input()` in that source cannot continue reading data from the same stdin.
 - REPL commands and script `input()` share stdin. After one command calls `input()`, the next line is first consumed as script data.
 - Every entry-program `print()` writes to stdout immediately and flushes, including unterminated output with `end=""`. The CLI keeps no additional program-output buffer.

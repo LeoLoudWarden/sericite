@@ -122,7 +122,7 @@ REPL 不提供历史记录、自动补全、复杂行编辑或调试命令。
 
 CLI 标准流沿用运行环境的编码，不主动重新配置。Windows 等非 UTF-8 环境可在当前 PowerShell 会话设置 `$env:PYTHONUTF8 = "1"`；源文件的 UTF-8 读取规则不受此设置影响。
 
-- 脚本 `input()` 从 stdin 逐行读取并去掉行尾换行符；EOF 抛出可捕获的 `input_error`。
+- 脚本 `input()` 从 stdin 逐行读取并去掉行尾换行符；EOF 或输入无法按当前标准流编码解码时抛出可捕获的 `input_error`。
 - `sericite -` 先消费全部 stdin 作为源码，再开始执行，因此源码中的 `input()` 无法继续从同一 stdin 读取数据。
 - REPL 命令与脚本 `input()` 共用 stdin。一条命令调用 `input()` 后，接下来的一行先作为脚本数据。
 - 入口程序每次 `print()` 都立即写入并刷新 stdout，包括 `end=""` 的无换行输出。CLI 不额外保留一份程序输出缓冲。
