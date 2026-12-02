@@ -381,9 +381,62 @@ impl<'a> Meter<'a> {
         self.heap.bigint_mut(handle)
     }
 
+    pub fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error> {
+        self.ledger
+            .charge(&self.route, Charge::allocation(bytes, 0))?;
+        Ok(AllocationReceipt {
+            route: self.route.clone(),
+            bytes,
+            objects: 0,
+        })
+    }
+
+    pub fn release_scratch(&mut self, receipt: AllocationReceipt) {
+        self.ledger.release(&receipt);
+    }
+
+    pub fn live_heap_bytes(&self, id: AccountId) -> Result<u64, Error> {
+        Ok(self.ledger.account(id)?.live_heap_bytes)
+    }
+
     pub fn release(&mut self, handle: Handle) -> Result<(), Error> {
         let receipt = self.heap.remove(handle)?;
         self.ledger.release(&receipt);
         Ok(())
+    }
+}
+
+pub trait PrimitiveContext {
+    fn work(&mut self, amount: u64) -> Result<(), Error>;
+    fn allocate_bigint(&mut self, capacity: usize) -> Result<Handle, Error>;
+    fn bigint(&self, handle: Handle) -> Result<&BigInt, Error>;
+    fn bigint_mut(&mut self, handle: Handle) -> Result<&mut BigInt, Error>;
+    fn check_integer_bits(&self, bits: u32) -> Result<(), Error>;
+    fn release(&mut self, handle: Handle) -> Result<(), Error>;
+}
+
+impl PrimitiveContext for Meter<'_> {
+    fn work(&mut self, amount: u64) -> Result<(), Error> {
+        Meter::work(self, amount)
+    }
+
+    fn allocate_bigint(&mut self, capacity: usize) -> Result<Handle, Error> {
+        Meter::allocate_bigint(self, capacity)
+    }
+
+    fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {
+        Meter::bigint(self, handle)
+    }
+
+    fn bigint_mut(&mut self, handle: Handle) -> Result<&mut BigInt, Error> {
+        Meter::bigint_mut(self, handle)
+    }
+
+    fn check_integer_bits(&self, bits: u32) -> Result<(), Error> {
+        Meter::check_integer_bits(self, bits)
+    }
+
+    fn release(&mut self, handle: Handle) -> Result<(), Error> {
+        Meter::release(self, handle)
     }
 }

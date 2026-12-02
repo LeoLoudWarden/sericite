@@ -1,12 +1,16 @@
 use crate::Kernel;
 use crate::accounting::ResourceLimits;
+use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
+use crate::vm::RegisterVm;
 
 const BUFFER_CAPACITY: usize = 64 * 1024;
 static mut INPUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
 static mut OUTPUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
 static mut OUTPUT_LEN: usize = 0;
 static mut LAST_WORK: u64 = 0;
+static mut LAST_COMPILE_WORK: u64 = 0;
+static mut LAST_RETIRED: u64 = 0;
 static mut LAST_BITS: u32 = 0;
 
 #[unsafe(no_mangle)]
@@ -27,6 +31,16 @@ pub extern "C" fn sericite_output_len() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_last_work() -> u64 {
     unsafe { std::ptr::addr_of!(LAST_WORK).read() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_compile_work() -> u64 {
+    unsafe { std::ptr::addr_of!(LAST_COMPILE_WORK).read() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_retired() -> u64 {
+    unsafe { std::ptr::addr_of!(LAST_RETIRED).read() }
 }
 
 #[unsafe(no_mangle)]
@@ -52,9 +66,12 @@ fn set_output(text: &str) -> Result<(), Error> {
 fn fail(error: Error) -> u32 {
     let _ = set_output(error.message);
     match error.kind {
-        ErrorKind::ResourceExhausted | ErrorKind::CompileResourceExhausted => 1,
+        ErrorKind::ResourceExhausted => 1,
         ErrorKind::ConversionError => 2,
         ErrorKind::InternalError => 3,
+        ErrorKind::CompileResourceExhausted => 4,
+        ErrorKind::SyntaxError => 5,
+        ErrorKind::NameError => 6,
     }
 }
 
@@ -67,6 +84,8 @@ pub extern "C" fn sericite_parse_decimal(
     unsafe {
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
         std::ptr::addr_of_mut!(LAST_WORK).write(0);
+        std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(0);
+        std::ptr::addr_of_mut!(LAST_RETIRED).write(0);
         std::ptr::addr_of_mut!(LAST_BITS).write(0);
     }
     if input_len as usize > BUFFER_CAPACITY {
@@ -115,4 +134,112 @@ pub extern "C" fn sericite_parse_decimal(
             fail(error)
         }
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_compile_run(
+    input_len: u32,
+    max_compile_work: u64,
+    max_work: u64,
+    max_integer_bits: u32,
+) -> u32 {
+    unsafe {
+        std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
+        std::ptr::addr_of_mut!(LAST_WORK).write(0);
+        std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(0);
+        std::ptr::addr_of_mut!(LAST_RETIRED).write(0);
+        std::ptr::addr_of_mut!(LAST_BITS).write(0);
+    }
+    if input_len as usize > BUFFER_CAPACITY {
+        return fail(Error::syntax("source exceeds the host buffer"));
+    }
+    let input = unsafe {
+        std::slice::from_raw_parts(sericite_input_ptr().cast_const(), input_len as usize)
+    };
+    let Ok(source) = std::str::from_utf8(input) else {
+        return fail(Error::syntax("source is not valid UTF-8"));
+    };
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_work: Some(max_work),
+        max_live_heap_bytes: (16 * BUFFER_CAPACITY) as u64,
+        max_allocation_bytes: None,
+        max_heap_objects: 1024,
+        max_integer_bits,
+    });
+    let root = kernel.root();
+    let program = match kernel.compile_root(
+        root,
+        source,
+        CompileLimits {
+            max_compile_work,
+            max_compile_heap_bytes: (16 * BUFFER_CAPACITY) as u64,
+            ..CompileLimits::default()
+        },
+    ) {
+        Ok(program) => program,
+        Err(error) => return fail(error),
+    };
+    unsafe {
+        std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(program.compile_work());
+    }
+    let route = match kernel.route(&[root]) {
+        Ok(route) => route,
+        Err(error) => return fail(error),
+    };
+    let mut meter = kernel.meter(route);
+    let mut vm = match RegisterVm::new(&program, &mut meter) {
+        Ok(vm) => vm,
+        Err(error) => {
+            let work = meter.account_work(root).unwrap_or(0);
+            unsafe {
+                std::ptr::addr_of_mut!(LAST_WORK).write(work);
+            }
+            let _ = program.dispose(&mut meter);
+            return fail(error);
+        }
+    };
+    if let Err(error) = vm.run(&program, &mut meter) {
+        let work = meter.account_work(root).unwrap_or(0);
+        unsafe {
+            std::ptr::addr_of_mut!(LAST_WORK).write(work);
+        }
+        let _ = vm.dispose(&mut meter);
+        let _ = program.dispose(&mut meter);
+        return fail(error);
+    }
+    let Some(result) = vm.register(&program, "result") else {
+        let _ = vm.dispose(&mut meter);
+        let _ = program.dispose(&mut meter);
+        return fail(Error::name("result variable is not defined"));
+    };
+    let value = match meter.bigint(result) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = vm.dispose(&mut meter);
+            let _ = program.dispose(&mut meter);
+            return fail(error);
+        }
+    };
+    let text = value.to_hex();
+    let bits = value.bit_length();
+    let retired = vm.instructions_retired();
+    let work = meter.account_work(root).unwrap_or(0);
+    if let Err(error) = set_output(&text) {
+        let _ = vm.dispose(&mut meter);
+        let _ = program.dispose(&mut meter);
+        return fail(error);
+    }
+    if let Err(error) = vm.dispose(&mut meter) {
+        let _ = program.dispose(&mut meter);
+        return fail(error);
+    }
+    if let Err(error) = program.dispose(&mut meter) {
+        return fail(error);
+    }
+    unsafe {
+        std::ptr::addr_of_mut!(LAST_WORK).write(work);
+        std::ptr::addr_of_mut!(LAST_RETIRED).write(retired);
+        std::ptr::addr_of_mut!(LAST_BITS).write(bits);
+    }
+    0
 }

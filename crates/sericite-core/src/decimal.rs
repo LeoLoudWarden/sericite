@@ -1,5 +1,5 @@
 use crate::Kernel;
-use crate::accounting::{AccountId, Meter};
+use crate::accounting::{AccountId, Meter, PrimitiveContext};
 use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::job::{Job, Progress};
@@ -29,7 +29,7 @@ pub struct DecimalParseJob<'a> {
 }
 
 impl<'a> DecimalParseJob<'a> {
-    pub fn new(input: &'a str, meter: &mut Meter<'_>) -> Result<Self, Error> {
+    pub fn new<C: PrimitiveContext>(input: &'a str, meter: &mut C) -> Result<Self, Error> {
         meter.work(1)?;
         let capacity = input.len().div_ceil(9).max(1);
         let handle = meter.allocate_bigint(capacity)?;
@@ -48,18 +48,22 @@ impl<'a> DecimalParseJob<'a> {
         self.handle
     }
 
-    pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+    pub fn abort<C: PrimitiveContext>(self, meter: &mut C) -> Result<(), Error> {
         meter.release(self.handle)
     }
 
-    fn consume(&mut self, meter: &mut Meter<'_>) -> Result<u8, Error> {
+    fn consume<C: PrimitiveContext>(&mut self, meter: &mut C) -> Result<u8, Error> {
         meter.work(1)?;
         let byte = self.input[self.position];
         self.position += 1;
         Ok(byte)
     }
 
-    fn finish_digit(&mut self, meter: &mut Meter<'_>, carry: u64) -> Result<(), Error> {
+    fn finish_digit<C: PrimitiveContext>(
+        &mut self,
+        meter: &mut C,
+        carry: u64,
+    ) -> Result<(), Error> {
         let bigint = meter.bigint_mut(self.handle)?;
         if carry != 0 {
             bigint.limbs.push(carry as u32);
@@ -73,7 +77,10 @@ impl<'a> DecimalParseJob<'a> {
         Error::conversion("cannot convert decimal text to int")
     }
 
-    fn step_inner(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Handle>, Error> {
+    pub fn step_with<C: PrimitiveContext>(
+        &mut self,
+        meter: &mut C,
+    ) -> Result<Progress<Handle>, Error> {
         match self.phase {
             Phase::Leading => match self.input.get(self.position).copied() {
                 Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) => {
@@ -175,7 +182,7 @@ impl Job for DecimalParseJob<'_> {
                 "decimal parse job has already finished",
             ));
         }
-        self.step_inner(meter)
+        self.step_with(meter)
     }
 }
 

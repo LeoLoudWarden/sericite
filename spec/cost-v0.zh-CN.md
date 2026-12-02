@@ -76,6 +76,18 @@ v0 使用规范指定的确定性哈希算法和固定种子规则，使相同�
 
 供宿主观察的十六进制调试渲染不属于脚本原语，不纳入本阶段脚本配额。未来脚本整数渲染必须另设可续跑 Job。
 
+## 实现附录：阶段 2 编译器与寄存器 VM
+
+最小词法器按实际读取字节和生成 token 收费，AST 按实际构造节点收费。常量复用 `DecimalParseJob`，因此编译期大整数与运行期解析使用同一算法和成本公式。名字解析按实际扫描的变量槽收费，每个临时寄存器分配和发射指令各计 1。括号嵌套在进入下一层前检查局部上限。
+
+root 编译 work 只进入 CompileSession，不进入 VM Account。token、AST 等临时空间在编译结束或失败后释放 live 账；常量与 CodeUnit 保留到程序显式销毁。
+
+CodeUnit 的基础逻辑字节为 `64 + 16 * instruction_capacity + 8 * constant_capacity + 24 * variable_capacity`，变量名实际字节另计。容量取 Rust 缓冲实际报告的容量。VM 寄存器与自有结果槽各按每槽 8 字节计，寄存器初始化每个槽计 1 work。
+
+`LOAD_CONST` 和 `MOVE` 各收一次指令基础成本并立即退休。`ADD` 先收指令基础成本，再收一次原生入口成本；同号相加每个 limb 计 1，异号时每个比较 limb 和相减 limb 各计 1。只有结果写回目标寄存器后才增加 `instructions_retired`，恢复 pending continuation 不重复收指令基础成本。
+
+VM 必须先于 CompiledProgram 销毁：VM 释放加法结果、未完成 continuation 和寄存器空间，程序随后释放常量与 CodeUnit 收据。任一运行错误也沿同一顺序清理。
+
 ## 变更与验证
 
 任何成本变化必须同时更新本文件和治理用例。每类可增长操作至少验证：

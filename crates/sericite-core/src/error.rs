@@ -5,6 +5,8 @@ pub enum ErrorKind {
     ResourceExhausted,
     CompileResourceExhausted,
     ConversionError,
+    SyntaxError,
+    NameError,
     InternalError,
 }
 
@@ -15,6 +17,9 @@ pub enum ResourceKind {
     AllocationBytes,
     HeapObjects,
     IntegerBits,
+    SourceBytes,
+    SyntaxNesting,
+    EmittedInstructions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +55,23 @@ impl Error {
 
     pub const fn conversion(message: &'static str) -> Self {
         Self::new(ErrorKind::ConversionError, message)
+    }
+
+    pub const fn compile_resource(resource: ResourceKind, message: &'static str) -> Self {
+        Self {
+            kind: ErrorKind::CompileResourceExhausted,
+            message,
+            account: None,
+            resource: Some(resource),
+        }
+    }
+
+    pub const fn syntax(message: &'static str) -> Self {
+        Self::new(ErrorKind::SyntaxError, message)
+    }
+
+    pub const fn name(message: &'static str) -> Self {
+        Self::new(ErrorKind::NameError, message)
     }
 
     pub const fn internal(message: &'static str) -> Self {

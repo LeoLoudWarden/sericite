@@ -39,7 +39,9 @@
 
 这组字段取代旧版 `max_instructions`、`max_total_bytes`、`max_string_bytes` 等混合或近似口径。实现不得以兼容为由把旧字段逐个复制到新核心。
 
-阶段 1 纵切面只实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects` 和 `max_integer_bits`。其他字段仍是后续模块必须遵守的目标契约，不表示当前核心已经具备对应语言功能。
+当前纵切面只实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects` 和 `max_integer_bits`。其他字段仍是后续模块必须遵守的目标契约，不表示当前核心已经具备对应语言功能。
+
+阶段 2 已加入 root `CompileSession` 的五项局部限制和独立 work 账；编译产物使用目标账户的内存账，root 编译不消耗运行 work。脚本 `VM()`、`exec`、import 的 caller/home/target 编译路由尚未接入。
 
 ## 继承与路由
 

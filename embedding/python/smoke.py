@@ -16,6 +16,8 @@ class Result:
     text: str
     work: int
     bits: int
+    compile_work: int
+    retired: int
 
 
 class WasmHost:
@@ -43,6 +45,29 @@ class WasmHost:
             text=output,
             work=self.exports["sericite_last_work"](self.store),
             bits=self.exports["sericite_last_bit_length"](self.store),
+            compile_work=self.exports["sericite_last_compile_work"](self.store),
+            retired=self.exports["sericite_last_retired"](self.store),
+        )
+
+    def run(self, source: str, compile_work: int, work: int, bits: int) -> Result:
+        encoded = source.encode("utf-8")
+        input_pointer = self.exports["sericite_input_ptr"](self.store)
+        self.memory.write(self.store, encoded, input_pointer)
+        status = self.exports["sericite_compile_run"](
+            self.store, len(encoded), compile_work, work, bits
+        )
+        output_pointer = self.exports["sericite_output_ptr"](self.store)
+        output_length = self.exports["sericite_output_len"](self.store)
+        output = self.memory.read(
+            self.store, output_pointer, output_pointer + output_length
+        ).decode("utf-8")
+        return Result(
+            status=status,
+            text=output,
+            work=self.exports["sericite_last_work"](self.store),
+            bits=self.exports["sericite_last_bit_length"](self.store),
+            compile_work=self.exports["sericite_last_compile_work"](self.store),
+            retired=self.exports["sericite_last_retired"](self.store),
         )
 
 
@@ -78,7 +103,39 @@ def main() -> None:
     assert large.text == f"{int(digits):x}"
     assert large.work > 6000, large
 
-    print("PASS: Python Wasmtime executed native-core WASM decimal cases")
+    compiled = host.run(
+        "a = 40\nresult = a + 2\n", compile_work=10000, work=10000, bits=4096
+    )
+    assert compiled.status == 0, compiled
+    assert compiled.text == "2a", compiled
+    assert compiled.compile_work > 0, compiled
+    assert compiled.work > 0, compiled
+    assert compiled.retired == 5, compiled
+
+    syntax = host.run("result = (1 + 2\n", compile_work=10000, work=10000, bits=4096)
+    assert syntax.status == 5, syntax
+
+    compile_denied = host.run("result = 42\n", compile_work=1, work=10000, bits=4096)
+    assert compile_denied.status == 4, compile_denied
+    assert compile_denied.work == 0, compile_denied
+
+    runtime_denied = host.run("result = 42\n", compile_work=10000, work=1, bits=4096)
+    assert runtime_denied.status == 1, runtime_denied
+    assert runtime_denied.compile_work > 0, runtime_denied
+    assert runtime_denied.work == 1, runtime_denied
+
+    missing_result = host.run("value = 42\n", compile_work=10000, work=10000, bits=4096)
+    assert missing_result.status == 6, missing_result
+
+    compiled_large = host.run(
+        f"result = {digits}\n", compile_work=10_000_000, work=100000, bits=20000
+    )
+    assert compiled_large.status == 0, compiled_large
+    assert compiled_large.text == large.text, compiled_large
+    assert compiled_large.compile_work > 6000, compiled_large
+    assert compiled_large.work > 0, compiled_large
+
+    print("PASS: Python Wasmtime executed decimal, compiler, and register VM cases")
 
 
 if __name__ == "__main__":

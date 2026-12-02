@@ -24,7 +24,7 @@ python conformance/run_reference.py
 
 ## Verify the owned kernel
 
-Stage 1 currently provides account routes, atomic charging, heap-owned big integers, resumable jobs, and incremental decimal parsing. It does not yet include a compiler or script ISA.
+Stage 2 currently provides account routes, atomic charging, heap-owned big integers, resumable jobs, incremental decimal parsing, a minimal compiler, and a register VM. The source subset supports ASCII names, decimal integers, parentheses, `+`, and assignments; the host reads a register named `result`. Full syntax, control flow, `print`, and functions are not implemented yet.
 
 ```bash
 rustup target add wasm32-unknown-unknown

@@ -1,8 +1,11 @@
 pub mod accounting;
+pub mod compiler;
 pub mod decimal;
 pub mod error;
 pub mod heap;
+pub mod isa;
 pub mod job;
+pub mod vm;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
