@@ -120,6 +120,15 @@ def main() -> None:
     assert strings.status == 0, strings
     assert strings.stdout == "A绢🙂\n3\nA绢🙂!\nTrue\n", strings
 
+    handles = host.execute(
+        "vm = VM('x')\nalias = vm\nprint(vm == alias)\nvm.dispose()\nvm.dispose()\nprint('ok')\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+    )
+    assert handles.status == 0, handles
+    assert handles.stdout == "True\nok\n", handles
+
     output_denied = host.run(
         "result = 1234\nprint(result)\n",
         compile_work=10000,

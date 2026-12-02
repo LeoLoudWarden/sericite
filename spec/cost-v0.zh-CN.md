@@ -82,7 +82,7 @@ v0 使用规范指定的确定性哈希算法和固定种子规则，使相同�
 
 root 编译 work 只进入 CompileSession，不进入 VM Account。token、AST 等临时空间在编译结束或失败后释放 live 账；常量与 CodeUnit 保留到程序显式销毁。
 
-CodeUnit 的基础逻辑字节为 `size_of::<CodeUnit>() + size_of::<Instruction>() * instruction_capacity + size_of::<Value>() * constant_capacity + 24 * variable_capacity + 4 * variable_register_capacity`，变量名实际字节另计。容量取 Rust 缓冲实际报告的容量。VM 寄存器槽按 `size_of::<Option<Value>>()` 计，自有结果 Handle 槽按每槽 8 字节计，寄存器初始化每个槽计 1 work。
+CodeUnit 的基础逻辑字节为 `size_of::<CodeUnit>() + size_of::<Instruction>() * instruction_capacity + size_of::<Value>() * constant_capacity + 24 * variable_capacity + 4 * variable_register_capacity + 4 * native_argument_capacity`，变量名实际字节另计。容量取 Rust 缓冲实际报告的容量。VM 寄存器槽按 `size_of::<Option<Value>>()` 计，自有结果 Handle 槽按每槽 8 字节计，寄存器初始化每个槽计 1 work。
 
 `LOAD_CONST` 和 `MOVE` 各收一次指令基础成本并立即退休。`ADD` 先收指令基础成本，再收一次原生入口成本；同号相加每个 limb 计 1，异号时每个比较 limb 和相减 limb 各计 1。只有结果写回目标寄存器后才增加 `instructions_retired`，恢复 pending continuation 不重复收指令基础成本。
 
@@ -94,7 +94,7 @@ VM 必须先于 CompiledProgram 销毁：VM 释放加法结果、未完成 conti
 
 数字块缓冲的逻辑字节为 `32 + 4 * chunk_capacity`，预留容量为 `max(1, 2 * L)`，实际账取 Rust 报告的容量。渲染使用的工作大整数仍按阶段 1 公式计费。渲染完成时释放工作大整数；数字块缓冲由输出 continuation 持有，并在完成或 abort 时释放。
 
-最小 `print` 只接受一个表达式并追加换行，当前值类别为 `None`、bool、整数或字符串。`PRINT` 先收逻辑指令基础成本 1；整数的渲染入口即本次原生操作入口成本，不另收重复的打印入口。符号、每个输出数字和换行逐字节提交；每字节同时计 work 1 和 `output_octets` 1。设包含符号与换行的输出字节数为 `B`，一个独立 `DecimalPrintJob` 的总 work 为 `1 + L + D + C + B`，VM 的指令分发和初始化成本另计。
+最小 `print` 只接受一个表达式并追加换行，当前值类别为 `None`、bool、整数、字符串或实验性 VM 句柄。`PRINT` 先收逻辑指令基础成本 1；整数的渲染入口即本次原生操作入口成本，不另收重复的打印入口。符号、每个输出数字和换行逐字节提交；每字节同时计 work 1 和 `output_octets` 1。设包含符号与换行的输出字节数为 `B`，一个独立 `DecimalPrintJob` 的总 work 为 `1 + L + D + C + B`，VM 的指令分发和初始化成本另计。
 
 输出字节在写入前沿 AccountRoute 原子检查并提交 work 与 output 两个维度。被拒绝的字节不收费、不写入；此前已提交的字节和费用保留，不因后续失败回滚。`PRINT` 只有在全部输出和 continuation 清理完成后才退休，恢复时不重复收指令基础成本。失败或显式 abort 后不得遗留渲染临时对象或数字块 live 账。
 
@@ -135,6 +135,18 @@ VM 必须先于 CompiledProgram 销毁：VM 释放加法结果、未完成 conti
 字符串比较复用 `CompareJob`，入口成本与整数比较相同，每个实际比较的码点对计 work 1。按 Unicode 标量值排序，公共前缀后较短字符串更小；空串无需扫描。跨类型相等比较仍为常数时间，字符串与非字符串的大小比较报 `type_error`。
 
 字符串 `PRINT` 收指令基础成本 1 和原生入口 1，再按原始 UTF-8 内容与实际换行逐字节计 work 和 output。它不生成带引号的 repr，也不构造额外宿主字符串；输出前缀和失败规则与其他 Value 一致。
+
+## 实现附录：阶段 3.7 VM 句柄与原生方法调用
+
+`Value::Vm` 指向 `Object::Vm`。当前对象保存独立源码 UTF-8 缓冲、码点数和 `Allocated`/`Disposed` 内部状态，逻辑字节为 `64 + source_utf8_byte_capacity`。构造时按码点复制源码，不借用字符串常量或拼接结果的 Handle；源值释放后句柄仍拥有自己的文本。VM 句柄按 Handle 身份比较，恒为真，打印为固定 `<VM>` 文本。
+
+`NATIVE_CALL` 和 `NATIVE_METHOD_CALL` 各收逻辑指令基础成本 1。`NativeCallJob` 入口另计 work 1，每个实际绑定参数计 1；当前 `VM` 固定一个参数，`dispose` 固定零参数，因此绑定为 O(1)。错误 arity 和类型检查不形成免费通道，已收指令、入口和已绑定参数 work 保留。CodeUnit 的原生参数寄存器槽按每项 4 字节计，编译期每个实际生成槽另计 work 1。
+
+`VM` 构造每个实际复制到句柄源码缓冲的码点计 work 1。只有新 Handle 写回目标寄存器后调用才退休，所有权同时登记到当前 VM；构造失败或 abort 释放部分句柄对象。`dispose` 在入口和参数检查后直接完成，不执行子脚本或 finalizer。
+
+显式 `dispose` 是幂等状态转换：释放源码缓冲并把 live receipt 缩为 64 字节，累计分配和 output 账不退款。一个固定大小 tombstone 保留到父 VM 清理，以支持重复 dispose 和别名；父 VM 销毁时统一释放 tombstone 和对象数。后续子 Account、程序和后代资源必须挂接到同一销毁路径。
+
+本步只建立实验性句柄与原生调用闭环，**尚未实现参考 VM 的完整构造语义**：`VM(source)` 不创建子 Account、不编译或执行源码，`run`、`exec`、嵌套状态和 VM 树配额仍未接入。因此构造时源码语法检查不属于当前 supported 契约；3.8 必须把编译因果路由、目标产物所有权和子执行接到本步 Job，而不能把仅保存源码误报为完整嵌套 VM。
 
 ## 变更与验证
 

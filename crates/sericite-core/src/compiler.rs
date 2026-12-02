@@ -5,7 +5,8 @@ use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CodeUnit, CompareOp, INSTRUCTION_BYTES, Instruction,
-    VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES,
+    NATIVE_ARGUMENT_BYTES, NativeFunction, NativeMethod, VARIABLE_REGISTER_BYTES,
+    VARIABLE_SLOT_BYTES,
 };
 use crate::job::Progress;
 use crate::value::Value;
@@ -189,6 +190,8 @@ enum TokenKind {
     Plus,
     LeftParen,
     RightParen,
+    Dot,
+    Comma,
     Colon,
     Newline,
     Indent,
@@ -379,7 +382,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     session,
                 )?;
             }
-            b'=' | b'!' | b'<' | b'>' | b'+' | b'(' | b')' | b':' => {
+            b'=' | b'!' | b'<' | b'>' | b'+' | b'(' | b')' | b'.' | b',' | b':' => {
                 session.work(1)?;
                 position += 1;
                 let kind = match bytes[start] {
@@ -410,6 +413,8 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     b'+' => TokenKind::Plus,
                     b'(' => TokenKind::LeftParen,
                     b')' => TokenKind::RightParen,
+                    b'.' => TokenKind::Dot,
+                    b',' => TokenKind::Comma,
                     _ => TokenKind::Colon,
                 };
                 push_token(
@@ -457,6 +462,15 @@ enum Expression {
     String(String),
     Name(String),
     Len(Box<Expression>),
+    NativeCall {
+        name: String,
+        arguments: Vec<Expression>,
+    },
+    NativeMethodCall {
+        target: Box<Expression>,
+        method: String,
+        arguments: Vec<Expression>,
+    },
     Not(Box<Expression>),
     And(Box<Expression>, Box<Expression>),
     Or(Box<Expression>, Box<Expression>),
@@ -471,6 +485,7 @@ enum Statement {
         value: Expression,
     },
     Print(Expression),
+    Expression(Expression),
     If {
         branches: Vec<(Expression, Vec<Statement>)>,
         else_body: Vec<Statement>,
@@ -521,6 +536,60 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn parse_primary(&mut self) -> Result<Expression, Error> {
+        let expression = self.parse_atom()?;
+        self.parse_postfix(expression)
+    }
+
+    fn parse_arguments(&mut self) -> Result<Vec<Expression>, Error> {
+        if self.token().kind != TokenKind::LeftParen {
+            return Err(Error::syntax("expected '(' after a callable name"));
+        }
+        self.advance();
+        self.depth += 1;
+        if self.depth > self.session.limits.max_syntax_nesting {
+            return Err(Error::compile_resource(
+                ResourceKind::SyntaxNesting,
+                "syntax nesting limit exceeded",
+            ));
+        }
+        let mut arguments = Vec::new();
+        if self.token().kind != TokenKind::RightParen {
+            loop {
+                arguments.push(self.parse_expression()?);
+                if self.token().kind != TokenKind::Comma {
+                    break;
+                }
+                self.advance();
+            }
+        }
+        if self.token().kind != TokenKind::RightParen {
+            return Err(Error::syntax("expected ')' after arguments"));
+        }
+        self.advance();
+        self.depth -= 1;
+        Ok(arguments)
+    }
+
+    fn parse_postfix(&mut self, mut expression: Expression) -> Result<Expression, Error> {
+        while self.token().kind == TokenKind::Dot {
+            self.advance();
+            let method = self.token();
+            if method.kind != TokenKind::Name {
+                return Err(Error::syntax("expected a method name after '.'"));
+            }
+            self.advance();
+            let arguments = self.parse_arguments()?;
+            self.allocate_node(method.end - method.start)?;
+            expression = Expression::NativeMethodCall {
+                target: Box::new(expression),
+                method: self.text(method).to_owned(),
+                arguments,
+            };
+        }
+        Ok(expression)
+    }
+
+    fn parse_atom(&mut self) -> Result<Expression, Error> {
         let token = self.token();
         match token.kind {
             TokenKind::Integer => {
@@ -555,6 +624,19 @@ impl Parser<'_, '_, '_, '_> {
                 self.depth -= 1;
                 self.allocate_node(0)?;
                 Ok(Expression::Len(Box::new(value)))
+            }
+            TokenKind::Name
+                if self.text(token) == "VM"
+                    && self.tokens.get(self.position + 1).map(|token| token.kind)
+                        == Some(TokenKind::LeftParen) =>
+            {
+                self.advance();
+                let arguments = self.parse_arguments()?;
+                self.allocate_node(0)?;
+                Ok(Expression::NativeCall {
+                    name: "VM".to_owned(),
+                    arguments,
+                })
             }
             TokenKind::Name => {
                 self.advance();
@@ -786,6 +868,12 @@ impl Parser<'_, '_, '_, '_> {
             self.finish_statement()?;
             self.allocate_node(0)?;
             return Ok(Statement::Print(value));
+        }
+        if self.tokens.get(self.position + 1).map(|token| token.kind) != Some(TokenKind::Equal) {
+            let value = self.parse_expression()?;
+            self.finish_statement()?;
+            self.allocate_node(0)?;
+            return Ok(Statement::Expression(value));
         }
         if matches!(
             self.text(name),
@@ -1034,6 +1122,19 @@ impl CodeGenerator<'_, '_> {
         Ok(dst)
     }
 
+    fn native_arguments(&mut self, arguments: &[Expression]) -> Result<(u32, u32), Error> {
+        let start = u32::try_from(self.code.native_arguments.len())
+            .map_err(|_| Error::internal("native argument index overflow"))?;
+        for argument in arguments {
+            let register = self.expression(argument)?;
+            self.session.work(1)?;
+            self.code.native_arguments.push(register);
+        }
+        let len = u32::try_from(arguments.len())
+            .map_err(|_| Error::internal("native argument count overflow"))?;
+        Ok((start, len))
+    }
+
     fn expression(&mut self, expression: &Expression) -> Result<u32, Error> {
         match expression {
             Expression::None => self.scalar(Value::None),
@@ -1067,6 +1168,42 @@ impl CodeGenerator<'_, '_> {
                 let src = self.expression(value)?;
                 let dst = self.temporary()?;
                 self.emit(Instruction::Len { dst, src })?;
+                Ok(dst)
+            }
+            Expression::NativeCall { name, arguments } => {
+                let function = match name.as_str() {
+                    "VM" => NativeFunction::Vm,
+                    _ => return Err(Error::name("unknown native function")),
+                };
+                let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::NativeCall {
+                    dst,
+                    function,
+                    arguments_start,
+                    arguments_len,
+                })?;
+                Ok(dst)
+            }
+            Expression::NativeMethodCall {
+                target,
+                method,
+                arguments,
+            } => {
+                let target = self.expression(target)?;
+                let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
+                let method = match method.as_str() {
+                    "dispose" => NativeMethod::VmDispose,
+                    _ => return Err(Error::name("unknown native method")),
+                };
+                let dst = self.temporary()?;
+                self.emit(Instruction::NativeMethodCall {
+                    dst,
+                    target,
+                    method,
+                    arguments_start,
+                    arguments_len,
+                })?;
                 Ok(dst)
             }
             Expression::And(left, right) | Expression::Or(left, right) => {
@@ -1128,6 +1265,9 @@ impl CodeGenerator<'_, '_> {
             Statement::Print(value) => {
                 let src = self.expression(value)?;
                 self.emit(Instruction::Print { src })?;
+            }
+            Statement::Expression(value) => {
+                self.expression(value)?;
             }
             Statement::If {
                 branches,
@@ -1250,13 +1390,15 @@ fn reserve_code(
     let base_bytes = CODE_OVERHEAD_BYTES
         + instruction_capacity as u64 * INSTRUCTION_BYTES
         + nodes as u64 * CONSTANT_SLOT_BYTES
-        + nodes as u64 * (VARIABLE_SLOT_BYTES + VARIABLE_REGISTER_BYTES);
+        + nodes as u64 * (VARIABLE_SLOT_BYTES + VARIABLE_REGISTER_BYTES)
+        + nodes as u64 * NATIVE_ARGUMENT_BYTES;
     let base = session.allocate_persistent(base_bytes)?;
     let mut code = CodeUnit {
         instructions: Vec::new(),
         constants: Vec::new(),
         variables: Vec::new(),
         variable_registers: Vec::new(),
+        native_arguments: Vec::new(),
         register_count: 0,
     };
     if code
@@ -1266,6 +1408,7 @@ fn reserve_code(
         || code.constants.try_reserve_exact(nodes).is_err()
         || code.variables.try_reserve_exact(nodes).is_err()
         || code.variable_registers.try_reserve_exact(nodes).is_err()
+        || code.native_arguments.try_reserve_exact(nodes).is_err()
     {
         session.meter.release_scratch(base);
         return Err(Error::internal("code buffer allocation failed"));
@@ -1274,7 +1417,8 @@ fn reserve_code(
         + code.instructions.capacity() as u64 * INSTRUCTION_BYTES
         + code.constants.capacity() as u64 * CONSTANT_SLOT_BYTES
         + code.variables.capacity() as u64 * VARIABLE_SLOT_BYTES
-        + code.variable_registers.capacity() as u64 * VARIABLE_REGISTER_BYTES;
+        + code.variable_registers.capacity() as u64 * VARIABLE_REGISTER_BYTES
+        + code.native_arguments.capacity() as u64 * NATIVE_ARGUMENT_BYTES;
     let mut receipts = vec![base];
     if actual > base_bytes {
         match session.allocate_persistent(actual - base_bytes) {

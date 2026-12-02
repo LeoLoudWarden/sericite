@@ -6,6 +6,7 @@ pub mod error;
 pub mod heap;
 pub mod isa;
 pub mod job;
+pub mod native;
 pub mod output;
 pub mod text;
 pub mod value;

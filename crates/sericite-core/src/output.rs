@@ -290,6 +290,13 @@ impl PrintJob {
                     position: 0,
                 }
             }
+            Value::Vm(_) => {
+                meter.work(1)?;
+                ValuePrintPhase::Scalar {
+                    bytes: b"<VM>\n",
+                    position: 0,
+                }
+            }
         };
         Ok(Self {
             phase,

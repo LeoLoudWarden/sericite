@@ -27,7 +27,11 @@
     "basic_string_comparison",
     "basic_string_concat_type_error",
     "basic_string_len_type_error",
-    "while_else_is_skipped_by_break"
+    "while_else_is_skipped_by_break",
+    "native_vm_handle_lifecycle",
+    "native_vm_handle_identity_and_truthiness",
+    "native_vm_constructor_arity_is_type_error",
+    "native_vm_dispose_arity_is_type_error"
   ],
   "unsupported": {
     "arithmetic_precedence_and_right_associative_power": "missing_multiplicative_power_unary_and_multi_argument_print",

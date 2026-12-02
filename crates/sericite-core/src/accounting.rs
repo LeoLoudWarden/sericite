@@ -1,6 +1,7 @@
 use crate::error::{Error, ResourceKind};
 use crate::heap::{
     BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap, Object, STRING_OVERHEAD_BYTES, StringValue,
+    VM_OVERHEAD_BYTES, VmObject, VmState,
 };
 use crate::output::VirtualStdout;
 use crate::value::Value;
@@ -335,6 +336,12 @@ impl Ledger {
         }
     }
 
+    fn release_bytes(&mut self, route: &AccountRoute, bytes: u64) {
+        for &id in &route.accounts {
+            self.accounts[id].live_heap_bytes -= bytes;
+        }
+    }
+
     fn check_integer_bits(&self, route: &AccountRoute, bits: u32) -> Result<(), Error> {
         for &id in &route.accounts {
             if bits > self.account(id)?.limits.max_integer_bits {
@@ -487,6 +494,76 @@ impl<'a> Meter<'a> {
             objects: 1,
         };
         Ok(self.heap.insert(index, Object::String(string), receipt))
+    }
+
+    pub fn allocate_vm(&mut self, source_capacity: usize) -> Result<Handle, Error> {
+        let capacity = u64::try_from(source_capacity)
+            .map_err(|_| Error::internal("VM source capacity overflow"))?;
+        let requested_bytes = VM_OVERHEAD_BYTES
+            .checked_add(capacity)
+            .ok_or_else(|| Error::internal("VM object size overflow"))?;
+        let requested = Charge::allocation(requested_bytes, 1);
+        self.ledger.charge(&self.route, requested)?;
+        let mut vm = VmObject {
+            source: StringValue::default(),
+            state: VmState::Allocated,
+        };
+        if vm.source.bytes.try_reserve_exact(source_capacity).is_err() {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.route.accounts[0],
+                "VM source allocation could not be reserved",
+            ));
+        }
+        let actual_bytes = VM_OVERHEAD_BYTES + vm.source.bytes.capacity() as u64;
+        if actual_bytes > requested_bytes {
+            let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger
+                    .rollback(&self.route, Charge::allocation(actual_bytes, 1));
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: actual_bytes,
+            objects: 1,
+        };
+        Ok(self.heap.insert(index, Object::Vm(vm), receipt))
+    }
+
+    pub fn vm(&self, handle: Handle) -> Result<&VmObject, Error> {
+        self.heap.vm(handle)
+    }
+
+    pub fn vm_source_mut(&mut self, handle: Handle) -> Result<&mut StringValue, Error> {
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        Ok(&mut vm.source)
+    }
+
+    pub fn dispose_vm(&mut self, handle: Handle) -> Result<(), Error> {
+        let (vm, receipt) = self.heap.vm_with_receipt_mut(handle)?;
+        if vm.state == VmState::Disposed {
+            return Ok(());
+        }
+        vm.state = VmState::Disposed;
+        vm.source = StringValue::default();
+        let retained = VM_OVERHEAD_BYTES;
+        let released = receipt
+            .bytes
+            .checked_sub(retained)
+            .ok_or_else(|| Error::internal("VM receipt is smaller than its overhead"))?;
+        self.ledger.release_bytes(&receipt.route, released);
+        receipt.bytes = retained;
+        Ok(())
     }
 
     pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {

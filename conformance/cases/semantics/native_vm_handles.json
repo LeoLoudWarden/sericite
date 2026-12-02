@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "native_vm_handle_lifecycle",
+      "source": "vm = VM('x')\nvm.dispose()\nvm.dispose()\nprint('ok')\n",
+      "expected": {"state": "done", "stdout": "ok\n"}
+    },
+    {
+      "name": "native_vm_handle_identity_and_truthiness",
+      "source": "vm = VM('x')\nalias = vm\nother = VM('x')\nprint(vm == alias)\nprint(vm == other)\nprint(not vm)\nvm.dispose()\nother.dispose()\n",
+      "expected": {"state": "done", "stdout": "True\nFalse\nFalse\n"}
+    },
+    {
+      "name": "native_vm_constructor_arity_is_type_error",
+      "source": "vm = VM()\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "native_vm_dispose_arity_is_type_error",
+      "source": "vm = VM('x')\nvm.dispose(1)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    }
+  ]
+}

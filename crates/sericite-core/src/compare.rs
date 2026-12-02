@@ -77,6 +77,7 @@ impl CompareJob {
                 let equal = match (left, right) {
                     (Value::None, Value::None) => true,
                     (Value::Bool(left), Value::Bool(right)) => left == right,
+                    (Value::Vm(left), Value::Vm(right)) => left == right,
                     _ => false,
                 };
                 ComparePhase::Ready(op.equality(equal))

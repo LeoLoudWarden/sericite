@@ -5,6 +5,7 @@ use crate::error::Error;
 use crate::heap::Handle;
 use crate::isa::Instruction;
 use crate::job::{Job, Progress};
+use crate::native::NativeCallJob;
 use crate::output::{PrintJob, VirtualStdout};
 use crate::text::StringConcatJob;
 use crate::value::Value;
@@ -195,10 +196,17 @@ struct PendingConcat {
 }
 
 #[derive(Debug)]
+struct PendingNative {
+    job: NativeCallJob,
+    dst: u32,
+}
+
+#[derive(Debug)]
 enum PendingOperation {
     Add(PendingAdd),
     Concat(PendingConcat),
     Compare(PendingCompare),
+    Native(PendingNative),
     Print(PrintJob),
 }
 
@@ -284,12 +292,24 @@ impl RegisterVm {
             .ok_or_else(|| Error::name("undefined name at runtime"))
     }
 
+    fn native_arguments(program: &CompiledProgram, start: u32, len: u32) -> Result<&[u32], Error> {
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| Error::internal("native argument range overflow"))?;
+        program
+            .code
+            .native_arguments
+            .get(start as usize..end as usize)
+            .ok_or_else(|| Error::internal("native argument range is out of bounds"))
+    }
+
     fn truthy(value: Value, meter: &Meter<'_>) -> Result<bool, Error> {
         match value {
             Value::None => Ok(false),
             Value::Bool(value) => Ok(value),
             Value::BigInt(handle) => Ok(!meter.bigint(handle)?.is_zero()),
             Value::String(handle) => Ok(!meter.string(handle)?.is_empty()),
+            Value::Vm(_) => Ok(true),
         }
     }
 
@@ -330,6 +350,19 @@ impl RegisterVm {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(value) => {
                         self.registers[pending.dst as usize] = Some(Value::Bool(value));
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::Native(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(value) => {
+                        self.registers[pending.dst as usize] = Some(value);
+                        if let Some(handle) = value.as_handle() {
+                            self.owned.push(handle);
+                        }
                         self.pending = None;
                         self.pc += 1;
                         self.instructions_retired += 1;
@@ -480,6 +513,28 @@ impl RegisterVm {
                 self.pc = target;
                 self.instructions_retired += 1;
             }
+            Instruction::NativeCall {
+                dst,
+                function,
+                arguments_start,
+                arguments_len,
+            } => {
+                let arguments = Self::native_arguments(program, arguments_start, arguments_len)?;
+                let job = NativeCallJob::call(function, arguments, &self.registers, meter)?;
+                self.pending = Some(PendingOperation::Native(PendingNative { job, dst }));
+            }
+            Instruction::NativeMethodCall {
+                dst,
+                target,
+                method,
+                arguments_start,
+                arguments_len,
+            } => {
+                let target = self.operand(target)?;
+                let arguments = Self::native_arguments(program, arguments_start, arguments_len)?;
+                let job = NativeCallJob::method(method, target, arguments, &self.registers, meter)?;
+                self.pending = Some(PendingOperation::Native(PendingNative { job, dst }));
+            }
             Instruction::Print { src } => {
                 let value = self.operand(src)?;
                 let job = PrintJob::new(value, meter)?;
@@ -510,6 +565,7 @@ impl RegisterVm {
                 PendingOperation::Add(pending) => pending.job.abort(meter)?,
                 PendingOperation::Concat(pending) => pending.job.abort(meter)?,
                 PendingOperation::Compare(_) => {}
+                PendingOperation::Native(pending) => pending.job.abort(meter)?,
                 PendingOperation::Print(job) => job.abort(meter)?,
             }
         }

@@ -5,6 +5,7 @@ pub const INSTRUCTION_BYTES: u64 = size_of::<Instruction>() as u64;
 pub const CONSTANT_SLOT_BYTES: u64 = size_of::<Value>() as u64;
 pub const VARIABLE_SLOT_BYTES: u64 = 24;
 pub const VARIABLE_REGISTER_BYTES: u64 = 4;
+pub const NATIVE_ARGUMENT_BYTES: u64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompareOp {
@@ -28,6 +29,16 @@ impl CompareOp {
             _ => false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeFunction {
+    Vm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeMethod {
+    VmDispose,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +81,19 @@ pub enum Instruction {
         src: u32,
         target: u32,
     },
+    NativeCall {
+        dst: u32,
+        function: NativeFunction,
+        arguments_start: u32,
+        arguments_len: u32,
+    },
+    NativeMethodCall {
+        dst: u32,
+        target: u32,
+        method: NativeMethod,
+        arguments_start: u32,
+        arguments_len: u32,
+    },
     Print {
         src: u32,
     },
@@ -82,5 +106,6 @@ pub struct CodeUnit {
     pub constants: Vec<Value>,
     pub variables: Vec<String>,
     pub variable_registers: Vec<u32>,
+    pub native_arguments: Vec<u32>,
     pub register_count: u32,
 }

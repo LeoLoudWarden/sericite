@@ -3,6 +3,7 @@ use crate::error::Error;
 
 pub const BIGINT_OVERHEAD_BYTES: u64 = 64;
 pub const STRING_OVERHEAD_BYTES: u64 = 64;
+pub const VM_OVERHEAD_BYTES: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {
@@ -104,10 +105,33 @@ pub(crate) fn decode_codepoint(bytes: &[u8], position: usize) -> Option<(u32, us
     Some((value, width))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VmState {
+    Allocated,
+    Disposed,
+}
+
+#[derive(Debug)]
+pub struct VmObject {
+    pub(crate) source: StringValue,
+    pub(crate) state: VmState,
+}
+
+impl VmObject {
+    pub fn state(&self) -> VmState {
+        self.state
+    }
+
+    pub fn source(&self) -> &StringValue {
+        &self.source
+    }
+}
+
 #[derive(Debug)]
 pub enum Object {
     BigInt(BigInt),
     String(StringValue),
+    Vm(VmObject),
 }
 
 #[derive(Debug)]
@@ -192,6 +216,28 @@ impl Heap {
         match &mut object.object {
             Object::String(string) => Ok(string),
             _ => Err(Error::internal("heap handle is not a string")),
+        }
+    }
+
+    pub fn vm(&self, handle: Handle) -> Result<&VmObject, Error> {
+        match self.object(handle)? {
+            Object::Vm(vm) => Ok(vm),
+            _ => Err(Error::internal("heap handle is not a VM")),
+        }
+    }
+
+    pub(crate) fn vm_with_receipt_mut(
+        &mut self,
+        handle: Handle,
+    ) -> Result<(&mut VmObject, &mut AllocationReceipt), Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::Vm(vm) => Ok((vm, &mut object.receipt)),
+            _ => Err(Error::internal("heap handle is not a VM")),
         }
     }
 
