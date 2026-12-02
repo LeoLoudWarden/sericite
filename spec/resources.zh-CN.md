@@ -39,9 +39,9 @@
 
 这组字段取代旧版 `max_instructions`、`max_total_bytes`、`max_string_bytes` 等混合或近似口径。实现不得以兼容为由把旧字段逐个复制到新核心。
 
-当前纵切面实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects`、`max_integer_bits`、`max_text_codepoints` 和 `max_output_octets`。其他字段仍是后续模块必须遵守的目标契约，不表示当前核心已经具备对应语言功能。
+当前纵切面实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects`、`max_integer_bits`、`max_text_codepoints`、`max_output_octets`、`max_nesting_depth` 和 `max_live_descendants`。其他字段仍是后续模块必须遵守的目标契约，不表示当前核心已经具备对应语言功能。
 
-阶段 2 已加入 root `CompileSession` 的五项局部限制和独立 work 账；编译产物使用目标账户的内存账，root 编译不消耗运行 work。脚本 `VM()`、`exec`、import 的 caller/home/target 编译路由尚未接入。
+阶段 2 已加入 root `CompileSession` 的五项局部限制和独立 work 账；编译产物使用目标账户的内存账，root 编译不消耗运行 work。脚本 `VM()` 的最小 caller→child 编译路由已接入；`exec`、import 和完整 caller/home/target 规则尚未接入。
 
 阶段 3.2 的 `max_output_octets` 是 `Option<u64>`，默认本层上限为 1 MiB，用量通过 `output_octets_used` 观察。每个 stdout 字节与对应 work 在同一 AccountRoute 上原子收费；累计输出不因 VM 或临时缓冲销毁而退款。当前只实现单个 `None`、bool、整数或字符串表达式的 `print`，完整输出内建与跨 VM 输出路由仍属后续阶段。
 
@@ -49,7 +49,11 @@
 
 阶段 3.7 的 VM 句柄和源码缓冲进入父 VM 的堆对象与 live 账；显式 dispose 释放载荷并保留固定 tombstone，累计资源不退款。阶段 3.8 已创建子 Account：嵌套编译 work 计入父及祖先，持久编译产物使用子 AccountRoute，新子初始 runtime work 为 0。子执行和输出沿祖先路由累计，销毁先释放子执行器再释放程序。
 
-当前子限额直接继承父账户配置，尚不支持脚本自定义限额选项；`max_nesting_depth`、`max_live_descendants` 仍未实现。caller/home/target 的最小 caller→child 编译与执行路径已建立，更完整的 home/target、`exec`、VFS 和 addon 路由仍属后续阶段。
+当前子限额直接继承父账户配置，尚不支持脚本自定义限额选项。阶段 3.9 已实现 `max_nesting_depth` 和 `max_live_descendants`；caller/home/target 的最小 caller→child 编译与执行路径已建立，更完整的 home/target、`exec`、VFS 和 addon 路由仍属后续阶段。
+
+`max_nesting_depth` 为有限 `u32`，默认 64；每个 Account 保存绝对 nesting level，候选子节点按其对每个祖先的相对深度检查。`max_live_descendants` 为有限 `u64`，默认 1024；每个 Account 的 `live_descendants` 统计整棵当前存活后代，不含自身。创建先检查全部祖先再统一提交，拒绝不产生部分计数。
+
+子 Account 只有在 live heap、堆对象数和存活后代都归零后才能注销。构造失败注销空账户；显式 dispose 和父级递归清理先销毁后代，再回退祖先计数，因此释放的槽位可由后续兄弟 VM 复用。Terminated 只是状态，不释放账户、程序或后代槽位。
 
 ## 继承与路由
 

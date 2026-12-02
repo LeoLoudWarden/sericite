@@ -20,6 +20,8 @@ pub enum ResourceKind {
     HeapObjects,
     IntegerBits,
     TextCodepoints,
+    NestingDepth,
+    LiveDescendants,
     OutputOctets,
     SourceBytes,
     SyntaxNesting,

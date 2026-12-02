@@ -37,7 +37,10 @@
     "nested_vm_supports_grandchild_execution",
     "nested_vm_syntax_error_happens_at_construction",
     "nested_vm_disposed_handle_cannot_run",
-    "nested_vm_run_rejects_arguments"
+    "nested_vm_run_rejects_arguments",
+    "nested_vm_terminated_run_returns_retained_stdout",
+    "nested_vm_terminate_done_is_noop",
+    "nested_vm_disposed_handle_cannot_terminate"
   ],
   "unsupported": {
     "arithmetic_precedence_and_right_associative_power": "missing_multiplicative_power_unary_and_multi_argument_print",

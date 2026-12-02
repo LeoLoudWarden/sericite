@@ -115,6 +115,7 @@ pub enum VmState {
     Done,
     Error,
     ResourceExhausted,
+    Terminated,
     Disposed,
 }
 

@@ -195,6 +195,9 @@ enum NativePhase {
         output: Handle,
     },
     RunVm(VmRunJob),
+    TerminateVm {
+        target: Handle,
+    },
     DisposeVm {
         target: Handle,
     },
@@ -270,7 +273,12 @@ impl NativeCallJob {
             .as_vm()
             .ok_or_else(|| Error::type_error("native method requires a VM handle"))?;
         let phase = match method {
+            NativeMethod::VmRun if meter.vm(target)?.state() == VmState::Terminated => {
+                let output = meter.allocate_string(0)?;
+                NativePhase::Ready(Value::String(output))
+            }
             NativeMethod::VmRun => NativePhase::RunVm(VmRunJob::new(target, meter)?),
+            NativeMethod::VmTerminate => NativePhase::TerminateVm { target },
             NativeMethod::VmDispose => NativePhase::DisposeVm { target },
         };
         Ok(Self {
@@ -285,8 +293,12 @@ impl NativeCallJob {
                 meter.release(output)
             }
             NativePhase::RunVm(job) => job.abort(meter),
-            NativePhase::Ready(Value::Vm(handle)) => meter.release(handle),
-            NativePhase::DisposeVm { .. } | NativePhase::Ready(_) => Ok(()),
+            NativePhase::Ready(Value::Vm(handle)) | NativePhase::Ready(Value::String(handle)) => {
+                meter.release(handle)
+            }
+            NativePhase::DisposeVm { .. }
+            | NativePhase::TerminateVm { .. }
+            | NativePhase::Ready(_) => Ok(()),
         }
     }
 
@@ -348,6 +360,11 @@ impl NativeCallJob {
                     Err(error)
                 }
             },
+            NativePhase::TerminateVm { target } => {
+                meter.terminate_vm(target)?;
+                self.finished = true;
+                Ok(Progress::Done(Value::None))
+            }
             NativePhase::DisposeVm { target } => {
                 meter.dispose_vm(target)?;
                 self.finished = true;

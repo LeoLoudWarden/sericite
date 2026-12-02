@@ -17,6 +17,8 @@ pub struct ResourceLimits {
     pub max_integer_bits: u32,
     pub max_text_codepoints: u64,
     pub max_output_octets: Option<u64>,
+    pub max_nesting_depth: u32,
+    pub max_live_descendants: u64,
 }
 
 impl Default for ResourceLimits {
@@ -29,6 +31,8 @@ impl Default for ResourceLimits {
             max_integer_bits: 4096,
             max_text_codepoints: 1024 * 1024,
             max_output_octets: Some(1024 * 1024),
+            max_nesting_depth: 64,
+            max_live_descendants: 1024,
         }
     }
 }
@@ -86,6 +90,9 @@ pub struct Account {
     allocation_bytes: u64,
     heap_objects: u64,
     output_octets: u64,
+    nesting_level: u32,
+    live_descendants: u64,
+    live: bool,
 }
 
 impl Account {
@@ -115,6 +122,18 @@ impl Account {
 
     pub fn output_octets_used(&self) -> u64 {
         self.output_octets
+    }
+
+    pub fn nesting_level(&self) -> u32 {
+        self.nesting_level
+    }
+
+    pub fn live_descendants(&self) -> u64 {
+        self.live_descendants
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live
     }
 }
 
@@ -146,6 +165,9 @@ impl Ledger {
                 allocation_bytes: 0,
                 heap_objects: 0,
                 output_octets: 0,
+                nesting_level: 0,
+                live_descendants: 0,
+                live: true,
             }],
         }
     }
@@ -159,7 +181,34 @@ impl Ledger {
         parent: AccountId,
         limits: ResourceLimits,
     ) -> Result<AccountId, Error> {
-        self.account(parent)?;
+        let parent_level = self.account(parent)?.nesting_level;
+        let child_level = parent_level.checked_add(1).ok_or_else(|| {
+            Error::resource(
+                ResourceKind::NestingDepth,
+                parent,
+                "VM nesting depth overflow",
+            )
+        })?;
+        let mut current = Some(parent);
+        while let Some(id) = current {
+            let account = self.account(id)?;
+            let relative_depth = child_level - account.nesting_level;
+            if relative_depth > account.limits.max_nesting_depth {
+                return Err(Error::resource(
+                    ResourceKind::NestingDepth,
+                    id,
+                    "VM nesting depth limit exceeded",
+                ));
+            }
+            if account.live_descendants == account.limits.max_live_descendants {
+                return Err(Error::resource(
+                    ResourceKind::LiveDescendants,
+                    id,
+                    "live descendant limit exceeded",
+                ));
+            }
+            current = account.parent;
+        }
         let id = self.accounts.len();
         self.accounts.try_reserve(1).map_err(|_| {
             Error::resource(
@@ -176,8 +225,39 @@ impl Ledger {
             allocation_bytes: 0,
             heap_objects: 0,
             output_octets: 0,
+            nesting_level: child_level,
+            live_descendants: 0,
+            live: true,
         });
+        let mut current = Some(parent);
+        while let Some(id) = current {
+            let account = &mut self.accounts[id];
+            account.live_descendants += 1;
+            current = account.parent;
+        }
         Ok(id)
+    }
+
+    pub fn retire_account(&mut self, id: AccountId) -> Result<(), Error> {
+        let account = self.account(id)?;
+        if !account.live {
+            return Ok(());
+        }
+        if account.live_heap_bytes != 0
+            || account.heap_objects != 0
+            || account.live_descendants != 0
+        {
+            return Err(Error::internal("retiring an account with live resources"));
+        }
+        let parent = account.parent;
+        self.accounts[id].live = false;
+        let mut current = parent;
+        while let Some(id) = current {
+            let account = &mut self.accounts[id];
+            account.live_descendants -= 1;
+            current = account.parent;
+        }
+        Ok(())
     }
 
     pub fn account(&self, id: AccountId) -> Result<&Account, Error> {
@@ -410,6 +490,10 @@ impl<'a> Meter<'a> {
         Ok((child, route))
     }
 
+    pub(crate) fn retire_nested_target(&mut self, account: AccountId) -> Result<(), Error> {
+        self.ledger.retire_account(account)
+    }
+
     pub fn work(&mut self, amount: u64) -> Result<(), Error> {
         self.ledger.charge(&self.route, Charge::work(amount))
     }
@@ -434,6 +518,10 @@ impl<'a> Meter<'a> {
 
     pub fn account_output_octets(&self, id: AccountId) -> Result<u64, Error> {
         Ok(self.ledger.account(id)?.output_octets)
+    }
+
+    pub fn account_live_descendants(&self, id: AccountId) -> Result<u64, Error> {
+        Ok(self.ledger.account(id)?.live_descendants)
     }
 
     pub fn allocate_bigint(&mut self, capacity: usize) -> Result<Handle, Error> {
@@ -636,8 +724,23 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    pub fn terminate_vm(&mut self, handle: Handle) -> Result<(), Error> {
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        match vm.state {
+            VmState::Disposed => Err(Error::new(
+                crate::error::ErrorKind::RuntimeError,
+                "VM handle is disposed",
+            )),
+            VmState::Ready => {
+                vm.state = VmState::Terminated;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub fn dispose_vm(&mut self, handle: Handle) -> Result<(), Error> {
-        let (program, execution) = {
+        let (program, execution, child) = {
             let (vm, receipt) = self.heap.vm_with_receipt_mut(handle)?;
             if vm.state == VmState::Disposed {
                 return Ok(());
@@ -646,6 +749,7 @@ impl<'a> Meter<'a> {
             vm.source = StringValue::default();
             let program = vm.program.take();
             let execution = vm.execution.take();
+            let child = vm.child_account.take();
             let retained = VM_OVERHEAD_BYTES;
             let released = receipt
                 .bytes
@@ -653,13 +757,16 @@ impl<'a> Meter<'a> {
                 .ok_or_else(|| Error::internal("VM receipt is smaller than its overhead"))?;
             self.ledger.release_bytes(&receipt.route, released);
             receipt.bytes = retained;
-            (program, execution)
+            (program, execution, child)
         };
         if let Some(execution) = execution {
             execution.dispose(self)?;
         }
         if let Some(program) = program {
             program.dispose(self)?;
+        }
+        if let Some(child) = child {
+            self.retire_nested_target(child)?;
         }
         Ok(())
     }

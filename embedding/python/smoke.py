@@ -138,6 +138,15 @@ def main() -> None:
     assert nested.status == 0, nested
     assert nested.stdout == "child\n\n", nested
 
+    terminated = host.execute(
+        "vm = VM('x = 1')\nvm.terminate()\nvm.dispose()\nprint('ok')\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+    )
+    assert terminated.status == 0, terminated
+    assert terminated.stdout == "ok\n", terminated
+
     output_denied = host.run(
         "result = 1234\nprint(result)\n",
         compile_work=10000,

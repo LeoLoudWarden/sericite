@@ -1228,6 +1228,7 @@ impl CodeGenerator<'_, '_> {
                 let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
                 let method = match method.as_str() {
                     "run" => NativeMethod::VmRun,
+                    "terminate" => NativeMethod::VmTerminate,
                     "dispose" => NativeMethod::VmDispose,
                     _ => return Err(Error::name("unknown native method")),
                 };
@@ -1526,6 +1527,8 @@ impl Meter<'_> {
             Ok(program) => Ok((child, program)),
             Err(error) => {
                 session.release_temporary();
+                drop(session);
+                self.retire_nested_target(child)?;
                 Err(error)
             }
         }
