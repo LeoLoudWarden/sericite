@@ -18,3 +18,17 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python conformance/run_reference.py
+
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --target wasm32-unknown-unknown -p sericite-core --locked
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: uv run --project embedding/python --locked python embedding/python/smoke.py

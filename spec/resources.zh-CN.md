@@ -39,6 +39,8 @@
 
 这组字段取代旧版 `max_instructions`、`max_total_bytes`、`max_string_bytes` 等混合或近似口径。实现不得以兼容为由把旧字段逐个复制到新核心。
 
+阶段 1 纵切面只实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects` 和 `max_integer_bits`。其他字段仍是后续模块必须遵守的目标契约，不表示当前核心已经具备对应语言功能。
+
 ## 继承与路由
 
 子 VM 的每项上限由相关 caller、home 和祖先配置共同收紧。数值上限取最小值；`None` 只有在没有有限祖先约束时才保持无本层上限。

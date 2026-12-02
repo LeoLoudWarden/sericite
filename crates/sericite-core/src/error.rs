@@ -1,0 +1,58 @@
+use crate::accounting::AccountId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    ResourceExhausted,
+    CompileResourceExhausted,
+    ConversionError,
+    InternalError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceKind {
+    Work,
+    LiveHeapBytes,
+    AllocationBytes,
+    HeapObjects,
+    IntegerBits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub kind: ErrorKind,
+    pub message: &'static str,
+    pub account: Option<AccountId>,
+    pub resource: Option<ResourceKind>,
+}
+
+impl Error {
+    pub const fn new(kind: ErrorKind, message: &'static str) -> Self {
+        Self {
+            kind,
+            message,
+            account: None,
+            resource: None,
+        }
+    }
+
+    pub const fn resource(
+        resource: ResourceKind,
+        account: AccountId,
+        message: &'static str,
+    ) -> Self {
+        Self {
+            kind: ErrorKind::ResourceExhausted,
+            message,
+            account: Some(account),
+            resource: Some(resource),
+        }
+    }
+
+    pub const fn conversion(message: &'static str) -> Self {
+        Self::new(ErrorKind::ConversionError, message)
+    }
+
+    pub const fn internal(message: &'static str) -> Self {
+        Self::new(ErrorKind::InternalError, message)
+    }
+}

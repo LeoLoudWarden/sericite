@@ -1,0 +1,66 @@
+pub mod accounting;
+pub mod decimal;
+pub mod error;
+pub mod heap;
+pub mod job;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+
+use accounting::{Account, AccountId, AccountRoute, Ledger, Meter, ResourceLimits};
+use error::Error;
+use heap::{BigInt, Handle, Heap};
+
+#[derive(Debug)]
+pub struct Kernel {
+    ledger: Ledger,
+    heap: Heap,
+}
+
+impl Default for Kernel {
+    fn default() -> Self {
+        Self::new(ResourceLimits::default())
+    }
+}
+
+impl Kernel {
+    pub fn new(limits: ResourceLimits) -> Self {
+        Self {
+            ledger: Ledger::new(limits),
+            heap: Heap::default(),
+        }
+    }
+
+    pub fn root(&self) -> AccountId {
+        self.ledger.root()
+    }
+
+    pub fn create_child(
+        &mut self,
+        parent: AccountId,
+        limits: ResourceLimits,
+    ) -> Result<AccountId, Error> {
+        self.ledger.create_child(parent, limits)
+    }
+
+    pub fn account(&self, id: AccountId) -> Result<&Account, Error> {
+        self.ledger.account(id)
+    }
+
+    pub fn route(&self, seeds: &[AccountId]) -> Result<AccountRoute, Error> {
+        self.ledger.route(seeds)
+    }
+
+    pub fn meter(&mut self, route: AccountRoute) -> Meter<'_> {
+        Meter::new(&mut self.ledger, &mut self.heap, route)
+    }
+
+    pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {
+        self.heap.bigint(handle)
+    }
+
+    pub fn release(&mut self, account: AccountId, handle: Handle) -> Result<(), Error> {
+        let route = self.route(&[account])?;
+        self.meter(route).release(handle)
+    }
+}

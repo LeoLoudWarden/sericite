@@ -6,7 +6,7 @@ Sericite 是一门脚本语言及其执行引擎，围绕廉价、可任意嵌�
 
 ## 当前状态
 
-这个 `develop` 工作区用于实验性的自有 0.x 实现，不是稳定版本，也尚不能替代 Python 参考引擎。根目录当前不构建安装包或原生运行时。
+这个 `develop` 工作区用于实验性的自有 0.x 实现，不是稳定版本，也尚不能替代 Python 参考引擎。根目录现在构建 Rust 核心与 WASM 纵切面，不构建正式安装包。
 
 - [`spec/`](spec/README.zh-CN.md)：新实现的语义与资源契约，现阶段以中文维护。
 - [`conformance/`](conformance/README.zh-CN.md)：与参考引擎共享的可执行语义用例，以及面向新引擎的治理用例。
@@ -22,4 +22,15 @@ Sericite 是一门脚本语言及其执行引擎，围绕廉价、可任意嵌�
 python conformance/run_reference.py
 ```
 
-当前处于阶段 0：先固定语义、编译记账和成本规则，再开始实现运行时。
+## 验证自有内核
+
+阶段 1 目前包含账户路由、原子收费、自管大整数堆对象、可续跑任务和增量十进制解析，尚不包含编译器或脚本 ISA。
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo test --workspace
+cargo build --release --target wasm32-unknown-unknown -p sericite-core
+uv run --project embedding/python python embedding/python/smoke.py
+```
+
+Python 宿主通过 `wasmtime` 加载同一份 WASM，不使用 PyO3。核心 Rust 代码没有第三方依赖。

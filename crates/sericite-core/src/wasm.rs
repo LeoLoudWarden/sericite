@@ -1,0 +1,118 @@
+use crate::Kernel;
+use crate::accounting::ResourceLimits;
+use crate::error::{Error, ErrorKind};
+
+const BUFFER_CAPACITY: usize = 64 * 1024;
+static mut INPUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
+static mut OUTPUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
+static mut OUTPUT_LEN: usize = 0;
+static mut LAST_WORK: u64 = 0;
+static mut LAST_BITS: u32 = 0;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_input_ptr() -> *mut u8 {
+    std::ptr::addr_of_mut!(INPUT).cast()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_output_ptr() -> *const u8 {
+    std::ptr::addr_of!(OUTPUT).cast()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_output_len() -> u32 {
+    unsafe { std::ptr::addr_of!(OUTPUT_LEN).read() as u32 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_work() -> u64 {
+    unsafe { std::ptr::addr_of!(LAST_WORK).read() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_bit_length() -> u32 {
+    unsafe { std::ptr::addr_of!(LAST_BITS).read() }
+}
+
+fn set_output(text: &str) -> Result<(), Error> {
+    if text.len() > BUFFER_CAPACITY {
+        return Err(Error::internal("WASM response buffer is too small"));
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            text.as_ptr(),
+            std::ptr::addr_of_mut!(OUTPUT).cast::<u8>(),
+            text.len(),
+        );
+        std::ptr::addr_of_mut!(OUTPUT_LEN).write(text.len());
+    }
+    Ok(())
+}
+
+fn fail(error: Error) -> u32 {
+    let _ = set_output(error.message);
+    match error.kind {
+        ErrorKind::ResourceExhausted | ErrorKind::CompileResourceExhausted => 1,
+        ErrorKind::ConversionError => 2,
+        ErrorKind::InternalError => 3,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_parse_decimal(
+    input_len: u32,
+    max_work: u64,
+    max_integer_bits: u32,
+) -> u32 {
+    unsafe {
+        std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
+        std::ptr::addr_of_mut!(LAST_WORK).write(0);
+        std::ptr::addr_of_mut!(LAST_BITS).write(0);
+    }
+    if input_len as usize > BUFFER_CAPACITY {
+        return fail(Error::conversion("decimal input exceeds the host buffer"));
+    }
+    let input = unsafe {
+        std::slice::from_raw_parts(sericite_input_ptr().cast_const(), input_len as usize)
+    };
+    let Ok(input) = std::str::from_utf8(input) else {
+        return fail(Error::conversion("decimal input is not valid UTF-8"));
+    };
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_work: Some(max_work),
+        max_live_heap_bytes: (16 * BUFFER_CAPACITY) as u64,
+        max_allocation_bytes: None,
+        max_heap_objects: 16,
+        max_integer_bits,
+    });
+    let root = kernel.root();
+    match kernel.parse_decimal(root, input) {
+        Ok(handle) => {
+            let value = match kernel.bigint(handle) {
+                Ok(value) => value,
+                Err(error) => return fail(error),
+            };
+            let text = value.to_hex();
+            let bits = value.bit_length();
+            if let Err(error) = set_output(&text) {
+                return fail(error);
+            }
+            if let Err(error) = kernel.release(root, handle) {
+                return fail(error);
+            }
+            let work = kernel.account(root).map(|account| account.work_used());
+            unsafe {
+                std::ptr::addr_of_mut!(LAST_WORK).write(work.unwrap_or(0));
+                std::ptr::addr_of_mut!(LAST_BITS).write(bits);
+            }
+            0
+        }
+        Err(error) => {
+            let work = kernel.account(root).map(|account| account.work_used());
+            unsafe {
+                std::ptr::addr_of_mut!(LAST_WORK).write(work.unwrap_or(0));
+            }
+            fail(error)
+        }
+    }
+}

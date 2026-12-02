@@ -6,7 +6,7 @@ Sericite is a scripting language and execution engine built around cheap, arbitr
 
 ## Development status
 
-This `develop` workspace contains the experimental, self-owned 0.x implementation. It is not a stable release and is not ready to replace the Python reference engine. No package or native runtime is currently produced from this root.
+This `develop` workspace contains the experimental, self-owned 0.x implementation. It is not a stable release and is not ready to replace the Python reference engine. The root now builds a Rust core and a WASM vertical slice, not a release package.
 
 - [`spec/`](spec/README.zh-CN.md) defines the semantic and resource contracts for the new implementation. The working specifications are currently maintained in Chinese.
 - [`conformance/`](conformance/README.zh-CN.md) contains executable semantic cases shared with the reference engine and governance cases for the new engine.
@@ -22,4 +22,15 @@ With Python 3.12 or newer:
 python conformance/run_reference.py
 ```
 
-The new engine is still in stage 0: semantics, compilation accounting, and cost rules are being fixed before the runtime is implemented.
+## Verify the owned kernel
+
+Stage 1 currently provides account routes, atomic charging, heap-owned big integers, resumable jobs, and incremental decimal parsing. It does not yet include a compiler or script ISA.
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo test --workspace
+cargo build --release --target wasm32-unknown-unknown -p sericite-core
+uv run --project embedding/python python embedding/python/smoke.py
+```
+
+The Python host loads the same WASM artifact through `wasmtime`, without PyO3. The Rust core itself has no third-party dependencies.

@@ -1,0 +1,389 @@
+use crate::error::{Error, ResourceKind};
+use crate::heap::{BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap};
+
+pub type AccountId = usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceLimits {
+    pub max_work: Option<u64>,
+    pub max_live_heap_bytes: u64,
+    pub max_allocation_bytes: Option<u64>,
+    pub max_heap_objects: u64,
+    pub max_integer_bits: u32,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            max_work: Some(1_000_000),
+            max_live_heap_bytes: 64 * 1024 * 1024,
+            max_allocation_bytes: None,
+            max_heap_objects: 1_000_000,
+            max_integer_bits: 4096,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Charge {
+    pub work: u64,
+    pub live_bytes: u64,
+    pub allocation_bytes: u64,
+    pub objects: u64,
+}
+
+impl Charge {
+    pub const fn work(work: u64) -> Self {
+        Self {
+            work,
+            ..Self {
+                work: 0,
+                live_bytes: 0,
+                allocation_bytes: 0,
+                objects: 0,
+            }
+        }
+    }
+
+    const fn allocation(bytes: u64, objects: u64) -> Self {
+        Self {
+            work: 0,
+            live_bytes: bytes,
+            allocation_bytes: bytes,
+            objects,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Account {
+    parent: Option<AccountId>,
+    limits: ResourceLimits,
+    work_used: u64,
+    live_heap_bytes: u64,
+    allocation_bytes: u64,
+    heap_objects: u64,
+}
+
+impl Account {
+    pub fn parent(&self) -> Option<AccountId> {
+        self.parent
+    }
+
+    pub fn limits(&self) -> ResourceLimits {
+        self.limits
+    }
+
+    pub fn work_used(&self) -> u64 {
+        self.work_used
+    }
+
+    pub fn live_heap_bytes(&self) -> u64 {
+        self.live_heap_bytes
+    }
+
+    pub fn allocation_bytes(&self) -> u64 {
+        self.allocation_bytes
+    }
+
+    pub fn heap_objects(&self) -> u64 {
+        self.heap_objects
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRoute {
+    pub(crate) accounts: Vec<AccountId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllocationReceipt {
+    pub(crate) route: AccountRoute,
+    pub(crate) bytes: u64,
+    pub(crate) objects: u64,
+}
+
+#[derive(Debug)]
+pub struct Ledger {
+    accounts: Vec<Account>,
+}
+
+impl Ledger {
+    pub fn new(limits: ResourceLimits) -> Self {
+        Self {
+            accounts: vec![Account {
+                parent: None,
+                limits,
+                work_used: 0,
+                live_heap_bytes: 0,
+                allocation_bytes: 0,
+                heap_objects: 0,
+            }],
+        }
+    }
+
+    pub fn root(&self) -> AccountId {
+        0
+    }
+
+    pub fn create_child(
+        &mut self,
+        parent: AccountId,
+        limits: ResourceLimits,
+    ) -> Result<AccountId, Error> {
+        self.account(parent)?;
+        let id = self.accounts.len();
+        self.accounts.try_reserve(1).map_err(|_| {
+            Error::resource(
+                ResourceKind::HeapObjects,
+                parent,
+                "account allocation failed",
+            )
+        })?;
+        self.accounts.push(Account {
+            parent: Some(parent),
+            limits,
+            work_used: 0,
+            live_heap_bytes: 0,
+            allocation_bytes: 0,
+            heap_objects: 0,
+        });
+        Ok(id)
+    }
+
+    pub fn account(&self, id: AccountId) -> Result<&Account, Error> {
+        self.accounts
+            .get(id)
+            .ok_or_else(|| Error::internal("account does not exist"))
+    }
+
+    pub fn route(&self, seeds: &[AccountId]) -> Result<AccountRoute, Error> {
+        if seeds.is_empty() {
+            return Err(Error::internal("an account route requires an account"));
+        }
+        let mut accounts = Vec::new();
+        for &seed in seeds {
+            let mut current = Some(seed);
+            while let Some(id) = current {
+                let account = self.account(id)?;
+                if !accounts.contains(&id) {
+                    accounts
+                        .try_reserve(1)
+                        .map_err(|_| Error::internal("account route allocation failed"))?;
+                    accounts.push(id);
+                }
+                current = account.parent;
+            }
+        }
+        Ok(AccountRoute { accounts })
+    }
+
+    fn check(account: &Account, charge: Charge) -> Result<(), Error> {
+        let work = account
+            .work_used
+            .checked_add(charge.work)
+            .ok_or_else(|| Error::resource(ResourceKind::Work, 0, "work accounting overflow"))?;
+        let live = account
+            .live_heap_bytes
+            .checked_add(charge.live_bytes)
+            .ok_or_else(|| {
+                Error::resource(
+                    ResourceKind::LiveHeapBytes,
+                    0,
+                    "live heap accounting overflow",
+                )
+            })?;
+        let allocated = account
+            .allocation_bytes
+            .checked_add(charge.allocation_bytes)
+            .ok_or_else(|| {
+                Error::resource(
+                    ResourceKind::AllocationBytes,
+                    0,
+                    "allocation accounting overflow",
+                )
+            })?;
+        let objects = account
+            .heap_objects
+            .checked_add(charge.objects)
+            .ok_or_else(|| {
+                Error::resource(ResourceKind::HeapObjects, 0, "object accounting overflow")
+            })?;
+        if account.limits.max_work.is_some_and(|limit| work > limit) {
+            return Err(Error::resource(
+                ResourceKind::Work,
+                0,
+                "work limit exceeded",
+            ));
+        }
+        if live > account.limits.max_live_heap_bytes {
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                0,
+                "live heap limit exceeded",
+            ));
+        }
+        if account
+            .limits
+            .max_allocation_bytes
+            .is_some_and(|limit| allocated > limit)
+        {
+            return Err(Error::resource(
+                ResourceKind::AllocationBytes,
+                0,
+                "allocation limit exceeded",
+            ));
+        }
+        if objects > account.limits.max_heap_objects {
+            return Err(Error::resource(
+                ResourceKind::HeapObjects,
+                0,
+                "heap object limit exceeded",
+            ));
+        }
+        Ok(())
+    }
+
+    fn commit(account: &mut Account, charge: Charge) {
+        account.work_used += charge.work;
+        account.live_heap_bytes += charge.live_bytes;
+        account.allocation_bytes += charge.allocation_bytes;
+        account.heap_objects += charge.objects;
+    }
+
+    pub fn charge(&mut self, route: &AccountRoute, charge: Charge) -> Result<(), Error> {
+        for &id in &route.accounts {
+            let account = self.account(id)?;
+            if let Err(mut error) = Self::check(account, charge) {
+                error.account = Some(id);
+                return Err(error);
+            }
+        }
+        for &id in &route.accounts {
+            Self::commit(
+                self.accounts
+                    .get_mut(id)
+                    .ok_or_else(|| Error::internal("account does not exist"))?,
+                charge,
+            );
+        }
+        Ok(())
+    }
+
+    fn rollback(&mut self, route: &AccountRoute, charge: Charge) {
+        for &id in &route.accounts {
+            let account = &mut self.accounts[id];
+            account.work_used -= charge.work;
+            account.live_heap_bytes -= charge.live_bytes;
+            account.allocation_bytes -= charge.allocation_bytes;
+            account.heap_objects -= charge.objects;
+        }
+    }
+
+    fn release(&mut self, receipt: &AllocationReceipt) {
+        for &id in &receipt.route.accounts {
+            let account = &mut self.accounts[id];
+            account.live_heap_bytes -= receipt.bytes;
+            account.heap_objects -= receipt.objects;
+        }
+    }
+
+    fn check_integer_bits(&self, route: &AccountRoute, bits: u32) -> Result<(), Error> {
+        for &id in &route.accounts {
+            if bits > self.account(id)?.limits.max_integer_bits {
+                return Err(Error::resource(
+                    ResourceKind::IntegerBits,
+                    id,
+                    "integer size limit exceeded",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Meter<'a> {
+    ledger: &'a mut Ledger,
+    heap: &'a mut Heap,
+    route: AccountRoute,
+}
+
+impl<'a> Meter<'a> {
+    pub(crate) fn new(ledger: &'a mut Ledger, heap: &'a mut Heap, route: AccountRoute) -> Self {
+        Self {
+            ledger,
+            heap,
+            route,
+        }
+    }
+
+    pub fn work(&mut self, amount: u64) -> Result<(), Error> {
+        self.ledger.charge(&self.route, Charge::work(amount))
+    }
+
+    pub fn check_integer_bits(&self, bits: u32) -> Result<(), Error> {
+        self.ledger.check_integer_bits(&self.route, bits)
+    }
+
+    pub fn account_work(&self, id: AccountId) -> Result<u64, Error> {
+        Ok(self.ledger.account(id)?.work_used)
+    }
+
+    pub fn allocate_bigint(&mut self, capacity: usize) -> Result<Handle, Error> {
+        let capacity_bytes = u64::try_from(capacity)
+            .ok()
+            .and_then(|value| value.checked_mul(4))
+            .ok_or_else(|| Error::internal("bigint capacity overflow"))?;
+        let requested_bytes = BIGINT_OVERHEAD_BYTES
+            .checked_add(capacity_bytes)
+            .ok_or_else(|| Error::internal("bigint size overflow"))?;
+        let requested = Charge::allocation(requested_bytes, 1);
+        self.ledger.charge(&self.route, requested)?;
+
+        let mut bigint = BigInt::default();
+        if bigint.limbs.try_reserve_exact(capacity).is_err() {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.route.accounts[0],
+                "bigint allocation could not be reserved",
+            ));
+        }
+        let actual_bytes = BIGINT_OVERHEAD_BYTES + (bigint.limbs.capacity() as u64) * 4;
+        if actual_bytes > requested_bytes {
+            let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger
+                    .rollback(&self.route, Charge::allocation(actual_bytes, 1));
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: actual_bytes,
+            objects: 1,
+        };
+        Ok(self.heap.insert(index, bigint, receipt))
+    }
+
+    pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {
+        self.heap.bigint(handle)
+    }
+
+    pub fn bigint_mut(&mut self, handle: Handle) -> Result<&mut BigInt, Error> {
+        self.heap.bigint_mut(handle)
+    }
+
+    pub fn release(&mut self, handle: Handle) -> Result<(), Error> {
+        let receipt = self.heap.remove(handle)?;
+        self.ledger.release(&receipt);
+        Ok(())
+    }
+}

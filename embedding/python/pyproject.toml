@@ -1,0 +1,9 @@
+[project]
+name = "sericite-wasm-host"
+version = "0.1.0"
+description = "Minimal Python Wasmtime host for the experimental Sericite core"
+requires-python = ">=3.12"
+dependencies = ["wasmtime>=1"]
+
+[dependency-groups]
+dev = ["ruff>=0.17.2"]
