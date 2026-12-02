@@ -193,12 +193,48 @@ pub extern "C" fn sericite_parse_decimal(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sericite_run(
+    input_len: u32,
+    max_compile_work: u64,
+    max_work: u64,
+    max_integer_bits: u32,
+    max_output_octets: u64,
+) -> u32 {
+    run_source(
+        input_len,
+        max_compile_work,
+        max_work,
+        max_integer_bits,
+        max_output_octets,
+        false,
+    )
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sericite_compile_run(
     input_len: u32,
     max_compile_work: u64,
     max_work: u64,
     max_integer_bits: u32,
     max_output_octets: u64,
+) -> u32 {
+    run_source(
+        input_len,
+        max_compile_work,
+        max_work,
+        max_integer_bits,
+        max_output_octets,
+        true,
+    )
+}
+
+fn run_source(
+    input_len: u32,
+    max_compile_work: u64,
+    max_work: u64,
+    max_integer_bits: u32,
+    max_output_octets: u64,
+    debug_result: bool,
 ) -> u32 {
     unsafe {
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
@@ -264,33 +300,36 @@ pub extern "C" fn sericite_compile_run(
         let _ = program.dispose(&mut meter);
         return fail(error);
     }
-    let Some(result) = vm.register(&program, "result").and_then(Value::as_bigint) else {
-        let _ = record_vm(&meter, &vm, root);
-        let _ = vm.dispose(&mut meter);
-        let _ = program.dispose(&mut meter);
-        return fail(Error::name("result variable is not defined"));
-    };
-    let value = match meter.bigint(result) {
-        Ok(value) => value,
-        Err(error) => {
-            let _ = record_vm(&meter, &vm, root);
-            let _ = vm.dispose(&mut meter);
-            let _ = program.dispose(&mut meter);
-            return fail(error);
-        }
-    };
-    let text = value.to_hex();
-    let bits = value.bit_length();
     if let Err(error) = record_vm(&meter, &vm, root) {
         let _ = vm.dispose(&mut meter);
         let _ = program.dispose(&mut meter);
         return fail(error);
     }
-    if let Err(error) = set_output(&text) {
-        let _ = vm.dispose(&mut meter);
-        let _ = program.dispose(&mut meter);
-        return fail(error);
-    }
+    let bits = if debug_result {
+        let Some(result) = vm.register(&program, "result").and_then(Value::as_bigint) else {
+            let _ = vm.dispose(&mut meter);
+            let _ = program.dispose(&mut meter);
+            return fail(Error::name("result variable is not defined"));
+        };
+        let value = match meter.bigint(result) {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = vm.dispose(&mut meter);
+                let _ = program.dispose(&mut meter);
+                return fail(error);
+            }
+        };
+        let text = value.to_hex();
+        let bits = value.bit_length();
+        if let Err(error) = set_output(&text) {
+            let _ = vm.dispose(&mut meter);
+            let _ = program.dispose(&mut meter);
+            return fail(error);
+        }
+        bits
+    } else {
+        0
+    };
     if let Err(error) = vm.dispose(&mut meter) {
         let _ = program.dispose(&mut meter);
         return fail(error);

@@ -24,13 +24,15 @@ python conformance/run_reference.py
 
 ## Verify the owned kernel
 
-The current kernel provides account routes, atomic charging, unified values and heap objects, resumable jobs, incremental decimal parsing and rendering, virtual stdout, a minimal compiler, and a register VM. The source subset supports ASCII names, decimal integers, parentheses, `+`, assignments, and `print(value)` for one integer expression; the host reads a register named `result` and observes stdout through a separate channel. Full syntax, control flow, general-purpose `print`, and functions are not implemented yet.
+The current kernel provides account routes, atomic charging, unified values and heap objects, resumable jobs, incremental decimal parsing and rendering, virtual stdout, a minimal compiler, and a register VM. The source subset supports ASCII names, decimal integers, parentheses, `+`, assignments, and `print(value)` for one integer expression; the host can execute source and observe stdout directly, with a separate debug entry point that reads `result`. The shared JSON conformance runner uses an explicit support manifest and counts only cases it actually executes. Full syntax, control flow, general-purpose `print`, and functions are not implemented yet.
 
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo test --workspace
 cargo build --release --target wasm32-unknown-unknown -p sericite-core
 uv run --project embedding/python python embedding/python/smoke.py
+uv run --project embedding/python --locked python conformance/run_next.py
+python -m unittest discover -s conformance -p 'test_*.py'
 ```
 
 The Python host loads the same WASM artifact through `wasmtime`, without PyO3. The Rust core itself has no third-party dependencies.

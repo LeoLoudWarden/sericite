@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "minimal_integer_assignment_and_print",
+      "source": "value = 42\nprint(value)\n",
+      "expected": {"state": "done", "stdout": "42\n"}
+    },
+    {
+      "name": "minimal_integer_addition_and_parentheses",
+      "source": "value = 40\nprint((value + 2))\n",
+      "expected": {"state": "done", "stdout": "42\n"}
+    },
+    {
+      "name": "minimal_decimal_chunk_boundaries",
+      "source": "value = 1000000000 + 1\nprint(value)\nprint(0)\n",
+      "expected": {"state": "done", "stdout": "1000000001\n0\n"}
+    },
+    {
+      "name": "minimal_multiple_assignments_and_large_addition",
+      "source": "left = 18446744073709551615\nright = 1\nvalue = left + right\nprint(value)\n",
+      "expected": {"state": "done", "stdout": "18446744073709551616\n"}
+    }
+  ]
+}

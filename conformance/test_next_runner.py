@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+import copy
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from case_format import CaseError
+from run_next import actual_from_result, validate_support
+
+CASES = [
+    (Path("one.json"), {"name": "one"}),
+    (Path("two.json"), {"name": "two"}),
+]
+VALID_SUPPORT = {
+    "format": 1,
+    "supported": ["one"],
+    "unsupported": {"two": "missing_feature"},
+}
+
+
+class SupportManifestTests(unittest.TestCase):
+    def test_exact_classification_is_accepted(self) -> None:
+        self.assertEqual(validate_support(VALID_SUPPORT, CASES), {"one"})
+
+    def test_incomplete_or_ambiguous_classification_is_rejected(self) -> None:
+        invalid_documents = []
+
+        duplicate = copy.deepcopy(VALID_SUPPORT)
+        duplicate["supported"] = ["one", "one"]
+        invalid_documents.append(duplicate)
+
+        overlap = copy.deepcopy(VALID_SUPPORT)
+        overlap["unsupported"]["one"] = "ambiguous"
+        invalid_documents.append(overlap)
+
+        unknown = copy.deepcopy(VALID_SUPPORT)
+        unknown["unsupported"]["missing"] = "unknown"
+        invalid_documents.append(unknown)
+
+        unclassified = copy.deepcopy(VALID_SUPPORT)
+        del unclassified["unsupported"]["two"]
+        invalid_documents.append(unclassified)
+
+        empty_reason = copy.deepcopy(VALID_SUPPORT)
+        empty_reason["unsupported"]["two"] = ""
+        invalid_documents.append(empty_reason)
+
+        for document in invalid_documents:
+            with self.subTest(document=document), self.assertRaises(CaseError):
+                validate_support(document, CASES)
+
+
+class ResultMappingTests(unittest.TestCase):
+    def test_success_maps_to_done_without_an_error(self) -> None:
+        result = SimpleNamespace(status=0, stdout="42\n", text="")
+        self.assertEqual(
+            actual_from_result(result),
+            {
+                "state": "done",
+                "stdout": "42\n",
+                "error_kind": None,
+                "error_message": None,
+            },
+        )
+
+    def test_compile_and_runtime_errors_have_distinct_states(self) -> None:
+        compile_error = SimpleNamespace(status=5, stdout="", text="syntax")
+        runtime_error = SimpleNamespace(status=1, stdout="prefix", text="limit")
+        self.assertIsNone(actual_from_result(compile_error)["state"])
+        self.assertEqual(actual_from_result(compile_error)["error_kind"], "syntax_error")
+        self.assertEqual(actual_from_result(runtime_error)["state"], "error")
+        self.assertEqual(
+            actual_from_result(runtime_error)["error_kind"], "resource_exhausted"
+        )
+
+    def test_unknown_status_is_not_silently_mapped(self) -> None:
+        with self.assertRaises(ValueError):
+            actual_from_result(SimpleNamespace(status=99, stdout="", text=""))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,13 +24,15 @@ python conformance/run_reference.py
 
 ## 验证自有内核
 
-当前包含账户路由、原子收费、统一 Value 与通用堆对象、可续跑任务、增量十进制解析与渲染、虚拟 stdout、最小编译器和寄存器 VM。当前源码子集支持 ASCII 变量、十进制整数、括号、`+`、赋值和单整数表达式的 `print(value)`；宿主读取名为 `result` 的寄存器，并通过独立通道观察 stdout。完整脚本语法、控制流、通用 `print` 和函数尚未实现。
+当前包含账户路由、原子收费、统一 Value 与通用堆对象、可续跑任务、增量十进制解析与渲染、虚拟 stdout、最小编译器和寄存器 VM。当前源码子集支持 ASCII 变量、十进制整数、括号、`+`、赋值和单整数表达式的 `print(value)`；宿主可直接执行源码并观察 stdout，另有读取 `result` 的调试入口。共享 JSON 一致性运行器使用显式支持清单，只把实际执行的用例计入通过数。完整脚本语法、控制流、通用 `print` 和函数尚未实现。
 
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo test --workspace
 cargo build --release --target wasm32-unknown-unknown -p sericite-core
 uv run --project embedding/python python embedding/python/smoke.py
+uv run --project embedding/python --locked python conformance/run_next.py
+python -m unittest discover -s conformance -p 'test_*.py'
 ```
 
 Python 宿主通过 `wasmtime` 加载同一份 WASM，不使用 PyO3。核心 Rust 代码没有第三方依赖。

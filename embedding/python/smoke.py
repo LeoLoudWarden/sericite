@@ -1,92 +1,8 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
-from pathlib import Path
 
-from wasmtime import Instance, Module, Store
-
-ROOT = Path(__file__).resolve().parent.parent.parent
-WASM = ROOT / "target" / "wasm32-unknown-unknown" / "release" / "sericite_core.wasm"
-
-
-@dataclass(frozen=True)
-class Result:
-    status: int
-    text: str
-    work: int
-    bits: int
-    compile_work: int
-    retired: int
-    stdout: str
-    output_octets: int
-
-
-class WasmHost:
-    def __init__(self) -> None:
-        self.store = Store()
-        module = Module.from_file(self.store.engine, str(WASM))
-        self.instance = Instance(self.store, module, [])
-        self.exports = self.instance.exports(self.store)
-        self.memory = self.exports["memory"]
-
-    def parse(self, text: str, work: int, bits: int) -> Result:
-        encoded = text.encode("utf-8")
-        input_pointer = self.exports["sericite_input_ptr"](self.store)
-        self.memory.write(self.store, encoded, input_pointer)
-        status = self.exports["sericite_parse_decimal"](
-            self.store, len(encoded), work, bits
-        )
-        output_pointer = self.exports["sericite_output_ptr"](self.store)
-        output_length = self.exports["sericite_output_len"](self.store)
-        output = self.memory.read(
-            self.store, output_pointer, output_pointer + output_length
-        ).decode("utf-8")
-        return Result(
-            status=status,
-            text=output,
-            work=self.exports["sericite_last_work"](self.store),
-            bits=self.exports["sericite_last_bit_length"](self.store),
-            compile_work=self.exports["sericite_last_compile_work"](self.store),
-            retired=self.exports["sericite_last_retired"](self.store),
-            stdout="",
-            output_octets=0,
-        )
-
-    def run(
-        self,
-        source: str,
-        compile_work: int,
-        work: int,
-        bits: int,
-        output: int = 1024 * 1024,
-    ) -> Result:
-        encoded = source.encode("utf-8")
-        input_pointer = self.exports["sericite_input_ptr"](self.store)
-        self.memory.write(self.store, encoded, input_pointer)
-        status = self.exports["sericite_compile_run"](
-            self.store, len(encoded), compile_work, work, bits, output
-        )
-        output_pointer = self.exports["sericite_output_ptr"](self.store)
-        output_length = self.exports["sericite_output_len"](self.store)
-        output = self.memory.read(
-            self.store, output_pointer, output_pointer + output_length
-        ).decode("utf-8")
-        stdout_pointer = self.exports["sericite_stdout_ptr"](self.store)
-        stdout_length = self.exports["sericite_stdout_len"](self.store)
-        stdout = self.memory.read(
-            self.store, stdout_pointer, stdout_pointer + stdout_length
-        ).decode("utf-8")
-        return Result(
-            status=status,
-            text=output,
-            work=self.exports["sericite_last_work"](self.store),
-            bits=self.exports["sericite_last_bit_length"](self.store),
-            compile_work=self.exports["sericite_last_compile_work"](self.store),
-            retired=self.exports["sericite_last_retired"](self.store),
-            stdout=stdout,
-            output_octets=self.exports["sericite_last_output_octets"](self.store),
-        )
+from sericite_host import WasmHost
 
 
 def main() -> None:
@@ -163,6 +79,13 @@ def main() -> None:
     assert printed.text == "3b9aca01", printed
     assert printed.stdout == "1000000001\n0\n", printed
     assert printed.output_octets == len(printed.stdout.encode("utf-8")), printed
+
+    executed = host.execute(
+        "print(42)\n", compile_work=10000, work=10000, bits=4096
+    )
+    assert executed.status == 0, executed
+    assert executed.text == "", executed
+    assert executed.stdout == "42\n", executed
 
     output_denied = host.run(
         "result = 1234\nprint(result)\n",

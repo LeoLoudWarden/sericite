@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from wasmtime import Instance, Module, Store
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+WASM = ROOT / "target" / "wasm32-unknown-unknown" / "release" / "sericite_core.wasm"
+
+
+@dataclass(frozen=True)
+class Result:
+    status: int
+    text: str
+    work: int
+    bits: int
+    compile_work: int
+    retired: int
+    stdout: str
+    output_octets: int
+
+
+class WasmHost:
+    def __init__(self) -> None:
+        self.store = Store()
+        module = Module.from_file(self.store.engine, str(WASM))
+        self.instance = Instance(self.store, module, [])
+        self.exports = self.instance.exports(self.store)
+        self.memory = self.exports["memory"]
+
+    def _write_input(self, text: str) -> int:
+        encoded = text.encode("utf-8")
+        input_pointer = self.exports["sericite_input_ptr"](self.store)
+        self.memory.write(self.store, encoded, input_pointer)
+        return len(encoded)
+
+    def _result(self, status: int) -> Result:
+        output_pointer = self.exports["sericite_output_ptr"](self.store)
+        output_length = self.exports["sericite_output_len"](self.store)
+        output = self.memory.read(
+            self.store, output_pointer, output_pointer + output_length
+        ).decode("utf-8")
+        stdout_pointer = self.exports["sericite_stdout_ptr"](self.store)
+        stdout_length = self.exports["sericite_stdout_len"](self.store)
+        stdout = self.memory.read(
+            self.store, stdout_pointer, stdout_pointer + stdout_length
+        ).decode("utf-8")
+        return Result(
+            status=status,
+            text=output,
+            work=self.exports["sericite_last_work"](self.store),
+            bits=self.exports["sericite_last_bit_length"](self.store),
+            compile_work=self.exports["sericite_last_compile_work"](self.store),
+            retired=self.exports["sericite_last_retired"](self.store),
+            stdout=stdout,
+            output_octets=self.exports["sericite_last_output_octets"](self.store),
+        )
+
+    def parse(self, text: str, work: int, bits: int) -> Result:
+        input_length = self._write_input(text)
+        status = self.exports["sericite_parse_decimal"](
+            self.store, input_length, work, bits
+        )
+        return self._result(status)
+
+    def _run(
+        self,
+        export: str,
+        source: str,
+        compile_work: int,
+        work: int,
+        bits: int,
+        output: int,
+    ) -> Result:
+        input_length = self._write_input(source)
+        status = self.exports[export](
+            self.store, input_length, compile_work, work, bits, output
+        )
+        return self._result(status)
+
+    def run(
+        self,
+        source: str,
+        compile_work: int,
+        work: int,
+        bits: int,
+        output: int = 1024 * 1024,
+    ) -> Result:
+        return self._run(
+            "sericite_compile_run", source, compile_work, work, bits, output
+        )
+
+    def execute(
+        self,
+        source: str,
+        compile_work: int,
+        work: int,
+        bits: int,
+        output: int = 1024 * 1024,
+    ) -> Result:
+        return self._run("sericite_run", source, compile_work, work, bits, output)
