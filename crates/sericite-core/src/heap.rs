@@ -58,8 +58,13 @@ impl BigInt {
 }
 
 #[derive(Debug)]
+pub enum Object {
+    BigInt(BigInt),
+}
+
+#[derive(Debug)]
 pub(crate) struct HeapObject {
-    pub bigint: BigInt,
+    pub object: Object,
     pub receipt: AllocationReceipt,
 }
 
@@ -97,34 +102,43 @@ impl Heap {
     pub(crate) fn insert(
         &mut self,
         index: usize,
-        bigint: BigInt,
+        object: Object,
         receipt: AllocationReceipt,
     ) -> Handle {
         let slot = &mut self.slots[index];
-        slot.object = Some(HeapObject { bigint, receipt });
+        slot.object = Some(HeapObject { object, receipt });
         Handle {
             index,
             generation: slot.generation,
         }
     }
 
-    pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {
+    pub fn object(&self, handle: Handle) -> Result<&Object, Error> {
         self.slot(handle)?
             .object
             .as_ref()
-            .map(|object| &object.bigint)
+            .map(|object| &object.object)
             .ok_or_else(|| Error::internal("heap handle is not live"))
+    }
+
+    pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {
+        match self.object(handle)? {
+            Object::BigInt(bigint) => Ok(bigint),
+        }
     }
 
     pub fn bigint_mut(&mut self, handle: Handle) -> Result<&mut BigInt, Error> {
-        self.slot_mut(handle)?
+        let slot = self.slot_mut(handle)?;
+        let object = slot
             .object
             .as_mut()
-            .map(|object| &mut object.bigint)
-            .ok_or_else(|| Error::internal("heap handle is not live"))
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::BigInt(bigint) => Ok(bigint),
+        }
     }
 
-    pub(crate) fn remove(&mut self, handle: Handle) -> Result<AllocationReceipt, Error> {
+    pub(crate) fn remove(&mut self, handle: Handle) -> Result<HeapObject, Error> {
         let slot = self.slot_mut(handle)?;
         let object = slot
             .object
@@ -132,7 +146,7 @@ impl Heap {
             .ok_or_else(|| Error::internal("heap handle is not live"))?;
         slot.generation = slot.generation.wrapping_add(1);
         self.free.push(handle.index);
-        Ok(object.receipt)
+        Ok(object)
     }
 
     fn slot(&self, handle: Handle) -> Result<&Slot, Error> {

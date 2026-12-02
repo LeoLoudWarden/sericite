@@ -5,6 +5,7 @@ pub mod error;
 pub mod heap;
 pub mod isa;
 pub mod job;
+pub mod value;
 pub mod vm;
 
 #[cfg(target_arch = "wasm32")]
@@ -12,7 +13,7 @@ mod wasm;
 
 use accounting::{Account, AccountId, AccountRoute, Ledger, Meter, ResourceLimits};
 use error::Error;
-use heap::{BigInt, Handle, Heap};
+use heap::{BigInt, Handle, Heap, Object};
 
 #[derive(Debug)]
 pub struct Kernel {
@@ -56,6 +57,10 @@ impl Kernel {
 
     pub fn meter(&mut self, route: AccountRoute) -> Meter<'_> {
         Meter::new(&mut self.ledger, &mut self.heap, route)
+    }
+
+    pub fn object(&self, handle: Handle) -> Result<&Object, Error> {
+        self.heap.object(handle)
     }
 
     pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {

@@ -82,7 +82,7 @@ v0 使用规范指定的确定性哈希算法和固定种子规则，使相同�
 
 root 编译 work 只进入 CompileSession，不进入 VM Account。token、AST 等临时空间在编译结束或失败后释放 live 账；常量与 CodeUnit 保留到程序显式销毁。
 
-CodeUnit 的基础逻辑字节为 `64 + 16 * instruction_capacity + 8 * constant_capacity + 24 * variable_capacity`，变量名实际字节另计。容量取 Rust 缓冲实际报告的容量。VM 寄存器与自有结果槽各按每槽 8 字节计，寄存器初始化每个槽计 1 work。
+CodeUnit 的基础逻辑字节为 `64 + 16 * instruction_capacity + size_of::<Value>() * constant_capacity + 24 * variable_capacity`，变量名实际字节另计。容量取 Rust 缓冲实际报告的容量。VM 寄存器槽按 `size_of::<Option<Value>>()` 计，自有结果 Handle 槽按每槽 8 字节计，寄存器初始化每个槽计 1 work。
 
 `LOAD_CONST` 和 `MOVE` 各收一次指令基础成本并立即退休。`ADD` 先收指令基础成本，再收一次原生入口成本；同号相加每个 limb 计 1，异号时每个比较 limb 和相减 limb 各计 1。只有结果写回目标寄存器后才增加 `instructions_retired`，恢复 pending continuation 不重复收指令基础成本。
 

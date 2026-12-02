@@ -4,8 +4,9 @@ use crate::error::Error;
 use crate::heap::Handle;
 use crate::isa::Instruction;
 use crate::job::{Job, Progress};
+use crate::value::Value;
 
-const REGISTER_SLOT_BYTES: u64 = 8;
+const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
 const OWNED_SLOT_BYTES: u64 = 8;
 
 #[derive(Debug, Clone, Copy)]
@@ -180,7 +181,7 @@ struct PendingAdd {
 
 #[derive(Debug)]
 pub struct RegisterVm {
-    registers: Vec<Option<Handle>>,
+    registers: Vec<Option<Value>>,
     owned: Vec<Handle>,
     pc: usize,
     pending: Option<PendingAdd>,
@@ -242,7 +243,7 @@ impl RegisterVm {
         self.instructions_retired
     }
 
-    pub fn register(&self, program: &CompiledProgram, name: &str) -> Option<Handle> {
+    pub fn register(&self, program: &CompiledProgram, name: &str) -> Option<Value> {
         let index = program.variable(name)? as usize;
         self.registers.get(index).copied().flatten()
     }
@@ -260,7 +261,7 @@ impl RegisterVm {
                 Progress::Continue => return Ok(Progress::Continue),
                 Progress::Done(handle) => {
                     let dst = pending.dst as usize;
-                    self.registers[dst] = Some(handle);
+                    self.registers[dst] = Some(Value::BigInt(handle));
                     self.owned.push(handle);
                     self.pending = None;
                     self.pc += 1;
@@ -311,13 +312,15 @@ impl RegisterVm {
                     .get(left as usize)
                     .copied()
                     .flatten()
-                    .ok_or_else(|| Error::internal("left register is empty"))?;
+                    .and_then(Value::as_bigint)
+                    .ok_or_else(|| Error::internal("left register is not a bigint"))?;
                 let right = self
                     .registers
                     .get(right as usize)
                     .copied()
                     .flatten()
-                    .ok_or_else(|| Error::internal("right register is empty"))?;
+                    .and_then(Value::as_bigint)
+                    .ok_or_else(|| Error::internal("right register is not a bigint"))?;
                 let job = BigIntAddJob::new(left, right, meter)?;
                 self.pending = Some(PendingAdd { job, dst });
             }

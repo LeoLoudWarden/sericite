@@ -2,6 +2,7 @@ use crate::Kernel;
 use crate::accounting::ResourceLimits;
 use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
+use crate::value::Value;
 use crate::vm::RegisterVm;
 
 const BUFFER_CAPACITY: usize = 64 * 1024;
@@ -207,7 +208,7 @@ pub extern "C" fn sericite_compile_run(
         let _ = program.dispose(&mut meter);
         return fail(error);
     }
-    let Some(result) = vm.register(&program, "result") else {
+    let Some(result) = vm.register(&program, "result").and_then(Value::as_bigint) else {
         let _ = vm.dispose(&mut meter);
         let _ = program.dispose(&mut meter);
         return fail(Error::name("result variable is not defined"));

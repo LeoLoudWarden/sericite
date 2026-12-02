@@ -24,7 +24,7 @@ python conformance/run_reference.py
 
 ## 验证自有内核
 
-阶段 2 目前包含账户路由、原子收费、自管大整数堆对象、可续跑任务、增量十进制解析、最小编译器和寄存器 VM。当前源码子集支持 ASCII 变量、十进制整数、括号、`+` 与赋值；宿主读取名为 `result` 的寄存器。完整脚本语法、控制流、`print` 和函数尚未实现。
+当前包含账户路由、原子收费、统一 Value 与通用堆对象、可续跑任务、增量十进制解析、最小编译器和寄存器 VM。当前源码子集支持 ASCII 变量、十进制整数、括号、`+` 与赋值；宿主读取名为 `result` 的寄存器。完整脚本语法、控制流、`print` 和函数尚未实现。
 
 ```bash
 rustup target add wasm32-unknown-unknown

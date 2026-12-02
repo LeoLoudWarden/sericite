@@ -1,5 +1,6 @@
 use crate::error::{Error, ResourceKind};
-use crate::heap::{BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap};
+use crate::heap::{BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap, Object};
+use crate::value::Value;
 
 pub type AccountId = usize;
 
@@ -370,7 +371,7 @@ impl<'a> Meter<'a> {
             bytes: actual_bytes,
             objects: 1,
         };
-        Ok(self.heap.insert(index, bigint, receipt))
+        Ok(self.heap.insert(index, Object::BigInt(bigint), receipt))
     }
 
     pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {
@@ -399,9 +400,16 @@ impl<'a> Meter<'a> {
         Ok(self.ledger.account(id)?.live_heap_bytes)
     }
 
+    pub fn release_value(&mut self, value: Value) -> Result<(), Error> {
+        if let Some(handle) = value.as_handle() {
+            self.release(handle)?;
+        }
+        Ok(())
+    }
+
     pub fn release(&mut self, handle: Handle) -> Result<(), Error> {
-        let receipt = self.heap.remove(handle)?;
-        self.ledger.release(&receipt);
+        let object = self.heap.remove(handle)?;
+        self.ledger.release(&object.receipt);
         Ok(())
     }
 }

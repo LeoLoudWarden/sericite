@@ -8,6 +8,7 @@ use crate::isa::{
     VARIABLE_SLOT_BYTES,
 };
 use crate::job::Progress;
+use crate::value::Value;
 
 const TOKEN_BYTES: u64 = 32;
 const AST_NODE_BYTES: u64 = 48;
@@ -479,7 +480,7 @@ impl CodeGenerator<'_, '_> {
             Expression::Integer(text) => {
                 let handle = self.parse_constant(text)?;
                 let constant = self.code.constants.len() as u32;
-                self.code.constants.push(handle);
+                self.code.constants.push(Value::BigInt(handle));
                 let dst = self.temporary()?;
                 self.emit(Instruction::LoadConst { dst, constant })?;
                 Ok(dst)
@@ -531,8 +532,8 @@ impl CompiledProgram {
     }
 
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        for handle in self.code.constants.drain(..) {
-            meter.release(handle)?;
+        for value in self.code.constants.drain(..) {
+            meter.release_value(value)?;
         }
         for receipt in self.receipts.drain(..) {
             meter.release_scratch(receipt);
@@ -614,8 +615,8 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         generator.emit(Instruction::Return)
     })();
     if let Err(error) = generated {
-        for handle in generator.code.constants.drain(..) {
-            generator.session.meter.release(handle)?;
+        for value in generator.code.constants.drain(..) {
+            generator.session.meter.release_value(value)?;
         }
         for receipt in generator.receipts.drain(..) {
             generator.session.meter.release_scratch(receipt);

@@ -54,7 +54,10 @@ fn minimal_vm_executes_constants_moves_and_bigint_addition() {
     let mut meter = kernel.meter(route);
     let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
     vm.run(&program, &mut meter).unwrap();
-    let result = vm.register(&program, "result").unwrap();
+    let result = vm
+        .register(&program, "result")
+        .and_then(sericite_core::value::Value::as_bigint)
+        .unwrap();
     assert_eq!(meter.bigint(result).unwrap().to_hex(), "100000000");
     assert_eq!(
         vm.instructions_retired(),
@@ -81,7 +84,10 @@ fn compiler_accepts_six_thousand_digit_literal() {
     let mut meter = kernel.meter(route);
     let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
     vm.run(&program, &mut meter).unwrap();
-    let result = vm.register(&program, "result").unwrap();
+    let result = vm
+        .register(&program, "result")
+        .and_then(sericite_core::value::Value::as_bigint)
+        .unwrap();
     assert_eq!(meter.bigint(result).unwrap().bit_length(), 19932);
     drop(meter);
     dispose(&mut kernel, vm, program);
