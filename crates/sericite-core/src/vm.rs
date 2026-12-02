@@ -12,6 +12,7 @@ use crate::isa::Instruction;
 use crate::job::{Job, Progress};
 use crate::native::NativeCallJob;
 use crate::output::{PrintJob, VirtualStdout};
+use crate::sequence::{IndexJob, SequenceJob, set_index};
 use crate::text::StringConcatJob;
 use crate::value::Value;
 
@@ -49,12 +50,26 @@ struct PendingNumeric {
 }
 
 #[derive(Debug)]
+struct PendingSequence {
+    job: SequenceJob,
+    dst: u32,
+}
+
+#[derive(Debug)]
+struct PendingIndex {
+    job: IndexJob,
+    dst: u32,
+}
+
+#[derive(Debug)]
 enum PendingOperation {
     Arithmetic(PendingArithmetic),
     Concat(PendingConcat),
     Compare(PendingCompare),
     Native(PendingNative),
     Numeric(PendingNumeric),
+    Sequence(PendingSequence),
+    Index(PendingIndex),
     Print(PrintJob),
 }
 
@@ -179,6 +194,9 @@ impl RegisterVm {
             Value::BigInt(handle) => Ok(!meter.bigint(handle)?.is_zero()),
             Value::Float(bits) => Ok(!crate::float::is_zero(bits)),
             Value::String(handle) => Ok(!meter.string(handle)?.is_empty()),
+            Value::List(handle) | Value::Tuple(handle) => {
+                Ok(!meter.sequence(handle)?.elements.is_empty())
+            }
             Value::Vm(_) => Ok(true),
         }
     }
@@ -233,6 +251,12 @@ impl RegisterVm {
                         if let Some(handle) = value.as_handle() {
                             self.owned.push(handle);
                         }
+                        if let Some((created, receipt)) = pending.job.take_created() {
+                            self.owned.extend(created);
+                            if let Some(receipt) = receipt {
+                                self.receipts.push(receipt);
+                            }
+                        }
                         self.pending = None;
                         self.pc += 1;
                         self.instructions_retired += 1;
@@ -243,6 +267,40 @@ impl RegisterVm {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(bits) => {
                         self.registers[pending.dst as usize] = Some(Value::Float(bits));
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::Sequence(pending) => {
+                    match pending.job.step_with(
+                        &self.registers,
+                        &program.code.native_arguments,
+                        meter,
+                    )? {
+                        Progress::Continue => return Ok(Progress::Continue),
+                        Progress::Done(value) => {
+                            self.registers[pending.dst as usize] = Some(value);
+                            if let Some(handle) = value.as_handle() {
+                                self.owned.push(handle);
+                            }
+                            self.pending = None;
+                            self.pc += 1;
+                            self.instructions_retired += 1;
+                            return Ok(Progress::Continue);
+                        }
+                    }
+                }
+                PendingOperation::Index(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(value) => {
+                        self.registers[pending.dst as usize] = Some(value);
+                        if pending.job.creates_new_handle()
+                            && let Some(handle) = value.as_handle()
+                        {
+                            self.owned.push(handle);
+                        }
                         self.pending = None;
                         self.pc += 1;
                         self.instructions_retired += 1;
@@ -306,6 +364,26 @@ impl RegisterVm {
                         let job = StringConcatJob::new(left, right, meter)?;
                         self.pending = Some(PendingOperation::Concat(PendingConcat { job, dst }));
                     }
+                    (Value::List(left), Value::List(right)) => {
+                        let job = SequenceJob::concatenate(
+                            left,
+                            right,
+                            crate::value::SequenceKind::List,
+                            meter,
+                        )?;
+                        self.pending =
+                            Some(PendingOperation::Sequence(PendingSequence { job, dst }));
+                    }
+                    (Value::Tuple(left), Value::Tuple(right)) => {
+                        let job = SequenceJob::concatenate(
+                            left,
+                            right,
+                            crate::value::SequenceKind::Tuple,
+                            meter,
+                        )?;
+                        self.pending =
+                            Some(PendingOperation::Sequence(PendingSequence { job, dst }));
+                    }
                     (Value::Float(_), Value::BigInt(_) | Value::Float(_))
                     | (Value::BigInt(_), Value::Float(_)) => {
                         self.start_numeric(dst, left, right, NumericOperation::Add, meter)?;
@@ -333,7 +411,36 @@ impl RegisterVm {
             Instruction::Multiply { dst, left, right } => {
                 let left = self.operand(left)?;
                 let right = self.operand(right)?;
-                if let (Value::BigInt(left), Value::BigInt(right)) = (left, right) {
+                let sequence = match (left, right) {
+                    (Value::List(handle), Value::BigInt(_)) => {
+                        Some((handle, right, crate::value::SequenceKind::List))
+                    }
+                    (Value::BigInt(_), Value::List(handle)) => {
+                        Some((handle, left, crate::value::SequenceKind::List))
+                    }
+                    (Value::Tuple(handle), Value::BigInt(_)) => {
+                        Some((handle, right, crate::value::SequenceKind::Tuple))
+                    }
+                    (Value::BigInt(_), Value::Tuple(handle)) => {
+                        Some((handle, left, crate::value::SequenceKind::Tuple))
+                    }
+                    (Value::String(handle), Value::BigInt(_)) => {
+                        Some((handle, right, crate::value::SequenceKind::List))
+                    }
+                    (Value::BigInt(_), Value::String(handle)) => {
+                        Some((handle, left, crate::value::SequenceKind::List))
+                    }
+                    _ => None,
+                };
+                if let Some((sequence, count, kind)) = sequence {
+                    let job =
+                        if matches!(left, Value::String(_)) || matches!(right, Value::String(_)) {
+                            SequenceJob::repeat_string(sequence, count, meter)?
+                        } else {
+                            SequenceJob::repeat(sequence, count, kind, meter)?
+                        };
+                    self.pending = Some(PendingOperation::Sequence(PendingSequence { job, dst }));
+                } else if let (Value::BigInt(left), Value::BigInt(right)) = (left, right) {
                     let job = BigIntMultiplyJob::new(left, right, meter)?;
                     self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
                         job: BigIntJob::Multiply(job),
@@ -414,6 +521,49 @@ impl RegisterVm {
                 }
                 _ => return Err(Error::type_error("unary minus requires a number")),
             },
+            Instruction::BuildSequence {
+                dst,
+                kind,
+                elements_start,
+                elements_len,
+            } => {
+                let job = SequenceJob::construct(kind, elements_start, elements_len, meter)?;
+                self.pending = Some(PendingOperation::Sequence(PendingSequence { job, dst }));
+            }
+            Instruction::GetIndex { dst, target, index } => {
+                let target = self.operand(target)?;
+                let index = self.operand(index)?;
+                let job = IndexJob::new(target, index, meter)?;
+                self.pending = Some(PendingOperation::Index(PendingIndex { job, dst }));
+            }
+            Instruction::Slice {
+                dst,
+                target,
+                start,
+                stop,
+                step,
+            } => {
+                let target = self.operand(target)?;
+                let start = self.operand(start)?;
+                let stop = self.operand(stop)?;
+                let step = self.operand(step)?;
+                let job = SequenceJob::slice(target, Some(start), Some(stop), Some(step), meter)?;
+                self.pending = Some(PendingOperation::Sequence(PendingSequence { job, dst }));
+            }
+            Instruction::SetIndex {
+                target,
+                index,
+                value,
+            } => {
+                set_index(
+                    self.operand(target)?,
+                    self.operand(index)?,
+                    self.operand(value)?,
+                    meter,
+                )?;
+                self.pc += 1;
+                self.instructions_retired += 1;
+            }
             Instruction::Not { dst, src } => {
                 meter.work(1)?;
                 let value = self.operand(src)?;
@@ -428,11 +578,13 @@ impl RegisterVm {
             }
             Instruction::Len { dst, src } => {
                 meter.work(1)?;
-                let handle = self
-                    .operand(src)?
-                    .as_string()
-                    .ok_or_else(|| Error::type_error("len currently requires a string"))?;
-                let length = meter.string(handle)?.len();
+                let length = match self.operand(src)? {
+                    Value::String(handle) => meter.string(handle)?.len(),
+                    Value::List(handle) | Value::Tuple(handle) => {
+                        meter.sequence(handle)?.elements.len() as u64
+                    }
+                    _ => return Err(Error::type_error("len requires a string or sequence")),
+                };
                 let output = meter.allocate_bigint(2)?;
                 let initialized = (|| {
                     let bigint = meter.bigint_mut(output)?;
@@ -551,6 +703,8 @@ impl RegisterVm {
                 PendingOperation::Compare(_) => {}
                 PendingOperation::Native(pending) => pending.job.abort(meter)?,
                 PendingOperation::Numeric(_) => {}
+                PendingOperation::Sequence(pending) => pending.job.abort(meter)?,
+                PendingOperation::Index(_) => {}
                 PendingOperation::Print(job) => job.abort(meter)?,
             }
         }

@@ -5,7 +5,8 @@ use crate::float::{FloatFromIntegerJob, FloatToIntegerJob, is_zero};
 use crate::float_parse::FloatParseJob;
 use crate::heap::Handle;
 use crate::job::{Job, Progress};
-use crate::value::Value;
+use crate::sequence::SequenceJob;
+use crate::value::{SequenceKind, Value};
 
 #[derive(Debug, Clone, Copy)]
 enum IntegerTextPhase {
@@ -170,6 +171,8 @@ pub enum ConversionKind {
     Int,
     Float,
     Bool,
+    List,
+    Tuple,
 }
 
 #[derive(Debug)]
@@ -179,6 +182,7 @@ enum ConversionPhase {
     FloatFromInteger(FloatFromIntegerJob),
     FloatToInteger(FloatToIntegerJob),
     CopyInteger(BigIntShiftJob),
+    Sequence(Box<SequenceJob>),
     Ready(Value),
 }
 
@@ -195,6 +199,17 @@ impl ConversionJob {
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         let phase = match kind {
+            ConversionKind::List | ConversionKind::Tuple => {
+                ConversionPhase::Sequence(Box::new(SequenceJob::convert(
+                    if kind == ConversionKind::List {
+                        SequenceKind::List
+                    } else {
+                        SequenceKind::Tuple
+                    },
+                    value,
+                    meter,
+                )?))
+            }
             ConversionKind::Bool => ConversionPhase::Ready(Value::Bool(match value {
                 None => false,
                 Some(Value::None) => false,
@@ -202,6 +217,9 @@ impl ConversionJob {
                 Some(Value::BigInt(handle)) => !meter.bigint(handle)?.is_zero(),
                 Some(Value::Float(bits)) => !is_zero(bits),
                 Some(Value::String(handle)) => !meter.string(handle)?.is_empty(),
+                Some(Value::List(handle) | Value::Tuple(handle)) => {
+                    !meter.sequence(handle)?.elements.is_empty()
+                }
                 Some(Value::Vm(_)) => true,
             })),
             ConversionKind::Int => match value {
@@ -252,7 +270,17 @@ impl ConversionJob {
             ConversionPhase::FloatFromInteger(_) => Ok(()),
             ConversionPhase::FloatToInteger(job) => job.abort(meter),
             ConversionPhase::CopyInteger(job) => job.abort(meter),
+            ConversionPhase::Sequence(job) => job.abort(meter),
             ConversionPhase::Ready(value) => meter.release_value(value),
+        }
+    }
+
+    pub fn take_created(
+        &mut self,
+    ) -> Option<(Vec<Handle>, Option<crate::accounting::AllocationReceipt>)> {
+        match &mut self.phase {
+            ConversionPhase::Sequence(job) => job.take_created(),
+            _ => None,
         }
     }
 
@@ -299,6 +327,13 @@ impl ConversionJob {
                 Progress::Done(handle) => {
                     self.finished = true;
                     Ok(Progress::Done(Value::BigInt(handle)))
+                }
+            },
+            ConversionPhase::Sequence(job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(value))
                 }
             },
             ConversionPhase::Ready(value) => {

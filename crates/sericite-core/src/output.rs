@@ -1,5 +1,5 @@
 use crate::Kernel;
-use crate::accounting::{AccountId, Meter};
+use crate::accounting::{AccountId, AllocationReceipt, Meter};
 use crate::decimal::{DecimalRenderJob, DecimalText};
 use crate::error::Error;
 use crate::float_render::{FloatRenderJob, FloatText};
@@ -158,17 +158,19 @@ struct DecimalOutputJob {
     chunk: usize,
     value: u32,
     divisor: u32,
+    newline: bool,
     finished: bool,
 }
 
 impl DecimalOutputJob {
-    fn new(text: DecimalText) -> Self {
+    fn new(text: DecimalText, newline: bool) -> Self {
         Self {
             text: Some(text),
             phase: OutputPhase::Start,
             chunk: 0,
             value: 0,
             divisor: 1,
+            newline,
             finished: false,
         }
     }
@@ -254,7 +256,9 @@ impl DecimalOutputJob {
                 Ok(Progress::Continue)
             }
             OutputPhase::Newline => {
-                meter.write_stdout(stdout, b'\n')?;
+                if self.newline {
+                    meter.write_stdout(stdout, b'\n')?;
+                }
                 self.phase = OutputPhase::Done;
                 Ok(Progress::Continue)
             }
@@ -278,6 +282,7 @@ enum PrintPhase {
 #[derive(Debug)]
 pub struct DecimalPrintJob {
     phase: PrintPhase,
+    newline: bool,
     finished: bool,
 }
 
@@ -285,8 +290,19 @@ impl DecimalPrintJob {
     pub fn new(input: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
         Ok(Self {
             phase: PrintPhase::Render(DecimalRenderJob::new(input, meter)?),
+            newline: true,
             finished: false,
         })
+    }
+
+    pub fn with_newline(
+        input: Handle,
+        meter: &mut Meter<'_>,
+        newline: bool,
+    ) -> Result<Self, Error> {
+        let mut job = Self::new(input, meter)?;
+        job.newline = newline;
+        Ok(job)
     }
 
     pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -311,7 +327,7 @@ impl DecimalPrintJob {
             PrintPhase::Render(job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(text) => {
-                    self.phase = PrintPhase::Write(DecimalOutputJob::new(text));
+                    self.phase = PrintPhase::Write(DecimalOutputJob::new(text, self.newline));
                     Ok(Progress::Continue)
                 }
             },
@@ -338,6 +354,7 @@ enum FloatPrintPhase {
 #[derive(Debug)]
 pub struct FloatPrintJob {
     phase: FloatPrintPhase,
+    newline: bool,
     finished: bool,
 }
 
@@ -345,8 +362,15 @@ impl FloatPrintJob {
     pub fn new(input: u64, meter: &mut Meter<'_>) -> Result<Self, Error> {
         Ok(Self {
             phase: FloatPrintPhase::Render(Box::new(FloatRenderJob::new(input, meter)?)),
+            newline: true,
             finished: false,
         })
+    }
+
+    pub fn with_newline(input: u64, meter: &mut Meter<'_>, newline: bool) -> Result<Self, Error> {
+        let mut job = Self::new(input, meter)?;
+        job.newline = newline;
+        Ok(job)
     }
 
     pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -387,7 +411,9 @@ impl FloatPrintJob {
                     meter.write_stdout(stdout, byte)?;
                     *position += 1;
                 } else if *position == length {
-                    meter.write_stdout(stdout, b'\n')?;
+                    if self.newline {
+                        meter.write_stdout(stdout, b'\n')?;
+                    }
                     *position += 1;
                 } else {
                     text.take().unwrap().dispose(meter);
@@ -401,6 +427,183 @@ impl FloatPrintJob {
 }
 
 #[derive(Debug)]
+struct SequenceFrame {
+    handle: Handle,
+    kind: crate::value::SequenceKind,
+    index: usize,
+    length: usize,
+    comma_done: bool,
+}
+
+#[derive(Debug)]
+pub struct SequencePrintJob {
+    frames: Vec<SequenceFrame>,
+    receipt: Option<AllocationReceipt>,
+    punctuation: Option<(&'static [u8], usize)>,
+    pending: Option<Box<PrintJob>>,
+    next_value: Option<Value>,
+    trailing_newline: bool,
+    newline_done: bool,
+    finished: bool,
+}
+
+impl SequencePrintJob {
+    fn new(value: Value, meter: &mut Meter<'_>, trailing_newline: bool) -> Result<Self, Error> {
+        meter.work(1)?;
+        let bytes = 64 * size_of::<SequenceFrame>() as u64;
+        let receipt = meter.allocate_scratch(bytes)?;
+        let mut frames = Vec::new();
+        if frames.try_reserve_exact(64).is_err() {
+            meter.release_scratch(receipt);
+            return Err(Error::internal("sequence render stack allocation failed"));
+        }
+        let (handle, kind) = value.as_sequence().unwrap();
+        let length = meter.sequence(handle)?.elements.len();
+        frames.push(SequenceFrame {
+            handle,
+            kind,
+            index: 0,
+            length,
+            comma_done: false,
+        });
+        Ok(Self {
+            frames,
+            receipt: Some(receipt),
+            punctuation: Some((
+                if kind == crate::value::SequenceKind::List {
+                    b"["
+                } else {
+                    b"("
+                },
+                0,
+            )),
+            pending: None,
+            next_value: None,
+            trailing_newline,
+            newline_done: false,
+            finished: false,
+        })
+    }
+
+    fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(job) = self.pending {
+            job.abort(meter)?;
+        }
+        if let Some(receipt) = self.receipt {
+            meter.release_scratch(receipt);
+        }
+        Ok(())
+    }
+
+    fn start_value(&mut self, value: Value, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some((handle, kind)) = value.as_sequence() {
+            let active = self.frames.iter().any(|frame| frame.handle == handle);
+            if active || self.frames.len() == 64 {
+                let text: &'static [u8] = if active {
+                    if kind == crate::value::SequenceKind::List {
+                        b"[...]"
+                    } else {
+                        b"(...)"
+                    }
+                } else {
+                    b"<max depth>"
+                };
+                self.punctuation = Some((text, 0));
+            } else {
+                let length = meter.sequence(handle)?.elements.len();
+                self.frames.push(SequenceFrame {
+                    handle,
+                    kind,
+                    index: 0,
+                    length,
+                    comma_done: false,
+                });
+                self.punctuation = Some((
+                    if kind == crate::value::SequenceKind::List {
+                        b"["
+                    } else {
+                        b"("
+                    },
+                    0,
+                ));
+            }
+        } else {
+            self.pending = Some(Box::new(PrintJob::nested(value, meter)?));
+        }
+        Ok(())
+    }
+
+    fn step(
+        &mut self,
+        stdout: &mut VirtualStdout,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        if self.finished {
+            return Err(Error::internal("sequence print job has already finished"));
+        }
+        if let Some((bytes, position)) = &mut self.punctuation {
+            if *position < bytes.len() {
+                meter.write_stdout(stdout, bytes[*position])?;
+                *position += 1;
+                return Ok(Progress::Continue);
+            }
+            self.punctuation = None;
+        }
+        if let Some(job) = &mut self.pending {
+            if let Progress::Done(()) = job.step(stdout, meter)? {
+                self.pending = None;
+            }
+            return Ok(Progress::Continue);
+        }
+        if let Some(value) = self.next_value.take() {
+            self.start_value(value, meter)?;
+            return Ok(Progress::Continue);
+        }
+        let Some(frame) = self.frames.last_mut() else {
+            if self.trailing_newline && !self.newline_done {
+                self.newline_done = true;
+                self.punctuation = Some((b"\n", 0));
+                return Ok(Progress::Continue);
+            }
+            if let Some(receipt) = self.receipt.take() {
+                meter.release_scratch(receipt);
+            }
+            self.finished = true;
+            return Ok(Progress::Done(()));
+        };
+        if frame.index < frame.length {
+            let index = frame.index;
+            frame.index += 1;
+            let value = meter.sequence(frame.handle)?.elements[index];
+            if index != 0 {
+                self.next_value = Some(value);
+                self.punctuation = Some((b", ", 0));
+            } else {
+                self.next_value = Some(value);
+            }
+            return Ok(Progress::Continue);
+        }
+        if frame.kind == crate::value::SequenceKind::Tuple && frame.length == 1 && !frame.comma_done
+        {
+            frame.comma_done = true;
+            self.punctuation = Some((b",", 0));
+            return Ok(Progress::Continue);
+        }
+        let kind = frame.kind;
+        self.frames.pop();
+        self.punctuation = Some((
+            if kind == crate::value::SequenceKind::List {
+                b"]"
+            } else {
+                b")"
+            },
+            0,
+        ));
+        Ok(Progress::Continue)
+    }
+}
+
+#[derive(Debug)]
 enum ValuePrintPhase {
     Scalar {
         bytes: &'static [u8],
@@ -409,55 +612,87 @@ enum ValuePrintPhase {
     String {
         handle: Handle,
         position: usize,
+        opened: bool,
+        closed: bool,
+        escape: Option<u8>,
     },
     Decimal(DecimalPrintJob),
     Float(Box<FloatPrintJob>),
+    Sequence(Box<SequencePrintJob>),
 }
 
 #[derive(Debug)]
 pub struct PrintJob {
     phase: ValuePrintPhase,
+    trailing_newline: bool,
+    repr_strings: bool,
     finished: bool,
 }
 
 impl PrintJob {
     pub fn new(value: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        let phase = match value {
-            Value::BigInt(handle) => ValuePrintPhase::Decimal(DecimalPrintJob::new(handle, meter)?),
-            Value::Float(bits) => {
-                ValuePrintPhase::Float(Box::new(FloatPrintJob::new(bits, meter)?))
-            }
-            Value::None => {
-                meter.work(1)?;
-                ValuePrintPhase::Scalar {
-                    bytes: b"None\n",
-                    position: 0,
-                }
-            }
-            Value::Bool(value) => {
-                meter.work(1)?;
-                ValuePrintPhase::Scalar {
-                    bytes: if value { b"True\n" } else { b"False\n" },
-                    position: 0,
-                }
-            }
-            Value::String(handle) => {
-                meter.work(1)?;
-                ValuePrintPhase::String {
+        Self::with_mode(value, meter, true, false)
+    }
+
+    pub fn nested(value: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        Self::with_mode(value, meter, false, true)
+    }
+
+    fn with_mode(
+        value: Value,
+        meter: &mut Meter<'_>,
+        trailing_newline: bool,
+        repr_strings: bool,
+    ) -> Result<Self, Error> {
+        let phase =
+            match value {
+                Value::BigInt(handle) => ValuePrintPhase::Decimal(DecimalPrintJob::with_newline(
                     handle,
-                    position: 0,
+                    meter,
+                    trailing_newline,
+                )?),
+                Value::Float(bits) => ValuePrintPhase::Float(Box::new(
+                    FloatPrintJob::with_newline(bits, meter, trailing_newline)?,
+                )),
+                Value::None => {
+                    meter.work(1)?;
+                    ValuePrintPhase::Scalar {
+                        bytes: b"None",
+                        position: 0,
+                    }
                 }
-            }
-            Value::Vm(_) => {
-                meter.work(1)?;
-                ValuePrintPhase::Scalar {
-                    bytes: b"<VM>\n",
-                    position: 0,
+                Value::Bool(value) => {
+                    meter.work(1)?;
+                    ValuePrintPhase::Scalar {
+                        bytes: if value { b"True" } else { b"False" },
+                        position: 0,
+                    }
                 }
-            }
-        };
+                Value::String(handle) => {
+                    meter.work(1)?;
+                    ValuePrintPhase::String {
+                        handle,
+                        position: 0,
+                        opened: false,
+                        closed: false,
+                        escape: None,
+                    }
+                }
+                Value::List(_) | Value::Tuple(_) => ValuePrintPhase::Sequence(Box::new(
+                    SequencePrintJob::new(value, meter, trailing_newline)?,
+                )),
+                Value::Vm(_) => {
+                    meter.work(1)?;
+                    ValuePrintPhase::Scalar {
+                        bytes: b"<VM>",
+                        position: 0,
+                    }
+                }
+            };
         Ok(Self {
             phase,
+            trailing_newline,
+            repr_strings,
             finished: false,
         })
     }
@@ -467,6 +702,7 @@ impl PrintJob {
             ValuePrintPhase::Scalar { .. } | ValuePrintPhase::String { .. } => Ok(()),
             ValuePrintPhase::Decimal(job) => job.abort(meter),
             ValuePrintPhase::Float(job) => job.abort(meter),
+            ValuePrintPhase::Sequence(job) => job.abort(meter),
         }
     }
 
@@ -480,22 +716,57 @@ impl PrintJob {
         }
         match &mut self.phase {
             ValuePrintPhase::Scalar { bytes, position } => {
-                if *position == bytes.len() {
+                if *position < bytes.len() {
+                    meter.write_stdout(stdout, bytes[*position])?;
+                    *position += 1;
+                } else if *position == bytes.len() && self.trailing_newline {
+                    meter.write_stdout(stdout, b'\n')?;
+                    *position += 1;
+                } else {
                     self.finished = true;
                     return Ok(Progress::Done(()));
                 }
-                meter.write_stdout(stdout, bytes[*position])?;
-                *position += 1;
                 Ok(Progress::Continue)
             }
-            ValuePrintPhase::String { handle, position } => {
+            ValuePrintPhase::String {
+                handle,
+                position,
+                opened,
+                closed,
+                escape,
+            } => {
+                if let Some(escaped) = escape.take() {
+                    meter.write_stdout(stdout, escaped)?;
+                    return Ok(Progress::Continue);
+                }
+                if self.repr_strings && !*opened {
+                    meter.write_stdout(stdout, b'\'')?;
+                    *opened = true;
+                    return Ok(Progress::Continue);
+                }
                 let string = meter.string(*handle)?;
                 if *position < string.bytes.len() {
-                    meter.write_stdout(stdout, string.bytes[*position])?;
+                    let byte = string.bytes[*position];
                     *position += 1;
-                } else if *position == string.bytes.len() {
+                    if self.repr_strings && matches!(byte, b'\n' | b'\r' | b'\t' | b'\\' | b'\'') {
+                        meter.write_stdout(stdout, b'\\')?;
+                        *escape = Some(match byte {
+                            b'\n' => b'n',
+                            b'\r' => b'r',
+                            b'\t' => b't',
+                            b'\\' => b'\\',
+                            b'\'' => b'\'',
+                            _ => unreachable!(),
+                        });
+                    } else {
+                        meter.write_stdout(stdout, byte)?;
+                    }
+                } else if self.repr_strings && !*closed {
+                    meter.write_stdout(stdout, b'\'')?;
+                    *closed = true;
+                } else if self.trailing_newline {
                     meter.write_stdout(stdout, b'\n')?;
-                    *position += 1;
+                    self.trailing_newline = false;
                 } else {
                     self.finished = true;
                     return Ok(Progress::Done(()));
@@ -510,6 +781,13 @@ impl PrintJob {
                 }
             },
             ValuePrintPhase::Float(job) => match job.step(stdout, meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(()) => {
+                    self.finished = true;
+                    Ok(Progress::Done(()))
+                }
+            },
+            ValuePrintPhase::Sequence(job) => match job.step(stdout, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(()) => {
                     self.finished = true;

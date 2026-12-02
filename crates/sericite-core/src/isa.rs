@@ -1,4 +1,4 @@
-use crate::value::Value;
+use crate::value::{SequenceKind, Value};
 
 pub const CODE_OVERHEAD_BYTES: u64 = size_of::<CodeUnit>() as u64;
 pub const INSTRUCTION_BYTES: u64 = size_of::<Instruction>() as u64;
@@ -37,6 +37,8 @@ pub enum NativeFunction {
     Int,
     Float,
     Bool,
+    List,
+    Tuple,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +96,29 @@ pub enum Instruction {
     Negate {
         dst: u32,
         src: u32,
+    },
+    BuildSequence {
+        dst: u32,
+        kind: SequenceKind,
+        elements_start: u32,
+        elements_len: u32,
+    },
+    GetIndex {
+        dst: u32,
+        target: u32,
+        index: u32,
+    },
+    Slice {
+        dst: u32,
+        target: u32,
+        start: u32,
+        stop: u32,
+        step: u32,
+    },
+    SetIndex {
+        target: u32,
+        index: u32,
+        value: u32,
     },
     Not {
         dst: u32,

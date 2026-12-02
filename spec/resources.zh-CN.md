@@ -39,7 +39,7 @@
 
 这组字段取代旧版 `max_instructions`、`max_total_bytes`、`max_string_bytes` 等混合或近似口径。实现不得以兼容为由把旧字段逐个复制到新核心。
 
-当前纵切面实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects`、`max_integer_bits`、`max_text_codepoints`、`max_output_octets`、`max_nesting_depth` 和 `max_live_descendants`。其他字段仍是后续模块必须遵守的目标契约，不表示当前核心已经具备对应语言功能。
+当前纵切面实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects`、`max_integer_bits`、`max_text_codepoints`、`max_sequence_length`、`max_output_octets`、`max_nesting_depth` 和 `max_live_descendants`。其他字段仍是后续模块必须遵守的目标契约，不表示当前核心已经具备对应语言功能。
 
 阶段 2 已加入 root `CompileSession` 的五项局部限制和独立 work 账；编译产物使用目标账户的内存账，root 编译不消耗运行 work。脚本 `VM()` 的最小 caller→child 编译路由已接入；`exec`、import 和完整 caller/home/target 规则尚未接入。
 
@@ -58,6 +58,8 @@
 阶段 3.10 的减法、乘法、整除、取模和非负幂全部使用显式 continuation。乘法和幂可以在分配或迭代前拒绝必然超过 `max_integer_bits` 的结果，但不能以此预付整段 work；每个实际 limb、位扫描和 floor 修正仍逐片收费。运算临时对象沿当前 AccountRoute 分配，嵌套执行同时收紧子账户与祖先的整数位宽和 work，中止后 live 账归零而累计用量保留。
 
 阶段 3.11 的浮点值本身不占堆，但十进制解析和最短渲染使用的大整数、shift、商余及文本 continuation 仍进入当前 AccountRoute。解析使用的临时 BigInt 同样受 `max_integer_bits` 与内存配额约束，因此超长十进制输入可以因自有资源策略被拒绝，而不是触发宿主整数字符串阈值。所有长操作逐片收费并可清理；Float 的立即值表示不会成为绕过内存账的临时大对象通道。
+
+阶段 3.12 的 `max_sequence_length` 是有限 `u64`，默认 1,000,000，限制单个 list/tuple 的元素数；字符串重复也用它约束重复后的码点数，并同时检查 `max_text_codepoints`。序列对象按 `64 + size_of::<Value>() * actual_element_capacity` 计入 live 和累计分配账。构造、拼接、重复和切片逐元素收费，重复计数不先转换为宿主整数。字符串转序列产生的每个单字符对象连同 Handle 缓冲收据显式移交当前 VM，失败或销毁不遗漏新建元素。
 
 ## 继承与路由
 

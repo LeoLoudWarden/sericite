@@ -1,10 +1,10 @@
 use crate::error::{Error, ResourceKind};
 use crate::heap::{
-    BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap, Object, STRING_OVERHEAD_BYTES, StringValue,
-    VM_OVERHEAD_BYTES, VmObject, VmState,
+    BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap, Object, SEQUENCE_OVERHEAD_BYTES,
+    STRING_OVERHEAD_BYTES, SequenceValue, StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
 };
 use crate::output::VirtualStdout;
-use crate::value::Value;
+use crate::value::{SequenceKind, Value};
 
 pub type AccountId = usize;
 
@@ -16,6 +16,7 @@ pub struct ResourceLimits {
     pub max_heap_objects: u64,
     pub max_integer_bits: u32,
     pub max_text_codepoints: u64,
+    pub max_sequence_length: u64,
     pub max_output_octets: Option<u64>,
     pub max_nesting_depth: u32,
     pub max_live_descendants: u64,
@@ -30,6 +31,7 @@ impl Default for ResourceLimits {
             max_heap_objects: 1_000_000,
             max_integer_bits: 4096,
             max_text_codepoints: 1024 * 1024,
+            max_sequence_length: 1_000_000,
             max_output_octets: Some(1024 * 1024),
             max_nesting_depth: 64,
             max_live_descendants: 1024,
@@ -447,6 +449,19 @@ impl Ledger {
         }
         Ok(())
     }
+
+    fn check_sequence_length(&self, route: &AccountRoute, length: u64) -> Result<(), Error> {
+        for &id in &route.accounts {
+            if length > self.account(id)?.limits.max_sequence_length {
+                return Err(Error::resource(
+                    ResourceKind::SequenceLength,
+                    id,
+                    "sequence length limit exceeded",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct VmRunParts {
@@ -510,6 +525,31 @@ impl<'a> Meter<'a> {
 
     pub fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error> {
         self.ledger.check_text_codepoints(&self.route, codepoints)
+    }
+
+    pub fn check_sequence_length(&self, length: u64) -> Result<(), Error> {
+        self.ledger.check_sequence_length(&self.route, length)
+    }
+
+    pub fn check_sequence_repeat(&self, length: u64, count: &BigInt) -> Result<(), Error> {
+        if length == 0 || count.is_zero() || count.negative {
+            return Ok(());
+        }
+        for &id in &self.route.accounts {
+            let maximum = self.ledger.account(id)?.limits.max_sequence_length / length;
+            if count.bit_length() > 64
+                || (count.limbs.first().copied().unwrap_or(0) as u64
+                    | ((count.limbs.get(1).copied().unwrap_or(0) as u64) << 32))
+                    > maximum
+            {
+                return Err(Error::resource(
+                    ResourceKind::SequenceLength,
+                    id,
+                    "sequence length limit exceeded",
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn account_work(&self, id: AccountId) -> Result<u64, Error> {
@@ -608,6 +648,58 @@ impl<'a> Meter<'a> {
             objects: 1,
         };
         Ok(self.heap.insert(index, Object::String(string), receipt))
+    }
+
+    pub fn allocate_sequence(
+        &mut self,
+        kind: SequenceKind,
+        capacity: usize,
+    ) -> Result<Handle, Error> {
+        self.check_sequence_length(capacity as u64)?;
+        let payload = u64::try_from(capacity)
+            .ok()
+            .and_then(|value| value.checked_mul(size_of::<Value>() as u64))
+            .ok_or_else(|| Error::internal("sequence capacity overflow"))?;
+        let requested_bytes = SEQUENCE_OVERHEAD_BYTES
+            .checked_add(payload)
+            .ok_or_else(|| Error::internal("sequence size overflow"))?;
+        let requested = Charge::allocation(requested_bytes, 1);
+        self.ledger.charge(&self.route, requested)?;
+        let mut sequence = SequenceValue {
+            kind,
+            elements: Vec::new(),
+        };
+        if sequence.elements.try_reserve_exact(capacity).is_err() {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.route.accounts[0],
+                "sequence allocation could not be reserved",
+            ));
+        }
+        let actual_bytes = SEQUENCE_OVERHEAD_BYTES
+            + sequence.elements.capacity() as u64 * size_of::<Value>() as u64;
+        if actual_bytes > requested_bytes {
+            let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger
+                    .rollback(&self.route, Charge::allocation(actual_bytes, 1));
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: actual_bytes,
+            objects: 1,
+        };
+        Ok(self.heap.insert(index, Object::Sequence(sequence), receipt))
     }
 
     pub fn allocate_vm(&mut self, source_capacity: usize) -> Result<Handle, Error> {
@@ -787,6 +879,14 @@ impl<'a> Meter<'a> {
         self.heap.bigint_mut(handle)
     }
 
+    pub fn sequence(&self, handle: Handle) -> Result<&SequenceValue, Error> {
+        self.heap.sequence(handle)
+    }
+
+    pub fn sequence_mut(&mut self, handle: Handle) -> Result<&mut SequenceValue, Error> {
+        self.heap.sequence_mut(handle)
+    }
+
     pub fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error> {
         self.ledger
             .charge(&self.route, Charge::allocation(bytes, 0))?;
@@ -833,6 +933,11 @@ pub trait PrimitiveContext {
     fn check_integer_bits(&self, bits: u32) -> Result<(), Error>;
     fn check_integer_power_bits(&self, base_bits: u32, exponent: &BigInt) -> Result<(), Error>;
     fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error>;
+    fn check_sequence_length(&self, length: u64) -> Result<(), Error>;
+    fn check_sequence_repeat(&self, length: u64, count: &BigInt) -> Result<(), Error>;
+    fn allocate_sequence(&mut self, kind: SequenceKind, capacity: usize) -> Result<Handle, Error>;
+    fn sequence(&self, handle: Handle) -> Result<&SequenceValue, Error>;
+    fn sequence_mut(&mut self, handle: Handle) -> Result<&mut SequenceValue, Error>;
     fn release(&mut self, handle: Handle) -> Result<(), Error>;
     fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error>;
     fn release_scratch(&mut self, receipt: AllocationReceipt);
@@ -899,6 +1004,26 @@ impl PrimitiveContext for Meter<'_> {
 
     fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error> {
         Meter::check_text_codepoints(self, codepoints)
+    }
+
+    fn check_sequence_length(&self, length: u64) -> Result<(), Error> {
+        Meter::check_sequence_length(self, length)
+    }
+
+    fn check_sequence_repeat(&self, length: u64, count: &BigInt) -> Result<(), Error> {
+        Meter::check_sequence_repeat(self, length, count)
+    }
+
+    fn allocate_sequence(&mut self, kind: SequenceKind, capacity: usize) -> Result<Handle, Error> {
+        Meter::allocate_sequence(self, kind, capacity)
+    }
+
+    fn sequence(&self, handle: Handle) -> Result<&SequenceValue, Error> {
+        Meter::sequence(self, handle)
+    }
+
+    fn sequence_mut(&mut self, handle: Handle) -> Result<&mut SequenceValue, Error> {
+        Meter::sequence_mut(self, handle)
     }
 
     fn release(&mut self, handle: Handle) -> Result<(), Error> {

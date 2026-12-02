@@ -91,6 +91,8 @@ impl CompareJob {
                         (Value::None, Value::None) => true,
                         (Value::Bool(left), Value::Bool(right)) => left == right,
                         (Value::Vm(left), Value::Vm(right)) => left == right,
+                        (Value::List(left), Value::List(right))
+                        | (Value::Tuple(left), Value::Tuple(right)) => left == right,
                         _ => false,
                     };
                     ComparePhase::Ready(op.equality(equal))

@@ -10,7 +10,7 @@ use crate::isa::{
     VARIABLE_SLOT_BYTES,
 };
 use crate::job::Progress;
-use crate::value::Value;
+use crate::value::{SequenceKind, Value};
 
 const TOKEN_BYTES: u64 = 32;
 const AST_NODE_BYTES: u64 = 48;
@@ -201,6 +201,30 @@ impl PrimitiveContext for CompileSession<'_> {
         self.meter.check_text_codepoints(codepoints)
     }
 
+    fn check_sequence_length(&self, length: u64) -> Result<(), Error> {
+        self.meter.check_sequence_length(length)
+    }
+
+    fn check_sequence_repeat(&self, length: u64, count: &BigInt) -> Result<(), Error> {
+        self.meter.check_sequence_repeat(length, count)
+    }
+
+    fn allocate_sequence(
+        &mut self,
+        kind: crate::value::SequenceKind,
+        capacity: usize,
+    ) -> Result<Handle, Error> {
+        self.meter.allocate_sequence(kind, capacity)
+    }
+
+    fn sequence(&self, handle: Handle) -> Result<&crate::heap::SequenceValue, Error> {
+        self.meter.sequence(handle)
+    }
+
+    fn sequence_mut(&mut self, handle: Handle) -> Result<&mut crate::heap::SequenceValue, Error> {
+        self.meter.sequence_mut(handle)
+    }
+
     fn release(&mut self, handle: Handle) -> Result<(), Error> {
         self.meter.release(handle)
     }
@@ -236,6 +260,8 @@ enum TokenKind {
     Percent,
     LeftParen,
     RightParen,
+    LeftBracket,
+    RightBracket,
     Dot,
     Comma,
     Colon,
@@ -487,7 +513,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 )?;
             }
             b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'(' | b')' | b'.'
-            | b',' | b':' => {
+            | b',' | b':' | b'[' | b']' => {
                 session.work(1)?;
                 position += 1;
                 let kind = match bytes[start] {
@@ -532,6 +558,8 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     b'%' => TokenKind::Percent,
                     b'(' => TokenKind::LeftParen,
                     b')' => TokenKind::RightParen,
+                    b'[' => TokenKind::LeftBracket,
+                    b']' => TokenKind::RightBracket,
                     b'.' => TokenKind::Dot,
                     b',' => TokenKind::Comma,
                     _ => TokenKind::Colon,
@@ -581,6 +609,20 @@ enum Expression {
     Float(String),
     String(String),
     Name(String),
+    Sequence {
+        kind: SequenceKind,
+        elements: Vec<Expression>,
+    },
+    Index {
+        target: Box<Expression>,
+        index: Box<Expression>,
+    },
+    Slice {
+        target: Box<Expression>,
+        start: Option<Box<Expression>>,
+        stop: Option<Box<Expression>>,
+        step: Option<Box<Expression>>,
+    },
     Len(Box<Expression>),
     NativeCall {
         name: String,
@@ -609,6 +651,11 @@ enum Expression {
 enum Statement {
     Assignment {
         name: String,
+        value: Expression,
+    },
+    IndexAssignment {
+        target: Expression,
+        index: Expression,
         value: Expression,
     },
     Print(Expression),
@@ -687,6 +734,9 @@ impl Parser<'_, '_, '_, '_> {
                     break;
                 }
                 self.advance();
+                if self.token().kind == TokenKind::RightParen {
+                    break;
+                }
             }
         }
         if self.token().kind != TokenKind::RightParen {
@@ -698,22 +748,84 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn parse_postfix(&mut self, mut expression: Expression) -> Result<Expression, Error> {
-        while self.token().kind == TokenKind::Dot {
-            self.advance();
-            let method = self.token();
-            if method.kind != TokenKind::Name {
-                return Err(Error::syntax("expected a method name after '.'"));
+        loop {
+            if self.token().kind == TokenKind::Dot {
+                self.advance();
+                let method = self.token();
+                if method.kind != TokenKind::Name {
+                    return Err(Error::syntax("expected a method name after '.'"));
+                }
+                self.advance();
+                let arguments = self.parse_arguments()?;
+                self.allocate_node(method.end - method.start)?;
+                expression = Expression::NativeMethodCall {
+                    target: Box::new(expression),
+                    method: self.text(method).to_owned(),
+                    arguments,
+                };
+                continue;
+            }
+            if self.token().kind != TokenKind::LeftBracket {
+                return Ok(expression);
             }
             self.advance();
-            let arguments = self.parse_arguments()?;
-            self.allocate_node(method.end - method.start)?;
-            expression = Expression::NativeMethodCall {
+            self.depth += 1;
+            if self.depth > self.session.limits.max_syntax_nesting {
+                return Err(Error::compile_resource(
+                    ResourceKind::SyntaxNesting,
+                    "syntax nesting limit exceeded",
+                ));
+            }
+            let first = if self.token().kind == TokenKind::Colon {
+                None
+            } else {
+                Some(self.parse_expression()?)
+            };
+            if self.token().kind != TokenKind::Colon {
+                if self.token().kind != TokenKind::RightBracket {
+                    return Err(Error::syntax("expected ']' after an index"));
+                }
+                self.advance();
+                self.depth -= 1;
+                self.allocate_node(0)?;
+                expression = Expression::Index {
+                    target: Box::new(expression),
+                    index: Box::new(first.ok_or_else(|| Error::syntax("empty index"))?),
+                };
+                continue;
+            }
+            self.advance();
+            let stop = if matches!(
+                self.token().kind,
+                TokenKind::RightBracket | TokenKind::Colon
+            ) {
+                None
+            } else {
+                Some(self.parse_expression()?)
+            };
+            let step = if self.token().kind == TokenKind::Colon {
+                self.advance();
+                if self.token().kind == TokenKind::RightBracket {
+                    None
+                } else {
+                    Some(self.parse_expression()?)
+                }
+            } else {
+                None
+            };
+            if self.token().kind != TokenKind::RightBracket {
+                return Err(Error::syntax("expected ']' after a slice"));
+            }
+            self.advance();
+            self.depth -= 1;
+            self.allocate_node(0)?;
+            expression = Expression::Slice {
                 target: Box::new(expression),
-                method: self.text(method).to_owned(),
-                arguments,
+                start: first.map(Box::new),
+                stop: stop.map(Box::new),
+                step: step.map(Box::new),
             };
         }
-        Ok(expression)
     }
 
     fn parse_atom(&mut self) -> Result<Expression, Error> {
@@ -758,9 +870,11 @@ impl Parser<'_, '_, '_, '_> {
                 Ok(Expression::Len(Box::new(value)))
             }
             TokenKind::Name
-                if matches!(self.text(token), "int" | "float" | "bool")
-                    && self.tokens.get(self.position + 1).map(|token| token.kind)
-                        == Some(TokenKind::LeftParen) =>
+                if matches!(
+                    self.text(token),
+                    "int" | "float" | "bool" | "list" | "tuple"
+                ) && self.tokens.get(self.position + 1).map(|token| token.kind)
+                    == Some(TokenKind::LeftParen) =>
             {
                 self.advance();
                 let arguments = self.parse_arguments()?;
@@ -794,6 +908,39 @@ impl Parser<'_, '_, '_, '_> {
                     _ => Ok(Expression::Name(self.text(token).to_owned())),
                 }
             }
+            TokenKind::LeftBracket => {
+                self.advance();
+                self.depth += 1;
+                if self.depth > self.session.limits.max_syntax_nesting {
+                    return Err(Error::compile_resource(
+                        ResourceKind::SyntaxNesting,
+                        "syntax nesting limit exceeded",
+                    ));
+                }
+                let mut elements = Vec::new();
+                if self.token().kind != TokenKind::RightBracket {
+                    loop {
+                        elements.push(self.parse_expression()?);
+                        if self.token().kind != TokenKind::Comma {
+                            break;
+                        }
+                        self.advance();
+                        if self.token().kind == TokenKind::RightBracket {
+                            break;
+                        }
+                    }
+                }
+                if self.token().kind != TokenKind::RightBracket {
+                    return Err(Error::syntax("expected ']' after a list"));
+                }
+                self.advance();
+                self.depth -= 1;
+                self.allocate_node(0)?;
+                Ok(Expression::Sequence {
+                    kind: SequenceKind::List,
+                    elements,
+                })
+            }
             TokenKind::LeftParen => {
                 self.depth += 1;
                 if self.depth > self.session.limits.max_syntax_nesting {
@@ -803,13 +950,43 @@ impl Parser<'_, '_, '_, '_> {
                     ));
                 }
                 self.advance();
-                let expression = self.parse_expression()?;
-                if self.token().kind != TokenKind::RightParen {
-                    return Err(Error::syntax("expected closing parenthesis"));
+                if self.token().kind == TokenKind::RightParen {
+                    self.advance();
+                    self.depth -= 1;
+                    self.allocate_node(0)?;
+                    return Ok(Expression::Sequence {
+                        kind: SequenceKind::Tuple,
+                        elements: Vec::new(),
+                    });
                 }
-                self.advance();
-                self.depth -= 1;
-                Ok(expression)
+                let first = self.parse_expression()?;
+                if self.token().kind == TokenKind::Comma {
+                    let mut elements = vec![first];
+                    while self.token().kind == TokenKind::Comma {
+                        self.advance();
+                        if self.token().kind == TokenKind::RightParen {
+                            break;
+                        }
+                        elements.push(self.parse_expression()?);
+                    }
+                    if self.token().kind != TokenKind::RightParen {
+                        return Err(Error::syntax("expected ')' after a tuple"));
+                    }
+                    self.advance();
+                    self.depth -= 1;
+                    self.allocate_node(0)?;
+                    Ok(Expression::Sequence {
+                        kind: SequenceKind::Tuple,
+                        elements,
+                    })
+                } else {
+                    if self.token().kind != TokenKind::RightParen {
+                        return Err(Error::syntax("expected closing parenthesis"));
+                    }
+                    self.advance();
+                    self.depth -= 1;
+                    Ok(first)
+                }
             }
             _ => Err(Error::syntax("expected an expression")),
         }
@@ -1082,10 +1259,24 @@ impl Parser<'_, '_, '_, '_> {
             return Ok(Statement::Print(value));
         }
         if self.tokens.get(self.position + 1).map(|token| token.kind) != Some(TokenKind::Equal) {
-            let value = self.parse_expression()?;
+            let target = self.parse_expression()?;
+            if self.token().kind == TokenKind::Equal {
+                let Expression::Index { target, index } = target else {
+                    return Err(Error::syntax("assignment target must be a name or index"));
+                };
+                self.advance();
+                let value = self.parse_expression()?;
+                self.finish_statement()?;
+                self.allocate_node(0)?;
+                return Ok(Statement::IndexAssignment {
+                    target: *target,
+                    index: *index,
+                    value,
+                });
+            }
             self.finish_statement()?;
             self.allocate_node(0)?;
-            return Ok(Statement::Expression(value));
+            return Ok(Statement::Expression(target));
         }
         if matches!(
             self.text(name),
@@ -1355,16 +1546,27 @@ impl CodeGenerator<'_, '_> {
     }
 
     fn native_arguments(&mut self, arguments: &[Expression]) -> Result<(u32, u32), Error> {
+        let mut registers = Vec::new();
+        for argument in arguments {
+            registers.push(self.expression(argument)?);
+            self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+        }
         let start = u32::try_from(self.code.native_arguments.len())
             .map_err(|_| Error::internal("native argument index overflow"))?;
-        for argument in arguments {
-            let register = self.expression(argument)?;
+        for register in registers {
             self.session.work(1)?;
             self.code.native_arguments.push(register);
         }
         let len = u32::try_from(arguments.len())
             .map_err(|_| Error::internal("native argument count overflow"))?;
         Ok((start, len))
+    }
+
+    fn optional_expression(&mut self, value: &Option<Box<Expression>>) -> Result<u32, Error> {
+        match value {
+            Some(value) => self.expression(value),
+            None => self.scalar(Value::None),
+        }
     }
 
     fn expression(&mut self, expression: &Expression) -> Result<u32, Error> {
@@ -1400,6 +1602,44 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::Not { dst, src })?;
                 Ok(dst)
             }
+            Expression::Sequence { kind, elements } => {
+                let (elements_start, elements_len) = self.native_arguments(elements)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::BuildSequence {
+                    dst,
+                    kind: *kind,
+                    elements_start,
+                    elements_len,
+                })?;
+                Ok(dst)
+            }
+            Expression::Index { target, index } => {
+                let target = self.expression(target)?;
+                let index = self.expression(index)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::GetIndex { dst, target, index })?;
+                Ok(dst)
+            }
+            Expression::Slice {
+                target,
+                start,
+                stop,
+                step,
+            } => {
+                let target = self.expression(target)?;
+                let start = self.optional_expression(start)?;
+                let stop = self.optional_expression(stop)?;
+                let step = self.optional_expression(step)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Slice {
+                    dst,
+                    target,
+                    start,
+                    stop,
+                    step,
+                })?;
+                Ok(dst)
+            }
             Expression::Len(value) => {
                 let src = self.expression(value)?;
                 let dst = self.temporary()?;
@@ -1412,6 +1652,8 @@ impl CodeGenerator<'_, '_> {
                     "int" => NativeFunction::Int,
                     "float" => NativeFunction::Float,
                     "bool" => NativeFunction::Bool,
+                    "list" => NativeFunction::List,
+                    "tuple" => NativeFunction::Tuple,
                     _ => return Err(Error::name("unknown native function")),
                 };
                 let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
@@ -1550,6 +1792,20 @@ impl CodeGenerator<'_, '_> {
                 if value != dst {
                     self.emit(Instruction::Move { dst, src: value })?;
                 }
+            }
+            Statement::IndexAssignment {
+                target,
+                index,
+                value,
+            } => {
+                let target = self.expression(target)?;
+                let index = self.expression(index)?;
+                let value = self.expression(value)?;
+                self.emit(Instruction::SetIndex {
+                    target,
+                    index,
+                    value,
+                })?;
             }
             Statement::Print(value) => {
                 let src = self.expression(value)?;

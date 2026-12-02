@@ -13,6 +13,7 @@ pub mod isa;
 pub mod job;
 pub mod native;
 pub mod output;
+pub mod sequence;
 pub mod text;
 pub mod value;
 pub mod vm;

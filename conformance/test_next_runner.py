@@ -69,6 +69,8 @@ class ResultMappingTests(unittest.TestCase):
         runtime_error = SimpleNamespace(status=1, stdout="prefix", text="limit")
         type_error = SimpleNamespace(status=7, stdout="", text="type")
         zero_division = SimpleNamespace(status=9, stdout="", text="zero")
+        index_error = SimpleNamespace(status=10, stdout="", text="index")
+        value_error = SimpleNamespace(status=11, stdout="", text="value")
         nested_syntax = SimpleNamespace(status=5, stdout="", text="syntax", compile_work=10)
         self.assertIsNone(actual_from_result(compile_error)["state"])
         self.assertEqual(actual_from_result(nested_syntax)["state"], "error")
@@ -80,6 +82,8 @@ class ResultMappingTests(unittest.TestCase):
         self.assertEqual(actual_from_result(type_error)["state"], "error")
         self.assertEqual(actual_from_result(type_error)["error_kind"], "type_error")
         self.assertEqual(actual_from_result(zero_division)["error_kind"], "zero_division")
+        self.assertEqual(actual_from_result(index_error)["error_kind"], "index_error")
+        self.assertEqual(actual_from_result(value_error)["error_kind"], "value_error")
 
     def test_unknown_status_is_not_silently_mapped(self) -> None:
         with self.assertRaises(ValueError):

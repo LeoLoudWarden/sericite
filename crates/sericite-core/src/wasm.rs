@@ -128,6 +128,8 @@ fn fail(error: Error) -> u32 {
         ErrorKind::TypeError => 7,
         ErrorKind::RuntimeError => 8,
         ErrorKind::ZeroDivision => 9,
+        ErrorKind::IndexError => 10,
+        ErrorKind::ValueError => 11,
     }
 }
 
@@ -162,6 +164,7 @@ pub extern "C" fn sericite_parse_decimal(
         max_heap_objects: 16,
         max_integer_bits,
         max_text_codepoints: 1024 * 1024,
+        max_sequence_length: 1_000_000,
         max_output_octets: None,
         max_nesting_depth: 64,
         max_live_descendants: 1024,
@@ -267,6 +270,7 @@ fn run_source(
         max_heap_objects: 1024,
         max_integer_bits,
         max_text_codepoints: 1024 * 1024,
+        max_sequence_length: 1_000_000,
         max_output_octets: Some(max_output_octets),
         max_nesting_depth: 64,
         max_live_descendants: 1024,

@@ -198,6 +198,20 @@ Float 以 64 位位型存入立即 `Value`，不分配堆对象，但 `size_of::
 
 `int`、`float`、`bool` 使用既有 NATIVE_CALL 入口和参数绑定成本。文本或浮点转换启动对应 Job；`bool` 直接读取当前值的真值元数据，`int(int)` 使用逐 limb 复制以避免共享 Handle 被重复登记。任何转换 continuation 在 VM 销毁时都释放部分结果。
 
+## 实现附录：阶段 3.12 list、tuple 与序列协议
+
+`Value::List` 和 `Value::Tuple` 保存通用 Handle，`Object::Sequence` 保存种类与 `Vec<Value>`。每个序列对象逻辑字节为 `64 + size_of::<Value>() * actual_element_capacity`，容量取 Rust 报告值；元素是浅拷贝。对象释放只移除序列本身，不递归释放元素。当前 VM 的显式分配清单仍负责最终清理，对象图 root 与增量 GC 留到 3.13a/3.13b。
+
+`BUILD_SEQUENCE` 收指令基础成本 1 和 SequenceJob 入口 1，每实际写入一个元素计 1。操作数槽先在编译期按求值顺序收集寄存器，再连续写入 CodeUnit，嵌套序列和嵌套调用不得交错父级区间；每个实际槽仍计 compile work 1 和既有 4 字节容量。`list()`/`tuple()` 构造使用 NATIVE_CALL 与 SequenceJob；list/tuple 输入逐元素浅拷贝，字符串输入每码点创建一个单字符 String，新建 Handle 和缓冲收据在调用完成时移交 VM。
+
+同类型 list/tuple 可以拼接，序列和字符串可与严格整数双向重复；类型不同或 bool 计数报 `type_error`。拼接先检查元素总数，重复使用 AccountRoute 上的 `max_sequence_length / source_length` 与任意精度计数比较，巨大计数不转成宿主整数；空序列在零/负/巨大计数下直接产生空结果。此后每写一个元素或码点计 1，不预付整段工作。
+
+下标只接受严格整数，支持负索引，越界报 `index_error`。序列读取和列表写入是常数时间操作；字符串读取每个实际越过/写出的码点计 1，返回新单字符 String。只有 list 支持 `SET_INDEX`，tuple 和其他值报 `type_error`。`LEN` 对 string/list/tuple 读取已保存长度，结果 BigInt 按既有规则分配和检查。
+
+切片支持省略或显式 `None` 的 start/stop/step、负索引、越界截断和负步长，步长零报 `type_error`。边界在入口做常数时间规范化，结果先检查结构上限；序列逐元素浅拷贝，字符串用显式码点/UTF-8 游标逐步 seek 和写入。省略的负步长 stop 与显式 `stop=-1` 是不同输入，不得共用未经区分的默认值。
+
+序列输出使用显式帧栈，不使用宿主递归。栈固定预留 64 帧并按 `64 * size_of::<SequenceFrame>()` 计入 scratch，完成和 abort 都释放。括号、逗号、空格、引号和转义逐字节收取 work/output；单元素 tuple 带尾逗号，嵌套字符串使用单引号 repr。活跃栈中的循环序列渲染为 `[...]`/`(...)`，达到 64 帧时使用 `<max depth>`。深层结构比较和完整 `str/repr` 内建仍属 3.15，本步只提供序列相等性的同 Handle 快路径。
+
 ## 变更与验证
 
 任何成本变化必须同时更新本文件和治理用例。每类可增长操作至少验证：

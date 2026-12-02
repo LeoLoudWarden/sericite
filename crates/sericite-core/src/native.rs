@@ -268,7 +268,11 @@ impl NativeCallJob {
                     finished: false,
                 })
             }
-            NativeFunction::Int | NativeFunction::Float | NativeFunction::Bool => {
+            NativeFunction::Int
+            | NativeFunction::Float
+            | NativeFunction::Bool
+            | NativeFunction::List
+            | NativeFunction::Tuple => {
                 if arguments.len() > 1 {
                     return Err(Error::type_error("conversion accepts zero or one argument"));
                 }
@@ -282,6 +286,8 @@ impl NativeCallJob {
                     NativeFunction::Int => ConversionKind::Int,
                     NativeFunction::Float => ConversionKind::Float,
                     NativeFunction::Bool => ConversionKind::Bool,
+                    NativeFunction::List => ConversionKind::List,
+                    NativeFunction::Tuple => ConversionKind::Tuple,
                     NativeFunction::Vm => unreachable!(),
                 };
                 Ok(Self {
@@ -321,6 +327,15 @@ impl NativeCallJob {
             phase,
             finished: false,
         })
+    }
+
+    pub fn take_created(
+        &mut self,
+    ) -> Option<(Vec<Handle>, Option<crate::accounting::AllocationReceipt>)> {
+        match &mut self.phase {
+            NativePhase::Conversion(job) => job.take_created(),
+            _ => None,
+        }
     }
 
     pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {

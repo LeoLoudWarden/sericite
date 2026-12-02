@@ -77,6 +77,20 @@ def main() -> None:
     assert floats.status == 0, floats
     assert floats.stdout == "1.5\n2.0\n42\n2.0\nTrue\n", floats
 
+    sequences = host.execute(
+        "items = [1, 2] + [3]\nitems[0] = 9\nprint(items)\nprint((1, 2) * 2)\nprint('A绢🙂'[1])\nprint(list('ab'))\n",
+        compile_work=100000,
+        work=1000000,
+        bits=4096,
+    )
+    assert sequences.status == 0, sequences
+    assert sequences.stdout == "[9, 2, 3]\n(1, 2, 1, 2)\n绢\n['a', 'b']\n", sequences
+
+    index_error = host.execute(
+        "print([][0])\n", compile_work=10000, work=10000, bits=4096
+    )
+    assert index_error.status == 10, index_error
+
     syntax = host.run("result = (1 + 2\n", compile_work=10000, work=10000, bits=4096)
     assert syntax.status == 5, syntax
 

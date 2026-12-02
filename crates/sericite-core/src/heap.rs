@@ -1,11 +1,13 @@
 use crate::accounting::{AccountId, AllocationReceipt};
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
+use crate::value::{SequenceKind, Value};
 use crate::vm::RegisterVm;
 
 pub const BIGINT_OVERHEAD_BYTES: u64 = 64;
 pub const STRING_OVERHEAD_BYTES: u64 = 64;
 pub const VM_OVERHEAD_BYTES: u64 = 64;
+pub const SEQUENCE_OVERHEAD_BYTES: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {
@@ -143,9 +145,26 @@ impl VmObject {
 }
 
 #[derive(Debug)]
+pub struct SequenceValue {
+    pub(crate) kind: SequenceKind,
+    pub(crate) elements: Vec<Value>,
+}
+
+impl SequenceValue {
+    pub fn kind(&self) -> SequenceKind {
+        self.kind
+    }
+
+    pub fn elements(&self) -> &[Value] {
+        &self.elements
+    }
+}
+
+#[derive(Debug)]
 pub enum Object {
     BigInt(BigInt),
     String(StringValue),
+    Sequence(SequenceValue),
     Vm(VmObject),
 }
 
@@ -231,6 +250,25 @@ impl Heap {
         match &mut object.object {
             Object::String(string) => Ok(string),
             _ => Err(Error::internal("heap handle is not a string")),
+        }
+    }
+
+    pub fn sequence(&self, handle: Handle) -> Result<&SequenceValue, Error> {
+        match self.object(handle)? {
+            Object::Sequence(sequence) => Ok(sequence),
+            _ => Err(Error::internal("heap handle is not a sequence")),
+        }
+    }
+
+    pub fn sequence_mut(&mut self, handle: Handle) -> Result<&mut SequenceValue, Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::Sequence(sequence) => Ok(sequence),
+            _ => Err(Error::internal("heap handle is not a sequence")),
         }
     }
 

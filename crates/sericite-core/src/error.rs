@@ -10,6 +10,8 @@ pub enum ErrorKind {
     TypeError,
     RuntimeError,
     ZeroDivision,
+    IndexError,
+    ValueError,
     InternalError,
 }
 
@@ -21,6 +23,7 @@ pub enum ResourceKind {
     HeapObjects,
     IntegerBits,
     TextCodepoints,
+    SequenceLength,
     NestingDepth,
     LiveDescendants,
     OutputOctets,
@@ -87,6 +90,14 @@ impl Error {
 
     pub const fn zero_division(message: &'static str) -> Self {
         Self::new(ErrorKind::ZeroDivision, message)
+    }
+
+    pub const fn index(message: &'static str) -> Self {
+        Self::new(ErrorKind::IndexError, message)
+    }
+
+    pub const fn value(message: &'static str) -> Self {
+        Self::new(ErrorKind::ValueError, message)
     }
 
     pub const fn internal(message: &'static str) -> Self {
