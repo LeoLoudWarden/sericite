@@ -2,6 +2,7 @@ use crate::Kernel;
 use crate::accounting::ResourceLimits;
 use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
+use crate::output::VirtualStdout;
 use crate::value::Value;
 use crate::vm::RegisterVm;
 
@@ -9,10 +10,13 @@ const BUFFER_CAPACITY: usize = 64 * 1024;
 static mut INPUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
 static mut OUTPUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
 static mut OUTPUT_LEN: usize = 0;
+static mut STDOUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
+static mut STDOUT_LEN: usize = 0;
 static mut LAST_WORK: u64 = 0;
 static mut LAST_COMPILE_WORK: u64 = 0;
 static mut LAST_RETIRED: u64 = 0;
 static mut LAST_BITS: u32 = 0;
+static mut LAST_OUTPUT_OCTETS: u64 = 0;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_input_ptr() -> *mut u8 {
@@ -27,6 +31,16 @@ pub extern "C" fn sericite_output_ptr() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_output_len() -> u32 {
     unsafe { std::ptr::addr_of!(OUTPUT_LEN).read() as u32 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_stdout_ptr() -> *const u8 {
+    std::ptr::addr_of!(STDOUT).cast()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_stdout_len() -> u32 {
+    unsafe { std::ptr::addr_of!(STDOUT_LEN).read() as u32 }
 }
 
 #[unsafe(no_mangle)]
@@ -49,6 +63,11 @@ pub extern "C" fn sericite_last_bit_length() -> u32 {
     unsafe { std::ptr::addr_of!(LAST_BITS).read() }
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_output_octets() -> u64 {
+    unsafe { std::ptr::addr_of!(LAST_OUTPUT_OCTETS).read() }
+}
+
 fn set_output(text: &str) -> Result<(), Error> {
     if text.len() > BUFFER_CAPACITY {
         return Err(Error::internal("WASM response buffer is too small"));
@@ -60,6 +79,39 @@ fn set_output(text: &str) -> Result<(), Error> {
             text.len(),
         );
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(text.len());
+    }
+    Ok(())
+}
+
+fn set_stdout(stdout: &VirtualStdout) -> Result<(), Error> {
+    if stdout.len() > BUFFER_CAPACITY {
+        return Err(Error::internal("WASM stdout buffer is too small"));
+    }
+    let bytes = stdout.bytes();
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            std::ptr::addr_of_mut!(STDOUT).cast::<u8>(),
+            bytes.len(),
+        );
+        std::ptr::addr_of_mut!(STDOUT_LEN).write(bytes.len());
+    }
+    Ok(())
+}
+
+fn record_vm(
+    meter: &crate::accounting::Meter<'_>,
+    vm: &RegisterVm,
+    root: crate::accounting::AccountId,
+) -> Result<(), Error> {
+    set_stdout(vm.stdout())?;
+    let work = meter.account_work(root)?;
+    let output = meter.account_output_octets(root)?;
+    let retired = vm.instructions_retired();
+    unsafe {
+        std::ptr::addr_of_mut!(LAST_WORK).write(work);
+        std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(output);
+        std::ptr::addr_of_mut!(LAST_RETIRED).write(retired);
     }
     Ok(())
 }
@@ -84,10 +136,12 @@ pub extern "C" fn sericite_parse_decimal(
 ) -> u32 {
     unsafe {
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
+        std::ptr::addr_of_mut!(STDOUT_LEN).write(0);
         std::ptr::addr_of_mut!(LAST_WORK).write(0);
         std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(0);
         std::ptr::addr_of_mut!(LAST_RETIRED).write(0);
         std::ptr::addr_of_mut!(LAST_BITS).write(0);
+        std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(0);
     }
     if input_len as usize > BUFFER_CAPACITY {
         return fail(Error::conversion("decimal input exceeds the host buffer"));
@@ -104,6 +158,7 @@ pub extern "C" fn sericite_parse_decimal(
         max_allocation_bytes: None,
         max_heap_objects: 16,
         max_integer_bits,
+        max_output_octets: None,
     });
     let root = kernel.root();
     match kernel.parse_decimal(root, input) {
@@ -143,13 +198,16 @@ pub extern "C" fn sericite_compile_run(
     max_compile_work: u64,
     max_work: u64,
     max_integer_bits: u32,
+    max_output_octets: u64,
 ) -> u32 {
     unsafe {
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
+        std::ptr::addr_of_mut!(STDOUT_LEN).write(0);
         std::ptr::addr_of_mut!(LAST_WORK).write(0);
         std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(0);
         std::ptr::addr_of_mut!(LAST_RETIRED).write(0);
         std::ptr::addr_of_mut!(LAST_BITS).write(0);
+        std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(0);
     }
     if input_len as usize > BUFFER_CAPACITY {
         return fail(Error::syntax("source exceeds the host buffer"));
@@ -166,6 +224,7 @@ pub extern "C" fn sericite_compile_run(
         max_allocation_bytes: None,
         max_heap_objects: 1024,
         max_integer_bits,
+        max_output_octets: Some(max_output_octets),
     });
     let root = kernel.root();
     let program = match kernel.compile_root(
@@ -200,15 +259,13 @@ pub extern "C" fn sericite_compile_run(
         }
     };
     if let Err(error) = vm.run(&program, &mut meter) {
-        let work = meter.account_work(root).unwrap_or(0);
-        unsafe {
-            std::ptr::addr_of_mut!(LAST_WORK).write(work);
-        }
+        let _ = record_vm(&meter, &vm, root);
         let _ = vm.dispose(&mut meter);
         let _ = program.dispose(&mut meter);
         return fail(error);
     }
     let Some(result) = vm.register(&program, "result").and_then(Value::as_bigint) else {
+        let _ = record_vm(&meter, &vm, root);
         let _ = vm.dispose(&mut meter);
         let _ = program.dispose(&mut meter);
         return fail(Error::name("result variable is not defined"));
@@ -216,6 +273,7 @@ pub extern "C" fn sericite_compile_run(
     let value = match meter.bigint(result) {
         Ok(value) => value,
         Err(error) => {
+            let _ = record_vm(&meter, &vm, root);
             let _ = vm.dispose(&mut meter);
             let _ = program.dispose(&mut meter);
             return fail(error);
@@ -223,8 +281,11 @@ pub extern "C" fn sericite_compile_run(
     };
     let text = value.to_hex();
     let bits = value.bit_length();
-    let retired = vm.instructions_retired();
-    let work = meter.account_work(root).unwrap_or(0);
+    if let Err(error) = record_vm(&meter, &vm, root) {
+        let _ = vm.dispose(&mut meter);
+        let _ = program.dispose(&mut meter);
+        return fail(error);
+    }
     if let Err(error) = set_output(&text) {
         let _ = vm.dispose(&mut meter);
         let _ = program.dispose(&mut meter);
@@ -238,8 +299,6 @@ pub extern "C" fn sericite_compile_run(
         return fail(error);
     }
     unsafe {
-        std::ptr::addr_of_mut!(LAST_WORK).write(work);
-        std::ptr::addr_of_mut!(LAST_RETIRED).write(retired);
         std::ptr::addr_of_mut!(LAST_BITS).write(bits);
     }
     0

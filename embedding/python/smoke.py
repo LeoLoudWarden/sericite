@@ -18,6 +18,8 @@ class Result:
     bits: int
     compile_work: int
     retired: int
+    stdout: str
+    output_octets: int
 
 
 class WasmHost:
@@ -47,19 +49,33 @@ class WasmHost:
             bits=self.exports["sericite_last_bit_length"](self.store),
             compile_work=self.exports["sericite_last_compile_work"](self.store),
             retired=self.exports["sericite_last_retired"](self.store),
+            stdout="",
+            output_octets=0,
         )
 
-    def run(self, source: str, compile_work: int, work: int, bits: int) -> Result:
+    def run(
+        self,
+        source: str,
+        compile_work: int,
+        work: int,
+        bits: int,
+        output: int = 1024 * 1024,
+    ) -> Result:
         encoded = source.encode("utf-8")
         input_pointer = self.exports["sericite_input_ptr"](self.store)
         self.memory.write(self.store, encoded, input_pointer)
         status = self.exports["sericite_compile_run"](
-            self.store, len(encoded), compile_work, work, bits
+            self.store, len(encoded), compile_work, work, bits, output
         )
         output_pointer = self.exports["sericite_output_ptr"](self.store)
         output_length = self.exports["sericite_output_len"](self.store)
         output = self.memory.read(
             self.store, output_pointer, output_pointer + output_length
+        ).decode("utf-8")
+        stdout_pointer = self.exports["sericite_stdout_ptr"](self.store)
+        stdout_length = self.exports["sericite_stdout_len"](self.store)
+        stdout = self.memory.read(
+            self.store, stdout_pointer, stdout_pointer + stdout_length
         ).decode("utf-8")
         return Result(
             status=status,
@@ -68,6 +84,8 @@ class WasmHost:
             bits=self.exports["sericite_last_bit_length"](self.store),
             compile_work=self.exports["sericite_last_compile_work"](self.store),
             retired=self.exports["sericite_last_retired"](self.store),
+            stdout=stdout,
+            output_octets=self.exports["sericite_last_output_octets"](self.store),
         )
 
 
@@ -135,7 +153,51 @@ def main() -> None:
     assert compiled_large.compile_work > 6000, compiled_large
     assert compiled_large.work > 0, compiled_large
 
-    print("PASS: Python Wasmtime executed decimal, compiler, and register VM cases")
+    printed = host.run(
+        "result = 1000000000 + 1\nprint(result)\nprint(0)\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+    )
+    assert printed.status == 0, printed
+    assert printed.text == "3b9aca01", printed
+    assert printed.stdout == "1000000001\n0\n", printed
+    assert printed.output_octets == len(printed.stdout.encode("utf-8")), printed
+
+    output_denied = host.run(
+        "result = 1234\nprint(result)\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+        output=4,
+    )
+    assert output_denied.status == 1, output_denied
+    assert output_denied.text == "output limit exceeded", output_denied
+    assert output_denied.stdout == "1234", output_denied
+    assert output_denied.output_octets == 4, output_denied
+
+    output_accepted = host.run(
+        "result = 1234\nprint(result)\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+        output=5,
+    )
+    assert output_accepted.status == 0, output_accepted
+    assert output_accepted.stdout == "1234\n", output_accepted
+    assert output_accepted.output_octets == 5, output_accepted
+
+    printed_large = host.run(
+        f"result = {digits}\nprint(result)\n",
+        compile_work=10_000_000,
+        work=10_000_000,
+        bits=20000,
+    )
+    assert printed_large.status == 0, printed_large
+    assert printed_large.stdout == f"{digits}\n", printed_large
+    assert printed_large.output_octets == 6001, printed_large
+
+    print("PASS: Python Wasmtime executed decimal, compiler, register VM, and stdout cases")
 
 
 if __name__ == "__main__":

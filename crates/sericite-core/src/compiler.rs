@@ -143,6 +143,14 @@ impl PrimitiveContext for CompileSession<'_> {
     fn release(&mut self, handle: Handle) -> Result<(), Error> {
         self.meter.release(handle)
     }
+
+    fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error> {
+        self.allocate_persistent(bytes)
+    }
+
+    fn release_scratch(&mut self, receipt: AllocationReceipt) {
+        self.meter.release_scratch(receipt);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,9 +294,9 @@ enum Expression {
 }
 
 #[derive(Debug)]
-struct Statement {
-    name: String,
-    value: Expression,
+enum Statement {
+    Assignment { name: String, value: Expression },
+    Print(Expression),
 }
 
 struct Parser<'source, 'tokens, 'session, 'meter> {
@@ -369,7 +377,32 @@ impl Parser<'_, '_, '_, '_> {
     fn parse_statement(&mut self) -> Result<Statement, Error> {
         let name = self.token();
         if name.kind != TokenKind::Name {
-            return Err(Error::syntax("expected an assignment"));
+            return Err(Error::syntax("expected an assignment or print statement"));
+        }
+        if self.text(name) == "print"
+            && self.tokens.get(self.position + 1).map(|token| token.kind)
+                == Some(TokenKind::LeftParen)
+        {
+            self.advance();
+            self.advance();
+            self.depth += 1;
+            if self.depth > self.session.limits.max_syntax_nesting {
+                return Err(Error::compile_resource(
+                    ResourceKind::SyntaxNesting,
+                    "syntax nesting limit exceeded",
+                ));
+            }
+            let value = self.parse_expression()?;
+            if self.token().kind != TokenKind::RightParen {
+                return Err(Error::syntax("expected ')' after print argument"));
+            }
+            self.advance();
+            self.depth -= 1;
+            if !matches!(self.token().kind, TokenKind::Newline | TokenKind::End) {
+                return Err(Error::syntax("expected the end of a print statement"));
+            }
+            self.allocate_node(0)?;
+            return Ok(Statement::Print(value));
         }
         self.advance();
         if self.token().kind != TokenKind::Equal {
@@ -381,7 +414,7 @@ impl Parser<'_, '_, '_, '_> {
             return Err(Error::syntax("expected the end of an assignment"));
         }
         self.allocate_node(name.end - name.start)?;
-        Ok(Statement {
+        Ok(Statement::Assignment {
             name: self.text(name).to_owned(),
             value,
         })
@@ -499,13 +532,21 @@ impl CodeGenerator<'_, '_> {
     }
 
     fn statement(&mut self, statement: &Statement) -> Result<(), Error> {
-        let value = self.expression(&statement.value)?;
-        let dst = match self.variable(&statement.name)? {
-            Some(index) => index,
-            None => self.define_variable(&statement.name)?,
-        };
-        if value != dst {
-            self.emit(Instruction::Move { dst, src: value })?;
+        match statement {
+            Statement::Assignment { name, value } => {
+                let value = self.expression(value)?;
+                let dst = match self.variable(name)? {
+                    Some(index) => index,
+                    None => self.define_variable(name)?,
+                };
+                if value != dst {
+                    self.emit(Instruction::Move { dst, src: value })?;
+                }
+            }
+            Statement::Print(value) => {
+                let src = self.expression(value)?;
+                self.emit(Instruction::Print { src })?;
+            }
         }
         Ok(())
     }

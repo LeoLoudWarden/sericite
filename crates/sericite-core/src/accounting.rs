@@ -1,5 +1,6 @@
 use crate::error::{Error, ResourceKind};
 use crate::heap::{BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap, Object};
+use crate::output::VirtualStdout;
 use crate::value::Value;
 
 pub type AccountId = usize;
@@ -11,6 +12,7 @@ pub struct ResourceLimits {
     pub max_allocation_bytes: Option<u64>,
     pub max_heap_objects: u64,
     pub max_integer_bits: u32,
+    pub max_output_octets: Option<u64>,
 }
 
 impl Default for ResourceLimits {
@@ -21,6 +23,7 @@ impl Default for ResourceLimits {
             max_allocation_bytes: None,
             max_heap_objects: 1_000_000,
             max_integer_bits: 4096,
+            max_output_octets: Some(1024 * 1024),
         }
     }
 }
@@ -31,6 +34,7 @@ pub struct Charge {
     pub live_bytes: u64,
     pub allocation_bytes: u64,
     pub objects: u64,
+    pub output_octets: u64,
 }
 
 impl Charge {
@@ -42,6 +46,7 @@ impl Charge {
                 live_bytes: 0,
                 allocation_bytes: 0,
                 objects: 0,
+                output_octets: 0,
             }
         }
     }
@@ -52,6 +57,17 @@ impl Charge {
             live_bytes: bytes,
             allocation_bytes: bytes,
             objects,
+            output_octets: 0,
+        }
+    }
+
+    const fn stdout_byte() -> Self {
+        Self {
+            work: 1,
+            live_bytes: 0,
+            allocation_bytes: 0,
+            objects: 0,
+            output_octets: 1,
         }
     }
 }
@@ -64,6 +80,7 @@ pub struct Account {
     live_heap_bytes: u64,
     allocation_bytes: u64,
     heap_objects: u64,
+    output_octets: u64,
 }
 
 impl Account {
@@ -89,6 +106,10 @@ impl Account {
 
     pub fn heap_objects(&self) -> u64 {
         self.heap_objects
+    }
+
+    pub fn output_octets_used(&self) -> u64 {
+        self.output_octets
     }
 }
 
@@ -119,6 +140,7 @@ impl Ledger {
                 live_heap_bytes: 0,
                 allocation_bytes: 0,
                 heap_objects: 0,
+                output_octets: 0,
             }],
         }
     }
@@ -148,6 +170,7 @@ impl Ledger {
             live_heap_bytes: 0,
             allocation_bytes: 0,
             heap_objects: 0,
+            output_octets: 0,
         });
         Ok(id)
     }
@@ -210,6 +233,12 @@ impl Ledger {
             .ok_or_else(|| {
                 Error::resource(ResourceKind::HeapObjects, 0, "object accounting overflow")
             })?;
+        let output = account
+            .output_octets
+            .checked_add(charge.output_octets)
+            .ok_or_else(|| {
+                Error::resource(ResourceKind::OutputOctets, 0, "output accounting overflow")
+            })?;
         if account.limits.max_work.is_some_and(|limit| work > limit) {
             return Err(Error::resource(
                 ResourceKind::Work,
@@ -242,6 +271,17 @@ impl Ledger {
                 "heap object limit exceeded",
             ));
         }
+        if account
+            .limits
+            .max_output_octets
+            .is_some_and(|limit| output > limit)
+        {
+            return Err(Error::resource(
+                ResourceKind::OutputOctets,
+                0,
+                "output limit exceeded",
+            ));
+        }
         Ok(())
     }
 
@@ -250,6 +290,7 @@ impl Ledger {
         account.live_heap_bytes += charge.live_bytes;
         account.allocation_bytes += charge.allocation_bytes;
         account.heap_objects += charge.objects;
+        account.output_octets += charge.output_octets;
     }
 
     pub fn charge(&mut self, route: &AccountRoute, charge: Charge) -> Result<(), Error> {
@@ -278,6 +319,7 @@ impl Ledger {
             account.live_heap_bytes -= charge.live_bytes;
             account.allocation_bytes -= charge.allocation_bytes;
             account.heap_objects -= charge.objects;
+            account.output_octets -= charge.output_octets;
         }
     }
 
@@ -322,12 +364,22 @@ impl<'a> Meter<'a> {
         self.ledger.charge(&self.route, Charge::work(amount))
     }
 
+    pub fn write_stdout(&mut self, stdout: &mut VirtualStdout, byte: u8) -> Result<(), Error> {
+        self.ledger.charge(&self.route, Charge::stdout_byte())?;
+        stdout.write_byte(byte);
+        Ok(())
+    }
+
     pub fn check_integer_bits(&self, bits: u32) -> Result<(), Error> {
         self.ledger.check_integer_bits(&self.route, bits)
     }
 
     pub fn account_work(&self, id: AccountId) -> Result<u64, Error> {
         Ok(self.ledger.account(id)?.work_used)
+    }
+
+    pub fn account_output_octets(&self, id: AccountId) -> Result<u64, Error> {
+        Ok(self.ledger.account(id)?.output_octets)
     }
 
     pub fn allocate_bigint(&mut self, capacity: usize) -> Result<Handle, Error> {
@@ -421,6 +473,8 @@ pub trait PrimitiveContext {
     fn bigint_mut(&mut self, handle: Handle) -> Result<&mut BigInt, Error>;
     fn check_integer_bits(&self, bits: u32) -> Result<(), Error>;
     fn release(&mut self, handle: Handle) -> Result<(), Error>;
+    fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error>;
+    fn release_scratch(&mut self, receipt: AllocationReceipt);
 }
 
 impl PrimitiveContext for Meter<'_> {
@@ -446,5 +500,13 @@ impl PrimitiveContext for Meter<'_> {
 
     fn release(&mut self, handle: Handle) -> Result<(), Error> {
         Meter::release(self, handle)
+    }
+
+    fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error> {
+        Meter::allocate_scratch(self, bytes)
+    }
+
+    fn release_scratch(&mut self, receipt: AllocationReceipt) {
+        Meter::release_scratch(self, receipt);
     }
 }

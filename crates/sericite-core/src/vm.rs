@@ -4,6 +4,7 @@ use crate::error::Error;
 use crate::heap::Handle;
 use crate::isa::Instruction;
 use crate::job::{Job, Progress};
+use crate::output::{DecimalPrintJob, VirtualStdout};
 use crate::value::Value;
 
 const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
@@ -180,11 +181,18 @@ struct PendingAdd {
 }
 
 #[derive(Debug)]
+enum PendingOperation {
+    Add(PendingAdd),
+    Print(DecimalPrintJob),
+}
+
+#[derive(Debug)]
 pub struct RegisterVm {
     registers: Vec<Option<Value>>,
     owned: Vec<Handle>,
     pc: usize,
-    pending: Option<PendingAdd>,
+    pending: Option<PendingOperation>,
+    stdout: VirtualStdout,
     receipts: Vec<AllocationReceipt>,
     instructions_retired: u64,
     done: bool,
@@ -233,6 +241,7 @@ impl RegisterVm {
             owned,
             pc: 0,
             pending: None,
+            stdout: VirtualStdout::default(),
             receipts,
             instructions_retired: 0,
             done: false,
@@ -241,6 +250,10 @@ impl RegisterVm {
 
     pub fn instructions_retired(&self) -> u64 {
         self.instructions_retired
+    }
+
+    pub fn stdout(&self) -> &VirtualStdout {
+        &self.stdout
     }
 
     pub fn register(&self, program: &CompiledProgram, name: &str) -> Option<Value> {
@@ -257,17 +270,28 @@ impl RegisterVm {
             return Ok(Progress::Done(()));
         }
         if let Some(pending) = &mut self.pending {
-            match pending.job.step(meter)? {
-                Progress::Continue => return Ok(Progress::Continue),
-                Progress::Done(handle) => {
-                    let dst = pending.dst as usize;
-                    self.registers[dst] = Some(Value::BigInt(handle));
-                    self.owned.push(handle);
-                    self.pending = None;
-                    self.pc += 1;
-                    self.instructions_retired += 1;
-                    return Ok(Progress::Continue);
-                }
+            match pending {
+                PendingOperation::Add(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(handle) => {
+                        let dst = pending.dst as usize;
+                        self.registers[dst] = Some(Value::BigInt(handle));
+                        self.owned.push(handle);
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::Print(job) => match job.step(&mut self.stdout, meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(()) => {
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
             }
         }
         let instruction = *program
@@ -322,7 +346,18 @@ impl RegisterVm {
                     .and_then(Value::as_bigint)
                     .ok_or_else(|| Error::internal("right register is not a bigint"))?;
                 let job = BigIntAddJob::new(left, right, meter)?;
-                self.pending = Some(PendingAdd { job, dst });
+                self.pending = Some(PendingOperation::Add(PendingAdd { job, dst }));
+            }
+            Instruction::Print { src } => {
+                let value = self
+                    .registers
+                    .get(src as usize)
+                    .copied()
+                    .flatten()
+                    .and_then(Value::as_bigint)
+                    .ok_or_else(|| Error::internal("print register is not a bigint"))?;
+                let job = DecimalPrintJob::new(value, meter)?;
+                self.pending = Some(PendingOperation::Print(job));
             }
             Instruction::Return => {
                 self.done = true;
@@ -345,7 +380,10 @@ impl RegisterVm {
 
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         if let Some(pending) = self.pending.take() {
-            pending.job.abort(meter)?;
+            match pending {
+                PendingOperation::Add(pending) => pending.job.abort(meter)?,
+                PendingOperation::Print(job) => job.abort(meter)?,
+            }
         }
         for handle in self.owned.drain(..) {
             meter.release(handle)?;

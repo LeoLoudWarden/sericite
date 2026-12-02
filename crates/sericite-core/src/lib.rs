@@ -5,6 +5,7 @@ pub mod error;
 pub mod heap;
 pub mod isa;
 pub mod job;
+pub mod output;
 pub mod value;
 pub mod vm;
 

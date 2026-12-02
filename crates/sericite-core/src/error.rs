@@ -17,6 +17,7 @@ pub enum ResourceKind {
     AllocationBytes,
     HeapObjects,
     IntegerBits,
+    OutputOctets,
     SourceBytes,
     SyntaxNesting,
     EmittedInstructions,

@@ -1,8 +1,222 @@
 use crate::Kernel;
-use crate::accounting::{AccountId, Meter, PrimitiveContext};
+use crate::accounting::{AccountId, AllocationReceipt, Meter, PrimitiveContext};
 use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::job::{Job, Progress};
+
+const DECIMAL_BASE: u64 = 1_000_000_000;
+const DECIMAL_TEXT_OVERHEAD_BYTES: u64 = 32;
+
+#[derive(Debug)]
+pub struct DecimalText {
+    pub(crate) chunks: Vec<u32>,
+    pub(crate) negative: bool,
+    receipts: Vec<AllocationReceipt>,
+}
+
+impl DecimalText {
+    pub fn dispose(mut self, meter: &mut Meter<'_>) {
+        for receipt in self.receipts.drain(..) {
+            meter.release_scratch(receipt);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RenderPhase {
+    Copy { index: usize },
+    Divide { index: usize, remainder: u64 },
+    Chunk { remainder: u32 },
+    Finish,
+}
+
+#[derive(Debug)]
+pub struct DecimalRenderJob {
+    input: Handle,
+    working: Option<Handle>,
+    text: Option<DecimalText>,
+    phase: RenderPhase,
+    finished: bool,
+}
+
+impl DecimalRenderJob {
+    pub fn new<C: PrimitiveContext>(input: Handle, context: &mut C) -> Result<Self, Error> {
+        context.work(1)?;
+        let source = context.bigint(input)?;
+        let width = source.limbs.len();
+        let negative = source.negative && width != 0;
+        let capacity = width.saturating_mul(2).max(1);
+        let mut text = Self::allocate_text(capacity, negative, context)?;
+        let working = if width == 0 {
+            None
+        } else {
+            match context.allocate_bigint(width) {
+                Ok(handle) => Some(handle),
+                Err(error) => {
+                    for receipt in text.receipts.drain(..) {
+                        context.release_scratch(receipt);
+                    }
+                    return Err(error);
+                }
+            }
+        };
+        let phase = if width == 0 {
+            RenderPhase::Chunk { remainder: 0 }
+        } else {
+            RenderPhase::Copy { index: 0 }
+        };
+        Ok(Self {
+            input,
+            working,
+            text: Some(text),
+            phase,
+            finished: false,
+        })
+    }
+
+    fn allocate_text<C: PrimitiveContext>(
+        capacity: usize,
+        negative: bool,
+        context: &mut C,
+    ) -> Result<DecimalText, Error> {
+        let payload = u64::try_from(capacity)
+            .ok()
+            .and_then(|value| value.checked_mul(4))
+            .ok_or_else(|| Error::internal("decimal text capacity overflow"))?;
+        let estimated = DECIMAL_TEXT_OVERHEAD_BYTES
+            .checked_add(payload)
+            .ok_or_else(|| Error::internal("decimal text size overflow"))?;
+        let base = context.allocate_scratch(estimated)?;
+        let mut chunks = Vec::new();
+        if chunks.try_reserve_exact(capacity).is_err() {
+            context.release_scratch(base);
+            return Err(Error::internal("decimal chunk buffer allocation failed"));
+        }
+        let actual = DECIMAL_TEXT_OVERHEAD_BYTES + chunks.capacity() as u64 * 4;
+        let mut receipts = vec![base];
+        if actual > estimated {
+            match context.allocate_scratch(actual - estimated) {
+                Ok(extra) => receipts.push(extra),
+                Err(error) => {
+                    for receipt in receipts {
+                        context.release_scratch(receipt);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(DecimalText {
+            chunks,
+            negative,
+            receipts,
+        })
+    }
+
+    pub fn abort<C: PrimitiveContext>(mut self, context: &mut C) -> Result<(), Error> {
+        if let Some(handle) = self.working.take() {
+            context.release(handle)?;
+        }
+        if let Some(mut text) = self.text.take() {
+            for receipt in text.receipts.drain(..) {
+                context.release_scratch(receipt);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn step_with<C: PrimitiveContext>(
+        &mut self,
+        context: &mut C,
+    ) -> Result<Progress<DecimalText>, Error> {
+        if self.finished {
+            return Err(Error::internal("decimal render job has already finished"));
+        }
+        match self.phase {
+            RenderPhase::Copy { index } => {
+                context.work(1)?;
+                let limb = context.bigint(self.input)?.limbs[index];
+                let working = self
+                    .working
+                    .ok_or_else(|| Error::internal("decimal working value is missing"))?;
+                context.bigint_mut(working)?.limbs.push(limb);
+                let next = index + 1;
+                self.phase = if next == context.bigint(self.input)?.limbs.len() {
+                    RenderPhase::Divide {
+                        index: next,
+                        remainder: 0,
+                    }
+                } else {
+                    RenderPhase::Copy { index: next }
+                };
+                Ok(Progress::Continue)
+            }
+            RenderPhase::Divide { index, remainder } => {
+                context.work(1)?;
+                let working = self
+                    .working
+                    .ok_or_else(|| Error::internal("decimal working value is missing"))?;
+                let next_index = index
+                    .checked_sub(1)
+                    .ok_or_else(|| Error::internal("decimal division index underflow"))?;
+                let bigint = context.bigint_mut(working)?;
+                let dividend = (remainder << 32) | u64::from(bigint.limbs[next_index]);
+                bigint.limbs[next_index] = (dividend / DECIMAL_BASE) as u32;
+                let remainder = (dividend % DECIMAL_BASE) as u32;
+                self.phase = if next_index == 0 {
+                    RenderPhase::Chunk { remainder }
+                } else {
+                    RenderPhase::Divide {
+                        index: next_index,
+                        remainder: u64::from(remainder),
+                    }
+                };
+                Ok(Progress::Continue)
+            }
+            RenderPhase::Chunk { remainder } => {
+                context.work(1)?;
+                self.text
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("decimal text is missing"))?
+                    .chunks
+                    .push(remainder);
+                let Some(working) = self.working else {
+                    self.phase = RenderPhase::Finish;
+                    return Ok(Progress::Continue);
+                };
+                let bigint = context.bigint_mut(working)?;
+                bigint.normalize();
+                self.phase = if bigint.limbs.is_empty() {
+                    RenderPhase::Finish
+                } else {
+                    RenderPhase::Divide {
+                        index: bigint.limbs.len(),
+                        remainder: 0,
+                    }
+                };
+                Ok(Progress::Continue)
+            }
+            RenderPhase::Finish => {
+                if let Some(working) = self.working.take() {
+                    context.release(working)?;
+                }
+                self.finished = true;
+                let text = self
+                    .text
+                    .take()
+                    .ok_or_else(|| Error::internal("decimal text is missing"))?;
+                Ok(Progress::Done(text))
+            }
+        }
+    }
+}
+
+impl Job for DecimalRenderJob {
+    type Output = DecimalText;
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
+        self.step_with(meter)
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Phase {

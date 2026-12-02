@@ -1,6 +1,7 @@
 use sericite_core::Kernel;
 use sericite_core::accounting::ResourceLimits;
 use sericite_core::error::{ErrorKind, ResourceKind};
+use sericite_core::output::VirtualStdout;
 
 #[test]
 fn shared_ancestors_are_charged_once() {
@@ -94,4 +95,59 @@ fn heap_object_limit_is_checked_before_allocation() {
     assert_eq!(error.resource, Some(ResourceKind::HeapObjects));
     assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
     assert_eq!(kernel.account(root).unwrap().work_used(), 1);
+}
+
+#[test]
+fn stdout_charge_is_atomic_across_work_output_and_ancestors() {
+    let mut denied = Kernel::new(ResourceLimits {
+        max_work: None,
+        max_output_octets: None,
+        ..ResourceLimits::default()
+    });
+    let root = denied.root();
+    let child = denied
+        .create_child(
+            root,
+            ResourceLimits {
+                max_work: None,
+                max_output_octets: Some(0),
+                ..ResourceLimits::default()
+            },
+        )
+        .unwrap();
+    let route = denied.route(&[child]).unwrap();
+    let mut meter = denied.meter(route);
+    let mut stdout = VirtualStdout::default();
+    let error = meter.write_stdout(&mut stdout, b'x').unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::OutputOctets));
+    assert!(stdout.is_empty());
+    assert_eq!(meter.account_work(root).unwrap(), 0);
+    assert_eq!(meter.account_work(child).unwrap(), 0);
+    assert_eq!(meter.account_output_octets(root).unwrap(), 0);
+    assert_eq!(meter.account_output_octets(child).unwrap(), 0);
+
+    let mut accepted = Kernel::new(ResourceLimits {
+        max_work: None,
+        max_output_octets: None,
+        ..ResourceLimits::default()
+    });
+    let child = accepted
+        .create_child(
+            root,
+            ResourceLimits {
+                max_work: None,
+                max_output_octets: Some(1),
+                ..ResourceLimits::default()
+            },
+        )
+        .unwrap();
+    let route = accepted.route(&[child]).unwrap();
+    let mut meter = accepted.meter(route);
+    let mut stdout = VirtualStdout::default();
+    meter.write_stdout(&mut stdout, b'x').unwrap();
+    assert_eq!(stdout.bytes(), b"x");
+    assert_eq!(meter.account_work(root).unwrap(), 1);
+    assert_eq!(meter.account_work(child).unwrap(), 1);
+    assert_eq!(meter.account_output_octets(root).unwrap(), 1);
+    assert_eq!(meter.account_output_octets(child).unwrap(), 1);
 }

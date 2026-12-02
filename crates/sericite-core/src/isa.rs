@@ -10,6 +10,7 @@ pub enum Instruction {
     LoadConst { dst: u32, constant: u32 },
     Move { dst: u32, src: u32 },
     Add { dst: u32, left: u32, right: u32 },
+    Print { src: u32 },
     Return,
 }
 
