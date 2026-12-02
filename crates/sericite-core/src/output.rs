@@ -2,6 +2,7 @@ use crate::Kernel;
 use crate::accounting::{AccountId, Meter};
 use crate::decimal::{DecimalRenderJob, DecimalText};
 use crate::error::Error;
+use crate::float_render::{FloatRenderJob, FloatText};
 use crate::heap::Handle;
 use crate::job::{Job, Progress};
 use crate::value::Value;
@@ -326,6 +327,80 @@ impl DecimalPrintJob {
 }
 
 #[derive(Debug)]
+enum FloatPrintPhase {
+    Render(Box<FloatRenderJob>),
+    Write {
+        text: Option<FloatText>,
+        position: usize,
+    },
+}
+
+#[derive(Debug)]
+pub struct FloatPrintJob {
+    phase: FloatPrintPhase,
+    finished: bool,
+}
+
+impl FloatPrintJob {
+    pub fn new(input: u64, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            phase: FloatPrintPhase::Render(Box::new(FloatRenderJob::new(input, meter)?)),
+            finished: false,
+        })
+    }
+
+    pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        match self.phase {
+            FloatPrintPhase::Render(job) => job.abort(meter),
+            FloatPrintPhase::Write { mut text, .. } => {
+                if let Some(text) = text.take() {
+                    text.dispose(meter);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn step(
+        &mut self,
+        stdout: &mut VirtualStdout,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        if self.finished {
+            return Err(Error::internal("float print job has already finished"));
+        }
+        match &mut self.phase {
+            FloatPrintPhase::Render(job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(text) => {
+                    self.phase = FloatPrintPhase::Write {
+                        text: Some(text),
+                        position: 0,
+                    };
+                    Ok(Progress::Continue)
+                }
+            },
+            FloatPrintPhase::Write { text, position } => {
+                let length = text.as_ref().unwrap().as_bytes().len();
+                if *position < length {
+                    let byte = text.as_ref().unwrap().as_bytes()[*position];
+                    meter.write_stdout(stdout, byte)?;
+                    *position += 1;
+                } else if *position == length {
+                    meter.write_stdout(stdout, b'\n')?;
+                    *position += 1;
+                } else {
+                    text.take().unwrap().dispose(meter);
+                    self.finished = true;
+                    return Ok(Progress::Done(()));
+                }
+                Ok(Progress::Continue)
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
 enum ValuePrintPhase {
     Scalar {
         bytes: &'static [u8],
@@ -336,6 +411,7 @@ enum ValuePrintPhase {
         position: usize,
     },
     Decimal(DecimalPrintJob),
+    Float(Box<FloatPrintJob>),
 }
 
 #[derive(Debug)]
@@ -348,6 +424,9 @@ impl PrintJob {
     pub fn new(value: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
         let phase = match value {
             Value::BigInt(handle) => ValuePrintPhase::Decimal(DecimalPrintJob::new(handle, meter)?),
+            Value::Float(bits) => {
+                ValuePrintPhase::Float(Box::new(FloatPrintJob::new(bits, meter)?))
+            }
             Value::None => {
                 meter.work(1)?;
                 ValuePrintPhase::Scalar {
@@ -387,6 +466,7 @@ impl PrintJob {
         match self.phase {
             ValuePrintPhase::Scalar { .. } | ValuePrintPhase::String { .. } => Ok(()),
             ValuePrintPhase::Decimal(job) => job.abort(meter),
+            ValuePrintPhase::Float(job) => job.abort(meter),
         }
     }
 
@@ -423,6 +503,13 @@ impl PrintJob {
                 Ok(Progress::Continue)
             }
             ValuePrintPhase::Decimal(job) => match job.step(stdout, meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(()) => {
+                    self.finished = true;
+                    Ok(Progress::Done(()))
+                }
+            },
+            ValuePrintPhase::Float(job) => match job.step(stdout, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(()) => {
                     self.finished = true;

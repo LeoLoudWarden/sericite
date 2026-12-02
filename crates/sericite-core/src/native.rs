@@ -1,5 +1,6 @@
 use crate::accounting::{AccountRoute, Meter};
 use crate::compiler::{CompileLimits, CompiledProgram};
+use crate::conversion::{ConversionJob, ConversionKind};
 use crate::error::{Error, ErrorKind};
 use crate::heap::{Handle, StringValue, VmState};
 use crate::isa::{NativeFunction, NativeMethod};
@@ -206,6 +207,7 @@ enum NativePhase {
         output: Handle,
     },
     RunVm(VmRunJob),
+    Conversion(Box<ConversionJob>),
     TerminateVm {
         target: Handle,
     },
@@ -266,6 +268,29 @@ impl NativeCallJob {
                     finished: false,
                 })
             }
+            NativeFunction::Int | NativeFunction::Float | NativeFunction::Bool => {
+                if arguments.len() > 1 {
+                    return Err(Error::type_error("conversion accepts zero or one argument"));
+                }
+                let value = if arguments.is_empty() {
+                    None
+                } else {
+                    meter.work(1)?;
+                    Some(Self::argument(arguments, registers, 0)?)
+                };
+                let kind = match function {
+                    NativeFunction::Int => ConversionKind::Int,
+                    NativeFunction::Float => ConversionKind::Float,
+                    NativeFunction::Bool => ConversionKind::Bool,
+                    NativeFunction::Vm => unreachable!(),
+                };
+                Ok(Self {
+                    phase: NativePhase::Conversion(Box::new(ConversionJob::new(
+                        kind, value, meter,
+                    )?)),
+                    finished: false,
+                })
+            }
         }
     }
 
@@ -304,9 +329,10 @@ impl NativeCallJob {
                 meter.release(output)
             }
             NativePhase::RunVm(job) => job.abort(meter),
-            NativePhase::Ready(Value::Vm(handle)) | NativePhase::Ready(Value::String(handle)) => {
-                meter.release(handle)
-            }
+            NativePhase::Conversion(job) => job.abort(meter),
+            NativePhase::Ready(Value::Vm(handle))
+            | NativePhase::Ready(Value::String(handle))
+            | NativePhase::Ready(Value::BigInt(handle)) => meter.release(handle),
             NativePhase::DisposeVm { .. }
             | NativePhase::TerminateVm { .. }
             | NativePhase::Ready(_) => Ok(()),
@@ -370,6 +396,14 @@ impl NativeCallJob {
                     self.phase = NativePhase::Ready(Value::None);
                     Err(error)
                 }
+            },
+            NativePhase::Conversion(ref mut job) => match job.step(meter) {
+                Ok(Progress::Continue) => Ok(Progress::Continue),
+                Ok(Progress::Done(value)) => {
+                    self.finished = true;
+                    Ok(Progress::Done(value))
+                }
+                Err(error) => Err(error),
             },
             NativePhase::TerminateVm { target } => {
                 meter.terminate_vm(target)?;

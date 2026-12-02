@@ -490,6 +490,8 @@ pub struct BigIntDivModJob {
     dividend_negative: bool,
     divisor_negative: bool,
     phase: DivModPhase,
+    preserve_remainder: bool,
+    remainder_detached: bool,
     finished: bool,
 }
 
@@ -498,6 +500,24 @@ impl BigIntDivModJob {
         dividend: Handle,
         divisor: Handle,
         kind: DivModKind,
+        context: &mut C,
+    ) -> Result<Self, Error> {
+        Self::with_options(dividend, divisor, kind, false, context)
+    }
+
+    pub fn with_remainder<C: PrimitiveContext>(
+        dividend: Handle,
+        divisor: Handle,
+        context: &mut C,
+    ) -> Result<Self, Error> {
+        Self::with_options(dividend, divisor, DivModKind::FloorDivide, true, context)
+    }
+
+    fn with_options<C: PrimitiveContext>(
+        dividend: Handle,
+        divisor: Handle,
+        kind: DivModKind,
+        preserve_remainder: bool,
         context: &mut C,
     ) -> Result<Self, Error> {
         context.work(1)?;
@@ -540,13 +560,28 @@ impl BigIntDivModJob {
             dividend_negative,
             divisor_negative,
             phase,
+            preserve_remainder,
+            remainder_detached: false,
             finished: false,
         })
     }
 
+    pub fn take_remainder(&mut self) -> Option<Handle> {
+        if self.finished && self.preserve_remainder && !self.remainder_detached {
+            self.remainder_detached = true;
+            Some(self.remainder)
+        } else {
+            None
+        }
+    }
+
     pub fn abort<C: PrimitiveContext>(self, context: &mut C) -> Result<(), Error> {
         let quotient = context.release(self.quotient);
-        let remainder = context.release(self.remainder);
+        let remainder = if self.remainder_detached {
+            Ok(())
+        } else {
+            context.release(self.remainder)
+        };
         quotient?;
         remainder
     }
@@ -791,7 +826,9 @@ impl BigIntDivModJob {
                     DivModKind::FloorDivide => (self.quotient, self.remainder),
                     DivModKind::Modulo => (self.remainder, self.quotient),
                 };
-                context.release(unused)?;
+                if !self.preserve_remainder {
+                    context.release(unused)?;
+                }
                 self.finished = true;
                 Ok(Progress::Done(result))
             }
@@ -967,6 +1004,152 @@ fn output_initialize_one<C: PrimitiveContext>(
 }
 
 impl Job for BigIntPowerJob {
+    type Output = Handle;
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
+        self.step_with(meter)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ShiftPhase {
+    Write { index: usize },
+    Trim,
+    Done,
+}
+
+#[derive(Debug)]
+pub struct BigIntShiftJob {
+    input: Handle,
+    output: Handle,
+    shift: u32,
+    left: bool,
+    width: usize,
+    phase: ShiftPhase,
+    finished: bool,
+}
+
+impl BigIntShiftJob {
+    pub fn new<C: PrimitiveContext>(
+        input: Handle,
+        shift: u32,
+        left: bool,
+        context: &mut C,
+    ) -> Result<Self, Error> {
+        context.work(1)?;
+        let value = context.bigint(input)?;
+        let source_width = value.limbs.len();
+        let word_shift = (shift / 32) as usize;
+        let width = if left {
+            source_width
+                .checked_add(word_shift)
+                .and_then(|width| width.checked_add(1))
+                .ok_or_else(|| Error::internal("shift result width overflow"))?
+        } else {
+            source_width.saturating_sub(word_shift)
+        };
+        if left && !value.is_zero() {
+            context.check_integer_bits(value.bit_length().saturating_add(shift))?;
+        }
+        let output = context.allocate_bigint(width)?;
+        Ok(Self {
+            input,
+            output,
+            shift,
+            left,
+            width,
+            phase: ShiftPhase::Write { index: 0 },
+            finished: false,
+        })
+    }
+
+    pub fn abort<C: PrimitiveContext>(self, context: &mut C) -> Result<(), Error> {
+        context.release(self.output)
+    }
+
+    pub fn step_with<C: PrimitiveContext>(
+        &mut self,
+        context: &mut C,
+    ) -> Result<Progress<Handle>, Error> {
+        if self.finished {
+            return Err(Error::internal("bigint shift job has already finished"));
+        }
+        match self.phase {
+            ShiftPhase::Write { index } => {
+                if index == self.width {
+                    self.phase = ShiftPhase::Trim;
+                    return Ok(Progress::Continue);
+                }
+                context.work(1)?;
+                let word_shift = (self.shift / 32) as usize;
+                let bit_shift = self.shift % 32;
+                let input = context.bigint(self.input)?;
+                let limb = if self.left {
+                    let low = if index >= word_shift {
+                        let limb = input.limbs.get(index - word_shift).copied().unwrap_or(0);
+                        if bit_shift == 0 {
+                            limb
+                        } else {
+                            limb << bit_shift
+                        }
+                    } else {
+                        0
+                    };
+                    let high = if bit_shift != 0 && index > word_shift {
+                        input
+                            .limbs
+                            .get(index - word_shift - 1)
+                            .copied()
+                            .unwrap_or(0)
+                            >> (32 - bit_shift)
+                    } else {
+                        0
+                    };
+                    low | high
+                } else {
+                    let low =
+                        input.limbs.get(index + word_shift).copied().unwrap_or(0) >> bit_shift;
+                    let high = if bit_shift == 0 {
+                        0
+                    } else {
+                        input
+                            .limbs
+                            .get(index + word_shift + 1)
+                            .copied()
+                            .unwrap_or(0)
+                            << (32 - bit_shift)
+                    };
+                    low | high
+                };
+                context.bigint_mut(self.output)?.limbs.push(limb);
+                self.phase = ShiftPhase::Write { index: index + 1 };
+                Ok(Progress::Continue)
+            }
+            ShiftPhase::Trim => {
+                if context.bigint(self.output)?.limbs.last() == Some(&0) {
+                    context.work(1)?;
+                    context.bigint_mut(self.output)?.limbs.pop();
+                    return Ok(Progress::Continue);
+                }
+                self.phase = ShiftPhase::Done;
+                Ok(Progress::Continue)
+            }
+            ShiftPhase::Done => {
+                let negative = context.bigint(self.input)?.negative;
+                let bits = {
+                    let output = context.bigint_mut(self.output)?;
+                    output.negative = negative && !output.is_zero();
+                    output.bit_length()
+                };
+                context.check_integer_bits(bits)?;
+                self.finished = true;
+                Ok(Progress::Done(self.output))
+            }
+        }
+    }
+}
+
+impl Job for BigIntShiftJob {
     type Output = Handle;
 
     fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {

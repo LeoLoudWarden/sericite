@@ -34,6 +34,9 @@ impl CompareOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeFunction {
     Vm,
+    Int,
+    Float,
+    Bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +72,11 @@ pub enum Instruction {
         right: u32,
     },
     FloorDivide {
+        dst: u32,
+        left: u32,
+        right: u32,
+    },
+    Divide {
         dst: u32,
         left: u32,
         right: u32,

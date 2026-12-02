@@ -6,6 +6,7 @@ use crate::arithmetic::{
 use crate::compare::CompareJob;
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
+use crate::float::{NumericJob, NumericOperation, canonicalize, from_bits};
 use crate::heap::Handle;
 use crate::isa::Instruction;
 use crate::job::{Job, Progress};
@@ -42,11 +43,18 @@ struct PendingNative {
 }
 
 #[derive(Debug)]
+struct PendingNumeric {
+    job: NumericJob,
+    dst: u32,
+}
+
+#[derive(Debug)]
 enum PendingOperation {
     Arithmetic(PendingArithmetic),
     Concat(PendingConcat),
     Compare(PendingCompare),
     Native(PendingNative),
+    Numeric(PendingNumeric),
     Print(PrintJob),
 }
 
@@ -140,10 +148,17 @@ impl RegisterVm {
             .ok_or_else(|| Error::name("undefined name at runtime"))
     }
 
-    fn bigint_operand(&self, index: u32, message: &'static str) -> Result<Handle, Error> {
-        self.operand(index)?
-            .as_bigint()
-            .ok_or_else(|| Error::type_error(message))
+    fn start_numeric(
+        &mut self,
+        dst: u32,
+        left: Value,
+        right: Value,
+        operation: NumericOperation,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let job = NumericJob::new(left, right, operation, meter)?;
+        self.pending = Some(PendingOperation::Numeric(PendingNumeric { job, dst }));
+        Ok(())
     }
 
     fn native_arguments(program: &CompiledProgram, start: u32, len: u32) -> Result<&[u32], Error> {
@@ -162,6 +177,7 @@ impl RegisterVm {
             Value::None => Ok(false),
             Value::Bool(value) => Ok(value),
             Value::BigInt(handle) => Ok(!meter.bigint(handle)?.is_zero()),
+            Value::Float(bits) => Ok(!crate::float::is_zero(bits)),
             Value::String(handle) => Ok(!meter.string(handle)?.is_empty()),
             Value::Vm(_) => Ok(true),
         }
@@ -217,6 +233,16 @@ impl RegisterVm {
                         if let Some(handle) = value.as_handle() {
                             self.owned.push(handle);
                         }
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::Numeric(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(bits) => {
+                        self.registers[pending.dst as usize] = Some(Value::Float(bits));
                         self.pending = None;
                         self.pc += 1;
                         self.instructions_retired += 1;
@@ -280,66 +306,114 @@ impl RegisterVm {
                         let job = StringConcatJob::new(left, right, meter)?;
                         self.pending = Some(PendingOperation::Concat(PendingConcat { job, dst }));
                     }
+                    (Value::Float(_), Value::BigInt(_) | Value::Float(_))
+                    | (Value::BigInt(_), Value::Float(_)) => {
+                        self.start_numeric(dst, left, right, NumericOperation::Add, meter)?;
+                    }
                     _ => {
                         return Err(Error::type_error(
-                            "addition requires two integers or two strings",
+                            "addition requires two numbers or two strings",
                         ));
                     }
                 }
             }
             Instruction::Subtract { dst, left, right } => {
-                let left = self.bigint_operand(left, "subtraction requires two integers")?;
-                let right = self.bigint_operand(right, "subtraction requires two integers")?;
-                let job = BigIntAddJob::subtract(left, right, meter)?;
-                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
-                    job: BigIntJob::Add(job),
-                    dst,
-                }));
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                if let (Value::BigInt(left), Value::BigInt(right)) = (left, right) {
+                    let job = BigIntAddJob::subtract(left, right, meter)?;
+                    self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                        job: BigIntJob::Add(job),
+                        dst,
+                    }));
+                } else {
+                    self.start_numeric(dst, left, right, NumericOperation::Subtract, meter)?;
+                }
             }
             Instruction::Multiply { dst, left, right } => {
-                let left = self.bigint_operand(left, "multiplication requires two integers")?;
-                let right = self.bigint_operand(right, "multiplication requires two integers")?;
-                let job = BigIntMultiplyJob::new(left, right, meter)?;
-                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
-                    job: BigIntJob::Multiply(job),
-                    dst,
-                }));
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                if let (Value::BigInt(left), Value::BigInt(right)) = (left, right) {
+                    let job = BigIntMultiplyJob::new(left, right, meter)?;
+                    self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                        job: BigIntJob::Multiply(job),
+                        dst,
+                    }));
+                } else {
+                    self.start_numeric(dst, left, right, NumericOperation::Multiply, meter)?;
+                }
             }
             Instruction::FloorDivide { dst, left, right } => {
-                let left = self.bigint_operand(left, "floor division requires two integers")?;
-                let right = self.bigint_operand(right, "floor division requires two integers")?;
-                let job = BigIntDivModJob::new(left, right, DivModKind::FloorDivide, meter)?;
-                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
-                    job: BigIntJob::DivMod(job),
-                    dst,
-                }));
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                if let (Value::BigInt(left), Value::BigInt(right)) = (left, right) {
+                    let job = BigIntDivModJob::new(left, right, DivModKind::FloorDivide, meter)?;
+                    self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                        job: BigIntJob::DivMod(job),
+                        dst,
+                    }));
+                } else {
+                    self.start_numeric(dst, left, right, NumericOperation::FloorDivide, meter)?;
+                }
+            }
+            Instruction::Divide { dst, left, right } => {
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                self.start_numeric(dst, left, right, NumericOperation::Divide, meter)?;
             }
             Instruction::Modulo { dst, left, right } => {
-                let left = self.bigint_operand(left, "modulo requires two integers")?;
-                let right = self.bigint_operand(right, "modulo requires two integers")?;
-                let job = BigIntDivModJob::new(left, right, DivModKind::Modulo, meter)?;
-                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
-                    job: BigIntJob::DivMod(job),
-                    dst,
-                }));
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                if let (Value::BigInt(left), Value::BigInt(right)) = (left, right) {
+                    let job = BigIntDivModJob::new(left, right, DivModKind::Modulo, meter)?;
+                    self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                        job: BigIntJob::DivMod(job),
+                        dst,
+                    }));
+                } else {
+                    self.start_numeric(dst, left, right, NumericOperation::Modulo, meter)?;
+                }
             }
             Instruction::Power { dst, left, right } => {
-                let left = self.bigint_operand(left, "power requires two integers")?;
-                let right = self.bigint_operand(right, "power requires two integers")?;
-                let job = BigIntPowerJob::new(left, right, meter)?;
-                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
-                    job: BigIntJob::Power(job),
-                    dst,
-                }));
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                if let (Value::BigInt(left), Value::BigInt(right)) = (left, right) {
+                    if meter.bigint(right)?.is_negative() {
+                        self.start_numeric(
+                            dst,
+                            Value::BigInt(left),
+                            Value::BigInt(right),
+                            NumericOperation::Power,
+                            meter,
+                        )?;
+                    } else {
+                        let job = BigIntPowerJob::new(left, right, meter)?;
+                        self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                            job: BigIntJob::Power(job),
+                            dst,
+                        }));
+                    }
+                } else {
+                    self.start_numeric(dst, left, right, NumericOperation::Power, meter)?;
+                }
             }
-            Instruction::Negate { dst, src } => {
-                let src = self.bigint_operand(src, "unary minus requires an integer")?;
-                let job = BigIntNegateJob::new(src, meter)?;
-                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
-                    job: BigIntJob::Negate(job),
-                    dst,
-                }));
-            }
+            Instruction::Negate { dst, src } => match self.operand(src)? {
+                Value::BigInt(src) => {
+                    let job = BigIntNegateJob::new(src, meter)?;
+                    self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                        job: BigIntJob::Negate(job),
+                        dst,
+                    }));
+                }
+                Value::Float(bits) => {
+                    meter.work(1)?;
+                    let value = canonicalize(-from_bits(bits));
+                    self.registers[dst as usize] = Some(Value::Float(value));
+                    self.pc += 1;
+                    self.instructions_retired += 1;
+                }
+                _ => return Err(Error::type_error("unary minus requires a number")),
+            },
             Instruction::Not { dst, src } => {
                 meter.work(1)?;
                 let value = self.operand(src)?;
@@ -476,6 +550,7 @@ impl RegisterVm {
                 PendingOperation::Concat(pending) => pending.job.abort(meter)?,
                 PendingOperation::Compare(_) => {}
                 PendingOperation::Native(pending) => pending.job.abort(meter)?,
+                PendingOperation::Numeric(_) => {}
                 PendingOperation::Print(job) => job.abort(meter)?,
             }
         }

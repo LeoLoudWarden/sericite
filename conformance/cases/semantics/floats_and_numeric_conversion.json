@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "float_literals_arithmetic_and_mixed_promotion",
+      "source": "print(.5)\nprint(1.)\nprint(1e3)\nprint(1 + 0.5)\nprint(7 / 2)\nprint(3 * 0.25)\nprint(5.5 - 2)\n",
+      "expected": {"state": "done", "stdout": "0.5\n1.0\n1000.0\n1.5\n3.5\n0.75\n3.5\n"}
+    },
+    {
+      "name": "float_floor_division_modulo_and_power",
+      "source": "print(-7.0 // 2)\nprint(-7.0 % 2)\nprint(2 ** -2)\nprint(4 ** 0.5)\nprint(2 ** 0.5)\nprint(2.0 ** 3)\n",
+      "expected": {"state": "done", "stdout": "-4.0\n1.0\n0.25\n2.0\n1.4142135623730951\n8.0\n"}
+    },
+    {
+      "name": "numeric_scalar_constructor_conversions",
+      "source": "print(int())\nprint(float())\nprint(bool())\nprint(int('  -42  '))\nprint(int(3.9))\nprint(int(-3.9))\nprint(int(True))\nprint(float('0.5'))\nprint(float(2))\nprint(float(False))\nprint(float('1e-3 '))\n",
+      "expected": {"state": "done", "stdout": "0\n0.0\nFalse\n-42\n3\n-3\n1\n0.5\n2.0\n0.0\n0.001\n"}
+    },
+    {
+      "name": "float_bool_nan_and_infinity_rules",
+      "source": "print(bool(0.0))\nprint(bool(-0.0))\nprint(bool(float('nan')))\nnan = float('nan')\nprint(nan == nan)\nprint(nan != nan)\nprint(nan < 1)\nprint(float('inf') > 999999999999999999999999999999)\n",
+      "expected": {"state": "done", "stdout": "False\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\n"}
+    },
+    {
+      "name": "float_comparison_preserves_large_integer_precision",
+      "source": "print(1 == 1.0)\nprint(9007199254740992 == 9007199254740992.0)\nprint(9007199254740993 == 9007199254740992.0)\nprint(9007199254740993 > 9007199254740992.0)\nprint(0.5 < 1)\nprint(-0.5 > -1)\nprint(-0.0 == 0)\n",
+      "expected": {"state": "done", "stdout": "True\nTrue\nFalse\nTrue\nTrue\nTrue\nTrue\n"}
+    },
+    {
+      "name": "float_rendering_boundaries_and_signed_zero",
+      "source": "print(-0.0)\nprint(1e-5)\nprint(1e16)\nprint(1e15)\nprint(5e-324)\nprint(1.7976931348623157e308)\nprint(0.1)\n",
+      "expected": {"state": "done", "stdout": "-0.0\n1e-05\n1e+16\n1000000000000000.0\n5e-324\n1.7976931348623157e+308\n0.1\n"}
+    },
+    {
+      "name": "float_zero_negative_power_is_zero_division",
+      "source": "print(0.0 ** -1)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "zero_division"}
+    },
+    {
+      "name": "float_power_overflow_is_conversion_error",
+      "source": "print(2.0 ** 10000)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_nan_to_integer_is_conversion_error",
+      "source": "print(int(float('nan')))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    }
+  ]
+}

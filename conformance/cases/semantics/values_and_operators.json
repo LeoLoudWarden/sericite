@@ -7,12 +7,12 @@
       "expected": {"state": "done", "stdout": "7 512 -4\n"}
     },
     {
-      "name": "negative_integer_power_awaits_float_semantics",
+      "name": "negative_integer_power_produces_float",
       "source": "print(2 ** -1)\n",
       "expected": {"state": "done", "stdout": "0.5\n"}
     },
     {
-      "name": "true_division_awaits_float_semantics",
+      "name": "true_division_produces_float",
       "source": "print(5 / 2)\n",
       "expected": {"state": "done", "stdout": "2.5\n"}
     },

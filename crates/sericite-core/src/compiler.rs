@@ -2,6 +2,7 @@ use crate::Kernel;
 use crate::accounting::{AccountId, AccountRoute, AllocationReceipt, Meter, PrimitiveContext};
 use crate::decimal::DecimalParseJob;
 use crate::error::{Error, ErrorKind, ResourceKind};
+use crate::float_parse::FloatParseJob;
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CodeUnit, CompareOp, INSTRUCTION_BYTES, Instruction,
@@ -217,6 +218,7 @@ impl PrimitiveContext for CompileSession<'_> {
 enum TokenKind {
     Name,
     Integer,
+    Float,
     String,
     Equal,
     EqualEqual,
@@ -230,6 +232,7 @@ enum TokenKind {
     Star,
     DoubleStar,
     DoubleSlash,
+    Slash,
     Percent,
     LeftParen,
     RightParen,
@@ -261,6 +264,57 @@ fn push_token(
         .map_err(|_| Error::internal("token buffer allocation failed"))?;
     tokens.push(token);
     Ok(())
+}
+
+fn scan_number(
+    bytes: &[u8],
+    position: &mut usize,
+    session: &mut CompileSession<'_>,
+    leading_dot: bool,
+) -> Result<TokenKind, Error> {
+    let mut float = leading_dot;
+    if leading_dot {
+        session.work(1)?;
+        *position += 1;
+    }
+    while bytes.get(*position).is_some_and(u8::is_ascii_digit) {
+        session.work(1)?;
+        *position += 1;
+    }
+    let dot_is_postfix = matches!(
+        bytes.get(*position + 1),
+        Some(b'a'..=b'd' | b'f'..=b'z' | b'A'..=b'D' | b'F'..=b'Z' | b'_')
+    );
+    if !leading_dot && bytes.get(*position) == Some(&b'.') && !dot_is_postfix {
+        float = true;
+        session.work(1)?;
+        *position += 1;
+        while bytes.get(*position).is_some_and(u8::is_ascii_digit) {
+            session.work(1)?;
+            *position += 1;
+        }
+    }
+    if matches!(bytes.get(*position), Some(b'e' | b'E')) {
+        float = true;
+        session.work(1)?;
+        *position += 1;
+        if matches!(bytes.get(*position), Some(b'+' | b'-')) {
+            session.work(1)?;
+            *position += 1;
+        }
+        if !bytes.get(*position).is_some_and(u8::is_ascii_digit) {
+            return Err(Error::syntax("expected digits after a float exponent"));
+        }
+        while bytes.get(*position).is_some_and(u8::is_ascii_digit) {
+            session.work(1)?;
+            *position += 1;
+        }
+    }
+    Ok(if float {
+        TokenKind::Float
+    } else {
+        TokenKind::Integer
+    })
 }
 
 fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Error> {
@@ -409,16 +463,23 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 )?;
             }
             b'0'..=b'9' => {
-                position += 1;
-                session.work(1)?;
-                while position < bytes.len() && bytes[position].is_ascii_digit() {
-                    session.work(1)?;
-                    position += 1;
-                }
+                let kind = scan_number(bytes, &mut position, session, false)?;
                 push_token(
                     &mut tokens,
                     Token {
-                        kind: TokenKind::Integer,
+                        kind,
+                        start,
+                        end: position,
+                    },
+                    session,
+                )?;
+            }
+            b'.' if bytes.get(position + 1).is_some_and(u8::is_ascii_digit) => {
+                let kind = scan_number(bytes, &mut position, session, true)?;
+                push_token(
+                    &mut tokens,
+                    Token {
+                        kind,
                         start,
                         end: position,
                     },
@@ -467,11 +528,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                         position += 1;
                         TokenKind::DoubleSlash
                     }
-                    b'/' => {
-                        return Err(Error::syntax(
-                            "true division requires float support in a later stage",
-                        ));
-                    }
+                    b'/' => TokenKind::Slash,
                     b'%' => TokenKind::Percent,
                     b'(' => TokenKind::LeftParen,
                     b')' => TokenKind::RightParen,
@@ -521,6 +578,7 @@ enum Expression {
     None,
     Bool(bool),
     Integer(String),
+    Float(String),
     String(String),
     Name(String),
     Len(Box<Expression>),
@@ -540,6 +598,7 @@ enum Expression {
     Subtract(Box<Expression>, Box<Expression>),
     Multiply(Box<Expression>, Box<Expression>),
     FloorDivide(Box<Expression>, Box<Expression>),
+    Divide(Box<Expression>, Box<Expression>),
     Modulo(Box<Expression>, Box<Expression>),
     Power(Box<Expression>, Box<Expression>),
     Negate(Box<Expression>),
@@ -665,6 +724,11 @@ impl Parser<'_, '_, '_, '_> {
                 self.allocate_node(token.end - token.start)?;
                 Ok(Expression::Integer(self.text(token).to_owned()))
             }
+            TokenKind::Float => {
+                self.advance();
+                self.allocate_node(token.end - token.start)?;
+                Ok(Expression::Float(self.text(token).to_owned()))
+            }
             TokenKind::String => {
                 self.advance();
                 self.allocate_node(token.end - token.start)?;
@@ -692,6 +756,19 @@ impl Parser<'_, '_, '_, '_> {
                 self.depth -= 1;
                 self.allocate_node(0)?;
                 Ok(Expression::Len(Box::new(value)))
+            }
+            TokenKind::Name
+                if matches!(self.text(token), "int" | "float" | "bool")
+                    && self.tokens.get(self.position + 1).map(|token| token.kind)
+                        == Some(TokenKind::LeftParen) =>
+            {
+                self.advance();
+                let arguments = self.parse_arguments()?;
+                self.allocate_node(0)?;
+                Ok(Expression::NativeCall {
+                    name: self.text(token).to_owned(),
+                    arguments,
+                })
             }
             TokenKind::Name
                 if self.text(token) == "VM"
@@ -812,7 +889,7 @@ impl Parser<'_, '_, '_, '_> {
             let op = self.token().kind;
             if !matches!(
                 op,
-                TokenKind::Star | TokenKind::DoubleSlash | TokenKind::Percent
+                TokenKind::Star | TokenKind::DoubleSlash | TokenKind::Slash | TokenKind::Percent
             ) {
                 return Ok(expression);
             }
@@ -824,6 +901,7 @@ impl Parser<'_, '_, '_, '_> {
                 TokenKind::DoubleSlash => {
                     Expression::FloorDivide(Box::new(expression), Box::new(right))
                 }
+                TokenKind::Slash => Expression::Divide(Box::new(expression), Box::new(right)),
                 TokenKind::Percent => Expression::Modulo(Box::new(expression), Box::new(right)),
                 _ => unreachable!(),
             };
@@ -1183,6 +1261,26 @@ impl CodeGenerator<'_, '_> {
         }
     }
 
+    fn parse_float_constant(&mut self, text: &str) -> Result<u64, Error> {
+        let mut job = FloatParseJob::new(text, self.session)?;
+        loop {
+            match job.step_with(self.session) {
+                Ok(Progress::Continue) => {}
+                Ok(Progress::Done(bits)) => return Ok(bits),
+                Err(error) => {
+                    job.abort(self.session)?;
+                    if error.kind == ErrorKind::ResourceExhausted {
+                        return Err(Error::compile_resource(
+                            error.resource.unwrap_or(ResourceKind::LiveHeapBytes),
+                            "float literal resource limit exceeded",
+                        ));
+                    }
+                    return Err(error);
+                }
+            }
+        }
+    }
+
     fn parse_string_constant(&mut self, text: &str) -> Result<Handle, Error> {
         self.session.work(1)?;
         let bytes = text.as_bytes();
@@ -1281,6 +1379,10 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::LoadConst { dst, constant })?;
                 Ok(dst)
             }
+            Expression::Float(text) => {
+                let bits = self.parse_float_constant(text)?;
+                self.scalar(Value::Float(bits))
+            }
             Expression::String(text) => {
                 let handle = self.parse_string_constant(text)?;
                 let constant = self.code.constants.len() as u32;
@@ -1307,6 +1409,9 @@ impl CodeGenerator<'_, '_> {
             Expression::NativeCall { name, arguments } => {
                 let function = match name.as_str() {
                     "VM" => NativeFunction::Vm,
+                    "int" => NativeFunction::Int,
+                    "float" => NativeFunction::Float,
+                    "bool" => NativeFunction::Bool,
                     _ => return Err(Error::name("unknown native function")),
                 };
                 let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
@@ -1390,6 +1495,13 @@ impl CodeGenerator<'_, '_> {
                 let right = self.expression(right)?;
                 let dst = self.temporary()?;
                 self.emit(Instruction::FloorDivide { dst, left, right })?;
+                Ok(dst)
+            }
+            Expression::Divide(left, right) => {
+                let left = self.expression(left)?;
+                let right = self.expression(right)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Divide { dst, left, right })?;
                 Ok(dst)
             }
             Expression::Modulo(left, right) => {

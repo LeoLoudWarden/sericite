@@ -406,7 +406,6 @@ fn zero_division_negative_power_and_operand_types_have_stable_errors() {
     for (source, kind) in [
         ("print(1 // 0)\n", ErrorKind::ZeroDivision),
         ("print(1 % 0)\n", ErrorKind::ZeroDivision),
-        ("print(2 ** -1)\n", ErrorKind::TypeError),
         ("print(-True)\n", ErrorKind::TypeError),
         ("print(True * 2)\n", ErrorKind::TypeError),
         ("print('2' // 2)\n", ErrorKind::TypeError),
@@ -414,6 +413,7 @@ fn zero_division_negative_power_and_operand_types_have_stable_errors() {
         let error = execute(source).unwrap_err();
         assert_eq!(error.kind, kind, "{source:?}");
     }
+    assert_eq!(execute("print(2 ** -1)\n").unwrap(), "0.5\n");
 }
 
 #[test]

@@ -65,7 +65,17 @@ def main() -> None:
     negative_power = host.execute(
         "print(2 ** -1)\n", compile_work=10000, work=10000, bits=4096
     )
-    assert negative_power.status == 7, negative_power
+    assert negative_power.status == 0, negative_power
+    assert negative_power.stdout == "0.5\n", negative_power
+
+    floats = host.execute(
+        "print(1 + 0.5)\nprint(4 ** 0.5)\nprint(int('42'))\nprint(float(2))\nprint(bool(float('nan')))\n",
+        compile_work=100000,
+        work=1000000,
+        bits=4096,
+    )
+    assert floats.status == 0, floats
+    assert floats.stdout == "1.5\n2.0\n42\n2.0\nTrue\n", floats
 
     syntax = host.run("result = (1 + 2\n", compile_work=10000, work=10000, bits=4096)
     assert syntax.status == 5, syntax
