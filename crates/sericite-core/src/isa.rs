@@ -49,6 +49,10 @@ pub enum Instruction {
         dst: u32,
         src: u32,
     },
+    Len {
+        dst: u32,
+        src: u32,
+    },
     Compare {
         dst: u32,
         left: u32,

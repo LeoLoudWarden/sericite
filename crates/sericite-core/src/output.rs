@@ -252,6 +252,10 @@ enum ValuePrintPhase {
         bytes: &'static [u8],
         position: usize,
     },
+    String {
+        handle: Handle,
+        position: usize,
+    },
     Decimal(DecimalPrintJob),
 }
 
@@ -279,6 +283,13 @@ impl PrintJob {
                     position: 0,
                 }
             }
+            Value::String(handle) => {
+                meter.work(1)?;
+                ValuePrintPhase::String {
+                    handle,
+                    position: 0,
+                }
+            }
         };
         Ok(Self {
             phase,
@@ -288,7 +299,7 @@ impl PrintJob {
 
     pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
         match self.phase {
-            ValuePrintPhase::Scalar { .. } => Ok(()),
+            ValuePrintPhase::Scalar { .. } | ValuePrintPhase::String { .. } => Ok(()),
             ValuePrintPhase::Decimal(job) => job.abort(meter),
         }
     }
@@ -309,6 +320,20 @@ impl PrintJob {
                 }
                 meter.write_stdout(stdout, bytes[*position])?;
                 *position += 1;
+                Ok(Progress::Continue)
+            }
+            ValuePrintPhase::String { handle, position } => {
+                let string = meter.string(*handle)?;
+                if *position < string.bytes.len() {
+                    meter.write_stdout(stdout, string.bytes[*position])?;
+                    *position += 1;
+                } else if *position == string.bytes.len() {
+                    meter.write_stdout(stdout, b'\n')?;
+                    *position += 1;
+                } else {
+                    self.finished = true;
+                    return Ok(Progress::Done(()));
+                }
                 Ok(Progress::Continue)
             }
             ValuePrintPhase::Decimal(job) => match job.step(stdout, meter)? {

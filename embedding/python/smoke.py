@@ -111,6 +111,15 @@ def main() -> None:
     assert control_flow.status == 0, control_flow
     assert control_flow.stdout == "1\n3\n0\n", control_flow
 
+    strings = host.execute(
+        "text = 'A绢🙂'\nprint(text)\nprint(len(text))\nprint(text + '!')\nprint('a' < 'aa')\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+    )
+    assert strings.status == 0, strings
+    assert strings.stdout == "A绢🙂\n3\nA绢🙂!\nTrue\n", strings
+
     output_denied = host.run(
         "result = 1234\nprint(result)\n",
         compile_work=10000,

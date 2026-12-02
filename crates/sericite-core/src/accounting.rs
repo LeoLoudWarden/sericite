@@ -1,5 +1,7 @@
 use crate::error::{Error, ResourceKind};
-use crate::heap::{BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap, Object};
+use crate::heap::{
+    BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap, Object, STRING_OVERHEAD_BYTES, StringValue,
+};
 use crate::output::VirtualStdout;
 use crate::value::Value;
 
@@ -12,6 +14,7 @@ pub struct ResourceLimits {
     pub max_allocation_bytes: Option<u64>,
     pub max_heap_objects: u64,
     pub max_integer_bits: u32,
+    pub max_text_codepoints: u64,
     pub max_output_octets: Option<u64>,
 }
 
@@ -23,6 +26,7 @@ impl Default for ResourceLimits {
             max_allocation_bytes: None,
             max_heap_objects: 1_000_000,
             max_integer_bits: 4096,
+            max_text_codepoints: 1024 * 1024,
             max_output_octets: Some(1024 * 1024),
         }
     }
@@ -343,6 +347,19 @@ impl Ledger {
         }
         Ok(())
     }
+
+    fn check_text_codepoints(&self, route: &AccountRoute, codepoints: u64) -> Result<(), Error> {
+        for &id in &route.accounts {
+            if codepoints > self.account(id)?.limits.max_text_codepoints {
+                return Err(Error::resource(
+                    ResourceKind::TextCodepoints,
+                    id,
+                    "text size limit exceeded",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub struct Meter<'a> {
@@ -372,6 +389,10 @@ impl<'a> Meter<'a> {
 
     pub fn check_integer_bits(&self, bits: u32) -> Result<(), Error> {
         self.ledger.check_integer_bits(&self.route, bits)
+    }
+
+    pub fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error> {
+        self.ledger.check_text_codepoints(&self.route, codepoints)
     }
 
     pub fn account_work(&self, id: AccountId) -> Result<u64, Error> {
@@ -426,8 +447,58 @@ impl<'a> Meter<'a> {
         Ok(self.heap.insert(index, Object::BigInt(bigint), receipt))
     }
 
+    pub fn allocate_string(&mut self, capacity: usize) -> Result<Handle, Error> {
+        let capacity_bytes =
+            u64::try_from(capacity).map_err(|_| Error::internal("string capacity overflow"))?;
+        let requested_bytes = STRING_OVERHEAD_BYTES
+            .checked_add(capacity_bytes)
+            .ok_or_else(|| Error::internal("string size overflow"))?;
+        let requested = Charge::allocation(requested_bytes, 1);
+        self.ledger.charge(&self.route, requested)?;
+
+        let mut string = StringValue::default();
+        if string.bytes.try_reserve_exact(capacity).is_err() {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.route.accounts[0],
+                "string allocation could not be reserved",
+            ));
+        }
+        let actual_bytes = STRING_OVERHEAD_BYTES + string.bytes.capacity() as u64;
+        if actual_bytes > requested_bytes {
+            let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger
+                    .rollback(&self.route, Charge::allocation(actual_bytes, 1));
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: actual_bytes,
+            objects: 1,
+        };
+        Ok(self.heap.insert(index, Object::String(string), receipt))
+    }
+
     pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {
         self.heap.bigint(handle)
+    }
+
+    pub fn string(&self, handle: Handle) -> Result<&StringValue, Error> {
+        self.heap.string(handle)
+    }
+
+    pub fn string_mut(&mut self, handle: Handle) -> Result<&mut StringValue, Error> {
+        self.heap.string_mut(handle)
     }
 
     pub fn bigint_mut(&mut self, handle: Handle) -> Result<&mut BigInt, Error> {
@@ -471,7 +542,11 @@ pub trait PrimitiveContext {
     fn allocate_bigint(&mut self, capacity: usize) -> Result<Handle, Error>;
     fn bigint(&self, handle: Handle) -> Result<&BigInt, Error>;
     fn bigint_mut(&mut self, handle: Handle) -> Result<&mut BigInt, Error>;
+    fn allocate_string(&mut self, capacity: usize) -> Result<Handle, Error>;
+    fn string(&self, handle: Handle) -> Result<&StringValue, Error>;
+    fn string_mut(&mut self, handle: Handle) -> Result<&mut StringValue, Error>;
     fn check_integer_bits(&self, bits: u32) -> Result<(), Error>;
+    fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error>;
     fn release(&mut self, handle: Handle) -> Result<(), Error>;
     fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error>;
     fn release_scratch(&mut self, receipt: AllocationReceipt);
@@ -494,8 +569,24 @@ impl PrimitiveContext for Meter<'_> {
         Meter::bigint_mut(self, handle)
     }
 
+    fn allocate_string(&mut self, capacity: usize) -> Result<Handle, Error> {
+        Meter::allocate_string(self, capacity)
+    }
+
+    fn string(&self, handle: Handle) -> Result<&StringValue, Error> {
+        Meter::string(self, handle)
+    }
+
+    fn string_mut(&mut self, handle: Handle) -> Result<&mut StringValue, Error> {
+        Meter::string_mut(self, handle)
+    }
+
     fn check_integer_bits(&self, bits: u32) -> Result<(), Error> {
         Meter::check_integer_bits(self, bits)
+    }
+
+    fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error> {
+        Meter::check_text_codepoints(self, codepoints)
     }
 
     fn release(&mut self, handle: Handle) -> Result<(), Error> {

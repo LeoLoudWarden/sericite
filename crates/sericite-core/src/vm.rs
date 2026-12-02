@@ -6,6 +6,7 @@ use crate::heap::Handle;
 use crate::isa::Instruction;
 use crate::job::{Job, Progress};
 use crate::output::{PrintJob, VirtualStdout};
+use crate::text::StringConcatJob;
 use crate::value::Value;
 
 const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
@@ -188,8 +189,15 @@ struct PendingCompare {
 }
 
 #[derive(Debug)]
+struct PendingConcat {
+    job: StringConcatJob,
+    dst: u32,
+}
+
+#[derive(Debug)]
 enum PendingOperation {
     Add(PendingAdd),
+    Concat(PendingConcat),
     Compare(PendingCompare),
     Print(PrintJob),
 }
@@ -281,6 +289,7 @@ impl RegisterVm {
             Value::None => Ok(false),
             Value::Bool(value) => Ok(value),
             Value::BigInt(handle) => Ok(!meter.bigint(handle)?.is_zero()),
+            Value::String(handle) => Ok(!meter.string(handle)?.is_empty()),
         }
     }
 
@@ -299,6 +308,17 @@ impl RegisterVm {
                     Progress::Done(handle) => {
                         let dst = pending.dst as usize;
                         self.registers[dst] = Some(Value::BigInt(handle));
+                        self.owned.push(handle);
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::Concat(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(handle) => {
+                        self.registers[pending.dst as usize] = Some(Value::String(handle));
                         self.owned.push(handle);
                         self.pending = None;
                         self.pc += 1;
@@ -359,16 +379,23 @@ impl RegisterVm {
                 self.instructions_retired += 1;
             }
             Instruction::Add { dst, left, right } => {
-                let left = self
-                    .operand(left)?
-                    .as_bigint()
-                    .ok_or_else(|| Error::type_error("addition requires two integers"))?;
-                let right = self
-                    .operand(right)?
-                    .as_bigint()
-                    .ok_or_else(|| Error::type_error("addition requires two integers"))?;
-                let job = BigIntAddJob::new(left, right, meter)?;
-                self.pending = Some(PendingOperation::Add(PendingAdd { job, dst }));
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                match (left, right) {
+                    (Value::BigInt(left), Value::BigInt(right)) => {
+                        let job = BigIntAddJob::new(left, right, meter)?;
+                        self.pending = Some(PendingOperation::Add(PendingAdd { job, dst }));
+                    }
+                    (Value::String(left), Value::String(right)) => {
+                        let job = StringConcatJob::new(left, right, meter)?;
+                        self.pending = Some(PendingOperation::Concat(PendingConcat { job, dst }));
+                    }
+                    _ => {
+                        return Err(Error::type_error(
+                            "addition requires two integers or two strings",
+                        ));
+                    }
+                }
             }
             Instruction::Not { dst, src } => {
                 meter.work(1)?;
@@ -379,6 +406,38 @@ impl RegisterVm {
                     .get_mut(dst as usize)
                     .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
                 *slot = Some(Value::Bool(!truthy));
+                self.pc += 1;
+                self.instructions_retired += 1;
+            }
+            Instruction::Len { dst, src } => {
+                meter.work(1)?;
+                let handle = self
+                    .operand(src)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("len currently requires a string"))?;
+                let length = meter.string(handle)?.len();
+                let output = meter.allocate_bigint(2)?;
+                let initialized = (|| {
+                    let bigint = meter.bigint_mut(output)?;
+                    if length != 0 {
+                        bigint.limbs.push(length as u32);
+                        if length > u64::from(u32::MAX) {
+                            bigint.limbs.push((length >> 32) as u32);
+                        }
+                    }
+                    let bits = bigint.bit_length();
+                    meter.check_integer_bits(bits)
+                })();
+                if let Err(error) = initialized {
+                    meter.release(output)?;
+                    return Err(error);
+                }
+                let slot = self
+                    .registers
+                    .get_mut(dst as usize)
+                    .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
+                *slot = Some(Value::BigInt(output));
+                self.owned.push(output);
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -449,6 +508,7 @@ impl RegisterVm {
         if let Some(pending) = self.pending.take() {
             match pending {
                 PendingOperation::Add(pending) => pending.job.abort(meter)?,
+                PendingOperation::Concat(pending) => pending.job.abort(meter)?,
                 PendingOperation::Compare(_) => {}
                 PendingOperation::Print(job) => job.abort(meter)?,
             }

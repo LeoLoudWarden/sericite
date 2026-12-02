@@ -30,6 +30,7 @@ fn heap_objects_have_a_generic_object_view_and_uniform_release() {
     let handle = kernel.parse_decimal(root, "42").unwrap();
     match kernel.object(handle).unwrap() {
         Object::BigInt(value) => assert_eq!(value.to_hex(), "2a"),
+        _ => panic!("expected a bigint object"),
     }
     let value = Value::BigInt(handle);
     assert_eq!(value.as_handle(), Some(handle));

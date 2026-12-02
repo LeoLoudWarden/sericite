@@ -7,6 +7,7 @@ pub mod heap;
 pub mod isa;
 pub mod job;
 pub mod output;
+pub mod text;
 pub mod value;
 pub mod vm;
 
@@ -15,7 +16,7 @@ mod wasm;
 
 use accounting::{Account, AccountId, AccountRoute, Ledger, Meter, ResourceLimits};
 use error::Error;
-use heap::{BigInt, Handle, Heap, Object};
+use heap::{BigInt, Handle, Heap, Object, StringValue};
 
 #[derive(Debug)]
 pub struct Kernel {
@@ -67,6 +68,10 @@ impl Kernel {
 
     pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {
         self.heap.bigint(handle)
+    }
+
+    pub fn string(&self, handle: Handle) -> Result<&StringValue, Error> {
+        self.heap.string(handle)
     }
 
     pub fn release(&mut self, account: AccountId, handle: Handle) -> Result<(), Error> {

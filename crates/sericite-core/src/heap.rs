@@ -2,6 +2,7 @@ use crate::accounting::AllocationReceipt;
 use crate::error::Error;
 
 pub const BIGINT_OVERHEAD_BYTES: u64 = 64;
+pub const STRING_OVERHEAD_BYTES: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {
@@ -57,9 +58,56 @@ impl BigInt {
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StringValue {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) codepoints: u64,
+}
+
+impl StringValue {
+    pub fn len(&self) -> u64 {
+        self.codepoints
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(crate) fn next_codepoint(&self, position: usize) -> Option<(u32, usize)> {
+        decode_codepoint(&self.bytes, position)
+    }
+}
+
+pub(crate) fn decode_codepoint(bytes: &[u8], position: usize) -> Option<(u32, usize)> {
+    let first = *bytes.get(position)?;
+    let (width, mut value, minimum) = match first {
+        0x00..=0x7f => return Some((u32::from(first), 1)),
+        0xc2..=0xdf => (2, u32::from(first & 0x1f), 0x80),
+        0xe0..=0xef => (3, u32::from(first & 0x0f), 0x800),
+        0xf0..=0xf4 => (4, u32::from(first & 0x07), 0x10000),
+        _ => return None,
+    };
+    for offset in 1..width {
+        let byte = *bytes.get(position + offset)?;
+        if byte & 0xc0 != 0x80 {
+            return None;
+        }
+        value = (value << 6) | u32::from(byte & 0x3f);
+    }
+    if value < minimum || (0xd800..=0xdfff).contains(&value) || value > 0x10ffff {
+        return None;
+    }
+    Some((value, width))
+}
+
 #[derive(Debug)]
 pub enum Object {
     BigInt(BigInt),
+    String(StringValue),
 }
 
 #[derive(Debug)]
@@ -124,6 +172,26 @@ impl Heap {
     pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {
         match self.object(handle)? {
             Object::BigInt(bigint) => Ok(bigint),
+            _ => Err(Error::internal("heap handle is not a bigint")),
+        }
+    }
+
+    pub fn string(&self, handle: Handle) -> Result<&StringValue, Error> {
+        match self.object(handle)? {
+            Object::String(string) => Ok(string),
+            _ => Err(Error::internal("heap handle is not a string")),
+        }
+    }
+
+    pub fn string_mut(&mut self, handle: Handle) -> Result<&mut StringValue, Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::String(string) => Ok(string),
+            _ => Err(Error::internal("heap handle is not a string")),
         }
     }
 
@@ -135,6 +203,7 @@ impl Heap {
             .ok_or_else(|| Error::internal("heap handle is not live"))?;
         match &mut object.object {
             Object::BigInt(bigint) => Ok(bigint),
+            _ => Err(Error::internal("heap handle is not a bigint")),
         }
     }
 

@@ -2,7 +2,7 @@ use crate::Kernel;
 use crate::accounting::{AccountId, AccountRoute, AllocationReceipt, Meter, PrimitiveContext};
 use crate::decimal::DecimalParseJob;
 use crate::error::{Error, ErrorKind, ResourceKind};
-use crate::heap::{BigInt, Handle};
+use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CodeUnit, CompareOp, INSTRUCTION_BYTES, Instruction,
     VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES,
@@ -136,8 +136,29 @@ impl PrimitiveContext for CompileSession<'_> {
         self.meter.bigint_mut(handle)
     }
 
+    fn allocate_string(&mut self, capacity: usize) -> Result<Handle, Error> {
+        let handle = self.meter.allocate_string(capacity)?;
+        if let Err(error) = self.check_heap() {
+            self.meter.release(handle)?;
+            return Err(error);
+        }
+        Ok(handle)
+    }
+
+    fn string(&self, handle: Handle) -> Result<&StringValue, Error> {
+        self.meter.string(handle)
+    }
+
+    fn string_mut(&mut self, handle: Handle) -> Result<&mut StringValue, Error> {
+        self.meter.string_mut(handle)
+    }
+
     fn check_integer_bits(&self, bits: u32) -> Result<(), Error> {
         self.meter.check_integer_bits(bits)
+    }
+
+    fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error> {
+        self.meter.check_text_codepoints(codepoints)
     }
 
     fn release(&mut self, handle: Handle) -> Result<(), Error> {
@@ -157,6 +178,7 @@ impl PrimitiveContext for CompileSession<'_> {
 enum TokenKind {
     Name,
     Integer,
+    String,
     Equal,
     EqualEqual,
     NotEqual,
@@ -278,6 +300,49 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     session,
                 )?;
             }
+            quote @ (b'\'' | b'"') => {
+                session.work(1)?;
+                position += 1;
+                let mut closed = false;
+                while position < bytes.len() {
+                    match bytes[position] {
+                        b'\\' => {
+                            session.work(1)?;
+                            position += 1;
+                            if position >= bytes.len() || matches!(bytes[position], b'\n' | b'\r') {
+                                return Err(Error::syntax("unterminated string literal"));
+                            }
+                            session.work(1)?;
+                            position += 1;
+                        }
+                        byte if byte == quote => {
+                            session.work(1)?;
+                            position += 1;
+                            closed = true;
+                            break;
+                        }
+                        b'\n' | b'\r' => {
+                            return Err(Error::syntax("unterminated string literal"));
+                        }
+                        _ => {
+                            session.work(1)?;
+                            position += 1;
+                        }
+                    }
+                }
+                if !closed {
+                    return Err(Error::syntax("unterminated string literal"));
+                }
+                push_token(
+                    &mut tokens,
+                    Token {
+                        kind: TokenKind::String,
+                        start,
+                        end: position,
+                    },
+                    session,
+                )?;
+            }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 position += 1;
                 session.work(1)?;
@@ -389,7 +454,9 @@ enum Expression {
     None,
     Bool(bool),
     Integer(String),
+    String(String),
     Name(String),
+    Len(Box<Expression>),
     Not(Box<Expression>),
     And(Box<Expression>, Box<Expression>),
     Or(Box<Expression>, Box<Expression>),
@@ -460,6 +527,34 @@ impl Parser<'_, '_, '_, '_> {
                 self.advance();
                 self.allocate_node(token.end - token.start)?;
                 Ok(Expression::Integer(self.text(token).to_owned()))
+            }
+            TokenKind::String => {
+                self.advance();
+                self.allocate_node(token.end - token.start)?;
+                Ok(Expression::String(self.text(token).to_owned()))
+            }
+            TokenKind::Name
+                if self.text(token) == "len"
+                    && self.tokens.get(self.position + 1).map(|token| token.kind)
+                        == Some(TokenKind::LeftParen) =>
+            {
+                self.advance();
+                self.advance();
+                self.depth += 1;
+                if self.depth > self.session.limits.max_syntax_nesting {
+                    return Err(Error::compile_resource(
+                        ResourceKind::SyntaxNesting,
+                        "syntax nesting limit exceeded",
+                    ));
+                }
+                let value = self.parse_expression()?;
+                if self.token().kind != TokenKind::RightParen {
+                    return Err(Error::syntax("expected ')' after len argument"));
+                }
+                self.advance();
+                self.depth -= 1;
+                self.allocate_node(0)?;
+                Ok(Expression::Len(Box::new(value)))
             }
             TokenKind::Name => {
                 self.advance();
@@ -866,6 +961,70 @@ impl CodeGenerator<'_, '_> {
         }
     }
 
+    fn parse_string_constant(&mut self, text: &str) -> Result<Handle, Error> {
+        self.session.work(1)?;
+        let bytes = text.as_bytes();
+        let inner = bytes
+            .get(1..bytes.len() - 1)
+            .ok_or_else(|| Error::syntax("invalid string literal"))?;
+        let handle = self.session.allocate_string(inner.len())?;
+        let generated = (|| {
+            let mut position = 0;
+            let mut codepoints = 0_u64;
+            while position < inner.len() {
+                if inner[position] == b'\\' {
+                    self.session.work(1)?;
+                    position += 1;
+                    let escaped = *inner
+                        .get(position)
+                        .ok_or_else(|| Error::syntax("unterminated string escape"))?;
+                    self.session.work(1)?;
+                    position += 1;
+                    let byte = match escaped {
+                        b'n' => b'\n',
+                        b'r' => b'\r',
+                        b't' => b'\t',
+                        b'\\' => b'\\',
+                        b'\'' => b'\'',
+                        b'"' => b'"',
+                        _ => return Err(Error::syntax("unsupported string escape")),
+                    };
+                    self.session.string_mut(handle)?.bytes.push(byte);
+                } else {
+                    let (_, width) = decode_codepoint(inner, position)
+                        .ok_or_else(|| Error::syntax("invalid UTF-8 in string literal"))?;
+                    for _ in 0..width {
+                        self.session.work(1)?;
+                    }
+                    self.session
+                        .string_mut(handle)?
+                        .bytes
+                        .extend_from_slice(&inner[position..position + width]);
+                    position += width;
+                }
+                codepoints = codepoints
+                    .checked_add(1)
+                    .ok_or_else(|| Error::internal("text length overflow"))?;
+                self.session.check_text_codepoints(codepoints)?;
+            }
+            self.session.string_mut(handle)?.codepoints = codepoints;
+            Ok(())
+        })();
+        if let Err(error) = generated {
+            self.session.meter.release(handle)?;
+            if error.kind == ErrorKind::ResourceExhausted
+                && error.resource == Some(ResourceKind::TextCodepoints)
+            {
+                return Err(Error::compile_resource(
+                    ResourceKind::TextCodepoints,
+                    "string literal size limit exceeded",
+                ));
+            }
+            return Err(error);
+        }
+        Ok(handle)
+    }
+
     fn scalar(&mut self, value: Value) -> Result<u32, Error> {
         self.session.work(1)?;
         let constant = self.code.constants.len() as u32;
@@ -887,6 +1046,14 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::LoadConst { dst, constant })?;
                 Ok(dst)
             }
+            Expression::String(text) => {
+                let handle = self.parse_string_constant(text)?;
+                let constant = self.code.constants.len() as u32;
+                self.code.constants.push(Value::String(handle));
+                let dst = self.temporary()?;
+                self.emit(Instruction::LoadConst { dst, constant })?;
+                Ok(dst)
+            }
             Expression::Name(name) => self
                 .variable(name)?
                 .ok_or_else(|| Error::name("undefined name in minimal compiler")),
@@ -894,6 +1061,12 @@ impl CodeGenerator<'_, '_> {
                 let src = self.expression(value)?;
                 let dst = self.temporary()?;
                 self.emit(Instruction::Not { dst, src })?;
+                Ok(dst)
+            }
+            Expression::Len(value) => {
+                let src = self.expression(value)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Len { dst, src })?;
                 Ok(dst)
             }
             Expression::And(left, right) | Expression::Or(left, right) => {

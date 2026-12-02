@@ -159,6 +159,7 @@ pub extern "C" fn sericite_parse_decimal(
         max_allocation_bytes: None,
         max_heap_objects: 16,
         max_integer_bits,
+        max_text_codepoints: 1024 * 1024,
         max_output_octets: None,
     });
     let root = kernel.root();
@@ -261,6 +262,7 @@ fn run_source(
         max_allocation_bytes: None,
         max_heap_objects: 1024,
         max_integer_bits,
+        max_text_codepoints: 1024 * 1024,
         max_output_octets: Some(max_output_octets),
     });
     let root = kernel.root();

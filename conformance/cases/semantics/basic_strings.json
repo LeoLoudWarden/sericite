@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "basic_string_literals_and_escapes",
+      "source": "text = 'A绢🙂'\nprint(text)\nprint('a\\nb')\nprint(\"quote: \\\" slash: \\\\ tab: \\t\")\n",
+      "expected": {"state": "done", "stdout": "A绢🙂\na\nb\nquote: \" slash: \\ tab: \t\n"}
+    },
+    {
+      "name": "basic_string_len_and_truthiness",
+      "source": "print(len(''))\nprint(len('A绢🙂'))\nprint(len('a\\n'))\nprint(not '')\nprint(not 'x')\nprint('' or 'fallback')\nprint('x' and 'y')\n",
+      "expected": {"state": "done", "stdout": "0\n3\n2\nTrue\nFalse\nfallback\ny\n"}
+    },
+    {
+      "name": "basic_string_concatenation",
+      "source": "left = 'ab'\nright = '绢🙂'\nprint(left + right)\nprint('' + right)\nprint(left + '')\n",
+      "expected": {"state": "done", "stdout": "ab绢🙂\n绢🙂\nab\n"}
+    },
+    {
+      "name": "basic_string_comparison",
+      "source": "print('a' < 'b')\nprint('a' < 'aa')\nprint('aa' > 'a')\nprint('绢' > 'A')\nprint('🙂' > '绢')\nprint('a' == 'a')\nprint('a' != 'b')\nprint('a' == 1)\nprint('' == '')\n",
+      "expected": {"state": "done", "stdout": "True\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nFalse\nTrue\n"}
+    },
+    {
+      "name": "basic_string_concat_type_error",
+      "source": "print('a' + 1)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "basic_string_len_type_error",
+      "source": "print(len(1))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    }
+  ]
+}

@@ -9,7 +9,13 @@ use crate::value::Value;
 #[derive(Debug, Clone, Copy)]
 enum ComparePhase {
     Ready(bool),
-    BigInt { index: usize },
+    BigInt {
+        index: usize,
+    },
+    String {
+        left_position: usize,
+        right_position: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -46,6 +52,24 @@ impl CompareJob {
                         ComparePhase::Ready(Self::apply_ordering(op, Ordering::Equal))
                     } else {
                         ComparePhase::BigInt { index: width }
+                    }
+                }
+            }
+            (Value::String(left_handle), Value::String(right_handle)) => {
+                let left_empty = context.string(left_handle)?.is_empty();
+                let right_empty = context.string(right_handle)?.is_empty();
+                if left_empty || right_empty {
+                    let ordering = match (left_empty, right_empty) {
+                        (true, true) => Ordering::Equal,
+                        (true, false) => Ordering::Less,
+                        (false, true) => Ordering::Greater,
+                        (false, false) => unreachable!(),
+                    };
+                    ComparePhase::Ready(Self::apply_ordering(op, ordering))
+                } else {
+                    ComparePhase::String {
+                        left_position: 0,
+                        right_position: 0,
                     }
                 }
             }
@@ -116,6 +140,48 @@ impl CompareJob {
                     ordering = ordering.reverse();
                 }
                 Self::apply_ordering(self.op, ordering)
+            }
+            ComparePhase::String {
+                left_position,
+                right_position,
+            } => {
+                context.work(1)?;
+                let Value::String(left_handle) = self.left else {
+                    return Err(Error::internal("left comparison value is not a string"));
+                };
+                let Value::String(right_handle) = self.right else {
+                    return Err(Error::internal("right comparison value is not a string"));
+                };
+                let left = context.string(left_handle)?;
+                let right = context.string(right_handle)?;
+                let (left_codepoint, left_width) = left
+                    .next_codepoint(left_position)
+                    .ok_or_else(|| Error::internal("left string position is invalid"))?;
+                let (right_codepoint, right_width) = right
+                    .next_codepoint(right_position)
+                    .ok_or_else(|| Error::internal("right string position is invalid"))?;
+                if left_codepoint != right_codepoint {
+                    Self::apply_ordering(self.op, left_codepoint.cmp(&right_codepoint))
+                } else {
+                    let next_left = left_position + left_width;
+                    let next_right = right_position + right_width;
+                    let left_end = next_left == left.bytes.len();
+                    let right_end = next_right == right.bytes.len();
+                    if !left_end && !right_end {
+                        self.phase = ComparePhase::String {
+                            left_position: next_left,
+                            right_position: next_right,
+                        };
+                        return Ok(Progress::Continue);
+                    }
+                    let ordering = match (left_end, right_end) {
+                        (true, true) => Ordering::Equal,
+                        (true, false) => Ordering::Less,
+                        (false, true) => Ordering::Greater,
+                        (false, false) => unreachable!(),
+                    };
+                    Self::apply_ordering(self.op, ordering)
+                }
             }
         };
         self.finished = true;
