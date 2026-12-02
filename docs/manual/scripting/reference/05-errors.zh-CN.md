@@ -83,7 +83,7 @@ raise
 | kind | 典型含义 |
 |---|---|
 | `runtime_error` | 一般运行失败、无效生命周期或对象状态操作 |
-| `syntax_error` | 源码解析、语言白名单或静态过滤器校验失败 |
+| `syntax_error` | 源码编码、解析、语言白名单或静态过滤器校验失败 |
 | `type_error` | 运算、调用、转换或 API 参数类型不受支持 |
 | `name_error` | 当前词法作用域中名字未定义 |
 | `arity_error` | 用户函数实参数量、重复绑定或未知关键字错误 |
@@ -91,7 +91,7 @@ raise
 | `input_error` | 输入源明确关闭，不会再有输入 |
 | `import_error` | 模块、包、相对导入、循环导入或导出解析失败 |
 | `zero_division` | 除零、模零或零的负数次幂 |
-| `conversion_error` | 数值转换或格式说明符转换失败 |
+| `conversion_error` | 数值转换、格式说明符转换或严格 UTF-8 文本编码失败 |
 | `index_error` | 序列下标或 `list.pop()` 索引越界 |
 | `key_error` | 字典缺键，或无默认值的 `dict.pop()` 缺键 |
 | `value_error` | 解构长度不匹配，或序列 `index()` 找不到值 |

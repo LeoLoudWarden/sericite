@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from .accounting import AllocationPermit
-from .errors import SericiteError
+from .errors import SericiteError, _utf8_length
 
 
 class FileOperationLimits(Protocol):
@@ -370,8 +370,8 @@ class VirtualFileSystem:
         if limits is None:
             return
         exists = normalized in self._files
-        previous_size = len(self._files[normalized].encode("utf-8")) if exists else 0
-        size = len(text.encode("utf-8"))
+        previous_size = _utf8_length(self._files[normalized]) if exists else 0
+        size = _utf8_length(text)
         if not preserve_file_size:
             self._check_growth(
                 previous_size,
@@ -400,7 +400,7 @@ class VirtualFileSystem:
         for _, text in files:
             self._check_growth(
                 0,
-                len(text.encode("utf-8")),
+                _utf8_length(text),
                 limits.max_fs_file_bytes,
                 "file size limit exceeded",
             )

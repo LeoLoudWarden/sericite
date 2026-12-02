@@ -11,7 +11,7 @@ from .. import isa
 from ..accounting import UNLIMITED, AccountRoute, AllocationPermit, Meter
 from ..compiler import ADDON_MODULE, compile_source
 from ..errors import UNCATCHABLE_ERROR_KINDS as _UNCATCHABLE_KINDS
-from ..errors import SericiteError, SericiteFrame
+from ..errors import SericiteError, SericiteFrame, _utf8_length
 from ..events import SericiteEvent, SericiteObservation
 from ..io import InputRequired, OutputLimitExceeded, VirtualIO
 from ..vfs import VFSAttachment, VirtualFileSystem, normalize_path
@@ -325,7 +325,12 @@ class _EngineCore:
         attachment = VFSAttachment() if fs is None else self._vfs_attachment(fs)
         if filename is None:
             filename = f"<sericite:vm_{self._next_vm_id}>"
-        if len(source.encode("utf-8")) > _MAX_SOURCE_BYTES:
+        if (
+            _utf8_length(
+                source, kind="syntax_error", message="source cannot be encoded as UTF-8"
+            )
+            > _MAX_SOURCE_BYTES
+        ):
             raise SericiteError(
                 "source too large", kind="syntax_error", filename=filename
             )
@@ -651,7 +656,12 @@ class _EngineCore:
             )
         source_id = context.next_source_id
         context.next_source_id += 1
-        if len(source.encode("utf-8")) > _MAX_SOURCE_BYTES:
+        if (
+            _utf8_length(
+                source, kind="syntax_error", message="source cannot be encoded as UTF-8"
+            )
+            > _MAX_SOURCE_BYTES
+        ):
             raise SericiteError(
                 "source too large", kind="syntax_error", filename=context.filename
             )

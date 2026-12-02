@@ -59,6 +59,7 @@ write_file(path, text) -> None
 | 目标路径是目录 | `is_directory` |
 | 中间路径段是文件 | `not_directory` |
 | `text` 不是字符串 | `type_error` |
+| `text` 含无法按 UTF-8 编码的内容 | `conversion_error` |
 | 文件数、单文件或总存储限制拒绝变更 | `file_limit_error` |
 
 ## `delete_file`

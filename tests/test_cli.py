@@ -1,3 +1,4 @@
+import os
 import queue
 import subprocess
 import sys
@@ -78,6 +79,35 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "['a', 'b']\n")
         self.assertEqual(result.stderr, "")
+
+    def test_undecodable_stdin_data_is_a_catchable_input_error(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                "-m",
+                "sericite",
+                "--no-addon",
+                "-c",
+                (
+                    "try:\n"
+                    "    x = input()\n"
+                    "except input_error:\n"
+                    "    print('caught')\n"
+                    "print('survive')"
+                ),
+            ],
+            input=b"\xff\n",
+            capture_output=True,
+            cwd=PROJECT_ROOT,
+            env=os.environ | {"PYTHONIOENCODING": "utf-8:strict"},
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"caught\nsurvive\n")
+        self.assertEqual(result.stderr, b"")
 
     def test_blank_line_and_stdin_source_eof_are_distinct(self):
         result = self.run_cli("-c", "print(repr(input()))", stdin="\n")
