@@ -43,7 +43,7 @@
 
 阶段 2 已加入 root `CompileSession` 的五项局部限制和独立 work 账；编译产物使用目标账户的内存账，root 编译不消耗运行 work。脚本 `VM()`、`exec`、import 的 caller/home/target 编译路由尚未接入。
 
-阶段 3.2 的 `max_output_octets` 是 `Option<u64>`，默认本层上限为 1 MiB，用量通过 `output_octets_used` 观察。每个 stdout 字节与对应 work 在同一 AccountRoute 上原子收费；累计输出不因 VM 或临时缓冲销毁而退款。当前只实现单整数表达式的 `print`，完整输出内建与跨 VM 输出路由仍属后续阶段。
+阶段 3.2 的 `max_output_octets` 是 `Option<u64>`，默认本层上限为 1 MiB，用量通过 `output_octets_used` 观察。每个 stdout 字节与对应 work 在同一 AccountRoute 上原子收费；累计输出不因 VM 或临时缓冲销毁而退款。当前只实现单个 `None`、bool 或整数表达式的 `print`，完整输出内建与跨 VM 输出路由仍属后续阶段。
 
 ## 继承与路由
 

@@ -87,6 +87,21 @@ def main() -> None:
     assert executed.text == "", executed
     assert executed.stdout == "42\n", executed
 
+    scalars = host.execute(
+        "print(None)\nprint(not 0)\nprint(True == 1)\nprint(2 <= 2)\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+    )
+    assert scalars.status == 0, scalars
+    assert scalars.stdout == "None\nTrue\nFalse\nTrue\n", scalars
+
+    bool_error = host.execute(
+        "print(True + 1)\n", compile_work=10000, work=10000, bits=4096
+    )
+    assert bool_error.status == 7, bool_error
+    assert bool_error.stdout == "", bool_error
+
     output_denied = host.run(
         "result = 1234\nprint(result)\n",
         compile_work=10000,

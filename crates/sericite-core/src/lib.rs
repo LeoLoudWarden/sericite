@@ -1,4 +1,5 @@
 pub mod accounting;
+pub mod compare;
 pub mod compiler;
 pub mod decimal;
 pub mod error;

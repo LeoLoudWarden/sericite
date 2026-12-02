@@ -1,16 +1,62 @@
 use crate::value::Value;
 
 pub const CODE_OVERHEAD_BYTES: u64 = 64;
-pub const INSTRUCTION_BYTES: u64 = 16;
+pub const INSTRUCTION_BYTES: u64 = size_of::<Instruction>() as u64;
 pub const CONSTANT_SLOT_BYTES: u64 = size_of::<Value>() as u64;
 pub const VARIABLE_SLOT_BYTES: u64 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareOp {
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+impl CompareOp {
+    pub(crate) const fn is_equality(self) -> bool {
+        matches!(self, Self::Equal | Self::NotEqual)
+    }
+
+    pub(crate) const fn equality(self, equal: bool) -> bool {
+        match self {
+            Self::Equal => equal,
+            Self::NotEqual => !equal,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instruction {
-    LoadConst { dst: u32, constant: u32 },
-    Move { dst: u32, src: u32 },
-    Add { dst: u32, left: u32, right: u32 },
-    Print { src: u32 },
+    LoadConst {
+        dst: u32,
+        constant: u32,
+    },
+    Move {
+        dst: u32,
+        src: u32,
+    },
+    Add {
+        dst: u32,
+        left: u32,
+        right: u32,
+    },
+    Not {
+        dst: u32,
+        src: u32,
+    },
+    Compare {
+        dst: u32,
+        left: u32,
+        right: u32,
+        op: CompareOp,
+    },
+    Print {
+        src: u32,
+    },
     Return,
 }
 

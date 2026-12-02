@@ -7,6 +7,7 @@ pub enum ErrorKind {
     ConversionError,
     SyntaxError,
     NameError,
+    TypeError,
     InternalError,
 }
 
@@ -73,6 +74,10 @@ impl Error {
 
     pub const fn name(message: &'static str) -> Self {
         Self::new(ErrorKind::NameError, message)
+    }
+
+    pub const fn type_error(message: &'static str) -> Self {
+        Self::new(ErrorKind::TypeError, message)
     }
 
     pub const fn internal(message: &'static str) -> Self {

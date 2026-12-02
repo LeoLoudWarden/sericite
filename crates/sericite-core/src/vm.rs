@@ -1,10 +1,11 @@
 use crate::accounting::{AllocationReceipt, Meter, PrimitiveContext};
+use crate::compare::CompareJob;
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
 use crate::heap::Handle;
 use crate::isa::Instruction;
 use crate::job::{Job, Progress};
-use crate::output::{DecimalPrintJob, VirtualStdout};
+use crate::output::{PrintJob, VirtualStdout};
 use crate::value::Value;
 
 const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
@@ -181,9 +182,16 @@ struct PendingAdd {
 }
 
 #[derive(Debug)]
+struct PendingCompare {
+    job: CompareJob,
+    dst: u32,
+}
+
+#[derive(Debug)]
 enum PendingOperation {
     Add(PendingAdd),
-    Print(DecimalPrintJob),
+    Compare(PendingCompare),
+    Print(PrintJob),
 }
 
 #[derive(Debug)]
@@ -283,6 +291,16 @@ impl RegisterVm {
                         return Ok(Progress::Continue);
                     }
                 },
+                PendingOperation::Compare(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(value) => {
+                        self.registers[pending.dst as usize] = Some(Value::Bool(value));
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
                 PendingOperation::Print(job) => match job.step(&mut self.stdout, meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(()) => {
@@ -337,16 +355,58 @@ impl RegisterVm {
                     .copied()
                     .flatten()
                     .and_then(Value::as_bigint)
-                    .ok_or_else(|| Error::internal("left register is not a bigint"))?;
+                    .ok_or_else(|| Error::type_error("addition requires two integers"))?;
                 let right = self
                     .registers
                     .get(right as usize)
                     .copied()
                     .flatten()
                     .and_then(Value::as_bigint)
-                    .ok_or_else(|| Error::internal("right register is not a bigint"))?;
+                    .ok_or_else(|| Error::type_error("addition requires two integers"))?;
                 let job = BigIntAddJob::new(left, right, meter)?;
                 self.pending = Some(PendingOperation::Add(PendingAdd { job, dst }));
+            }
+            Instruction::Not { dst, src } => {
+                meter.work(1)?;
+                let value = self
+                    .registers
+                    .get(src as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| Error::internal("source register is empty"))?;
+                let truthy = match value {
+                    Value::None => false,
+                    Value::Bool(value) => value,
+                    Value::BigInt(handle) => !meter.bigint(handle)?.is_zero(),
+                };
+                let slot = self
+                    .registers
+                    .get_mut(dst as usize)
+                    .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
+                *slot = Some(Value::Bool(!truthy));
+                self.pc += 1;
+                self.instructions_retired += 1;
+            }
+            Instruction::Compare {
+                dst,
+                left,
+                right,
+                op,
+            } => {
+                let left = self
+                    .registers
+                    .get(left as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| Error::internal("left register is empty"))?;
+                let right = self
+                    .registers
+                    .get(right as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| Error::internal("right register is empty"))?;
+                let job = CompareJob::new(left, right, op, meter)?;
+                self.pending = Some(PendingOperation::Compare(PendingCompare { job, dst }));
             }
             Instruction::Print { src } => {
                 let value = self
@@ -354,9 +414,8 @@ impl RegisterVm {
                     .get(src as usize)
                     .copied()
                     .flatten()
-                    .and_then(Value::as_bigint)
-                    .ok_or_else(|| Error::internal("print register is not a bigint"))?;
-                let job = DecimalPrintJob::new(value, meter)?;
+                    .ok_or_else(|| Error::internal("print register is empty"))?;
+                let job = PrintJob::new(value, meter)?;
                 self.pending = Some(PendingOperation::Print(job));
             }
             Instruction::Return => {
@@ -382,6 +441,7 @@ impl RegisterVm {
         if let Some(pending) = self.pending.take() {
             match pending {
                 PendingOperation::Add(pending) => pending.job.abort(meter)?,
+                PendingOperation::Compare(_) => {}
                 PendingOperation::Print(job) => job.abort(meter)?,
             }
         }

@@ -4,6 +4,7 @@ use crate::decimal::{DecimalRenderJob, DecimalText};
 use crate::error::Error;
 use crate::heap::Handle;
 use crate::job::{Job, Progress};
+use crate::value::Value;
 
 const OUTPUT_CHUNK_BYTES: usize = 64;
 
@@ -235,6 +236,82 @@ impl DecimalPrintJob {
                 }
             },
             PrintPhase::Write(job) => match job.step(stdout, meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(()) => {
+                    self.finished = true;
+                    Ok(Progress::Done(()))
+                }
+            },
+        }
+    }
+}
+
+#[derive(Debug)]
+enum ValuePrintPhase {
+    Scalar {
+        bytes: &'static [u8],
+        position: usize,
+    },
+    Decimal(DecimalPrintJob),
+}
+
+#[derive(Debug)]
+pub struct PrintJob {
+    phase: ValuePrintPhase,
+    finished: bool,
+}
+
+impl PrintJob {
+    pub fn new(value: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        let phase = match value {
+            Value::BigInt(handle) => ValuePrintPhase::Decimal(DecimalPrintJob::new(handle, meter)?),
+            Value::None => {
+                meter.work(1)?;
+                ValuePrintPhase::Scalar {
+                    bytes: b"None\n",
+                    position: 0,
+                }
+            }
+            Value::Bool(value) => {
+                meter.work(1)?;
+                ValuePrintPhase::Scalar {
+                    bytes: if value { b"True\n" } else { b"False\n" },
+                    position: 0,
+                }
+            }
+        };
+        Ok(Self {
+            phase,
+            finished: false,
+        })
+    }
+
+    pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        match self.phase {
+            ValuePrintPhase::Scalar { .. } => Ok(()),
+            ValuePrintPhase::Decimal(job) => job.abort(meter),
+        }
+    }
+
+    pub fn step(
+        &mut self,
+        stdout: &mut VirtualStdout,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        if self.finished {
+            return Err(Error::internal("print job has already finished"));
+        }
+        match &mut self.phase {
+            ValuePrintPhase::Scalar { bytes, position } => {
+                if *position == bytes.len() {
+                    self.finished = true;
+                    return Ok(Progress::Done(()));
+                }
+                meter.write_stdout(stdout, bytes[*position])?;
+                *position += 1;
+                Ok(Progress::Continue)
+            }
+            ValuePrintPhase::Decimal(job) => match job.step(stdout, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(()) => {
                     self.finished = true;

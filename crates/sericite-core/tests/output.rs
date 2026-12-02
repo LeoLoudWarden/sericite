@@ -349,3 +349,44 @@ fn vm_print_work_has_an_exact_boundary_and_failure_cleans_up() {
     drop(meter);
     dispose(&mut accepted, vm, program);
 }
+
+#[test]
+fn scalar_print_uses_the_same_exact_output_boundary() {
+    let source = "print(True)\n";
+    let mut denied = Kernel::new(ResourceLimits {
+        max_work: None,
+        max_output_octets: Some(4),
+        ..ResourceLimits::default()
+    });
+    let root = denied.root();
+    let program = denied
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = denied.route(&[root]).unwrap();
+    let mut meter = denied.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    let error = vm.run(&program, &mut meter).unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::OutputOctets));
+    assert_eq!(vm.stdout().bytes(), b"True");
+    assert_eq!(meter.account_output_octets(root).unwrap(), 4);
+    drop(meter);
+    dispose(&mut denied, vm, program);
+    assert_eq!(denied.account(root).unwrap().live_heap_bytes(), 0);
+
+    let mut accepted = Kernel::new(ResourceLimits {
+        max_work: None,
+        max_output_octets: Some(5),
+        ..ResourceLimits::default()
+    });
+    let program = accepted
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = accepted.route(&[root]).unwrap();
+    let mut meter = accepted.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+    assert_eq!(vm.stdout().bytes(), b"True\n");
+    assert_eq!(meter.account_output_octets(root).unwrap(), 5);
+    drop(meter);
+    dispose(&mut accepted, vm, program);
+}

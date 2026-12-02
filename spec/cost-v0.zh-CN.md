@@ -78,11 +78,11 @@ v0 使用规范指定的确定性哈希算法和固定种子规则，使相同�
 
 ## 实现附录：阶段 2 编译器与寄存器 VM
 
-最小词法器按实际读取字节和生成 token 收费，AST 按实际构造节点收费。常量复用 `DecimalParseJob`，因此编译期大整数与运行期解析使用同一算法和成本公式。名字解析按实际扫描的变量槽收费，每个临时寄存器分配和发射指令各计 1。括号嵌套在进入下一层前检查局部上限。
+最小词法器按实际读取字节和生成 token 收费，AST 按实际构造节点收费。大整数常量复用 `DecimalParseJob`，因此编译期大整数与运行期解析使用同一算法和成本公式；`None` 和 bool 标量常量各计构造 work 1。名字解析按实际扫描的变量槽收费，每个临时寄存器分配和发射指令各计 1。括号嵌套在进入下一层前检查局部上限。
 
 root 编译 work 只进入 CompileSession，不进入 VM Account。token、AST 等临时空间在编译结束或失败后释放 live 账；常量与 CodeUnit 保留到程序显式销毁。
 
-CodeUnit 的基础逻辑字节为 `64 + 16 * instruction_capacity + size_of::<Value>() * constant_capacity + 24 * variable_capacity`，变量名实际字节另计。容量取 Rust 缓冲实际报告的容量。VM 寄存器槽按 `size_of::<Option<Value>>()` 计，自有结果 Handle 槽按每槽 8 字节计，寄存器初始化每个槽计 1 work。
+CodeUnit 的基础逻辑字节为 `64 + size_of::<Instruction>() * instruction_capacity + size_of::<Value>() * constant_capacity + 24 * variable_capacity`，变量名实际字节另计。容量取 Rust 缓冲实际报告的容量。VM 寄存器槽按 `size_of::<Option<Value>>()` 计，自有结果 Handle 槽按每槽 8 字节计，寄存器初始化每个槽计 1 work。
 
 `LOAD_CONST` 和 `MOVE` 各收一次指令基础成本并立即退休。`ADD` 先收指令基础成本，再收一次原生入口成本；同号相加每个 limb 计 1，异号时每个比较 limb 和相减 limb 各计 1。只有结果写回目标寄存器后才增加 `instructions_retired`，恢复 pending continuation 不重复收指令基础成本。
 
@@ -94,11 +94,21 @@ VM 必须先于 CompiledProgram 销毁：VM 释放加法结果、未完成 conti
 
 数字块缓冲的逻辑字节为 `32 + 4 * chunk_capacity`，预留容量为 `max(1, 2 * L)`，实际账取 Rust 报告的容量。渲染使用的工作大整数仍按阶段 1 公式计费。渲染完成时释放工作大整数；数字块缓冲由输出 continuation 持有，并在完成或 abort 时释放。
 
-最小 `print` 只接受一个整数表达式并追加换行。`PRINT` 先收逻辑指令基础成本 1，渲染入口即本次原生操作入口成本，不另收重复的打印入口。符号、每个输出数字和换行逐字节提交；每字节同时计 work 1 和 `output_octets` 1。设包含符号与换行的输出字节数为 `B`，一个独立 `DecimalPrintJob` 的总 work 为 `1 + L + D + C + B`，VM 的指令分发和初始化成本另计。
+最小 `print` 只接受一个表达式并追加换行，当前值类别为 `None`、bool 或整数。`PRINT` 先收逻辑指令基础成本 1；整数的渲染入口即本次原生操作入口成本，不另收重复的打印入口。符号、每个输出数字和换行逐字节提交；每字节同时计 work 1 和 `output_octets` 1。设包含符号与换行的输出字节数为 `B`，一个独立 `DecimalPrintJob` 的总 work 为 `1 + L + D + C + B`，VM 的指令分发和初始化成本另计。
 
 输出字节在写入前沿 AccountRoute 原子检查并提交 work 与 output 两个维度。被拒绝的字节不收费、不写入；此前已提交的字节和费用保留，不因后续失败回滚。`PRINT` 只有在全部输出和 continuation 清理完成后才退休，恢复时不重复收指令基础成本。失败或显式 abort 后不得遗留渲染临时对象或数字块 live 账。
 
 虚拟 stdout 是已提交外部副作用的 VM 私有缓冲，按固定 64 字节块增长；其累计字节由 `max_output_octets` 约束，不计作可回收的脚本 live heap。宿主读取、复制 stdout 和十六进制调试结果均不是脚本原语，不消耗脚本 work；WASM 演示宿主另设固定观察缓冲区，该宿主容量不是语言输出上限。
+
+## 实现附录：阶段 3.4 标量、真值与比较
+
+`None` 和 bool 是立即 Value，不分配堆对象。`NOT` 收指令基础成本 1 和标量操作成本 1；`None`、`False` 与整数零为假，其他当前值为真，结果总是 bool。整数的零判断只读取规范化 BigInt 的 limb 空状态，不扫描内容。
+
+`COMPARE` 收指令基础成本 1 和原生入口成本 1。`==`、`!=` 对 `None`、bool 和跨类型组合在常数时间内完成；bool 与整数属于不同类型，`True == 1`、`False == 0` 均为假。大小比较只接受两个整数，其他组合在入口检查后产生 `type_error`，已收取的指令与入口 work 保留。
+
+两个整数比较按符号和最高有效 limb 开始，每个实际检查的 limb 对计 work 1。符号不同或两边都是零时无需扫描 limb；同号比较遇到首个不同 limb 即完成，负数的大小关系反转。比较只产生立即 bool，不分配结果堆对象；只有结果写回目标寄存器后才退休 `COMPARE`。
+
+`None` 和 bool 的 `PRINT` 收指令基础成本 1 和原生入口成本 1，再分别按 `None\n`、`True\n` 或 `False\n` 的实际字节逐字节收取 work 与 output。整数仍使用阶段 3.2 的渲染公式。三类值共用同一 stdout 提交和失败清理规则。
 
 ## 变更与验证
 

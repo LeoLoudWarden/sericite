@@ -4,7 +4,7 @@ use crate::decimal::DecimalParseJob;
 use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::heap::{BigInt, Handle};
 use crate::isa::{
-    CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CodeUnit, INSTRUCTION_BYTES, Instruction,
+    CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CodeUnit, CompareOp, INSTRUCTION_BYTES, Instruction,
     VARIABLE_SLOT_BYTES,
 };
 use crate::job::Progress;
@@ -158,6 +158,12 @@ enum TokenKind {
     Name,
     Integer,
     Equal,
+    EqualEqual,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
     Plus,
     LeftParen,
     RightParen,
@@ -252,11 +258,34 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     session,
                 )?;
             }
-            b'=' | b'+' | b'(' | b')' => {
+            b'=' | b'!' | b'<' | b'>' | b'+' | b'(' | b')' => {
                 session.work(1)?;
                 position += 1;
                 let kind = match bytes[start] {
+                    b'=' if bytes.get(position) == Some(&b'=') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::EqualEqual
+                    }
                     b'=' => TokenKind::Equal,
+                    b'!' if bytes.get(position) == Some(&b'=') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::NotEqual
+                    }
+                    b'!' => return Err(Error::syntax("expected '=' after '!'")),
+                    b'<' if bytes.get(position) == Some(&b'=') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::LessEqual
+                    }
+                    b'<' => TokenKind::Less,
+                    b'>' if bytes.get(position) == Some(&b'=') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::GreaterEqual
+                    }
+                    b'>' => TokenKind::Greater,
                     b'+' => TokenKind::Plus,
                     b'(' => TokenKind::LeftParen,
                     _ => TokenKind::RightParen,
@@ -288,9 +317,13 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
 
 #[derive(Debug)]
 enum Expression {
+    None,
+    Bool(bool),
     Integer(String),
     Name(String),
+    Not(Box<Expression>),
     Add(Box<Expression>, Box<Expression>),
+    Compare(Box<Expression>, Box<Expression>, CompareOp),
 }
 
 #[derive(Debug)]
@@ -340,7 +373,13 @@ impl Parser<'_, '_, '_, '_> {
             TokenKind::Name => {
                 self.advance();
                 self.allocate_node(token.end - token.start)?;
-                Ok(Expression::Name(self.text(token).to_owned()))
+                match self.text(token) {
+                    "None" => Ok(Expression::None),
+                    "True" => Ok(Expression::Bool(true)),
+                    "False" => Ok(Expression::Bool(false)),
+                    "not" => Err(Error::syntax("expected an expression after 'not'")),
+                    _ => Ok(Expression::Name(self.text(token).to_owned())),
+                }
             }
             TokenKind::LeftParen => {
                 self.depth += 1;
@@ -364,6 +403,37 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn parse_expression(&mut self) -> Result<Expression, Error> {
+        self.parse_not()
+    }
+
+    fn parse_not(&mut self) -> Result<Expression, Error> {
+        let token = self.token();
+        if token.kind == TokenKind::Name && self.text(token) == "not" {
+            self.advance();
+            self.allocate_node(0)?;
+            return Ok(Expression::Not(Box::new(self.parse_not()?)));
+        }
+        self.parse_comparison()
+    }
+
+    fn parse_comparison(&mut self) -> Result<Expression, Error> {
+        let left = self.parse_addition()?;
+        let op = match self.token().kind {
+            TokenKind::EqualEqual => CompareOp::Equal,
+            TokenKind::NotEqual => CompareOp::NotEqual,
+            TokenKind::Less => CompareOp::Less,
+            TokenKind::LessEqual => CompareOp::LessEqual,
+            TokenKind::Greater => CompareOp::Greater,
+            TokenKind::GreaterEqual => CompareOp::GreaterEqual,
+            _ => return Ok(left),
+        };
+        self.advance();
+        let right = self.parse_addition()?;
+        self.allocate_node(0)?;
+        Ok(Expression::Compare(Box::new(left), Box::new(right), op))
+    }
+
+    fn parse_addition(&mut self) -> Result<Expression, Error> {
         let mut expression = self.parse_primary()?;
         while self.token().kind == TokenKind::Plus {
             self.advance();
@@ -403,6 +473,9 @@ impl Parser<'_, '_, '_, '_> {
             }
             self.allocate_node(0)?;
             return Ok(Statement::Print(value));
+        }
+        if matches!(self.text(name), "None" | "True" | "False" | "not") {
+            return Err(Error::syntax("cannot assign to a literal or operator"));
         }
         self.advance();
         if self.token().kind != TokenKind::Equal {
@@ -508,8 +581,19 @@ impl CodeGenerator<'_, '_> {
         }
     }
 
+    fn scalar(&mut self, value: Value) -> Result<u32, Error> {
+        self.session.work(1)?;
+        let constant = self.code.constants.len() as u32;
+        self.code.constants.push(value);
+        let dst = self.temporary()?;
+        self.emit(Instruction::LoadConst { dst, constant })?;
+        Ok(dst)
+    }
+
     fn expression(&mut self, expression: &Expression) -> Result<u32, Error> {
         match expression {
+            Expression::None => self.scalar(Value::None),
+            Expression::Bool(value) => self.scalar(Value::Bool(*value)),
             Expression::Integer(text) => {
                 let handle = self.parse_constant(text)?;
                 let constant = self.code.constants.len() as u32;
@@ -521,11 +605,29 @@ impl CodeGenerator<'_, '_> {
             Expression::Name(name) => self
                 .variable(name)?
                 .ok_or_else(|| Error::name("undefined name in minimal compiler")),
+            Expression::Not(value) => {
+                let src = self.expression(value)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Not { dst, src })?;
+                Ok(dst)
+            }
             Expression::Add(left, right) => {
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
                 let dst = self.temporary()?;
                 self.emit(Instruction::Add { dst, left, right })?;
+                Ok(dst)
+            }
+            Expression::Compare(left, right, op) => {
+                let left = self.expression(left)?;
+                let right = self.expression(right)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Compare {
+                    dst,
+                    left,
+                    right,
+                    op: *op,
+                })?;
                 Ok(dst)
             }
         }

@@ -25,6 +25,7 @@ ERROR_KINDS = {
     4: "compile_resource_exhausted",
     5: "syntax_error",
     6: "name_error",
+    7: "type_error",
 }
 COMPILE_ERROR_STATUSES = {4, 5}
 COMPILE_WORK = 10_000_000

@@ -67,12 +67,15 @@ class ResultMappingTests(unittest.TestCase):
     def test_compile_and_runtime_errors_have_distinct_states(self) -> None:
         compile_error = SimpleNamespace(status=5, stdout="", text="syntax")
         runtime_error = SimpleNamespace(status=1, stdout="prefix", text="limit")
+        type_error = SimpleNamespace(status=7, stdout="", text="type")
         self.assertIsNone(actual_from_result(compile_error)["state"])
         self.assertEqual(actual_from_result(compile_error)["error_kind"], "syntax_error")
         self.assertEqual(actual_from_result(runtime_error)["state"], "error")
         self.assertEqual(
             actual_from_result(runtime_error)["error_kind"], "resource_exhausted"
         )
+        self.assertEqual(actual_from_result(type_error)["state"], "error")
+        self.assertEqual(actual_from_result(type_error)["error_kind"], "type_error")
 
     def test_unknown_status_is_not_silently_mapped(self) -> None:
         with self.assertRaises(ValueError):
