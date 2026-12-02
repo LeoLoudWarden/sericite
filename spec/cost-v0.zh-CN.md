@@ -82,7 +82,7 @@ v0 使用规范指定的确定性哈希算法和固定种子规则，使相同�
 
 root 编译 work 只进入 CompileSession，不进入 VM Account。token、AST 等临时空间在编译结束或失败后释放 live 账；常量与 CodeUnit 保留到程序显式销毁。
 
-CodeUnit 的基础逻辑字节为 `64 + size_of::<Instruction>() * instruction_capacity + size_of::<Value>() * constant_capacity + 24 * variable_capacity`，变量名实际字节另计。容量取 Rust 缓冲实际报告的容量。VM 寄存器槽按 `size_of::<Option<Value>>()` 计，自有结果 Handle 槽按每槽 8 字节计，寄存器初始化每个槽计 1 work。
+CodeUnit 的基础逻辑字节为 `size_of::<CodeUnit>() + size_of::<Instruction>() * instruction_capacity + size_of::<Value>() * constant_capacity + 24 * variable_capacity + 4 * variable_register_capacity`，变量名实际字节另计。容量取 Rust 缓冲实际报告的容量。VM 寄存器槽按 `size_of::<Option<Value>>()` 计，自有结果 Handle 槽按每槽 8 字节计，寄存器初始化每个槽计 1 work。
 
 `LOAD_CONST` 和 `MOVE` 各收一次指令基础成本并立即退休。`ADD` 先收指令基础成本，再收一次原生入口成本；同号相加每个 limb 计 1，异号时每个比较 limb 和相减 limb 各计 1。只有结果写回目标寄存器后才增加 `instructions_retired`，恢复 pending continuation 不重复收指令基础成本。
 
@@ -109,6 +109,18 @@ VM 必须先于 CompiledProgram 销毁：VM 释放加法结果、未完成 conti
 两个整数比较按符号和最高有效 limb 开始，每个实际检查的 limb 对计 work 1。符号不同或两边都是零时无需扫描 limb；同号比较遇到首个不同 limb 即完成，负数的大小关系反转。比较只产生立即 bool，不分配结果堆对象；只有结果写回目标寄存器后才退休 `COMPARE`。
 
 `None` 和 bool 的 `PRINT` 收指令基础成本 1 和原生入口成本 1，再分别按 `None\n`、`True\n` 或 `False\n` 的实际字节逐字节收取 work 与 output。整数仍使用阶段 3.2 的渲染公式。三类值共用同一 stdout 提交和失败清理规则。
+
+## 实现附录：阶段 3.5 跳转与基础控制流
+
+最小编译器支持空格缩进的 `if`/`elif`/`else`、`while`/`else`、`break`、`continue`。块头后必须换行并缩进，暂不接受 Tab 缩进、行内 suite 和空块。词法缩进栈与 Indent/Dedent token 按实际项计入编译临时空间；块嵌套与括号共用 `max_syntax_nesting`。
+
+`JUMP` 只收指令基础成本 1。`JUMP_IF_FALSE` 和 `JUMP_IF_TRUE` 各收指令基础成本 1 与真值判断成本 1；整数真值仍只读取规范化 limb 空状态。跳转更新 pc 后即退休，循环重新执行的指令每次重新计费并计入退休数。
+
+编译器每次修补一个跳转目标计 compile work 1，待修补的退出跳转槽按每项 4 字节计入临时空间。变量名与变量寄存器映射分开保存，变量寄存器槽每项 4 字节；临时寄存器和变量不得再因名字数组下标而隐式重叠。阶段 3.5 的指令和变量预留容量以 AST 节点数为上界，实际容量仍按 Rust 报告值入账。
+
+`and`、`or` 使用条件跳转短路，结果寄存器先保存左操作数，只有需要时才求值并写入右操作数。Move、条件跳转和两侧表达式分别按自身规则收费，不另设免费的逻辑操作。短路返回决定结果的原值，不强制转换成 bool，也不复制堆值。
+
+`while/else` 只在测试为假而正常退出时执行；`break` 跳过当前循环的 else，`continue` 跳回当前循环测试。嵌套循环各自持有补丁上下文。变量只在实际执行赋值后初始化，条件分支未执行时读取该名字产生运行期 `name_error`。
 
 ## 变更与验证
 

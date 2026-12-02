@@ -44,7 +44,7 @@ def main() -> None:
     assert compiled.text == "2a", compiled
     assert compiled.compile_work > 0, compiled
     assert compiled.work > 0, compiled
-    assert compiled.retired == 5, compiled
+    assert compiled.retired == 6, compiled
 
     syntax = host.run("result = (1 + 2\n", compile_work=10000, work=10000, bits=4096)
     assert syntax.status == 5, syntax
@@ -101,6 +101,15 @@ def main() -> None:
     )
     assert bool_error.status == 7, bool_error
     assert bool_error.stdout == "", bool_error
+
+    control_flow = host.execute(
+        "i = 0\nwhile i < 3:\n    i = i + 1\n    if i == 2:\n        continue\n    print(i)\nprint(0 and (1 + True))\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+    )
+    assert control_flow.status == 0, control_flow
+    assert control_flow.stdout == "1\n3\n0\n", control_flow
 
     output_denied = host.run(
         "result = 1234\nprint(result)\n",

@@ -5,7 +5,7 @@ use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::heap::{BigInt, Handle};
 use crate::isa::{
     CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CodeUnit, CompareOp, INSTRUCTION_BYTES, Instruction,
-    VARIABLE_SLOT_BYTES,
+    VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES,
 };
 use crate::job::Progress;
 use crate::value::Value;
@@ -167,7 +167,10 @@ enum TokenKind {
     Plus,
     LeftParen,
     RightParen,
+    Colon,
     Newline,
+    Indent,
+    Dedent,
     End,
 }
 
@@ -196,7 +199,59 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
     let mut position = 0;
+    let mut line_start = true;
+    let mut indents = vec![0];
     while position < bytes.len() {
+        if line_start {
+            let line = position;
+            while bytes.get(position) == Some(&b' ') {
+                session.work(1)?;
+                position += 1;
+            }
+            let indentation = position - line;
+            match bytes.get(position) {
+                Some(b'\t') => return Err(Error::syntax("tabs cannot indent a block")),
+                Some(b'\n' | b'\r' | b'#') | None => {
+                    line_start = false;
+                }
+                Some(_) => {
+                    line_start = false;
+                    let current = *indents.last().unwrap();
+                    if indentation > current {
+                        session.allocate_temporary(4)?;
+                        indents.push(indentation);
+                        push_token(
+                            &mut tokens,
+                            Token {
+                                kind: TokenKind::Indent,
+                                start: line,
+                                end: position,
+                            },
+                            session,
+                        )?;
+                    } else if indentation < current {
+                        while indentation < *indents.last().unwrap() {
+                            indents.pop();
+                            push_token(
+                                &mut tokens,
+                                Token {
+                                    kind: TokenKind::Dedent,
+                                    start: line,
+                                    end: position,
+                                },
+                                session,
+                            )?;
+                        }
+                        if indentation != *indents.last().unwrap() {
+                            return Err(Error::syntax("inconsistent indentation"));
+                        }
+                    }
+                }
+            }
+            if position == bytes.len() {
+                break;
+            }
+        }
         let start = position;
         match bytes[position] {
             b' ' | b'\t' | b'\r' => {
@@ -212,6 +267,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
             b'\n' => {
                 session.work(1)?;
                 position += 1;
+                line_start = true;
                 push_token(
                     &mut tokens,
                     Token {
@@ -258,7 +314,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     session,
                 )?;
             }
-            b'=' | b'!' | b'<' | b'>' | b'+' | b'(' | b')' => {
+            b'=' | b'!' | b'<' | b'>' | b'+' | b'(' | b')' | b':' => {
                 session.work(1)?;
                 position += 1;
                 let kind = match bytes[start] {
@@ -288,7 +344,8 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     b'>' => TokenKind::Greater,
                     b'+' => TokenKind::Plus,
                     b'(' => TokenKind::LeftParen,
-                    _ => TokenKind::RightParen,
+                    b')' => TokenKind::RightParen,
+                    _ => TokenKind::Colon,
                 };
                 push_token(
                     &mut tokens,
@@ -302,6 +359,18 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
             }
             _ => return Err(Error::syntax("unsupported character in minimal compiler")),
         }
+    }
+    while indents.len() > 1 {
+        indents.pop();
+        push_token(
+            &mut tokens,
+            Token {
+                kind: TokenKind::Dedent,
+                start: source.len(),
+                end: source.len(),
+            },
+            session,
+        )?;
     }
     push_token(
         &mut tokens,
@@ -322,14 +391,30 @@ enum Expression {
     Integer(String),
     Name(String),
     Not(Box<Expression>),
+    And(Box<Expression>, Box<Expression>),
+    Or(Box<Expression>, Box<Expression>),
     Add(Box<Expression>, Box<Expression>),
     Compare(Box<Expression>, Box<Expression>, CompareOp),
 }
 
 #[derive(Debug)]
 enum Statement {
-    Assignment { name: String, value: Expression },
+    Assignment {
+        name: String,
+        value: Expression,
+    },
     Print(Expression),
+    If {
+        branches: Vec<(Expression, Vec<Statement>)>,
+        else_body: Vec<Statement>,
+    },
+    While {
+        test: Expression,
+        body: Vec<Statement>,
+        else_body: Vec<Statement>,
+    },
+    Break,
+    Continue,
 }
 
 struct Parser<'source, 'tokens, 'session, 'meter> {
@@ -337,6 +422,7 @@ struct Parser<'source, 'tokens, 'session, 'meter> {
     tokens: &'tokens [Token],
     position: usize,
     depth: u32,
+    loop_depth: u32,
     nodes: usize,
     session: &'session mut CompileSession<'meter>,
 }
@@ -348,6 +434,11 @@ impl Parser<'_, '_, '_, '_> {
 
     fn text(&self, token: Token) -> &str {
         &self.source[token.start..token.end]
+    }
+
+    fn keyword(&self, keyword: &str) -> bool {
+        let token = self.token();
+        token.kind == TokenKind::Name && self.text(token) == keyword
     }
 
     fn advance(&mut self) {
@@ -377,7 +468,7 @@ impl Parser<'_, '_, '_, '_> {
                     "None" => Ok(Expression::None),
                     "True" => Ok(Expression::Bool(true)),
                     "False" => Ok(Expression::Bool(false)),
-                    "not" => Err(Error::syntax("expected an expression after 'not'")),
+                    "not" | "and" | "or" => Err(Error::syntax("expected an expression")),
                     _ => Ok(Expression::Name(self.text(token).to_owned())),
                 }
             }
@@ -403,12 +494,33 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn parse_expression(&mut self) -> Result<Expression, Error> {
-        self.parse_not()
+        self.parse_or()
+    }
+
+    fn parse_or(&mut self) -> Result<Expression, Error> {
+        let mut expression = self.parse_and()?;
+        while self.keyword("or") {
+            self.advance();
+            let right = self.parse_and()?;
+            self.allocate_node(0)?;
+            expression = Expression::Or(Box::new(expression), Box::new(right));
+        }
+        Ok(expression)
+    }
+
+    fn parse_and(&mut self) -> Result<Expression, Error> {
+        let mut expression = self.parse_not()?;
+        while self.keyword("and") {
+            self.advance();
+            let right = self.parse_not()?;
+            self.allocate_node(0)?;
+            expression = Expression::And(Box::new(expression), Box::new(right));
+        }
+        Ok(expression)
     }
 
     fn parse_not(&mut self) -> Result<Expression, Error> {
-        let token = self.token();
-        if token.kind == TokenKind::Name && self.text(token) == "not" {
+        if self.keyword("not") {
             self.advance();
             self.allocate_node(0)?;
             return Ok(Expression::Not(Box::new(self.parse_not()?)));
@@ -444,10 +556,118 @@ impl Parser<'_, '_, '_, '_> {
         Ok(expression)
     }
 
+    fn finish_statement(&self) -> Result<(), Error> {
+        if matches!(
+            self.token().kind,
+            TokenKind::Newline | TokenKind::Dedent | TokenKind::End
+        ) {
+            Ok(())
+        } else {
+            Err(Error::syntax("expected the end of a statement"))
+        }
+    }
+
+    fn parse_block(&mut self) -> Result<Vec<Statement>, Error> {
+        if self.token().kind != TokenKind::Colon {
+            return Err(Error::syntax("expected ':' after a block header"));
+        }
+        self.advance();
+        if self.token().kind != TokenKind::Newline {
+            return Err(Error::syntax("an indented block is required"));
+        }
+        while self.token().kind == TokenKind::Newline {
+            self.advance();
+        }
+        if self.token().kind != TokenKind::Indent {
+            return Err(Error::syntax("an indented block is required"));
+        }
+        self.advance();
+        self.depth += 1;
+        if self.depth > self.session.limits.max_syntax_nesting {
+            return Err(Error::compile_resource(
+                ResourceKind::SyntaxNesting,
+                "syntax nesting limit exceeded",
+            ));
+        }
+        let statements = self.parse_statements(TokenKind::Dedent)?;
+        self.depth -= 1;
+        if statements.is_empty() {
+            return Err(Error::syntax("a block cannot be empty"));
+        }
+        self.advance();
+        Ok(statements)
+    }
+
+    fn parse_if(&mut self) -> Result<Statement, Error> {
+        self.advance();
+        self.allocate_node(0)?;
+        let mut branches = Vec::new();
+        let test = self.parse_expression()?;
+        let body = self.parse_block()?;
+        branches.push((test, body));
+        while self.keyword("elif") {
+            self.advance();
+            let test = self.parse_expression()?;
+            let body = self.parse_block()?;
+            branches.push((test, body));
+        }
+        let else_body = if self.keyword("else") {
+            self.advance();
+            self.parse_block()?
+        } else {
+            Vec::new()
+        };
+        Ok(Statement::If {
+            branches,
+            else_body,
+        })
+    }
+
+    fn parse_while(&mut self) -> Result<Statement, Error> {
+        self.advance();
+        self.allocate_node(0)?;
+        let test = self.parse_expression()?;
+        self.loop_depth += 1;
+        let body = self.parse_block();
+        self.loop_depth -= 1;
+        let body = body?;
+        let else_body = if self.keyword("else") {
+            self.advance();
+            self.parse_block()?
+        } else {
+            Vec::new()
+        };
+        Ok(Statement::While {
+            test,
+            body,
+            else_body,
+        })
+    }
+
     fn parse_statement(&mut self) -> Result<Statement, Error> {
         let name = self.token();
         if name.kind != TokenKind::Name {
-            return Err(Error::syntax("expected an assignment or print statement"));
+            return Err(Error::syntax("expected a statement"));
+        }
+        if self.keyword("if") {
+            return self.parse_if();
+        }
+        if self.keyword("while") {
+            return self.parse_while();
+        }
+        if self.keyword("break") || self.keyword("continue") {
+            if self.loop_depth == 0 {
+                return Err(Error::syntax("loop control used outside a loop"));
+            }
+            let is_break = self.keyword("break");
+            self.advance();
+            self.finish_statement()?;
+            self.allocate_node(0)?;
+            return Ok(if is_break {
+                Statement::Break
+            } else {
+                Statement::Continue
+            });
         }
         if self.text(name) == "print"
             && self.tokens.get(self.position + 1).map(|token| token.kind)
@@ -468,14 +688,26 @@ impl Parser<'_, '_, '_, '_> {
             }
             self.advance();
             self.depth -= 1;
-            if !matches!(self.token().kind, TokenKind::Newline | TokenKind::End) {
-                return Err(Error::syntax("expected the end of a print statement"));
-            }
+            self.finish_statement()?;
             self.allocate_node(0)?;
             return Ok(Statement::Print(value));
         }
-        if matches!(self.text(name), "None" | "True" | "False" | "not") {
-            return Err(Error::syntax("cannot assign to a literal or operator"));
+        if matches!(
+            self.text(name),
+            "None"
+                | "True"
+                | "False"
+                | "not"
+                | "and"
+                | "or"
+                | "if"
+                | "elif"
+                | "else"
+                | "while"
+                | "break"
+                | "continue"
+        ) {
+            return Err(Error::syntax("cannot assign to a keyword"));
         }
         self.advance();
         if self.token().kind != TokenKind::Equal {
@@ -483,9 +715,7 @@ impl Parser<'_, '_, '_, '_> {
         }
         self.advance();
         let value = self.parse_expression()?;
-        if !matches!(self.token().kind, TokenKind::Newline | TokenKind::End) {
-            return Err(Error::syntax("expected the end of an assignment"));
-        }
+        self.finish_statement()?;
         self.allocate_node(name.end - name.start)?;
         Ok(Statement::Assignment {
             name: self.text(name).to_owned(),
@@ -493,30 +723,44 @@ impl Parser<'_, '_, '_, '_> {
         })
     }
 
-    fn parse(mut self) -> Result<(Vec<Statement>, usize), Error> {
+    fn parse_statements(&mut self, stop: TokenKind) -> Result<Vec<Statement>, Error> {
         let mut statements = Vec::new();
-        while self.token().kind != TokenKind::End {
+        while self.token().kind != stop {
             if self.token().kind == TokenKind::Newline {
                 self.advance();
                 continue;
+            }
+            if self.token().kind == TokenKind::End {
+                return Err(Error::syntax("unterminated indented block"));
             }
             statements
                 .try_reserve(1)
                 .map_err(|_| Error::internal("statement buffer allocation failed"))?;
             statements.push(self.parse_statement()?);
         }
+        Ok(statements)
+    }
+
+    fn parse(mut self) -> Result<(Vec<Statement>, usize), Error> {
+        let statements = self.parse_statements(TokenKind::End)?;
         Ok((statements, self.nodes))
     }
+}
+
+struct LoopContext {
+    continue_target: u32,
+    break_jumps: Vec<usize>,
 }
 
 struct CodeGenerator<'a, 'b> {
     session: &'b mut CompileSession<'a>,
     code: CodeUnit,
     receipts: Vec<AllocationReceipt>,
+    loops: Vec<LoopContext>,
 }
 
 impl CodeGenerator<'_, '_> {
-    fn emit(&mut self, instruction: Instruction) -> Result<(), Error> {
+    fn emit(&mut self, instruction: Instruction) -> Result<usize, Error> {
         if self.code.instructions.len() as u64 >= self.session.limits.max_emitted_instructions {
             return Err(Error::compile_resource(
                 ResourceKind::EmittedInstructions,
@@ -524,7 +768,37 @@ impl CodeGenerator<'_, '_> {
             ));
         }
         self.session.work(1)?;
+        let index = self.code.instructions.len();
         self.code.instructions.push(instruction);
+        Ok(index)
+    }
+
+    fn current_target(&self) -> Result<u32, Error> {
+        u32::try_from(self.code.instructions.len())
+            .map_err(|_| Error::internal("jump target overflow"))
+    }
+
+    fn patch_jump(&mut self, index: usize, target: u32) -> Result<(), Error> {
+        self.session.work(1)?;
+        let instruction = self
+            .code
+            .instructions
+            .get_mut(index)
+            .ok_or_else(|| Error::internal("jump index is out of bounds"))?;
+        match instruction {
+            Instruction::Jump {
+                target: destination,
+            }
+            | Instruction::JumpIfFalse {
+                target: destination,
+                ..
+            }
+            | Instruction::JumpIfTrue {
+                target: destination,
+                ..
+            } => *destination = target,
+            _ => return Err(Error::internal("attempted to patch a non-jump instruction")),
+        }
         Ok(())
     }
 
@@ -542,19 +816,30 @@ impl CodeGenerator<'_, '_> {
         for (index, candidate) in self.code.variables.iter().enumerate() {
             self.session.work(1)?;
             if candidate == name {
-                return Ok(Some(index as u32));
+                return self
+                    .code
+                    .variable_registers
+                    .get(index)
+                    .copied()
+                    .ok_or_else(|| Error::internal("variable register mapping is missing"))
+                    .map(Some);
             }
         }
         Ok(None)
     }
 
     fn define_variable(&mut self, name: &str) -> Result<u32, Error> {
-        let index = self.code.variables.len() as u32;
+        let index = self.code.register_count;
+        self.code.register_count = self
+            .code
+            .register_count
+            .checked_add(1)
+            .ok_or_else(|| Error::internal("register index overflow"))?;
         self.code.variables.push(name.to_owned());
-        self.code.register_count += 1;
-        let receipt = self
-            .session
-            .allocate_persistent(VARIABLE_SLOT_BYTES + name.len() as u64)?;
+        self.code.variable_registers.push(index);
+        let receipt = self.session.allocate_persistent(
+            VARIABLE_SLOT_BYTES + VARIABLE_REGISTER_BYTES + name.len() as u64,
+        )?;
         self.receipts.push(receipt);
         Ok(index)
     }
@@ -611,6 +896,28 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::Not { dst, src })?;
                 Ok(dst)
             }
+            Expression::And(left, right) | Expression::Or(left, right) => {
+                let is_or = matches!(expression, Expression::Or(_, _));
+                let left = self.expression(left)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Move { dst, src: left })?;
+                let jump = if is_or {
+                    self.emit(Instruction::JumpIfTrue {
+                        src: dst,
+                        target: 0,
+                    })?
+                } else {
+                    self.emit(Instruction::JumpIfFalse {
+                        src: dst,
+                        target: 0,
+                    })?
+                };
+                let right = self.expression(right)?;
+                self.emit(Instruction::Move { dst, src: right })?;
+                let target = self.current_target()?;
+                self.patch_jump(jump, target)?;
+                Ok(dst)
+            }
             Expression::Add(left, right) => {
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
@@ -649,6 +956,79 @@ impl CodeGenerator<'_, '_> {
                 let src = self.expression(value)?;
                 self.emit(Instruction::Print { src })?;
             }
+            Statement::If {
+                branches,
+                else_body,
+            } => {
+                let mut exits = Vec::new();
+                for (index, (test, body)) in branches.iter().enumerate() {
+                    let src = self.expression(test)?;
+                    let next_branch = self.emit(Instruction::JumpIfFalse { src, target: 0 })?;
+                    self.statements(body)?;
+                    if index + 1 < branches.len() || !else_body.is_empty() {
+                        self.session.allocate_temporary(4)?;
+                        exits.push(self.emit(Instruction::Jump { target: 0 })?);
+                    }
+                    let target = self.current_target()?;
+                    self.patch_jump(next_branch, target)?;
+                }
+                self.statements(else_body)?;
+                let target = self.current_target()?;
+                for jump in exits {
+                    self.patch_jump(jump, target)?;
+                }
+            }
+            Statement::While {
+                test,
+                body,
+                else_body,
+            } => {
+                let start = self.current_target()?;
+                let src = self.expression(test)?;
+                let exit = self.emit(Instruction::JumpIfFalse { src, target: 0 })?;
+                self.loops.push(LoopContext {
+                    continue_target: start,
+                    break_jumps: Vec::new(),
+                });
+                let generated = self.statements(body);
+                let context = self
+                    .loops
+                    .pop()
+                    .ok_or_else(|| Error::internal("loop context is missing"))?;
+                generated?;
+                self.emit(Instruction::Jump { target: start })?;
+                let normal_exit = self.current_target()?;
+                self.patch_jump(exit, normal_exit)?;
+                self.statements(else_body)?;
+                let end = self.current_target()?;
+                for jump in context.break_jumps {
+                    self.patch_jump(jump, end)?;
+                }
+            }
+            Statement::Break => {
+                self.session.allocate_temporary(4)?;
+                let jump = self.emit(Instruction::Jump { target: 0 })?;
+                self.loops
+                    .last_mut()
+                    .ok_or_else(|| Error::internal("break outside a loop"))?
+                    .break_jumps
+                    .push(jump);
+            }
+            Statement::Continue => {
+                let target = self
+                    .loops
+                    .last()
+                    .ok_or_else(|| Error::internal("continue outside a loop"))?
+                    .continue_target;
+                self.emit(Instruction::Jump { target })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn statements(&mut self, statements: &[Statement]) -> Result<(), Error> {
+        for statement in statements {
+            self.statement(statement)?;
         }
         Ok(())
     }
@@ -667,11 +1047,12 @@ impl CompiledProgram {
     }
 
     pub fn variable(&self, name: &str) -> Option<u32> {
-        self.code
+        let index = self
+            .code
             .variables
             .iter()
-            .position(|candidate| candidate == name)
-            .map(|index| index as u32)
+            .position(|candidate| candidate == name)?;
+        self.code.variable_registers.get(index).copied()
     }
 
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -686,23 +1067,23 @@ impl CompiledProgram {
 }
 
 fn reserve_code(
-    statements: &[Statement],
     nodes: usize,
     session: &mut CompileSession<'_>,
 ) -> Result<(CodeUnit, Vec<AllocationReceipt>), Error> {
     let instruction_capacity = nodes
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(statements.len() + 1))
+        .checked_mul(4)
+        .and_then(|value| value.checked_add(1))
         .ok_or_else(|| Error::internal("instruction capacity overflow"))?;
     let base_bytes = CODE_OVERHEAD_BYTES
         + instruction_capacity as u64 * INSTRUCTION_BYTES
         + nodes as u64 * CONSTANT_SLOT_BYTES
-        + statements.len() as u64 * VARIABLE_SLOT_BYTES;
+        + nodes as u64 * (VARIABLE_SLOT_BYTES + VARIABLE_REGISTER_BYTES);
     let base = session.allocate_persistent(base_bytes)?;
     let mut code = CodeUnit {
         instructions: Vec::new(),
         constants: Vec::new(),
         variables: Vec::new(),
+        variable_registers: Vec::new(),
         register_count: 0,
     };
     if code
@@ -710,7 +1091,8 @@ fn reserve_code(
         .try_reserve_exact(instruction_capacity)
         .is_err()
         || code.constants.try_reserve_exact(nodes).is_err()
-        || code.variables.try_reserve_exact(statements.len()).is_err()
+        || code.variables.try_reserve_exact(nodes).is_err()
+        || code.variable_registers.try_reserve_exact(nodes).is_err()
     {
         session.meter.release_scratch(base);
         return Err(Error::internal("code buffer allocation failed"));
@@ -718,7 +1100,8 @@ fn reserve_code(
     let actual = CODE_OVERHEAD_BYTES
         + code.instructions.capacity() as u64 * INSTRUCTION_BYTES
         + code.constants.capacity() as u64 * CONSTANT_SLOT_BYTES
-        + code.variables.capacity() as u64 * VARIABLE_SLOT_BYTES;
+        + code.variables.capacity() as u64 * VARIABLE_SLOT_BYTES
+        + code.variable_registers.capacity() as u64 * VARIABLE_REGISTER_BYTES;
     let mut receipts = vec![base];
     if actual > base_bytes {
         match session.allocate_persistent(actual - base_bytes) {
@@ -741,21 +1124,22 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         tokens: &tokens,
         position: 0,
         depth: 0,
+        loop_depth: 0,
         nodes: 0,
         session,
     }
     .parse()?;
-    let (code, receipts) = reserve_code(&statements, nodes, session)?;
+    let (code, receipts) = reserve_code(nodes, session)?;
     let mut generator = CodeGenerator {
         session,
         code,
         receipts,
+        loops: Vec::new(),
     };
     let generated = (|| {
-        for statement in &statements {
-            generator.statement(statement)?;
-        }
-        generator.emit(Instruction::Return)
+        generator.statements(&statements)?;
+        generator.emit(Instruction::Return)?;
+        Ok(())
     })();
     if let Err(error) = generated {
         for value in generator.code.constants.drain(..) {

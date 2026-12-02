@@ -269,6 +269,21 @@ impl RegisterVm {
         self.registers.get(index).copied().flatten()
     }
 
+    fn operand(&self, index: u32) -> Result<Value, Error> {
+        self.registers
+            .get(index as usize)
+            .ok_or_else(|| Error::internal("source register is out of bounds"))?
+            .ok_or_else(|| Error::name("undefined name at runtime"))
+    }
+
+    fn truthy(value: Value, meter: &Meter<'_>) -> Result<bool, Error> {
+        match value {
+            Value::None => Ok(false),
+            Value::Bool(value) => Ok(value),
+            Value::BigInt(handle) => Ok(!meter.bigint(handle)?.is_zero()),
+        }
+    }
+
     pub fn step(
         &mut self,
         program: &CompiledProgram,
@@ -334,12 +349,7 @@ impl RegisterVm {
                 self.instructions_retired += 1;
             }
             Instruction::Move { dst, src } => {
-                let value = self
-                    .registers
-                    .get(src as usize)
-                    .copied()
-                    .flatten()
-                    .ok_or_else(|| Error::internal("source register is empty"))?;
+                let value = self.operand(src)?;
                 let slot = self
                     .registers
                     .get_mut(dst as usize)
@@ -350,35 +360,20 @@ impl RegisterVm {
             }
             Instruction::Add { dst, left, right } => {
                 let left = self
-                    .registers
-                    .get(left as usize)
-                    .copied()
-                    .flatten()
-                    .and_then(Value::as_bigint)
+                    .operand(left)?
+                    .as_bigint()
                     .ok_or_else(|| Error::type_error("addition requires two integers"))?;
                 let right = self
-                    .registers
-                    .get(right as usize)
-                    .copied()
-                    .flatten()
-                    .and_then(Value::as_bigint)
+                    .operand(right)?
+                    .as_bigint()
                     .ok_or_else(|| Error::type_error("addition requires two integers"))?;
                 let job = BigIntAddJob::new(left, right, meter)?;
                 self.pending = Some(PendingOperation::Add(PendingAdd { job, dst }));
             }
             Instruction::Not { dst, src } => {
                 meter.work(1)?;
-                let value = self
-                    .registers
-                    .get(src as usize)
-                    .copied()
-                    .flatten()
-                    .ok_or_else(|| Error::internal("source register is empty"))?;
-                let truthy = match value {
-                    Value::None => false,
-                    Value::Bool(value) => value,
-                    Value::BigInt(handle) => !meter.bigint(handle)?.is_zero(),
-                };
+                let value = self.operand(src)?;
+                let truthy = Self::truthy(value, meter)?;
                 let slot = self
                     .registers
                     .get_mut(dst as usize)
@@ -393,28 +388,41 @@ impl RegisterVm {
                 right,
                 op,
             } => {
-                let left = self
-                    .registers
-                    .get(left as usize)
-                    .copied()
-                    .flatten()
-                    .ok_or_else(|| Error::internal("left register is empty"))?;
-                let right = self
-                    .registers
-                    .get(right as usize)
-                    .copied()
-                    .flatten()
-                    .ok_or_else(|| Error::internal("right register is empty"))?;
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
                 let job = CompareJob::new(left, right, op, meter)?;
                 self.pending = Some(PendingOperation::Compare(PendingCompare { job, dst }));
             }
+            Instruction::Jump { target } => {
+                let target = target as usize;
+                if target >= program.code.instructions.len() {
+                    return Err(Error::internal("jump target is out of bounds"));
+                }
+                self.pc = target;
+                self.instructions_retired += 1;
+            }
+            Instruction::JumpIfFalse { src, target } => {
+                meter.work(1)?;
+                let truthy = Self::truthy(self.operand(src)?, meter)?;
+                let target = if truthy { self.pc + 1 } else { target as usize };
+                if target >= program.code.instructions.len() {
+                    return Err(Error::internal("jump target is out of bounds"));
+                }
+                self.pc = target;
+                self.instructions_retired += 1;
+            }
+            Instruction::JumpIfTrue { src, target } => {
+                meter.work(1)?;
+                let truthy = Self::truthy(self.operand(src)?, meter)?;
+                let target = if truthy { target as usize } else { self.pc + 1 };
+                if target >= program.code.instructions.len() {
+                    return Err(Error::internal("jump target is out of bounds"));
+                }
+                self.pc = target;
+                self.instructions_retired += 1;
+            }
             Instruction::Print { src } => {
-                let value = self
-                    .registers
-                    .get(src as usize)
-                    .copied()
-                    .flatten()
-                    .ok_or_else(|| Error::internal("print register is empty"))?;
+                let value = self.operand(src)?;
                 let job = PrintJob::new(value, meter)?;
                 self.pending = Some(PendingOperation::Print(job));
             }

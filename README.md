@@ -24,7 +24,7 @@ python conformance/run_reference.py
 
 ## Verify the owned kernel
 
-The current kernel provides account routes, atomic charging, unified values and heap objects, resumable jobs, incremental decimal parsing and rendering, virtual stdout, a minimal compiler, and a register VM. The source subset supports ASCII names, `None`, booleans, decimal integers, parentheses, `+`, `not`, equality and ordering comparisons, assignments, and single-value `print(value)`; the host can execute source and observe stdout directly, with a separate debug entry point that reads `result`. The shared JSON conformance runner uses an explicit support manifest and counts only cases it actually executes. Full syntax, control flow, general-purpose `print`, and functions are not implemented yet.
+The current kernel provides account routes, atomic charging, unified values and heap objects, resumable jobs, incremental decimal parsing and rendering, virtual stdout, a minimal compiler, and a register VM. The source subset supports ASCII names, `None`, booleans, decimal integers, parentheses, `+`, `not`, short-circuit `and`/`or`, comparisons, assignments, single-value `print(value)`, and space-indented `if`/`elif`/`else`, `while`/`else`, `break`, and `continue`; the host can execute source and observe stdout directly, with a separate debug entry point that reads `result`. The shared JSON conformance runner uses an explicit support manifest and counts only cases it actually executes. Full syntax, `for`, general-purpose `print`, and functions are not implemented yet.
 
 ```bash
 rustup target add wasm32-unknown-unknown

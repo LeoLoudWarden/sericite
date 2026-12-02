@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "basic_if_elif_else_and_nested_if",
+      "source": "value = 2\nif value == 1:\n    print(10)\nelif value == 2:\n    print(20)\n    if True:\n        print(21)\nelse:\n    print(30)\nif False:\n    print(40)\nelse:\n    print(50)\n",
+      "expected": {"state": "done", "stdout": "20\n21\n50\n"}
+    },
+    {
+      "name": "basic_while_else_and_continue",
+      "source": "i = 0\nwhile i < 5:\n    i = i + 1\n    if i == 2:\n        continue\n    print(i)\nelse:\n    print(99)\n",
+      "expected": {"state": "done", "stdout": "1\n3\n4\n5\n99\n"}
+    },
+    {
+      "name": "basic_break_skips_while_else",
+      "source": "i = 0\nwhile True:\n    i = i + 1\n    if i == 3:\n        break\n    print(i)\nelse:\n    print(99)\nprint(i)\n",
+      "expected": {"state": "done", "stdout": "1\n2\n3\n"}
+    },
+    {
+      "name": "basic_nested_loop_control_targets_current_loop",
+      "source": "outer = 0\nwhile outer < 3:\n    outer = outer + 1\n    inner = 0\n    while True:\n        inner = inner + 1\n        if inner == 2:\n            break\n        print(inner)\n    else:\n        print(99)\n    if outer == 2:\n        continue\n    print(outer)\nprint(outer)\n",
+      "expected": {"state": "done", "stdout": "1\n1\n1\n1\n3\n3\n"}
+    },
+    {
+      "name": "basic_short_circuit_returns_deciding_value",
+      "source": "print(0 and (1 + True))\nprint(3 and 4)\nprint(None and 2)\nprint(None or 5)\nprint(False or 0)\nprint(6 or (1 + True))\nprint(True or 2)\nprint(not 0 and 7)\n",
+      "expected": {"state": "done", "stdout": "0\n4\nNone\n5\n0\n6\nTrue\n7\n"}
+    },
+    {
+      "name": "basic_loop_control_outside_loop_is_syntax_error",
+      "source": "break\n",
+      "expected": {"stdout": "", "error_kind": "syntax_error"}
+    },
+    {
+      "name": "basic_conditionally_unassigned_name_is_name_error",
+      "source": "if False:\n    value = 1\nprint(value)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "name_error"}
+    }
+  ]
+}
