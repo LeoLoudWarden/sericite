@@ -108,14 +108,25 @@ impl VmRunJob {
             }
             if let Some(byte) = reader.read_byte() {
                 meter.work(1)?;
-                let string = meter.string_mut(output)?;
-                string.bytes.push(byte);
-                if byte & 0xc0 != 0x80 {
-                    string.codepoints = string
-                        .codepoints
-                        .checked_add(1)
-                        .ok_or_else(|| Error::internal("VM output length overflow"))?;
+                let codepoints = if byte & 0xc0 == 0x80 {
+                    None
+                } else {
+                    Some(
+                        meter
+                            .string(output)?
+                            .len()
+                            .checked_add(1)
+                            .ok_or_else(|| Error::internal("VM output length overflow"))?,
+                    )
+                };
+                if let Some(codepoints) = codepoints {
+                    meter.check_text_codepoints(codepoints)?;
                 }
+                let string = meter.string_mut(output)?;
+                if let Some(codepoints) = codepoints {
+                    string.codepoints = codepoints;
+                }
+                string.bytes.push(byte);
                 return Ok(Progress::Continue);
             }
             self.settle(meter, VmState::Done)?;

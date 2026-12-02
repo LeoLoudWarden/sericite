@@ -202,6 +202,42 @@ fn terminate_done_is_a_noop_but_disposed_handle_rejects_it() {
 }
 
 #[test]
+fn returned_stdout_has_an_exact_text_codepoint_boundary() {
+    let child = "i = 0\nwhile i < 100:\n    print(i)\n    i = i + 1\n";
+    let child_literal = format!("{child:?}");
+    let source = format!("vm = VM({child_literal})\noutput = vm.run()\n");
+    let source_limit = child_literal.chars().count() as u64;
+    let output_codepoints = (0..100)
+        .map(|value| value.to_string().len() as u64 + 1)
+        .sum::<u64>();
+    assert!(source_limit < output_codepoints);
+
+    let error = execute_with_limits(
+        &source,
+        ResourceLimits {
+            max_work: None,
+            max_text_codepoints: source_limit,
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::TextCodepoints));
+    assert_eq!(error.account, Some(0));
+
+    let stdout = execute_with_limits(
+        &source,
+        ResourceLimits {
+            max_work: None,
+            max_text_codepoints: output_codepoints,
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "");
+}
+
+#[test]
 fn rejected_grandchild_does_not_partially_increment_ancestor_counts() {
     let mut kernel = Kernel::default();
     let root = kernel.root();

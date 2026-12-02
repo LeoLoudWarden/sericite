@@ -158,7 +158,7 @@ VM 必须先于 CompiledProgram 销毁：VM 释放加法结果、未完成 conti
 
 子完成后状态为 Done，保留程序和寄存器现场。重复 `run` 不重新执行子程序，而是再次返回保留 stdout。运行错误先恢复程序和执行器，再向父程序传播；Error、ResourceExhausted 和 Disposed 状态不可作为 Ready 重新运行。
 
-返回 stdout 不建立一次性连续快照。`StdoutReader` 每步反转一个固定 64 字节输出块，准备每块计父 work 1；随后每向父账户拥有的结果 String 写入一个 UTF-8 字节计父 work 1。读取器在成功、失败和 abort 后恢复原分块 stdout，结果码点数按 UTF-8 起始字节增量维护。子 print 已计 output；返回字符串本身不再次产生 stdout，父级 print 该字符串时才计父级输出。
+返回 stdout 不建立一次性连续快照。`StdoutReader` 每步反转一个固定 64 字节输出块，准备每块计父 work 1；随后每向父账户拥有的结果 String 写入一个 UTF-8 字节计父 work 1。读取器在成功、失败和 abort 后恢复原分块 stdout，结果码点数按 UTF-8 起始字节增量维护；每个新码点在写入前检查父路由的 `max_text_codepoints`，超限字节不进入结果。子 print 已计 output；返回字符串本身不再次产生 stdout，父级 print 该字符串时才计父级输出。
 
 显式 dispose 和父 VM 最终清理都先销毁子执行器，再销毁子程序和常量，最后收缩句柄载荷。嵌套子 VM 通过同一 release 路径递归清理，已验证三层执行和 live heap 归零。当前尚未实现 `exec`、run inputs、自定义子限额、VFS 和 addon。
 
