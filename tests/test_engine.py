@@ -93,6 +93,20 @@ class RootVMTests(unittest.TestCase):
         )
         self.assertEqual(vm.run(), "input_error 2\n")
 
+    def test_input_provider_decode_failure_remains_an_internal_error(self):
+        def undecodable():
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+        vm = SericiteEngine().create_root(
+            "try:\n    input()\nexcept ...:\n    print('caught')",
+            input_provider=undecodable,
+        )
+        with self.assertRaises(SericiteError) as ctx:
+            vm.run()
+        self.assertEqual(ctx.exception.kind, "internal_error")
+        self.assertEqual(vm.snapshot()["state"], "error")
+        self.assertEqual(vm.stdout(), "")
+
     def test_input_provider_none_still_suspends_and_resumes(self):
         vm = SericiteEngine().create_root(ADD_PROGRAM, input_provider=lambda: None)
         self.assertEqual(vm.run(), "")
@@ -100,6 +114,34 @@ class RootVMTests(unittest.TestCase):
         vm.feed_input("2")
         vm.feed_input("3")
         self.assertEqual(vm.run(), "23\n")
+
+    def test_surrogate_file_and_output_encoding_errors_are_catchable(self):
+        vm = SericiteEngine().create_root(
+            "try:\n"
+            "    write_file('/x', f'{55296:c}')\n"
+            "except conversion_error as e:\n"
+            "    print(e.kind)\n"
+            "print(path_exists('/x'))"
+        )
+        self.assertEqual(vm.run(), "conversion_error\nFalse\n")
+
+        chunks = []
+        vm = SericiteEngine().create_root(
+            "try:\n"
+            "    print(f'{55296:c}')\n"
+            "except conversion_error as e:\n"
+            "    print(e.kind)",
+            output_writer=chunks.append,
+        )
+        self.assertEqual(vm.run(), "conversion_error\n")
+        self.assertEqual(chunks, ["conversion_error\n"])
+
+    def test_host_surrogate_write_is_a_conversion_error_without_mutation(self):
+        vm = SericiteEngine().create_root("")
+        with self.assertRaises(SericiteError) as ctx:
+            vm.write_file("/x", "\ud800")
+        self.assertEqual(ctx.exception.kind, "conversion_error")
+        self.assertFalse(vm.path_exists("/x"))
 
     def test_empty_program_is_done(self):
         engine = SericiteEngine()
@@ -166,6 +208,19 @@ class RootVMTests(unittest.TestCase):
                     SericiteEngine().create_root(value)
                 self.assertEqual(raised.exception.kind, "type_error")
                 self.assertIn("source", raised.exception.message)
+
+    def test_surrogate_source_is_a_syntax_error(self):
+        with self.assertRaises(SericiteError) as root_error:
+            SericiteEngine().create_root("\ud800")
+        self.assertEqual(root_error.exception.kind, "syntax_error")
+        self.assertEqual(
+            root_error.exception.message, "source cannot be encoded as UTF-8"
+        )
+
+        vm = SericiteEngine().create_root("")
+        with self.assertRaises(SericiteError) as exec_error:
+            vm.exec("\ud800")
+        self.assertEqual(exec_error.exception.kind, "syntax_error")
 
     def test_root_addons_require_a_dict(self):
         for value in ([1], 1):
@@ -284,6 +339,28 @@ class SubVMTests(unittest.TestCase):
         )
         output = vm.run()
         self.assertEqual(output, "outer\n")
+
+    def test_child_surrogate_write_is_catchable_by_parent(self):
+        vm = SericiteEngine().create_root(
+            'v = VM(\'write_file("/x.txt", f"{55296:c}")\')\n'
+            "try:\n"
+            "    v.run()\n"
+            "except ... as e:\n"
+            "    print('caught:', e.kind)\n"
+            "print('parent survived')"
+        )
+        self.assertEqual(vm.run(), "caught: conversion_error\nparent survived\n")
+        self.assertEqual(vm.snapshot()["state"], "done")
+
+    def test_child_surrogate_source_is_a_catchable_syntax_error(self):
+        vm = SericiteEngine().create_root(
+            "try:\n"
+            "    v = VM(f'{55296:c}')\n"
+            "except syntax_error as e:\n"
+            "    print(e.kind)\n"
+            "print('parent survived')"
+        )
+        self.assertEqual(vm.run(), "syntax_error\nparent survived\n")
 
 
 class SnapshotViewTests(unittest.TestCase):

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from ..accounting import Meter
 from ..compiler import compile_source
-from ..errors import SericiteError
+from ..errors import SericiteError, _utf8_length
 from ._model import _MAX_SOURCE_BYTES, Frame, SericiteModule, VMContext
 from ._values import _const_bytes, _stamp_origin
 
@@ -132,7 +132,12 @@ class _EngineModules:
             ) from None
         meter.work(1 + len(source) // 4)
         meter.allocate(len(source) * 4)
-        if len(source.encode("utf-8")) > _MAX_SOURCE_BYTES:
+        if (
+            _utf8_length(
+                source, kind="syntax_error", message="source cannot be encoded as UTF-8"
+            )
+            > _MAX_SOURCE_BYTES
+        ):
             raise SericiteError("source too large", kind="syntax_error", filename=path)
         code = compile_source(source, path)
         code.package = package

@@ -3,6 +3,7 @@ from collections.abc import Callable, Iterable
 from io import StringIO
 
 from .accounting import AllocationPermit
+from .errors import _utf8_length
 
 
 class InputRequired(Exception):
@@ -98,7 +99,7 @@ class VirtualIO:
 
     def write_output(self, value: str) -> None:
         if self._max_output_bytes is not None:
-            size = len(value.encode("utf-8"))
+            size = _utf8_length(value)
             if self._output_size + size > self._max_output_bytes:
                 raise OutputLimitExceeded
             self._output_size += size

@@ -130,3 +130,15 @@ class SericiteError(Exception):
             if self.column is not None:
                 location += f":{self.column}"
         return f"{location}: {self.kind}: {self.message}"
+
+
+def _utf8_length(
+    text: str,
+    *,
+    kind: str = "conversion_error",
+    message: str = "text cannot be encoded as UTF-8",
+) -> int:
+    try:
+        return len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise SericiteError(message, kind=kind) from None

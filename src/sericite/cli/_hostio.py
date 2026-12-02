@@ -10,7 +10,10 @@ class _StdoutClosed(BaseException):
 
 
 def _read_stdin() -> str:
-    value = sys.stdin.readline()
+    try:
+        value = sys.stdin.readline()
+    except UnicodeDecodeError:
+        raise SericiteError("invalid stdin encoding", kind="input_error") from None
     if value:
         return value
     raise SericiteError("input required", kind="input_error")

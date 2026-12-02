@@ -36,6 +36,8 @@ With no values, only `end` is output. `sep=""` or `end=""` means no separator or
 
 Every call produces one complete chunk of output, including the separator and trailing text; it all counts toward the output quota. Output may first be forwarded through the VM's configured writer; see [VM output](06-vm.md#output-forwarding-and-buffering).
 
+A finite output quota is measured in UTF-8 bytes. Text containing lone surrogates or other content that cannot be encoded as UTF-8 raises `conversion_error`; that output chunk is not committed.
+
 Containers use safe recursive rendering; cyclic or repeated structures use placeholders and are not expanded infinitely.
 
 ## `len`
