@@ -20,6 +20,36 @@
       "name": "minimal_multiple_assignments_and_large_addition",
       "source": "left = 18446744073709551615\nright = 1\nvalue = left + right\nprint(value)\n",
       "expected": {"state": "done", "stdout": "18446744073709551616\n"}
+    },
+    {
+      "name": "minimal_integer_arithmetic_precedence_and_power",
+      "source": "print(1 + 2 * 3)\nprint(20 - 5 - 3)\nprint(2 ** 3 ** 2)\nprint(-2 ** 2)\nprint((-2) ** 2)\nprint(3 ** 3)\n",
+      "expected": {"state": "done", "stdout": "7\n12\n512\n-4\n4\n27\n"}
+    },
+    {
+      "name": "minimal_integer_floor_division_and_modulo_signs",
+      "source": "print(7 // 3)\nprint(7 % 3)\nprint(-7 // 3)\nprint(-7 % 3)\nprint(7 // -3)\nprint(7 % -3)\nprint(-7 // -3)\nprint(-7 % -3)\n",
+      "expected": {"state": "done", "stdout": "2\n1\n-3\n2\n-3\n-2\n2\n-1\n"}
+    },
+    {
+      "name": "minimal_integer_limb_boundary_operations",
+      "source": "print(18446744073709551616 * 4294967295)\nprint(340282366920938463463374607431768211455 // 18446744073709551615)\nprint(340282366920938463463374607431768211455 % 18446744073709551615)\n",
+      "expected": {"state": "done", "stdout": "79228162495817593519834398720\n18446744073709551617\n0\n"}
+    },
+    {
+      "name": "minimal_integer_power_fast_paths_with_large_exponents",
+      "source": "print(1 ** 9999999999999999999999999999999999999999)\nprint((-1) ** 9999999999999999999999999999999999999999)\nprint((-1) ** 10000000000000000000000000000000000000000)\nprint(0 ** 9999999999999999999999999999999999999999)\n",
+      "expected": {"state": "done", "stdout": "1\n-1\n1\n0\n"}
+    },
+    {
+      "name": "minimal_integer_floor_division_by_zero",
+      "source": "print(1 // 0)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "zero_division"}
+    },
+    {
+      "name": "minimal_integer_modulo_by_zero",
+      "source": "print(1 % 0)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "zero_division"}
     }
   ]
 }

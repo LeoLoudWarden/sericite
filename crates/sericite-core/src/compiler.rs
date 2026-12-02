@@ -192,6 +192,10 @@ impl PrimitiveContext for CompileSession<'_> {
         self.meter.check_integer_bits(bits)
     }
 
+    fn check_integer_power_bits(&self, base_bits: u32, exponent: &BigInt) -> Result<(), Error> {
+        self.meter.check_integer_power_bits(base_bits, exponent)
+    }
+
     fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error> {
         self.meter.check_text_codepoints(codepoints)
     }
@@ -222,6 +226,11 @@ enum TokenKind {
     Greater,
     GreaterEqual,
     Plus,
+    Minus,
+    Star,
+    DoubleStar,
+    DoubleSlash,
+    Percent,
     LeftParen,
     RightParen,
     Dot,
@@ -416,7 +425,8 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     session,
                 )?;
             }
-            b'=' | b'!' | b'<' | b'>' | b'+' | b'(' | b')' | b'.' | b',' | b':' => {
+            b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'(' | b')' | b'.'
+            | b',' | b':' => {
                 session.work(1)?;
                 position += 1;
                 let kind = match bytes[start] {
@@ -445,6 +455,24 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     }
                     b'>' => TokenKind::Greater,
                     b'+' => TokenKind::Plus,
+                    b'-' => TokenKind::Minus,
+                    b'*' if bytes.get(position) == Some(&b'*') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::DoubleStar
+                    }
+                    b'*' => TokenKind::Star,
+                    b'/' if bytes.get(position) == Some(&b'/') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::DoubleSlash
+                    }
+                    b'/' => {
+                        return Err(Error::syntax(
+                            "true division requires float support in a later stage",
+                        ));
+                    }
+                    b'%' => TokenKind::Percent,
                     b'(' => TokenKind::LeftParen,
                     b')' => TokenKind::RightParen,
                     b'.' => TokenKind::Dot,
@@ -509,6 +537,12 @@ enum Expression {
     And(Box<Expression>, Box<Expression>),
     Or(Box<Expression>, Box<Expression>),
     Add(Box<Expression>, Box<Expression>),
+    Subtract(Box<Expression>, Box<Expression>),
+    Multiply(Box<Expression>, Box<Expression>),
+    FloorDivide(Box<Expression>, Box<Expression>),
+    Modulo(Box<Expression>, Box<Expression>),
+    Power(Box<Expression>, Box<Expression>),
+    Negate(Box<Expression>),
     Compare(Box<Expression>, Box<Expression>, CompareOp),
 }
 
@@ -757,14 +791,80 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn parse_addition(&mut self) -> Result<Expression, Error> {
-        let mut expression = self.parse_primary()?;
-        while self.token().kind == TokenKind::Plus {
+        let mut expression = self.parse_multiplication()?;
+        while matches!(self.token().kind, TokenKind::Plus | TokenKind::Minus) {
+            let subtract = self.token().kind == TokenKind::Minus;
             self.advance();
-            let right = self.parse_primary()?;
+            let right = self.parse_multiplication()?;
             self.allocate_node(0)?;
-            expression = Expression::Add(Box::new(expression), Box::new(right));
+            expression = if subtract {
+                Expression::Subtract(Box::new(expression), Box::new(right))
+            } else {
+                Expression::Add(Box::new(expression), Box::new(right))
+            };
         }
         Ok(expression)
+    }
+
+    fn parse_multiplication(&mut self) -> Result<Expression, Error> {
+        let mut expression = self.parse_unary()?;
+        loop {
+            let op = self.token().kind;
+            if !matches!(
+                op,
+                TokenKind::Star | TokenKind::DoubleSlash | TokenKind::Percent
+            ) {
+                return Ok(expression);
+            }
+            self.advance();
+            let right = self.parse_unary()?;
+            self.allocate_node(0)?;
+            expression = match op {
+                TokenKind::Star => Expression::Multiply(Box::new(expression), Box::new(right)),
+                TokenKind::DoubleSlash => {
+                    Expression::FloorDivide(Box::new(expression), Box::new(right))
+                }
+                TokenKind::Percent => Expression::Modulo(Box::new(expression), Box::new(right)),
+                _ => unreachable!(),
+            };
+        }
+    }
+
+    fn parse_unary(&mut self) -> Result<Expression, Error> {
+        if self.token().kind == TokenKind::Minus {
+            self.advance();
+            self.allocate_node(0)?;
+            self.depth += 1;
+            if self.depth > self.session.limits.max_syntax_nesting {
+                return Err(Error::compile_resource(
+                    ResourceKind::SyntaxNesting,
+                    "syntax nesting limit exceeded",
+                ));
+            }
+            let value = self.parse_unary();
+            self.depth -= 1;
+            return Ok(Expression::Negate(Box::new(value?)));
+        }
+        self.parse_power()
+    }
+
+    fn parse_power(&mut self) -> Result<Expression, Error> {
+        let left = self.parse_primary()?;
+        if self.token().kind != TokenKind::DoubleStar {
+            return Ok(left);
+        }
+        self.advance();
+        self.allocate_node(0)?;
+        self.depth += 1;
+        if self.depth > self.session.limits.max_syntax_nesting {
+            return Err(Error::compile_resource(
+                ResourceKind::SyntaxNesting,
+                "syntax nesting limit exceeded",
+            ));
+        }
+        let right = self.parse_unary();
+        self.depth -= 1;
+        Ok(Expression::Power(Box::new(left), Box::new(right?)))
     }
 
     fn finish_statement(&self) -> Result<(), Error> {
@@ -1269,6 +1369,47 @@ impl CodeGenerator<'_, '_> {
                 let right = self.expression(right)?;
                 let dst = self.temporary()?;
                 self.emit(Instruction::Add { dst, left, right })?;
+                Ok(dst)
+            }
+            Expression::Subtract(left, right) => {
+                let left = self.expression(left)?;
+                let right = self.expression(right)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Subtract { dst, left, right })?;
+                Ok(dst)
+            }
+            Expression::Multiply(left, right) => {
+                let left = self.expression(left)?;
+                let right = self.expression(right)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Multiply { dst, left, right })?;
+                Ok(dst)
+            }
+            Expression::FloorDivide(left, right) => {
+                let left = self.expression(left)?;
+                let right = self.expression(right)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::FloorDivide { dst, left, right })?;
+                Ok(dst)
+            }
+            Expression::Modulo(left, right) => {
+                let left = self.expression(left)?;
+                let right = self.expression(right)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Modulo { dst, left, right })?;
+                Ok(dst)
+            }
+            Expression::Power(left, right) => {
+                let left = self.expression(left)?;
+                let right = self.expression(right)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Power { dst, left, right })?;
+                Ok(dst)
+            }
+            Expression::Negate(value) => {
+                let src = self.expression(value)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Negate { dst, src })?;
                 Ok(dst)
             }
             Expression::Compare(left, right, op) => {

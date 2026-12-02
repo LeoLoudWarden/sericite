@@ -27,6 +27,7 @@ ERROR_KINDS = {
     6: "name_error",
     7: "type_error",
     8: "runtime_error",
+    9: "zero_division",
 }
 COMPILE_ERROR_STATUSES = {4, 5}
 COMPILE_WORK = 10_000_000

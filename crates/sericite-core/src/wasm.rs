@@ -127,6 +127,7 @@ fn fail(error: Error) -> u32 {
         ErrorKind::NameError => 6,
         ErrorKind::TypeError => 7,
         ErrorKind::RuntimeError => 8,
+        ErrorKind::ZeroDivision => 9,
     }
 }
 

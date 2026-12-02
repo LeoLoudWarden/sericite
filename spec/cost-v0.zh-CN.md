@@ -84,9 +84,9 @@ root 编译 work 只进入 CompileSession，不进入 VM Account。token、AST �
 
 CodeUnit 的基础逻辑字节为 `size_of::<CodeUnit>() + size_of::<Instruction>() * instruction_capacity + size_of::<Value>() * constant_capacity + 24 * variable_capacity + 4 * variable_register_capacity + 4 * native_argument_capacity`，变量名实际字节另计。容量取 Rust 缓冲实际报告的容量。VM 寄存器槽按 `size_of::<Option<Value>>()` 计，自有结果 Handle 槽按每槽 8 字节计，寄存器初始化每个槽计 1 work。
 
-`LOAD_CONST` 和 `MOVE` 各收一次指令基础成本并立即退休。`ADD` 先收指令基础成本，再收一次原生入口成本；同号相加每个 limb 计 1，异号时每个比较 limb 和相减 limb 各计 1。只有结果写回目标寄存器后才增加 `instructions_retired`，恢复 pending continuation 不重复收指令基础成本。
+`LOAD_CONST` 和 `MOVE` 各收一次指令基础成本并立即退休。`ADD` 先收指令基础成本，再收一次原生入口成本；同号相加每个 limb 计 1，异号时每个比较 limb 和相减 limb 各计 1。阶段 3.10 起，结果每实际去除一个前导零 limb 另计 1。只有结果写回目标寄存器后才增加 `instructions_retired`，恢复 pending continuation 不重复收指令基础成本。
 
-VM 必须先于 CompiledProgram 销毁：VM 释放加法结果、未完成 continuation 和寄存器空间，程序随后释放常量与 CodeUnit 收据。任一运行错误也沿同一顺序清理。
+VM 必须先于 CompiledProgram 销毁：VM 释放算术结果、未完成 continuation 和寄存器空间，程序随后释放常量与 CodeUnit 收据。任一运行错误也沿同一顺序清理。
 
 ## 实现附录：阶段 3.2 十进制渲染与虚拟 stdout
 
@@ -171,6 +171,20 @@ Account 注销采用幂等 live 标记。只有 live heap、heap objects 和 liv
 `vm.terminate()` 使用现有原生方法调用成本：指令基础成本 1、原生入口 1，无参数绑定。Ready 转为 Terminated，重复 terminate 保持该状态；Done、Error 和 ResourceExhausted 为静默空操作，Disposed 报 `runtime_error`。Terminated 上的 run 不执行子程序，返回保留 stdout；本阶段 Ready 被终止时该值为空字符串。程序、执行器和账户资源仍保留到 dispose。
 
 `exec` 不在本步实现。它需要跨 CodeUnit 共享模块作用域、变量寄存器映射和新增输出游标，不能把一次独立编译执行误当作同一 VM 的 exec。
+
+## 实现附录：阶段 3.10 纯整数算术
+
+最小编译器加入二元 `-`、`*`、`//`、`%`、`**` 和一元 `-`。加减、乘除取模分别从左结合，幂从右结合；一元减号低于左侧幂、高于乘法，因此 `-2 ** 2 == -(2 ** 2)`，幂右侧仍接受一元表达式。一元和幂的递归下降计入 `max_syntax_nesting`。本阶段只承诺整数结果：负整数次幂和 `/` 留待浮点阶段，前者当前报 `type_error`，后者在编译期明确拒绝；`//`、`%` 的零除数报 `zero_division`，不借用宿主异常类别。
+
+所有算术指令先收逻辑指令基础成本 1，对应 BigInt Job 再收入口 1；恢复 pending 不重复收这两项。每个外部 step 最多执行一个收费单位，结果写回目标寄存器后才退休指令。临时结果归 continuation 所有，运行失败、pending abort 和 VM 销毁都释放其 live 账，累计分配不退款。
+
+- **减法**复用加减 Job，以有效右操作数符号选择相加或绝对值相减。比较、相减、进位和借位沿用 `ADD` 规则，每实际去除一个前导零 limb 计 1。
+- **一元负号**逐 limb 复制，每个 limb 计 1；只改变非零结果符号，完成后按当前路由检查位宽，不扫描宿主整数字符串。
+- **乘法**采用逐 limb 学校算法。设两个非零输入宽度为 `L`、`R`，结果预分配宽度为 `W = L + R`。结果清零每 limb 计 1，每次内层乘加计 1，每行写最高进位计 1，每实际去除一个前导零 limb 计 1；总 Job work 为 `1 + W + L * R + L + Z`，其中 `Z` 是实际去除的 limb 数。零结果跳过初始化和乘加。入口用 `left_bits + right_bits - 1` 作为必然达到的最小位宽做保守预检，完成后按规范化结果再检查精确位宽。
+- **整除与取模**共用一个二进制长除法 Job，先计算绝对值商和余数。商缓冲清零每 limb 计 1；每个实际读取的被除数位计 1；余数左移每个实际处理 limb 计 1（空余数的一次插入也计 1）；每次比较 limb、相减 limb、写入 1 商位和去除前导零各计 1。余数左移从低位到高位传播进位，相减覆盖包括额外最高位在内的整个当前余数，保证借位不会残留。操作数符号不同且余数非零时，逐 limb 执行商加一和 `|divisor| - remainder` 修正，使商向下取整、余数符号随除数。最后只保留指令请求的结果并释放另一个；两者都检查精确位宽。
+- **非负幂**从指数最高有效位到最低位扫描，每 bit 计 1；每一位依次调用平方乘法，该位为 1 时再调用一次底数乘法。乘法 Job 有自己的入口和上述逐 limb 成本，幂不另收免费的整批调度费用。中间结果被替换时立即释放，abort 同时清理当前结果和未完成的子乘法。
+
+幂入口不把指数转换成宿主整数。底数为 `0`、`1`、`-1` 或指数为 0 时使用常数空间快速路径，`-1` 只读取指数最低位判断奇偶。其他底数按 `(base_bits - 1) * exponent + 1` 的数学下界做保守预检：通过与账户位宽允许的最大指数比较来拒绝必然超限，不计算巨大乘积，也不把下界误当作精确结果位宽。不能由预检确定的超限由后续乘法的精确检查拒绝。子 VM 中所有扫描、乘除和修正 work 沿子账户及全部祖先 AccountRoute 计量。
 
 ## 变更与验证
 

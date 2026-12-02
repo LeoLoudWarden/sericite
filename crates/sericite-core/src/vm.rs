@@ -1,4 +1,8 @@
-use crate::accounting::{AllocationReceipt, Meter, PrimitiveContext};
+use crate::accounting::{AllocationReceipt, Meter};
+pub use crate::arithmetic::BigIntAddJob;
+use crate::arithmetic::{
+    BigIntDivModJob, BigIntJob, BigIntMultiplyJob, BigIntNegateJob, BigIntPowerJob, DivModKind,
+};
 use crate::compare::CompareJob;
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
@@ -13,173 +17,9 @@ use crate::value::Value;
 const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
 const OWNED_SLOT_BYTES: u64 = 8;
 
-#[derive(Debug, Clone, Copy)]
-enum AddPhase {
-    Compare { index: usize },
-    Add { index: usize, carry: u64 },
-    Subtract { index: usize, borrow: i64 },
-    Done,
-}
-
 #[derive(Debug)]
-pub struct BigIntAddJob {
-    left: Handle,
-    right: Handle,
-    output: Handle,
-    width: usize,
-    negative: bool,
-    phase: AddPhase,
-    finished: bool,
-}
-
-impl BigIntAddJob {
-    pub fn new<C: PrimitiveContext>(
-        left: Handle,
-        right: Handle,
-        context: &mut C,
-    ) -> Result<Self, Error> {
-        context.work(1)?;
-        let left_value = context.bigint(left)?;
-        let right_value = context.bigint(right)?;
-        let width = left_value.limbs.len().max(right_value.limbs.len());
-        let same_sign = left_value.negative == right_value.negative;
-        let negative = left_value.negative;
-        let output = context.allocate_bigint(width + 1)?;
-        let phase = if width == 0 {
-            AddPhase::Done
-        } else if same_sign {
-            AddPhase::Add { index: 0, carry: 0 }
-        } else {
-            AddPhase::Compare { index: width }
-        };
-        Ok(Self {
-            left,
-            right,
-            output,
-            width,
-            negative,
-            phase,
-            finished: false,
-        })
-    }
-
-    pub fn handle(&self) -> Handle {
-        self.output
-    }
-
-    pub fn abort<C: PrimitiveContext>(self, context: &mut C) -> Result<(), Error> {
-        context.release(self.output)
-    }
-
-    fn finish<C: PrimitiveContext>(&mut self, context: &mut C, carry: u64) -> Result<(), Error> {
-        let output = context.bigint_mut(self.output)?;
-        if carry != 0 {
-            output.limbs.push(carry as u32);
-        }
-        output.negative = self.negative;
-        output.normalize();
-        let bits = output.bit_length();
-        context.check_integer_bits(bits)?;
-        self.phase = AddPhase::Done;
-        Ok(())
-    }
-
-    pub fn step_with<C: PrimitiveContext>(
-        &mut self,
-        context: &mut C,
-    ) -> Result<Progress<Handle>, Error> {
-        if self.finished {
-            return Err(Error::internal("bigint add job has already finished"));
-        }
-        match self.phase {
-            AddPhase::Compare { index } => {
-                context.work(1)?;
-                let Some(next_index) = index.checked_sub(1) else {
-                    self.negative = false;
-                    self.phase = AddPhase::Done;
-                    return Ok(Progress::Continue);
-                };
-                let left = context.bigint(self.left)?;
-                let right = context.bigint(self.right)?;
-                let left_limb = left.limbs.get(next_index).copied().unwrap_or(0);
-                let right_limb = right.limbs.get(next_index).copied().unwrap_or(0);
-                if left_limb == right_limb {
-                    self.phase = AddPhase::Compare { index: next_index };
-                } else {
-                    if left_limb < right_limb {
-                        std::mem::swap(&mut self.left, &mut self.right);
-                    }
-                    self.negative = context.bigint(self.left)?.negative;
-                    self.phase = AddPhase::Subtract {
-                        index: 0,
-                        borrow: 0,
-                    };
-                }
-                Ok(Progress::Continue)
-            }
-            AddPhase::Add { index, carry } => {
-                context.work(1)?;
-                let left = context.bigint(self.left)?;
-                let right = context.bigint(self.right)?;
-                let sum = u64::from(left.limbs.get(index).copied().unwrap_or(0))
-                    + u64::from(right.limbs.get(index).copied().unwrap_or(0))
-                    + carry;
-                context.bigint_mut(self.output)?.limbs.push(sum as u32);
-                if index + 1 == self.width {
-                    self.finish(context, sum >> 32)?;
-                } else {
-                    self.phase = AddPhase::Add {
-                        index: index + 1,
-                        carry: sum >> 32,
-                    };
-                }
-                Ok(Progress::Continue)
-            }
-            AddPhase::Subtract { index, borrow } => {
-                context.work(1)?;
-                let left = context.bigint(self.left)?;
-                let right = context.bigint(self.right)?;
-                let mut value = i64::from(left.limbs.get(index).copied().unwrap_or(0))
-                    - i64::from(right.limbs.get(index).copied().unwrap_or(0))
-                    - borrow;
-                let mut next_borrow = 0;
-                if value < 0 {
-                    value += 1_i64 << 32;
-                    next_borrow = 1;
-                }
-                context.bigint_mut(self.output)?.limbs.push(value as u32);
-                if index + 1 == self.width {
-                    self.finish(context, 0)?;
-                } else {
-                    self.phase = AddPhase::Subtract {
-                        index: index + 1,
-                        borrow: next_borrow,
-                    };
-                }
-                Ok(Progress::Continue)
-            }
-            AddPhase::Done => {
-                if context.bigint(self.output)?.is_zero() {
-                    self.negative = false;
-                }
-                self.finished = true;
-                Ok(Progress::Done(self.output))
-            }
-        }
-    }
-}
-
-impl Job for BigIntAddJob {
-    type Output = Handle;
-
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        self.step_with(meter)
-    }
-}
-
-#[derive(Debug)]
-struct PendingAdd {
-    job: BigIntAddJob,
+struct PendingArithmetic {
+    job: BigIntJob,
     dst: u32,
 }
 
@@ -203,7 +43,7 @@ struct PendingNative {
 
 #[derive(Debug)]
 enum PendingOperation {
-    Add(PendingAdd),
+    Arithmetic(PendingArithmetic),
     Concat(PendingConcat),
     Compare(PendingCompare),
     Native(PendingNative),
@@ -300,6 +140,12 @@ impl RegisterVm {
             .ok_or_else(|| Error::name("undefined name at runtime"))
     }
 
+    fn bigint_operand(&self, index: u32, message: &'static str) -> Result<Handle, Error> {
+        self.operand(index)?
+            .as_bigint()
+            .ok_or_else(|| Error::type_error(message))
+    }
+
     fn native_arguments(program: &CompiledProgram, start: u32, len: u32) -> Result<&[u32], Error> {
         let end = start
             .checked_add(len)
@@ -331,7 +177,7 @@ impl RegisterVm {
         }
         if let Some(pending) = &mut self.pending {
             match pending {
-                PendingOperation::Add(pending) => match pending.job.step(meter)? {
+                PendingOperation::Arithmetic(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(handle) => {
                         let dst = pending.dst as usize;
@@ -425,7 +271,10 @@ impl RegisterVm {
                 match (left, right) {
                     (Value::BigInt(left), Value::BigInt(right)) => {
                         let job = BigIntAddJob::new(left, right, meter)?;
-                        self.pending = Some(PendingOperation::Add(PendingAdd { job, dst }));
+                        self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                            job: BigIntJob::Add(job),
+                            dst,
+                        }));
                     }
                     (Value::String(left), Value::String(right)) => {
                         let job = StringConcatJob::new(left, right, meter)?;
@@ -437,6 +286,59 @@ impl RegisterVm {
                         ));
                     }
                 }
+            }
+            Instruction::Subtract { dst, left, right } => {
+                let left = self.bigint_operand(left, "subtraction requires two integers")?;
+                let right = self.bigint_operand(right, "subtraction requires two integers")?;
+                let job = BigIntAddJob::subtract(left, right, meter)?;
+                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                    job: BigIntJob::Add(job),
+                    dst,
+                }));
+            }
+            Instruction::Multiply { dst, left, right } => {
+                let left = self.bigint_operand(left, "multiplication requires two integers")?;
+                let right = self.bigint_operand(right, "multiplication requires two integers")?;
+                let job = BigIntMultiplyJob::new(left, right, meter)?;
+                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                    job: BigIntJob::Multiply(job),
+                    dst,
+                }));
+            }
+            Instruction::FloorDivide { dst, left, right } => {
+                let left = self.bigint_operand(left, "floor division requires two integers")?;
+                let right = self.bigint_operand(right, "floor division requires two integers")?;
+                let job = BigIntDivModJob::new(left, right, DivModKind::FloorDivide, meter)?;
+                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                    job: BigIntJob::DivMod(job),
+                    dst,
+                }));
+            }
+            Instruction::Modulo { dst, left, right } => {
+                let left = self.bigint_operand(left, "modulo requires two integers")?;
+                let right = self.bigint_operand(right, "modulo requires two integers")?;
+                let job = BigIntDivModJob::new(left, right, DivModKind::Modulo, meter)?;
+                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                    job: BigIntJob::DivMod(job),
+                    dst,
+                }));
+            }
+            Instruction::Power { dst, left, right } => {
+                let left = self.bigint_operand(left, "power requires two integers")?;
+                let right = self.bigint_operand(right, "power requires two integers")?;
+                let job = BigIntPowerJob::new(left, right, meter)?;
+                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                    job: BigIntJob::Power(job),
+                    dst,
+                }));
+            }
+            Instruction::Negate { dst, src } => {
+                let src = self.bigint_operand(src, "unary minus requires an integer")?;
+                let job = BigIntNegateJob::new(src, meter)?;
+                self.pending = Some(PendingOperation::Arithmetic(PendingArithmetic {
+                    job: BigIntJob::Negate(job),
+                    dst,
+                }));
             }
             Instruction::Not { dst, src } => {
                 meter.work(1)?;
@@ -570,7 +472,7 @@ impl RegisterVm {
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         if let Some(pending) = self.pending.take() {
             match pending {
-                PendingOperation::Add(pending) => pending.job.abort(meter)?,
+                PendingOperation::Arithmetic(pending) => pending.job.abort(meter)?,
                 PendingOperation::Concat(pending) => pending.job.abort(meter)?,
                 PendingOperation::Compare(_) => {}
                 PendingOperation::Native(pending) => pending.job.abort(meter)?,

@@ -58,6 +58,35 @@ pub enum Instruction {
         left: u32,
         right: u32,
     },
+    Subtract {
+        dst: u32,
+        left: u32,
+        right: u32,
+    },
+    Multiply {
+        dst: u32,
+        left: u32,
+        right: u32,
+    },
+    FloorDivide {
+        dst: u32,
+        left: u32,
+        right: u32,
+    },
+    Modulo {
+        dst: u32,
+        left: u32,
+        right: u32,
+    },
+    Power {
+        dst: u32,
+        left: u32,
+        right: u32,
+    },
+    Negate {
+        dst: u32,
+        src: u32,
+    },
     Not {
         dst: u32,
         src: u32,

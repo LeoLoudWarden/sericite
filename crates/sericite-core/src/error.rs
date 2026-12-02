@@ -9,6 +9,7 @@ pub enum ErrorKind {
     NameError,
     TypeError,
     RuntimeError,
+    ZeroDivision,
     InternalError,
 }
 
@@ -82,6 +83,10 @@ impl Error {
 
     pub const fn type_error(message: &'static str) -> Self {
         Self::new(ErrorKind::TypeError, message)
+    }
+
+    pub const fn zero_division(message: &'static str) -> Self {
+        Self::new(ErrorKind::ZeroDivision, message)
     }
 
     pub const fn internal(message: &'static str) -> Self {

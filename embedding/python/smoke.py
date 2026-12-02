@@ -46,6 +46,27 @@ def main() -> None:
     assert compiled.work > 0, compiled
     assert compiled.retired == 6, compiled
 
+    arithmetic = host.run(
+        "result = 2 ** 3 ** 2\nprint(-7 // 3)\nprint(-7 % 3)\n",
+        compile_work=10000,
+        work=100000,
+        bits=4096,
+    )
+    assert arithmetic.status == 0, arithmetic
+    assert arithmetic.text == "200", arithmetic
+    assert arithmetic.stdout == "-3\n2\n", arithmetic
+
+    zero_division = host.execute(
+        "print(1 // 0)\n", compile_work=10000, work=10000, bits=4096
+    )
+    assert zero_division.status == 9, zero_division
+    assert zero_division.text == "division by zero", zero_division
+
+    negative_power = host.execute(
+        "print(2 ** -1)\n", compile_work=10000, work=10000, bits=4096
+    )
+    assert negative_power.status == 7, negative_power
+
     syntax = host.run("result = (1 + 2\n", compile_work=10000, work=10000, bits=4096)
     assert syntax.status == 5, syntax
 

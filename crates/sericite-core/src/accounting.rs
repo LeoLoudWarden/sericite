@@ -831,6 +831,7 @@ pub trait PrimitiveContext {
     fn string(&self, handle: Handle) -> Result<&StringValue, Error>;
     fn string_mut(&mut self, handle: Handle) -> Result<&mut StringValue, Error>;
     fn check_integer_bits(&self, bits: u32) -> Result<(), Error>;
+    fn check_integer_power_bits(&self, base_bits: u32, exponent: &BigInt) -> Result<(), Error>;
     fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error>;
     fn release(&mut self, handle: Handle) -> Result<(), Error>;
     fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error>;
@@ -868,6 +869,32 @@ impl PrimitiveContext for Meter<'_> {
 
     fn check_integer_bits(&self, bits: u32) -> Result<(), Error> {
         Meter::check_integer_bits(self, bits)
+    }
+
+    fn check_integer_power_bits(&self, base_bits: u32, exponent: &BigInt) -> Result<(), Error> {
+        if base_bits < 2 {
+            return Err(Error::internal(
+                "power precheck requires a base of at least two",
+            ));
+        }
+        for &id in &self.route.accounts {
+            let limit = self.ledger.account(id)?.limits.max_integer_bits;
+            let exceeds = if limit == 0 {
+                true
+            } else {
+                let maximum_exponent = (limit - 1) / (base_bits - 1);
+                exponent.bit_length() > 32
+                    || exponent.limbs.first().copied().unwrap_or(0) > maximum_exponent
+            };
+            if exceeds {
+                return Err(Error::resource(
+                    ResourceKind::IntegerBits,
+                    id,
+                    "integer size limit exceeded",
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error> {
