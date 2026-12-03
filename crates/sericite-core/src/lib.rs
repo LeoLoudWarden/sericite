@@ -9,6 +9,7 @@ pub mod error;
 pub mod float;
 pub mod float_parse;
 pub mod float_render;
+pub mod gc;
 pub mod heap;
 pub mod isa;
 pub mod job;
@@ -26,6 +27,7 @@ mod wasm;
 use accounting::{Account, AccountId, AccountRoute, Ledger, Meter, ResourceLimits};
 use engine::EngineLedger;
 use error::Error;
+use gc::CollectionPolicy;
 use heap::{BigInt, Handle, Heap, Object, StringValue};
 
 #[derive(Debug)]
@@ -33,6 +35,8 @@ pub struct Kernel {
     ledger: Ledger,
     heap: Heap,
     engine: EngineLedger,
+    collection_policy: CollectionPolicy,
+    last_collection_allocation: u64,
 }
 
 impl Default for Kernel {
@@ -47,6 +51,8 @@ impl Kernel {
             ledger: Ledger::new(limits),
             heap: Heap::default(),
             engine: EngineLedger::default(),
+            collection_policy: CollectionPolicy::default(),
+            last_collection_allocation: 0,
         }
     }
 

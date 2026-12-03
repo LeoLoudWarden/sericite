@@ -753,6 +753,17 @@ impl<'a> Meter<'a> {
         self.heap.vm(handle)
     }
 
+    pub fn vm_register(&self, handle: Handle, name: &str) -> Result<Option<Value>, Error> {
+        let vm = self.heap.vm(handle)?;
+        let Some(program) = vm.program.as_deref() else {
+            return Ok(None);
+        };
+        let Some(execution) = vm.execution.as_deref() else {
+            return Ok(None);
+        };
+        Ok(execution.register(program, name))
+    }
+
     pub fn vm_source_mut(&mut self, handle: Handle) -> Result<&mut StringValue, Error> {
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         Ok(&mut vm.source)
@@ -910,6 +921,10 @@ impl<'a> Meter<'a> {
             self.release(handle)?;
         }
         Ok(())
+    }
+
+    pub fn is_live(&self, handle: Handle) -> bool {
+        self.heap.is_live(handle)
     }
 
     pub fn release(&mut self, handle: Handle) -> Result<(), Error> {

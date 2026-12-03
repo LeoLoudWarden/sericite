@@ -171,5 +171,7 @@ pub struct CodeUnit {
     pub variables: Vec<String>,
     pub variable_registers: Vec<u32>,
     pub native_arguments: Vec<u32>,
+    pub live_registers: Vec<u64>,
+    pub live_words: u32,
     pub register_count: u32,
 }

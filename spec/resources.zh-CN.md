@@ -67,6 +67,12 @@ EngineLedger 是独立于所有 VM Account 的真实账本。图遍历每访问�
 
 3.13a 只提供对象图检查、root 和计量基座，不自动回收对象。显式 dispose 和全图销毁仍沿用原路径；增量标记/清扫及回收后的 receipt 回退属于 3.13b。
 
+阶段 3.13b 实现 CollectionJob。root 发现逐个宿主值、常量、命名变量、活性临时寄存器、pending continuation 和 VM 账户索引槽推进；标记按对象和序列元素推进，清扫按堆槽推进。编译器为每个逻辑指令计算临时寄存器活性位图：命名变量始终保留，临时寄存器只在当前 pc 的后续读取集合中保留，正在执行的 continuation 另行追踪。这同时覆盖跨指令临时结果和已被后续语句淘汰的旧临时值。
+
+清扫回收 BigInt、String、Sequence 和彻底不可达的 VM。VM 不执行脚本 finalizer；不可达 VM 在清扫中复用显式 dispose 的级联语义，释放其仍然存活的后代、程序和账户槽位。若后代 VM 仍由外部 root 或活跃对象图引用，则通过 Account 父子关系反向标记其 VM 祖先，避免父级回收误杀可达后代。相互引用但整体不可达的 VM 不因此获得额外保留。回收按对象原 AllocationReceipt 回退对应 AccountRoute 的 live 与对象数，累计分配、VM work 和 output 不退款。旧分配清单可以保留已回收代际 Handle，VM 最终销毁通过存活检查跳过，不能重复释放。
+
+CollectionPolicy 的 `min_allocation_bytes` 默认关闭；设置后，宿主在安全点通过 `should_collect`/`maybe_collect` 驱动收集。阈值 0 也要求出现新的累计分配才触发。Engine 预算耗尽保留 CollectionJob 现场，提高预算后可以继续；标记阶段尚未清扫，清扫阶段已经释放的对象不回滚。所有收集费用只进入 EngineLedger，不改变 VM 的可捕获错误状态。
+
 ## 继承与路由
 
 子 VM 的每项上限由相关 caller、home 和祖先配置共同收紧。数值上限取最小值；`None` 只有在没有有限祖先约束时才保持无本层上限。

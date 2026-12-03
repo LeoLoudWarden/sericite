@@ -1913,6 +1913,10 @@ impl CompiledProgram {
         self.compile_work
     }
 
+    pub(crate) fn gc_constant(&self, index: usize) -> Option<Value> {
+        self.code.constants.get(index).copied()
+    }
+
     pub fn variable(&self, name: &str) -> Option<u32> {
         let index = self
             .code
@@ -1931,6 +1935,187 @@ impl CompiledProgram {
         }
         Ok(())
     }
+}
+
+fn for_each_read(
+    code: &CodeUnit,
+    instruction: &Instruction,
+    mut visit: impl FnMut(u32),
+) -> Result<(), Error> {
+    let pair = |left, right, visit: &mut dyn FnMut(u32)| {
+        visit(left);
+        visit(right);
+    };
+    match instruction {
+        Instruction::LoadConst { .. } | Instruction::Jump { .. } | Instruction::Return => {}
+        Instruction::Move { src, .. }
+        | Instruction::Negate { src, .. }
+        | Instruction::Not { src, .. }
+        | Instruction::Len { src, .. }
+        | Instruction::JumpIfFalse { src, .. }
+        | Instruction::JumpIfTrue { src, .. }
+        | Instruction::Print { src } => visit(*src),
+        Instruction::Add { left, right, .. }
+        | Instruction::Subtract { left, right, .. }
+        | Instruction::Multiply { left, right, .. }
+        | Instruction::FloorDivide { left, right, .. }
+        | Instruction::Divide { left, right, .. }
+        | Instruction::Modulo { left, right, .. }
+        | Instruction::Power { left, right, .. }
+        | Instruction::Compare { left, right, .. } => pair(*left, *right, &mut visit),
+        Instruction::GetIndex { target, index, .. } => pair(*target, *index, &mut visit),
+        Instruction::SetIndex {
+            target,
+            index,
+            value,
+        } => {
+            visit(*target);
+            visit(*index);
+            visit(*value);
+        }
+        Instruction::Slice {
+            target,
+            start,
+            stop,
+            step,
+            ..
+        } => {
+            visit(*target);
+            visit(*start);
+            visit(*stop);
+            visit(*step);
+        }
+        Instruction::BuildSequence {
+            elements_start,
+            elements_len,
+            ..
+        }
+        | Instruction::NativeCall {
+            arguments_start: elements_start,
+            arguments_len: elements_len,
+            ..
+        } => {
+            let end = elements_start
+                .checked_add(*elements_len)
+                .ok_or_else(|| Error::internal("liveness operand range overflow"))?;
+            for operand in code
+                .native_arguments
+                .get(*elements_start as usize..end as usize)
+                .ok_or_else(|| Error::internal("liveness operands are out of bounds"))?
+            {
+                visit(*operand);
+            }
+        }
+        Instruction::NativeMethodCall {
+            target,
+            arguments_start,
+            arguments_len,
+            ..
+        } => {
+            visit(*target);
+            let end = arguments_start
+                .checked_add(*arguments_len)
+                .ok_or_else(|| Error::internal("liveness operand range overflow"))?;
+            for operand in code
+                .native_arguments
+                .get(*arguments_start as usize..end as usize)
+                .ok_or_else(|| Error::internal("liveness operands are out of bounds"))?
+            {
+                visit(*operand);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn destination(instruction: &Instruction) -> Option<u32> {
+    match instruction {
+        Instruction::LoadConst { dst, .. }
+        | Instruction::Move { dst, .. }
+        | Instruction::Add { dst, .. }
+        | Instruction::Subtract { dst, .. }
+        | Instruction::Multiply { dst, .. }
+        | Instruction::FloorDivide { dst, .. }
+        | Instruction::Divide { dst, .. }
+        | Instruction::Modulo { dst, .. }
+        | Instruction::Power { dst, .. }
+        | Instruction::Negate { dst, .. }
+        | Instruction::BuildSequence { dst, .. }
+        | Instruction::GetIndex { dst, .. }
+        | Instruction::Slice { dst, .. }
+        | Instruction::Not { dst, .. }
+        | Instruction::Len { dst, .. }
+        | Instruction::Compare { dst, .. }
+        | Instruction::NativeCall { dst, .. }
+        | Instruction::NativeMethodCall { dst, .. } => Some(*dst),
+        Instruction::SetIndex { .. }
+        | Instruction::Jump { .. }
+        | Instruction::JumpIfFalse { .. }
+        | Instruction::JumpIfTrue { .. }
+        | Instruction::Print { .. }
+        | Instruction::Return => None,
+    }
+}
+
+fn compute_liveness(
+    code: &mut CodeUnit,
+    session: &mut CompileSession<'_>,
+) -> Result<AllocationReceipt, Error> {
+    let words = (code.register_count as usize).div_ceil(64);
+    let instructions = code.instructions.len();
+    let mut live = vec![0_u64; instructions * words];
+    let mut next = vec![0_u64; words];
+    session.allocate_temporary((instructions * words + words) as u64 * 8)?;
+    loop {
+        let mut changed = false;
+        for pc in (0..instructions).rev() {
+            session.work(1)?;
+            next.fill(0);
+            let instruction = &code.instructions[pc];
+            let mut add_successor = |target: usize| {
+                if target < instructions {
+                    let start = target * words;
+                    for word in 0..words {
+                        next[word] |= live[start + word];
+                    }
+                }
+            };
+            match instruction {
+                Instruction::Jump { target } => add_successor(*target as usize),
+                Instruction::JumpIfFalse { target, .. }
+                | Instruction::JumpIfTrue { target, .. } => {
+                    add_successor(*target as usize);
+                    add_successor(pc + 1);
+                }
+                Instruction::Return => {}
+                _ => add_successor(pc + 1),
+            }
+            if let Some(dst) = destination(instruction) {
+                let index = dst as usize / 64;
+                let bit = 1_u64 << (dst % 64);
+                next[index] &= !bit;
+            }
+            for_each_read(code, instruction, |register| {
+                let index = register as usize / 64;
+                let bit = 1_u64 << (register % 64);
+                next[index] |= bit;
+            })?;
+            let start = pc * words;
+            for word in 0..words {
+                if live[start + word] != next[word] {
+                    live[start + word] = next[word];
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let receipt = session.allocate_persistent((live.capacity() * 8) as u64)?;
+    code.live_registers = live;
+    code.live_words = words as u32;
+    Ok(receipt)
 }
 
 fn reserve_code(
@@ -1953,6 +2138,8 @@ fn reserve_code(
         variables: Vec::new(),
         variable_registers: Vec::new(),
         native_arguments: Vec::new(),
+        live_registers: Vec::new(),
+        live_words: 0,
         register_count: 0,
     };
     if code
@@ -2010,6 +2197,8 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
     let generated = (|| {
         generator.statements(&statements)?;
         generator.emit(Instruction::Return)?;
+        let receipt = compute_liveness(&mut generator.code, generator.session)?;
+        generator.receipts.push(receipt);
         Ok(())
     })();
     if let Err(error) = generated {

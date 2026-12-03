@@ -443,7 +443,11 @@ impl Trace for VmRunJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
         self.program.trace_handles(visitor);
-        self.execution.trace_handles(visitor);
+        if let (Some(program), Some(execution)) = (&self.program, &self.execution) {
+            execution.trace_for_program(program, visitor);
+        } else {
+            self.execution.trace_handles(visitor);
+        }
         self.output.trace_handles(visitor);
     }
 }

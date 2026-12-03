@@ -1,4 +1,4 @@
-use crate::accounting::{AccountId, AllocationReceipt};
+use crate::accounting::{AccountId, AccountRoute, AllocationReceipt};
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
 use crate::trace::Trace;
@@ -172,6 +172,12 @@ pub enum Object {
 impl Trace for VmObject {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.program.trace_handles(visitor);
+        if let Some(program) = &self.program
+            && let Some(execution) = &self.execution
+        {
+            execution.trace_for_program(program, visitor);
+            return;
+        }
         self.execution.trace_handles(visitor);
     }
 }
@@ -250,6 +256,40 @@ impl Heap {
             .iter()
             .filter(|slot| slot.object.is_some())
             .count()
+    }
+
+    pub fn slot_handle(&self, index: usize) -> Option<Handle> {
+        let slot = self.slots.get(index)?;
+        slot.object.as_ref()?;
+        Some(Handle {
+            index,
+            generation: slot.generation,
+        })
+    }
+
+    pub fn is_live(&self, handle: Handle) -> bool {
+        self.slot(handle).is_ok_and(|slot| slot.object.is_some())
+    }
+
+    pub fn allocation_route(&self, handle: Handle) -> Result<AccountRoute, Error> {
+        Ok(self
+            .slot(handle)?
+            .object
+            .as_ref()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?
+            .receipt
+            .route
+            .clone())
+    }
+
+    pub fn allocation_size(&self, handle: Handle) -> Result<u64, Error> {
+        Ok(self
+            .slot(handle)?
+            .object
+            .as_ref()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?
+            .receipt
+            .bytes)
     }
 
     pub fn object(&self, handle: Handle) -> Result<&Object, Error> {

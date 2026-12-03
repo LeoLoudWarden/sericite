@@ -222,6 +222,16 @@ EngineLedger 始终累计实际工作，上限与计量分离。每次收费先�
 
 此步没有标记/清扫和内存回收，也不把图遍历宣称为 GC 完成。3.13b 复用同一 Trace 与 Engine 账，按实际标记对象、扫描边和清扫槽继续计量。
 
+## 实现附录：阶段 3.13b 增量标记—清扫与策略
+
+编译器在指令生成后执行向后数据流活性分析。每个控制流后继的 live-in 参与合并，目的寄存器先 kill、源寄存器后 gen，循环迭代到不动点；每实际处理一条指令的一轮计 compile work 1。活性位图每个寄存器 1 bit，按 64 位 word 存储，逻辑字节按实际容量单独计入持久编译产物，完成或失败随 CodeUnit 收据清理。
+
+CollectionJob 的 root/标记/清扫阶段使用 EngineLedger：宿主 root 值、常量槽、变量槽、活性临时槽和 VM 索引槽按实际扫描单位收费；每个出队对象、序列元素、pending 引用和清扫槽各计 1。重复 Handle 不重复展开，但实际访问边仍收费。pending continuation 的发现是幂等 Trace 页，预算耗尽重试时已完成收费不退款，尚未执行的清扫不会发生。
+
+每个未标记普通对象在一个清扫槽内按其 receipt 释放，live 字节和对象数沿原 AccountRoute 回退；累计分配不退款。CollectionReport 记录标记数、回收对象数、回收字节和本次 Engine work。不可达 VM 在清扫中复用 dispose 的级联资源释放，CollectionReport 合并统计其实际移除的对象和字节；不执行脚本 finalizer。可达后代通过 VM 账户索引反向保留祖先，因此父级回收不会误杀外部仍可访问的后代。
+
+策略只记录上次收集时的 root 累计分配水位。`min_allocation_bytes` 为 None 时不自动请求；有限阈值下，新增分配量大于 0 且达到阈值时 `should_collect` 为真，成功收集后更新水位。`maybe_collect` 是宿主安全点入口，内部仍逐片推进 CollectionJob，不消耗脚本 work，也不由脚本触发或捕获。
+
 ## 变更与验证
 
 任何成本变化必须同时更新本文件和治理用例。每类可增长操作至少验证：

@@ -157,6 +157,63 @@ impl RegisterVm {
         self.registers.get(index).copied().flatten()
     }
 
+    pub(crate) fn gc_variable(
+        &self,
+        program: &CompiledProgram,
+        index: usize,
+    ) -> Option<Option<Value>> {
+        let register = program.code.variable_registers.get(index).copied()?;
+        self.registers.get(register as usize).copied()
+    }
+
+    pub(crate) fn gc_live_slot(
+        &self,
+        program: &CompiledProgram,
+        index: usize,
+    ) -> Option<(bool, Option<Value>)> {
+        if index >= self.registers.len() {
+            return None;
+        }
+        let words = program.code.live_words as usize;
+        let pc = self.pc.min(program.code.instructions.len() - 1);
+        let live = words != 0
+            && program.code.live_registers[pc * words + index / 64] & (1_u64 << (index % 64)) != 0;
+        Some((live, if live { self.registers[index] } else { None }))
+    }
+
+    pub(crate) fn trace_for_program(
+        &self,
+        program: &CompiledProgram,
+        visitor: &mut dyn FnMut(Handle),
+    ) {
+        for register in &program.code.variable_registers {
+            if let Some(value) = self.registers.get(*register as usize).copied().flatten() {
+                value.trace_handles(visitor);
+            }
+        }
+        for index in 0..self.registers.len() {
+            if let Some((true, Some(value))) = self.gc_live_slot(program, index) {
+                value.trace_handles(visitor);
+            }
+        }
+        self.trace_gc_pending(visitor);
+    }
+
+    pub(crate) fn trace_gc_pending(&self, visitor: &mut dyn FnMut(Handle)) {
+        if let Some(pending) = &self.pending {
+            match pending {
+                PendingOperation::Arithmetic(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Concat(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Compare(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Print(job) => job.trace_handles(visitor),
+            }
+        }
+    }
+
     fn operand(&self, index: u32) -> Result<Value, Error> {
         self.registers
             .get(index as usize)
@@ -710,7 +767,9 @@ impl RegisterVm {
             }
         }
         for handle in self.owned.drain(..) {
-            meter.release(handle)?;
+            if meter.is_live(handle) {
+                meter.release(handle)?;
+            }
         }
         for receipt in self.receipts.drain(..) {
             meter.release_scratch(receipt);

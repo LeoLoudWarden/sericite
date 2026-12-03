@@ -27,7 +27,7 @@ impl EngineLedger {
         self.max_work
     }
 
-    fn work(&mut self, amount: u64) -> Result<(), EngineError> {
+    pub(crate) fn work(&mut self, amount: u64) -> Result<(), EngineError> {
         let used = self
             .work_used
             .checked_add(amount)
@@ -42,21 +42,21 @@ impl EngineLedger {
 
 #[derive(Debug, Clone, Copy)]
 pub struct RootSession<'a> {
-    program: &'a CompiledProgram,
-    execution: &'a RegisterVm,
+    pub(crate) program: &'a CompiledProgram,
+    pub(crate) execution: &'a RegisterVm,
 }
 
 impl Trace for RootSession<'_> {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.program.trace_handles(visitor);
-        self.execution.trace_handles(visitor);
+        self.execution.trace_for_program(self.program, visitor);
     }
 }
 
 #[derive(Debug, Default)]
 pub struct EngineRoots<'a> {
-    values: Vec<Value>,
-    sessions: Vec<RootSession<'a>>,
+    pub(crate) values: Vec<Value>,
+    pub(crate) sessions: Vec<RootSession<'a>>,
 }
 
 impl<'a> EngineRoots<'a> {
