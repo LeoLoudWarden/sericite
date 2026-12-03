@@ -753,6 +753,14 @@ impl RegisterVm {
         Ok(())
     }
 
+    pub(crate) fn disposal_created_hint(&self) -> usize {
+        match &self.pending {
+            Some(PendingOperation::Sequence(pending)) => pending.job.created_len(),
+            Some(PendingOperation::Native(pending)) => pending.job.created_len(),
+            _ => 0,
+        }
+    }
+
     pub(crate) fn take_pending(&mut self) -> Option<PendingOperation> {
         self.pending.take()
     }

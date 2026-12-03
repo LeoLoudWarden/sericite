@@ -269,6 +269,10 @@ impl Ledger {
             .ok_or_else(|| Error::internal("account does not exist"))
     }
 
+    pub(crate) fn account_count(&self) -> usize {
+        self.accounts.len()
+    }
+
     pub fn route(&self, seeds: &[AccountId]) -> Result<AccountRoute, Error> {
         if seeds.is_empty() {
             return Err(Error::internal("an account route requires an account"));

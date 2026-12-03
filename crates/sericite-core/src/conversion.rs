@@ -275,6 +275,13 @@ impl ConversionJob {
         }
     }
 
+    pub(crate) fn created_len(&self) -> usize {
+        match &self.phase {
+            ConversionPhase::Sequence(job) => job.created_len(),
+            _ => 0,
+        }
+    }
+
     pub fn take_created(
         &mut self,
     ) -> Option<(Vec<Handle>, Option<crate::accounting::AllocationReceipt>)> {

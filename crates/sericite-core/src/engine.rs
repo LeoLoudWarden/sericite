@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use crate::Kernel;
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
@@ -9,13 +12,85 @@ use crate::vm::RegisterVm;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineError {
     WorkLimitExceeded,
+    ScratchLimitExceeded,
     InvalidGraph(Error),
+}
+
+impl From<Error> for EngineError {
+    fn from(error: Error) -> Self {
+        Self::InvalidGraph(error)
+    }
+}
+
+impl From<EngineError> for Error {
+    fn from(error: EngineError) -> Self {
+        match error {
+            EngineError::WorkLimitExceeded => Error::internal("engine work limit exceeded"),
+            EngineError::ScratchLimitExceeded => Error::internal("engine scratch limit exceeded"),
+            EngineError::InvalidGraph(error) => error,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct EngineScratch {
+    used: Cell<u64>,
+    limit: Cell<Option<u64>>,
+}
+
+impl Default for EngineScratch {
+    fn default() -> Self {
+        Self {
+            used: Cell::new(0),
+            limit: Cell::new(Some(64 * 1024 * 1024)),
+        }
+    }
+}
+
+impl EngineScratch {
+    pub(crate) fn reserve(
+        self: &Rc<Self>,
+        bytes: u64,
+    ) -> Result<EngineScratchReceipt, EngineError> {
+        let used = self
+            .used
+            .get()
+            .checked_add(bytes)
+            .ok_or(EngineError::ScratchLimitExceeded)?;
+        if self.limit.get().is_some_and(|limit| used > limit) {
+            return Err(EngineError::ScratchLimitExceeded);
+        }
+        self.used.set(used);
+        Ok(EngineScratchReceipt {
+            scratch: Rc::clone(self),
+            bytes,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct EngineScratchReceipt {
+    scratch: Rc<EngineScratch>,
+    bytes: u64,
+}
+
+impl EngineScratchReceipt {
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+impl Drop for EngineScratchReceipt {
+    fn drop(&mut self) {
+        self.scratch.used.set(self.scratch.used.get() - self.bytes);
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct EngineLedger {
     work_used: u64,
     max_work: Option<u64>,
+    pub(crate) scratch: Rc<EngineScratch>,
 }
 
 impl EngineLedger {
@@ -25,6 +100,21 @@ impl EngineLedger {
 
     pub fn max_work(&self) -> Option<u64> {
         self.max_work
+    }
+
+    pub fn scratch_used(&self) -> u64 {
+        self.scratch.used.get()
+    }
+
+    pub fn scratch_limit(&self) -> Option<u64> {
+        self.scratch.limit.get()
+    }
+
+    pub(crate) fn reserve_scratch(
+        &mut self,
+        bytes: u64,
+    ) -> Result<EngineScratchReceipt, EngineError> {
+        self.scratch.reserve(bytes)
     }
 
     pub(crate) fn work(&mut self, amount: u64) -> Result<(), EngineError> {
@@ -75,6 +165,7 @@ pub struct GraphReport {
     edges: u64,
     work: u64,
     heap_objects: usize,
+    scratch_bytes: u64,
 }
 
 impl GraphReport {
@@ -94,22 +185,74 @@ impl GraphReport {
         self.heap_objects
     }
 
+    pub fn scratch_bytes(&self) -> u64 {
+        self.scratch_bytes
+    }
+
     pub fn contains(&self, handle: Handle) -> bool {
         self.reachable.contains(&handle)
     }
 }
 
+struct GraphScratch {
+    seen: Option<EngineScratchReceipt>,
+    pending: Option<EngineScratchReceipt>,
+    reachable: Option<EngineScratchReceipt>,
+}
+
 struct GraphWalk<'a> {
     heap: &'a crate::heap::Heap,
     engine: &'a mut EngineLedger,
-    seen: Vec<bool>,
+    seen: Vec<u64>,
     pending: Vec<Handle>,
     reachable: Vec<Handle>,
     edges: u64,
     failure: Option<EngineError>,
+    _scratch: GraphScratch,
 }
 
-impl GraphWalk<'_> {
+impl<'a> GraphWalk<'a> {
+    fn new(heap: &'a crate::heap::Heap, engine: &'a mut EngineLedger) -> Result<Self, EngineError> {
+        let objects = heap.slot_count();
+        let mut seen = Vec::new();
+        let mut pending = Vec::new();
+        let mut reachable = Vec::new();
+        let mut scratch = GraphScratch {
+            seen: None,
+            pending: None,
+            reachable: None,
+        };
+        engine.work(1)?;
+        scratch.pending = Some(engine.reserve_scratch((objects * size_of::<Handle>()) as u64)?);
+        pending
+            .try_reserve_exact(objects)
+            .map_err(|_| EngineError::ScratchLimitExceeded)?;
+        engine.work(1)?;
+        scratch.reachable = Some(engine.reserve_scratch((objects * size_of::<Handle>()) as u64)?);
+        reachable
+            .try_reserve_exact(objects)
+            .map_err(|_| EngineError::ScratchLimitExceeded)?;
+        let words = objects.div_ceil(64);
+        engine.work(1)?;
+        scratch.seen = Some(engine.reserve_scratch((words * 8) as u64)?);
+        seen.try_reserve_exact(words)
+            .map_err(|_| EngineError::ScratchLimitExceeded)?;
+        for _ in 0..words {
+            engine.work(1)?;
+            seen.push(0);
+        }
+        Ok(Self {
+            heap,
+            engine,
+            seen,
+            pending,
+            reachable,
+            edges: 0,
+            failure: None,
+            _scratch: scratch,
+        })
+    }
+
     fn visit(&mut self, handle: Handle) {
         if self.failure.is_some() {
             return;
@@ -123,10 +266,12 @@ impl GraphWalk<'_> {
             self.failure = Some(EngineError::InvalidGraph(error));
             return;
         }
-        if self.seen[handle.index] {
+        let word = handle.index / 64;
+        let bit = 1_u64 << (handle.index % 64);
+        if self.seen[word] & bit != 0 {
             return;
         }
-        self.seen[handle.index] = true;
+        self.seen[word] |= bit;
         self.reachable.push(handle);
         self.pending.push(handle);
     }
@@ -145,18 +290,28 @@ impl Kernel {
         self.engine.max_work = limit;
     }
 
+    pub fn engine_scratch_used(&self) -> u64 {
+        self.engine.scratch_used()
+    }
+
+    pub fn engine_scratch_limit(&self) -> Option<u64> {
+        self.engine.scratch_limit()
+    }
+
+    pub fn set_engine_scratch_limit(&mut self, limit: Option<u64>) {
+        self.engine.scratch.limit.set(limit);
+    }
+
     pub fn inspect_graph(&mut self, roots: &EngineRoots<'_>) -> Result<GraphReport, EngineError> {
         let work_before = self.engine.work_used();
-        let heap_objects = self.heap.live_object_count();
-        let mut walk = GraphWalk {
-            heap: &self.heap,
-            engine: &mut self.engine,
-            seen: vec![false; self.heap.slot_count()],
-            pending: Vec::new(),
-            reachable: Vec::new(),
-            edges: 0,
-            failure: None,
-        };
+        let mut heap_objects = 0;
+        let mut walk = GraphWalk::new(&self.heap, &mut self.engine)?;
+        for slot in 0..self.heap.slot_count() {
+            walk.engine.work(1)?;
+            if self.heap.slot_handle(slot).is_some() {
+                heap_objects += 1;
+            }
+        }
         for value in &roots.values {
             let mut visit = |handle| walk.visit(handle);
             value.trace_handles(&mut visit);
@@ -187,6 +342,7 @@ impl Kernel {
             edges: walk.edges,
             work: walk.engine.work_used() - work_before,
             heap_objects,
+            scratch_bytes: walk.engine.scratch_used(),
         })
     }
 }

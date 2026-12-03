@@ -1,14 +1,21 @@
+use std::rc::Rc;
+
+use crate::Kernel;
 use crate::accounting::{AccountId, AllocationReceipt, Meter};
 use crate::compiler::CompiledProgram;
+use crate::engine::{EngineError, EngineScratch, EngineScratchReceipt};
 use crate::error::Error;
 use crate::heap::{Handle, VmState};
 use crate::job::Progress;
 use crate::trace::Trace;
 use crate::vm::{PendingOperation, RegisterVm};
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct DisposalQueue {
     parts: Vec<DisposalPart>,
+    receipts: Vec<EngineScratchReceipt>,
+    scratch: Option<Rc<EngineScratch>>,
+    failure: Option<EngineError>,
 }
 
 #[derive(Debug)]
@@ -29,44 +36,113 @@ pub struct DisposalReport {
 #[derive(Debug)]
 pub struct DisposalJob {
     queue: DisposalQueue,
+    initial: Option<Handle>,
     retain_tombstone: bool,
     report: DisposalReport,
 }
 
 impl DisposalQueue {
+    fn push_part(&mut self, part: DisposalPart) -> Result<(), EngineError> {
+        if self.parts.len() == self.parts.capacity() {
+            let additional = self.parts.capacity().max(1);
+            let receipt = self
+                .scratch
+                .as_ref()
+                .map(|scratch| scratch.reserve((additional * size_of::<DisposalPart>()) as u64))
+                .transpose()?;
+            self.parts
+                .try_reserve_exact(additional)
+                .map_err(|_| EngineError::ScratchLimitExceeded)?;
+            if let Some(receipt) = receipt {
+                self.receipts.push(receipt);
+            }
+        }
+        self.parts.push(part);
+        Ok(())
+    }
+
+    fn ensure_spare(&mut self, spare: usize) -> Result<(), EngineError> {
+        let required = self.parts.len().saturating_add(spare);
+        if self.parts.capacity() >= required {
+            return Ok(());
+        }
+        let additional = required - self.parts.capacity();
+        let receipt = self
+            .scratch
+            .as_ref()
+            .map(|scratch| scratch.reserve((additional * size_of::<DisposalPart>()) as u64))
+            .transpose()?;
+        self.parts
+            .try_reserve_exact(additional)
+            .map_err(|_| EngineError::ScratchLimitExceeded)?;
+        if let Some(receipt) = receipt {
+            self.receipts.push(receipt);
+        }
+        Ok(())
+    }
+
     pub(crate) fn defer_receipt(&mut self, receipt: AllocationReceipt) {
-        self.parts.push(DisposalPart::Scratch(receipt));
+        if self.failure.is_some() {
+            return;
+        }
+        if let Err(error) = self.push_part(DisposalPart::Scratch(receipt)) {
+            self.failure = Some(error);
+        }
     }
 
-    fn object(&mut self, handle: Handle) {
-        self.parts.push(DisposalPart::Object(handle));
+    fn take_failure(&mut self) -> Result<(), EngineError> {
+        if let Some(error) = self.failure.take() {
+            return Err(error);
+        }
+        Ok(())
     }
 
-    fn program(&mut self, program: Box<CompiledProgram>) {
-        self.parts.push(DisposalPart::Program(program));
+    fn object(&mut self, handle: Handle) -> Result<(), EngineError> {
+        self.push_part(DisposalPart::Object(handle))
     }
 
-    fn execution(&mut self, execution: Box<RegisterVm>) {
-        self.parts.push(DisposalPart::Execution(execution));
+    fn program(&mut self, program: Box<CompiledProgram>) -> Result<(), EngineError> {
+        self.push_part(DisposalPart::Program(program))
     }
 
-    fn retire(&mut self, account: AccountId) {
-        self.parts.push(DisposalPart::Retire(account));
+    fn execution(&mut self, execution: Box<RegisterVm>) -> Result<(), EngineError> {
+        self.push_part(DisposalPart::Execution(execution))
+    }
+
+    fn retire(&mut self, account: AccountId) -> Result<(), EngineError> {
+        self.push_part(DisposalPart::Retire(account))
+    }
+
+    fn trace_with(
+        &mut self,
+        trace: impl FnOnce(&mut dyn FnMut(Handle)),
+    ) -> Result<(), EngineError> {
+        let mut failure = None;
+        trace(&mut |handle| {
+            if failure.is_none()
+                && let Err(error) = self.object(handle)
+            {
+                failure = Some(error);
+            }
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
 impl DisposalJob {
     pub fn new(handle: Handle, retain_tombstone: bool) -> Self {
         Self {
-            queue: DisposalQueue {
-                parts: vec![DisposalPart::Object(handle)],
-            },
+            queue: DisposalQueue::default(),
+            initial: Some(handle),
             retain_tombstone,
             report: DisposalReport::default(),
         }
     }
 
-    fn release_object(&mut self, handle: Handle, meter: &mut Meter<'_>) -> Result<(), Error> {
+    fn release_object(&mut self, handle: Handle, meter: &mut Meter<'_>) -> Result<(), EngineError> {
         if !meter.is_live(handle) {
             return Ok(());
         }
@@ -79,13 +155,13 @@ impl DisposalJob {
                 let parts = meter.detach_vm(handle)?;
                 self.report.bytes += parts.released_bytes;
                 if let Some(account) = parts.child_account {
-                    self.queue.retire(account);
+                    self.queue.retire(account)?;
                 }
                 if let Some(program) = parts.program {
-                    self.queue.program(program);
+                    self.queue.program(program)?;
                 }
                 if let Some(execution) = parts.execution {
-                    self.queue.execution(execution);
+                    self.queue.execution(execution)?;
                 }
             }
             if !self.retain_tombstone {
@@ -110,12 +186,11 @@ impl DisposalJob {
         &mut self,
         pending: PendingOperation,
         meter: &mut Meter<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), EngineError> {
         match pending {
             PendingOperation::Arithmetic(pending) => {
-                pending
-                    .job
-                    .trace_handles(&mut |handle| self.queue.object(handle));
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -123,11 +198,11 @@ impl DisposalJob {
                     meter.route.clone(),
                     queue,
                 ))?;
+                self.queue.take_failure()?;
             }
             PendingOperation::Concat(pending) => {
-                pending
-                    .job
-                    .trace_handles(&mut |handle| self.queue.object(handle));
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -135,24 +210,23 @@ impl DisposalJob {
                     meter.route.clone(),
                     queue,
                 ))?;
+                self.queue.take_failure()?;
             }
             PendingOperation::Compare(pending) => {
-                pending
-                    .job
-                    .trace_handles(&mut |handle| self.queue.object(handle));
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
             }
             PendingOperation::Native(mut pending) => {
                 if let Some((handles, receipt)) = pending.job.take_created() {
                     for handle in handles {
-                        self.queue.object(handle);
+                        self.queue.object(handle)?;
                     }
                     if let Some(receipt) = receipt {
                         self.queue.defer_receipt(receipt);
                     }
                 }
-                pending
-                    .job
-                    .trace_for_disposal(&mut |handle| self.queue.object(handle));
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_for_disposal(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -160,24 +234,23 @@ impl DisposalJob {
                     meter.route.clone(),
                     queue,
                 ))?;
+                self.queue.take_failure()?;
             }
             PendingOperation::Numeric(pending) => {
-                pending
-                    .job
-                    .trace_handles(&mut |handle| self.queue.object(handle));
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
             }
             PendingOperation::Sequence(mut pending) => {
                 if let Some((handles, receipt)) = pending.job.take_created() {
                     for handle in handles {
-                        self.queue.object(handle);
+                        self.queue.object(handle)?;
                     }
                     if let Some(receipt) = receipt {
                         self.queue.defer_receipt(receipt);
                     }
                 }
-                pending
-                    .job
-                    .trace_handles(&mut |handle| self.queue.object(handle));
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -185,14 +258,15 @@ impl DisposalJob {
                     meter.route.clone(),
                     queue,
                 ))?;
+                self.queue.take_failure()?;
             }
             PendingOperation::Index(pending) => {
-                pending
-                    .job
-                    .trace_handles(&mut |handle| self.queue.object(handle));
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
             }
             PendingOperation::Print(job) => {
-                job.trace_handles(&mut |handle| self.queue.object(handle));
+                self.queue
+                    .trace_with(|visitor| job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -200,12 +274,17 @@ impl DisposalJob {
                     meter.route.clone(),
                     queue,
                 ))?;
+                self.queue.take_failure()?;
             }
         }
         Ok(())
     }
 
-    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<DisposalReport>, Error> {
+    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<DisposalReport>, EngineError> {
+        if let Some(handle) = self.initial.take() {
+            self.release_object(handle, meter)?;
+            return Ok(Progress::Continue);
+        }
         let Some(part) = self.queue.parts.pop() else {
             return Ok(Progress::Done(self.report));
         };
@@ -214,29 +293,29 @@ impl DisposalJob {
             DisposalPart::Program(mut program) => {
                 if let Some(value) = program.pop_constant() {
                     if let Some(handle) = value.as_handle() {
-                        self.queue.object(handle);
+                        self.queue.object(handle)?;
                     }
                     if program.has_constants() || program.has_receipts() {
-                        self.queue.program(program);
+                        self.queue.program(program)?;
                     }
                 } else if let Some(receipt) = program.pop_receipt() {
                     self.release_receipt(receipt, meter);
                     if program.has_receipts() {
-                        self.queue.program(program);
+                        self.queue.program(program)?;
                     }
                 }
             }
             DisposalPart::Execution(mut execution) => {
                 if let Some(pending) = execution.take_pending() {
-                    self.queue.parts.push(DisposalPart::Execution(execution));
+                    self.queue.execution(execution)?;
                     self.disassemble_pending(pending, meter)?;
                 } else if let Some(handle) = execution.pop_owned() {
-                    self.queue.parts.push(DisposalPart::Execution(execution));
-                    self.queue.object(handle);
+                    self.queue.execution(execution)?;
+                    self.queue.object(handle)?;
                 } else if let Some(receipt) = execution.pop_receipt() {
                     self.release_receipt(receipt, meter);
                     if execution.has_receipts() {
-                        self.queue.execution(execution);
+                        self.queue.execution(execution)?;
                     }
                 }
             }
@@ -246,11 +325,37 @@ impl DisposalJob {
         Ok(Progress::Continue)
     }
 
+    fn required_spare(&self) -> usize {
+        if self.initial.is_some() {
+            return 4;
+        }
+        match self.queue.parts.last() {
+            Some(DisposalPart::Object(_)) => 4,
+            Some(DisposalPart::Program(_)) => 2,
+            Some(DisposalPart::Execution(execution)) => 64 + execution.disposal_created_hint(),
+            Some(DisposalPart::Scratch(_) | DisposalPart::Retire(_)) | None => 0,
+        }
+    }
+
+    pub fn step_engine(
+        &mut self,
+        kernel: &mut Kernel,
+    ) -> Result<Progress<DisposalReport>, EngineError> {
+        self.queue.scratch = Some(Rc::clone(&kernel.engine.scratch));
+        let spare = self.required_spare();
+        self.queue.ensure_spare(spare)?;
+        let root = kernel.root();
+        let route = kernel.ledger.route(&[root])?;
+        let mut meter = Meter::new(&mut kernel.ledger, &mut kernel.heap, route);
+        self.step(&mut meter)
+    }
+
     pub fn run(mut self, meter: &mut Meter<'_>) -> Result<DisposalReport, Error> {
         loop {
-            match self.step(meter)? {
-                Progress::Continue => {}
-                Progress::Done(report) => return Ok(report),
+            match self.step(meter) {
+                Ok(Progress::Continue) => {}
+                Ok(Progress::Done(report)) => return Ok(report),
+                Err(error) => return Err(error.into()),
             }
         }
     }

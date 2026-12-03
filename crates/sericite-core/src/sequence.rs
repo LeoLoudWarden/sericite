@@ -333,6 +333,10 @@ impl SequenceJob {
         }
     }
 
+    pub(crate) fn created_len(&self) -> usize {
+        self.created.len()
+    }
+
     pub fn take_created(&mut self) -> Option<(Vec<Handle>, Option<AllocationReceipt>)> {
         if self.created.is_empty() && self.created_receipt.is_none() {
             return None;

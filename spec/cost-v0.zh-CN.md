@@ -242,6 +242,16 @@ GC 每处理一个对象、常量、pending 资源包、scratch receipt 或账�
 
 本步不引入 GC 临时数组的内存账，也不改变活性分析；它们分别属于后续 3.13d/3.13e。
 
+## 实现附录：阶段 3.13d Engine scratch 账
+
+EngineLedger 将 work 与 scratch 分开计量。`engine_scratch_used` 记录当前临时空间，`engine_scratch_limit` 是独立上限；两者都不进入 VM work 或 live heap。`EngineScratchReceipt` 与实际预留容量绑定，drop 时归还用量，因此收集中止、job 提前 drop 和完成后的临时空间都能归还。
+
+`inspect_graph` 与 CollectionJob 的 pending/marked 容量为 `heap_slot_count * size_of::<Handle>()`，VM owner 索引容量为 `account_count * size_of::<Option<Handle>>()`，seen 位图容量为 `ceil(heap_slot_count / 64) * 8`。预留先检查 scratch 上限再执行，实际 Vec 扩容失败统一降级为 ScratchLimitExceeded。位图和 owner 数组逐项初始化并计 work，不在 `CollectionJob::new()` 中免费清零。
+
+DisposalQueue 按 `size_of::<DisposalPart>() * actual_additional_capacity` 计量。每个销毁动作先按对象、program、execution 和 pending 创建项的上界预留队列槽位，再变更对象；因此 scratch 拒绝发生在动作前，提高限额后可以安全恢复。延迟释放产生的错误保存在队列并在 abort 后交付，不能因无返回值通道而丢失 receipt。
+
+GraphReport 与 CollectionReport 报告本次临时空间；job 本身仍存活时收据保持有效，drop 后 `engine_scratch_used` 归零。首次预留、销毁前拒绝、提高限额恢复和收据生命周期均有边界测试。本步不改变活性分析，留给 3.13e。
+
 ## 变更与验证
 
 任何成本变化必须同时更新本文件和治理用例。每类可增长操作至少验证：

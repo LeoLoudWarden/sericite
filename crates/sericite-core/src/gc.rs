@@ -1,7 +1,6 @@
 use crate::Kernel;
-use crate::accounting::Meter;
 use crate::disposal::DisposalJob;
-use crate::engine::{EngineError, EngineRoots};
+use crate::engine::{EngineError, EngineRoots, EngineScratchReceipt};
 use crate::heap::{Handle, Object};
 use crate::job::Progress;
 use crate::trace::Trace;
@@ -18,6 +17,7 @@ pub struct CollectionReport {
     reclaimed: usize,
     reclaimed_bytes: u64,
     work: u64,
+    scratch_bytes: u64,
 }
 
 impl CollectionReport {
@@ -36,10 +36,15 @@ impl CollectionReport {
     pub fn work(&self) -> u64 {
         self.work
     }
+
+    pub fn scratch_bytes(&self) -> u64 {
+        self.scratch_bytes
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CollectionStage {
+    Initialize,
     IndexVms,
     RootValues,
     RootSessions,
@@ -57,10 +62,21 @@ struct ObjectCursor {
 }
 
 #[derive(Debug)]
+struct CollectionScratch {
+    pending: Option<EngineScratchReceipt>,
+    marked: Option<EngineScratchReceipt>,
+    owners: Option<EngineScratchReceipt>,
+    seen: Option<EngineScratchReceipt>,
+}
+
+#[derive(Debug)]
 pub struct CollectionJob<'roots, 'a> {
     roots: &'roots EngineRoots<'a>,
     stage: CollectionStage,
-    seen: Vec<bool>,
+    seen: Vec<u64>,
+    slots: usize,
+    init_part: u8,
+    scratch: CollectionScratch,
     pending: Vec<Handle>,
     current: Option<ObjectCursor>,
     root_value: usize,
@@ -79,12 +95,33 @@ pub struct CollectionJob<'roots, 'a> {
     work_before: u64,
 }
 
+fn reserve_array<T>(
+    engine: &mut crate::engine::EngineLedger,
+    values: &mut Vec<T>,
+    capacity: usize,
+) -> Result<EngineScratchReceipt, EngineError> {
+    engine.work(1)?;
+    let receipt = engine.reserve_scratch((capacity * size_of::<T>()) as u64)?;
+    values
+        .try_reserve_exact(capacity)
+        .map_err(|_| EngineError::ScratchLimitExceeded)?;
+    Ok(receipt)
+}
+
 impl<'roots, 'a> CollectionJob<'roots, 'a> {
     fn new(kernel: &Kernel, roots: &'roots EngineRoots<'a>) -> Self {
         Self {
             roots,
-            stage: CollectionStage::IndexVms,
-            seen: vec![false; kernel.heap.slot_count()],
+            stage: CollectionStage::Initialize,
+            seen: Vec::new(),
+            slots: kernel.heap.slot_count(),
+            init_part: 0,
+            scratch: CollectionScratch {
+                pending: None,
+                marked: None,
+                owners: None,
+                seen: None,
+            },
             pending: Vec::new(),
             current: None,
             root_value: 0,
@@ -110,15 +147,24 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
             reclaimed: self.reclaimed,
             reclaimed_bytes: self.reclaimed_bytes,
             work: kernel.engine_work_used() - self.work_before,
+            scratch_bytes: kernel.engine_scratch_used(),
         }
+    }
+
+    fn is_seen(&self, index: usize) -> bool {
+        self.seen[index / 64] & (1_u64 << (index % 64)) != 0
+    }
+
+    fn set_seen(&mut self, index: usize) {
+        self.seen[index / 64] |= 1_u64 << (index % 64);
     }
 
     fn mark_parts(&mut self, heap: &crate::heap::Heap, handle: Handle) -> Result<(), EngineError> {
         heap.object(handle).map_err(EngineError::InvalidGraph)?;
-        if self.seen[handle.index] {
+        if self.is_seen(handle.index) {
             return Ok(());
         }
-        self.seen[handle.index] = true;
+        self.set_seen(handle.index);
         self.marked += 1;
         self.marked_handles.push(handle);
         self.pending.push(handle);
@@ -180,8 +226,50 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
 
     pub fn step(&mut self, kernel: &mut Kernel) -> Result<Progress<CollectionReport>, EngineError> {
         match self.stage {
+            CollectionStage::Initialize => match self.init_part {
+                0 => {
+                    let receipt = reserve_array(&mut kernel.engine, &mut self.pending, self.slots)?;
+                    self.scratch.pending = Some(receipt);
+                    self.init_part = 1;
+                }
+                1 => {
+                    let receipt =
+                        reserve_array(&mut kernel.engine, &mut self.marked_handles, self.slots)?;
+                    self.scratch.marked = Some(receipt);
+                    self.init_part = 2;
+                }
+                2 => {
+                    let accounts = kernel.ledger.account_count();
+                    let receipt = reserve_array(&mut kernel.engine, &mut self.vm_owners, accounts)?;
+                    self.scratch.owners = Some(receipt);
+                    self.init_part = 3;
+                }
+                3 => {
+                    let receipt =
+                        reserve_array(&mut kernel.engine, &mut self.seen, self.slots.div_ceil(64))?;
+                    self.scratch.seen = Some(receipt);
+                    self.init_part = 4;
+                }
+                4 => {
+                    if self.seen.len() == self.slots.div_ceil(64) {
+                        self.init_part = 5;
+                    } else {
+                        kernel.engine.work(1)?;
+                        self.seen.push(0);
+                    }
+                }
+                _ => {
+                    let accounts = kernel.ledger.account_count();
+                    if self.vm_owners.len() == accounts {
+                        self.stage = CollectionStage::IndexVms;
+                    } else {
+                        kernel.engine.work(1)?;
+                        self.vm_owners.push(None);
+                    }
+                }
+            },
             CollectionStage::IndexVms => {
-                if self.managed_slot == self.seen.len() {
+                if self.managed_slot == self.slots {
                     self.stage = CollectionStage::RootValues;
                     return Ok(Progress::Continue);
                 }
@@ -192,9 +280,6 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                     && let Ok(Object::Vm(vm)) = kernel.heap.object(handle)
                     && let Some(account) = vm.child_account
                 {
-                    if self.vm_owners.len() <= account {
-                        self.vm_owners.resize(account + 1, None);
-                    }
                     self.vm_owners[account] = Some(handle);
                 }
             }
@@ -404,23 +489,14 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
             CollectionStage::Sweep => {
                 if let Some(disposal) = &mut self.active_disposal {
                     kernel.engine.work(1)?;
-                    let root = kernel.root();
-                    let route = kernel
-                        .ledger
-                        .route(&[root])
-                        .map_err(EngineError::InvalidGraph)?;
-                    let mut meter = Meter::new(&mut kernel.ledger, &mut kernel.heap, route);
-                    if let Progress::Done(report) = disposal
-                        .step(&mut meter)
-                        .map_err(EngineError::InvalidGraph)?
-                    {
+                    if let Progress::Done(report) = disposal.step_engine(kernel)? {
                         self.reclaimed += report.objects;
                         self.reclaimed_bytes += report.bytes;
                         self.active_disposal = None;
                     }
                     return Ok(Progress::Continue);
                 }
-                if self.sweep_slot == self.seen.len() {
+                if self.sweep_slot == self.slots {
                     self.stage = CollectionStage::Done;
                     kernel.last_collection_allocation = kernel
                         .ledger
@@ -433,7 +509,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                 let slot = self.sweep_slot;
                 self.sweep_slot += 1;
                 if let Some(handle) = kernel.heap.slot_handle(slot)
-                    && !self.seen[slot]
+                    && !self.is_seen(slot)
                 {
                     self.active_disposal = Some(DisposalJob::new(handle, false));
                 }
