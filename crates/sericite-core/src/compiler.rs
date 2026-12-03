@@ -1956,11 +1956,11 @@ impl CompiledProgram {
 fn for_each_read(
     code: &CodeUnit,
     instruction: &Instruction,
-    mut visit: impl FnMut(u32),
+    mut visit: impl FnMut(u32) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let pair = |left, right, visit: &mut dyn FnMut(u32)| {
-        visit(left);
-        visit(right);
+    let pair = |left, right, visit: &mut dyn FnMut(u32) -> Result<(), Error>| {
+        visit(left)?;
+        visit(right)
     };
     match instruction {
         Instruction::LoadConst { .. } | Instruction::Jump { .. } | Instruction::Return => {}
@@ -1970,7 +1970,7 @@ fn for_each_read(
         | Instruction::Len { src, .. }
         | Instruction::JumpIfFalse { src, .. }
         | Instruction::JumpIfTrue { src, .. }
-        | Instruction::Print { src } => visit(*src),
+        | Instruction::Print { src } => visit(*src)?,
         Instruction::Add { left, right, .. }
         | Instruction::Subtract { left, right, .. }
         | Instruction::Multiply { left, right, .. }
@@ -1978,16 +1978,16 @@ fn for_each_read(
         | Instruction::Divide { left, right, .. }
         | Instruction::Modulo { left, right, .. }
         | Instruction::Power { left, right, .. }
-        | Instruction::Compare { left, right, .. } => pair(*left, *right, &mut visit),
-        Instruction::GetIndex { target, index, .. } => pair(*target, *index, &mut visit),
+        | Instruction::Compare { left, right, .. } => pair(*left, *right, &mut visit)?,
+        Instruction::GetIndex { target, index, .. } => pair(*target, *index, &mut visit)?,
         Instruction::SetIndex {
             target,
             index,
             value,
         } => {
-            visit(*target);
-            visit(*index);
-            visit(*value);
+            visit(*target)?;
+            visit(*index)?;
+            visit(*value)?;
         }
         Instruction::Slice {
             target,
@@ -1996,10 +1996,10 @@ fn for_each_read(
             step,
             ..
         } => {
-            visit(*target);
-            visit(*start);
-            visit(*stop);
-            visit(*step);
+            visit(*target)?;
+            visit(*start)?;
+            visit(*stop)?;
+            visit(*step)?;
         }
         Instruction::BuildSequence {
             elements_start,
@@ -2019,7 +2019,7 @@ fn for_each_read(
                 .get(*elements_start as usize..end as usize)
                 .ok_or_else(|| Error::internal("liveness operands are out of bounds"))?
             {
-                visit(*operand);
+                visit(*operand)?;
             }
         }
         Instruction::NativeMethodCall {
@@ -2028,7 +2028,7 @@ fn for_each_read(
             arguments_len,
             ..
         } => {
-            visit(*target);
+            visit(*target)?;
             let end = arguments_start
                 .checked_add(*arguments_len)
                 .ok_or_else(|| Error::internal("liveness operand range overflow"))?;
@@ -2037,7 +2037,7 @@ fn for_each_read(
                 .get(*arguments_start as usize..end as usize)
                 .ok_or_else(|| Error::internal("liveness operands are out of bounds"))?
             {
-                visit(*operand);
+                visit(*operand)?;
             }
         }
     }
@@ -2079,32 +2079,52 @@ fn compute_liveness(
 ) -> Result<AllocationReceipt, Error> {
     let words = (code.register_count as usize).div_ceil(64);
     let instructions = code.instructions.len();
-    let mut live = vec![0_u64; instructions * words];
-    let mut next = vec![0_u64; words];
-    session.allocate_temporary((instructions * words + words) as u64 * 8)?;
+    let cells = instructions
+        .checked_mul(words)
+        .ok_or_else(|| Error::internal("liveness bitmap size overflow"))?;
+    session.allocate_temporary((cells + words) as u64 * 8)?;
+    let mut live = Vec::new();
+    let mut next = Vec::new();
+    live.try_reserve_exact(cells)
+        .map_err(|_| Error::internal("liveness bitmap allocation failed"))?;
+    next.try_reserve_exact(words)
+        .map_err(|_| Error::internal("liveness scratch allocation failed"))?;
+    for _ in 0..cells {
+        session.work(1)?;
+        live.push(0);
+    }
+    for _ in 0..words {
+        session.work(1)?;
+        next.push(0);
+    }
     loop {
         let mut changed = false;
         for pc in (0..instructions).rev() {
             session.work(1)?;
-            next.fill(0);
+            for word in &mut next {
+                session.work(1)?;
+                *word = 0;
+            }
             let instruction = &code.instructions[pc];
-            let mut add_successor = |target: usize| {
+            let mut add_successor = |target: usize| -> Result<(), Error> {
                 if target < instructions {
                     let start = target * words;
                     for word in 0..words {
+                        session.work(1)?;
                         next[word] |= live[start + word];
                     }
                 }
+                Ok(())
             };
             match instruction {
-                Instruction::Jump { target } => add_successor(*target as usize),
+                Instruction::Jump { target } => add_successor(*target as usize)?,
                 Instruction::JumpIfFalse { target, .. }
                 | Instruction::JumpIfTrue { target, .. } => {
-                    add_successor(*target as usize);
-                    add_successor(pc + 1);
+                    add_successor(*target as usize)?;
+                    add_successor(pc + 1)?;
                 }
                 Instruction::Return => {}
-                _ => add_successor(pc + 1),
+                _ => add_successor(pc + 1)?,
             }
             if let Some(dst) = destination(instruction) {
                 let index = dst as usize / 64;
@@ -2112,12 +2132,15 @@ fn compute_liveness(
                 next[index] &= !bit;
             }
             for_each_read(code, instruction, |register| {
+                session.work(1)?;
                 let index = register as usize / 64;
                 let bit = 1_u64 << (register % 64);
                 next[index] |= bit;
+                Ok(())
             })?;
             let start = pc * words;
             for word in 0..words {
+                session.work(1)?;
                 if live[start + word] != next[word] {
                     live[start + word] = next[word];
                     changed = true;
@@ -2275,5 +2298,54 @@ impl Kernel {
                 Err(error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod liveness_tests {
+    use super::*;
+    use crate::accounting::ResourceLimits;
+    use crate::value::Value;
+
+    fn measured_work(register_count: u32, operands: usize) -> u64 {
+        let mut kernel = Kernel::new(ResourceLimits::default());
+        let root = kernel.root();
+        let route = kernel.route(&[root]).unwrap();
+        let meter = kernel.meter(route);
+        let mut session = CompileSession::new(meter, root, CompileLimits::default(), 0).unwrap();
+        let mut code = CodeUnit {
+            instructions: vec![
+                Instruction::BuildSequence {
+                    dst: 0,
+                    kind: crate::value::SequenceKind::List,
+                    elements_start: 0,
+                    elements_len: operands as u32,
+                },
+                Instruction::LoadConst {
+                    dst: 1,
+                    constant: 0,
+                },
+                Instruction::Return,
+            ],
+            constants: vec![Value::None],
+            variables: Vec::new(),
+            variable_registers: Vec::new(),
+            native_arguments: vec![0; operands],
+            live_registers: Vec::new(),
+            live_words: 0,
+            register_count,
+        };
+        let receipt = compute_liveness(&mut code, &mut session).unwrap();
+        let work = session.work_used();
+        session.meter.release_scratch(receipt);
+        session.release_temporary();
+        assert_eq!(session.meter.live_heap_bytes(root).unwrap(), 0);
+        work
+    }
+
+    #[test]
+    fn bitmap_initialization_merges_and_operand_reads_have_exact_costs() {
+        assert_eq!(measured_work(2, 4), 34);
+        assert_eq!(measured_work(130, 4), 74);
     }
 }
