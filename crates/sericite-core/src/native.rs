@@ -339,6 +339,22 @@ impl NativeCallJob {
         }
     }
 
+    pub(crate) fn trace_for_disposal(&self, visitor: &mut dyn FnMut(Handle)) {
+        match &self.phase {
+            NativePhase::CreateVm { source, output, .. } => {
+                source.trace_handles(visitor);
+                output.trace_handles(visitor);
+            }
+            NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
+            NativePhase::RunVm(job) => job.target.trace_handles(visitor),
+            NativePhase::Conversion(job) => job.trace_handles(visitor),
+            NativePhase::TerminateVm { target } | NativePhase::DisposeVm { target } => {
+                target.trace_handles(visitor);
+            }
+            NativePhase::Ready(value) => value.trace_handles(visitor),
+        }
+    }
+
     pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
         match self.phase {
             NativePhase::CreateVm { output, .. } | NativePhase::CompileVm { output, .. } => {

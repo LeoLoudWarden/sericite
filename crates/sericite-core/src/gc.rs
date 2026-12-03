@@ -1,5 +1,6 @@
 use crate::Kernel;
 use crate::accounting::Meter;
+use crate::disposal::DisposalJob;
 use crate::engine::{EngineError, EngineRoots};
 use crate::heap::{Handle, Object};
 use crate::job::Progress;
@@ -71,6 +72,7 @@ pub struct CollectionJob<'roots, 'a> {
     marked_handles: Vec<Handle>,
     retain_cursor: usize,
     sweep_slot: usize,
+    active_disposal: Option<DisposalJob>,
     marked: usize,
     reclaimed: usize,
     reclaimed_bytes: u64,
@@ -94,6 +96,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
             marked_handles: Vec::new(),
             retain_cursor: 0,
             sweep_slot: 0,
+            active_disposal: None,
             marked: 0,
             reclaimed: 0,
             reclaimed_bytes: 0,
@@ -399,6 +402,24 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                 }
             }
             CollectionStage::Sweep => {
+                if let Some(disposal) = &mut self.active_disposal {
+                    kernel.engine.work(1)?;
+                    let root = kernel.root();
+                    let route = kernel
+                        .ledger
+                        .route(&[root])
+                        .map_err(EngineError::InvalidGraph)?;
+                    let mut meter = Meter::new(&mut kernel.ledger, &mut kernel.heap, route);
+                    if let Progress::Done(report) = disposal
+                        .step(&mut meter)
+                        .map_err(EngineError::InvalidGraph)?
+                    {
+                        self.reclaimed += report.objects;
+                        self.reclaimed_bytes += report.bytes;
+                        self.active_disposal = None;
+                    }
+                    return Ok(Progress::Continue);
+                }
                 if self.sweep_slot == self.seen.len() {
                     self.stage = CollectionStage::Done;
                     kernel.last_collection_allocation = kernel
@@ -414,41 +435,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                 if let Some(handle) = kernel.heap.slot_handle(slot)
                     && !self.seen[slot]
                 {
-                    let is_vm = matches!(kernel.heap.object(handle), Ok(Object::Vm(_)));
-                    let bytes = kernel
-                        .heap
-                        .allocation_size(handle)
-                        .map_err(EngineError::InvalidGraph)?;
-                    let route = kernel
-                        .heap
-                        .allocation_route(handle)
-                        .map_err(EngineError::InvalidGraph)?;
-                    let objects_before = kernel.heap.live_object_count();
-                    let root_id = kernel.root();
-                    let live_before = kernel
-                        .ledger
-                        .account(root_id)
-                        .map_err(EngineError::InvalidGraph)?
-                        .live_heap_bytes();
-                    let mut meter = Meter::new(&mut kernel.ledger, &mut kernel.heap, route);
-                    meter.release(handle).map_err(EngineError::InvalidGraph)?;
-                    let live_after = if is_vm {
-                        Some(
-                            meter
-                                .live_heap_bytes(root_id)
-                                .map_err(EngineError::InvalidGraph)?,
-                        )
-                    } else {
-                        None
-                    };
-                    drop(meter);
-                    if is_vm {
-                        self.reclaimed += objects_before - kernel.heap.live_object_count();
-                        self.reclaimed_bytes += live_before - live_after.unwrap();
-                    } else {
-                        self.reclaimed += 1;
-                        self.reclaimed_bytes += bytes;
-                    }
+                    self.active_disposal = Some(DisposalJob::new(handle, false));
                 }
             }
             CollectionStage::Done => return Ok(Progress::Done(self.report(kernel))),

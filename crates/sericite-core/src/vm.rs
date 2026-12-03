@@ -21,49 +21,49 @@ const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
 const OWNED_SLOT_BYTES: u64 = 8;
 
 #[derive(Debug)]
-struct PendingArithmetic {
-    job: BigIntJob,
+pub(crate) struct PendingArithmetic {
+    pub(crate) job: BigIntJob,
     dst: u32,
 }
 
 #[derive(Debug)]
-struct PendingCompare {
-    job: CompareJob,
+pub(crate) struct PendingCompare {
+    pub(crate) job: CompareJob,
     dst: u32,
 }
 
 #[derive(Debug)]
-struct PendingConcat {
-    job: StringConcatJob,
+pub(crate) struct PendingConcat {
+    pub(crate) job: StringConcatJob,
     dst: u32,
 }
 
 #[derive(Debug)]
-struct PendingNative {
-    job: NativeCallJob,
+pub(crate) struct PendingNative {
+    pub(crate) job: NativeCallJob,
     dst: u32,
 }
 
 #[derive(Debug)]
-struct PendingNumeric {
-    job: NumericJob,
+pub(crate) struct PendingNumeric {
+    pub(crate) job: NumericJob,
     dst: u32,
 }
 
 #[derive(Debug)]
-struct PendingSequence {
-    job: SequenceJob,
+pub(crate) struct PendingSequence {
+    pub(crate) job: SequenceJob,
     dst: u32,
 }
 
 #[derive(Debug)]
-struct PendingIndex {
-    job: IndexJob,
+pub(crate) struct PendingIndex {
+    pub(crate) job: IndexJob,
     dst: u32,
 }
 
 #[derive(Debug)]
-enum PendingOperation {
+pub(crate) enum PendingOperation {
     Arithmetic(PendingArithmetic),
     Concat(PendingConcat),
     Compare(PendingCompare),
@@ -751,6 +751,22 @@ impl RegisterVm {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn take_pending(&mut self) -> Option<PendingOperation> {
+        self.pending.take()
+    }
+
+    pub(crate) fn pop_owned(&mut self) -> Option<Handle> {
+        self.owned.pop()
+    }
+
+    pub(crate) fn pop_receipt(&mut self) -> Option<AllocationReceipt> {
+        self.receipts.pop()
+    }
+
+    pub(crate) fn has_receipts(&self) -> bool {
+        !self.receipts.is_empty()
     }
 
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {

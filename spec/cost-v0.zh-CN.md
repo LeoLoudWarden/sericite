@@ -232,6 +232,16 @@ CollectionJob 的 root/标记/清扫阶段使用 EngineLedger：宿主 root 值�
 
 策略只记录上次收集时的 root 累计分配水位。`min_allocation_bytes` 为 None 时不自动请求；有限阈值下，新增分配量大于 0 且达到阈值时 `should_collect` 为真，成功收集后更新水位。`maybe_collect` 是宿主安全点入口，内部仍逐片推进 CollectionJob，不消耗脚本 work，也不由脚本触发或捕获。
 
+## 实现附录：阶段 3.13c 可续跑 VM 销毁
+
+`DisposalJob` 将 VM 销毁拆为显式对象、program、execution、scratch 和账户注销单元。显式 `dispose` 保留固定大小 tombstone，GC release 和不可达对象清扫最终移除对象；两种路径复用同一状态机，不在一个清扫槽内递归销毁整棵 VM 子树。
+
+正在运行的子 VM 先归还暂时移出的 program/execution，再继续拆解。pending Job 的堆引用先进入销毁队列，其 abort 使用延迟释放 Meter：handle release 不在原地递归执行，scratch receipt 则进入同一队列。序列转换创建的临时字符串和 `VmRunJob` 持用的子现场有独立拆解路径，避免整批资源藏在一个步骤中。
+
+GC 每处理一个对象、常量、pending 资源包、scratch receipt 或账户注销计 Engine work 1。预算在动作执行前检查，已完成释放保留，未完成动作留待恢复。`DisposalReport` 的对象和字节只统计实际移除项，并汇入 CollectionReport；立即常量也必须全部弹出后才允许注销所属账户。
+
+本步不引入 GC 临时数组的内存账，也不改变活性分析；它们分别属于后续 3.13d/3.13e。
+
 ## 变更与验证
 
 任何成本变化必须同时更新本文件和治理用例。每类可增长操作至少验证：

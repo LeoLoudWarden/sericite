@@ -1926,6 +1926,22 @@ impl CompiledProgram {
         self.code.variable_registers.get(index).copied()
     }
 
+    pub(crate) fn pop_constant(&mut self) -> Option<crate::value::Value> {
+        self.code.constants.pop()
+    }
+
+    pub(crate) fn pop_receipt(&mut self) -> Option<AllocationReceipt> {
+        self.receipts.pop()
+    }
+
+    pub(crate) fn has_receipts(&self) -> bool {
+        !self.receipts.is_empty()
+    }
+
+    pub(crate) fn has_constants(&self) -> bool {
+        !self.code.constants.is_empty()
+    }
+
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         for value in self.code.constants.drain(..) {
             meter.release_value(value)?;

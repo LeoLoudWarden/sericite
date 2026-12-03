@@ -4,6 +4,7 @@ pub mod compare;
 pub mod compiler;
 pub mod conversion;
 pub mod decimal;
+pub mod disposal;
 pub mod engine;
 pub mod error;
 pub mod float;

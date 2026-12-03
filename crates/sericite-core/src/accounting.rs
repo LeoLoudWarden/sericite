@@ -1,3 +1,4 @@
+use crate::disposal::{DisposalJob, DisposalQueue};
 use crate::error::{Error, ResourceKind};
 use crate::heap::{
     BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap, Object, SEQUENCE_OVERHEAD_BYTES,
@@ -470,10 +471,18 @@ pub(crate) struct VmRunParts {
     pub(crate) route: AccountRoute,
 }
 
+pub(crate) struct VmDisposalParts {
+    pub(crate) program: Option<Box<crate::compiler::CompiledProgram>>,
+    pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
+    pub(crate) child_account: Option<AccountId>,
+    pub(crate) released_bytes: u64,
+}
+
 pub struct Meter<'a> {
-    ledger: &'a mut Ledger,
-    heap: &'a mut Heap,
-    route: AccountRoute,
+    pub(crate) ledger: &'a mut Ledger,
+    pub(crate) heap: &'a mut Heap,
+    pub(crate) route: AccountRoute,
+    pub(crate) deferred: Option<&'a mut DisposalQueue>,
 }
 
 impl<'a> Meter<'a> {
@@ -482,6 +491,21 @@ impl<'a> Meter<'a> {
             ledger,
             heap,
             route,
+            deferred: None,
+        }
+    }
+
+    pub(crate) fn new_deferred(
+        ledger: &'a mut Ledger,
+        heap: &'a mut Heap,
+        route: AccountRoute,
+        deferred: &'a mut DisposalQueue,
+    ) -> Self {
+        Self {
+            ledger,
+            heap,
+            route,
+            deferred: Some(deferred),
         }
     }
 
@@ -490,6 +514,7 @@ impl<'a> Meter<'a> {
     }
 
     pub(crate) fn reborrow(&mut self) -> Meter<'_> {
+        debug_assert!(self.deferred.is_none());
         Meter::new(&mut *self.ledger, &mut *self.heap, self.route.clone())
     }
 
@@ -843,35 +868,35 @@ impl<'a> Meter<'a> {
     }
 
     pub fn dispose_vm(&mut self, handle: Handle) -> Result<(), Error> {
-        let (program, execution, child) = {
-            let (vm, receipt) = self.heap.vm_with_receipt_mut(handle)?;
-            if vm.state == VmState::Disposed {
-                return Ok(());
-            }
-            vm.state = VmState::Disposed;
-            vm.source = StringValue::default();
-            let program = vm.program.take();
-            let execution = vm.execution.take();
-            let child = vm.child_account.take();
-            let retained = VM_OVERHEAD_BYTES;
-            let released = receipt
-                .bytes
-                .checked_sub(retained)
-                .ok_or_else(|| Error::internal("VM receipt is smaller than its overhead"))?;
-            self.ledger.release_bytes(&receipt.route, released);
-            receipt.bytes = retained;
-            (program, execution, child)
-        };
-        if let Some(execution) = execution {
-            execution.dispose(self)?;
+        DisposalJob::new(handle, true).run(self).map(|_| ())
+    }
+
+    pub(crate) fn detach_vm(&mut self, handle: Handle) -> Result<VmDisposalParts, Error> {
+        let (vm, receipt) = self.heap.vm_with_receipt_mut(handle)?;
+        if vm.state == VmState::Disposed {
+            return Err(Error::internal("VM is already detached"));
         }
-        if let Some(program) = program {
-            program.dispose(self)?;
-        }
-        if let Some(child) = child {
-            self.retire_nested_target(child)?;
-        }
-        Ok(())
+        vm.state = VmState::Disposed;
+        vm.source = StringValue::default();
+        let released_bytes = receipt
+            .bytes
+            .checked_sub(VM_OVERHEAD_BYTES)
+            .ok_or_else(|| Error::internal("VM receipt is smaller than its overhead"))?;
+        self.ledger.release_bytes(&receipt.route, released_bytes);
+        receipt.bytes = VM_OVERHEAD_BYTES;
+        Ok(VmDisposalParts {
+            program: vm.program.take(),
+            execution: vm.execution.take(),
+            child_account: vm.child_account.take(),
+            released_bytes,
+        })
+    }
+
+    pub(crate) fn remove_detached(&mut self, handle: Handle) -> Result<u64, Error> {
+        let object = self.heap.remove(handle)?;
+        let bytes = object.receipt.bytes;
+        self.ledger.release(&object.receipt);
+        Ok(bytes)
     }
 
     pub fn bigint(&self, handle: Handle) -> Result<&BigInt, Error> {
@@ -909,6 +934,10 @@ impl<'a> Meter<'a> {
     }
 
     pub fn release_scratch(&mut self, receipt: AllocationReceipt) {
+        if let Some(queue) = &mut self.deferred {
+            queue.defer_receipt(receipt);
+            return;
+        }
         self.ledger.release(&receipt);
     }
 
@@ -928,8 +957,11 @@ impl<'a> Meter<'a> {
     }
 
     pub fn release(&mut self, handle: Handle) -> Result<(), Error> {
+        if self.deferred.is_some() {
+            return Ok(());
+        }
         if matches!(self.heap.object(handle)?, Object::Vm(_)) {
-            self.dispose_vm(handle)?;
+            return DisposalJob::new(handle, false).run(self).map(|_| ());
         }
         let object = self.heap.remove(handle)?;
         self.ledger.release(&object.receipt);
