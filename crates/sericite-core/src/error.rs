@@ -11,6 +11,7 @@ pub enum ErrorKind {
     RuntimeError,
     ZeroDivision,
     IndexError,
+    KeyError,
     ValueError,
     InternalError,
 }
@@ -24,6 +25,7 @@ pub enum ResourceKind {
     IntegerBits,
     TextCodepoints,
     SequenceLength,
+    MappingEntries,
     NestingDepth,
     LiveDescendants,
     OutputOctets,
@@ -94,6 +96,10 @@ impl Error {
 
     pub const fn index(message: &'static str) -> Self {
         Self::new(ErrorKind::IndexError, message)
+    }
+
+    pub const fn key(message: &'static str) -> Self {
+        Self::new(ErrorKind::KeyError, message)
     }
 
     pub const fn value(message: &'static str) -> Self {

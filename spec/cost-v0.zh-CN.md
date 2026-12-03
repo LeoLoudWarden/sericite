@@ -260,6 +260,20 @@ GraphReport 与 CollectionReport 报告本次临时空间；job 本身仍存活�
 
 超过 64 个寄存器的程序用于验证多 word 活性图、精确编译预算 `k-1/k`、失败清理和逐指令 GC；空程序的零 word 视图也必须有效。该步骤只收紧实际成本与契约，不改变活性语义或 GC root 规则。
 
+## 实现附录：阶段 3.14 dict 与自有哈希表
+
+`Value::Dict` 指向 `Object::Dict`。每个 dict 保存按插入顺序排列的 entry 数组和开放寻址表；表槽只保存 entry 下标，key/value 始终留在 entry 数组中。覆盖已有键不改变其位置。当前键子集为 `None`、bool、非 NaN binary64、任意精度整数和字符串；list、tuple、dict、VM 及 NaN 键尚未接入。不同 dict 的结构相等、tuple 键和完整 `str/repr` 留到 3.15，本步只有同 Handle 相等快路径。
+
+哈希策略没有随机种子。字符串使用带独立域前缀的 FNV-1a，逐 UTF-8 字节处理。数值统一使用模 `P = 2^61 - 1` 的表示：整数按小端 limb 累加 `limb * 2^(32*i) mod P`，负数的正余数再取模反；有限浮点把 binary64 表示为 `mantissa * 2^exponent`，用指数模 61 计算同一剩余类，正负零都为 0，正负无穷使用规范固定常数。因而所有数值相等的 int/float 键具有相同哈希，bool 与整数使用不同域，不读取 CPython 的哈希或随机化配置。
+
+每次 dict 访问收入口 work 1；每次键哈希另收准备 work 1，整数每实际处理一个 limb、字符串每实际处理一个字节各计 1。每次真实表探针计 1；不同值候选键的比较复用 CompareJob 的入口与内容成本，同 Value 快路径的比较计 1；每个新 entry 写入计 1。`BUILD_DICT` 自身另收指令基础成本与构造入口 1，每个表槽初始化计 1。所有 pending 片在入口之后最多收取一个上述工作单位。
+
+表容量为 2 的幂，使用线性探针，新 entry 使负载超过 3/4 时扩容为两倍。扩容先把新表挂到同一 Dict 对象并计入其 AllocationReceipt，再逐槽初始化；随后每个迁移 entry 计 work 1，每次迁移探针另计 1。迁移期间 key/value 不离开 entry 数组，GC 按 entry 游标依次扫描 key 和 value，pending Job 同时追踪目标、键、值及比较子任务。完成后旧表容量从 receipt 回退；abort 只移除未完成的新表，保留原表及已提交 entry。对象销毁按一个 receipt 释放 entry、当前表和可能存在的迁移表。
+
+dict 的逻辑字节为 `64 + size_of::<DictEntry>() * actual_entry_capacity + size_of::<Option<usize>>() * (active_table_capacity + migration_table_capacity)`。扩容期双表同时入账，不能只计算最终表。`max_mapping_entries` 按实际不同键数量检查，覆盖已有键不增加用量；缺失键产生自有 `key_error`，不可哈希键产生 `type_error`。
+
+阶段 3.14 的 `dict()` 只接受零参数。字面量 key/value 严格从左到右交替求值，原生操作数槽连续写入 CodeUnit，活性分析按两个槽对应一个 entry 扫描。测试覆盖数值等价键、碰撞、重复键顺序、真实扩容、迁移中逐片 GC、自引用回收、精确 work 边界、失败清理和嵌套 VM 父子账户路由。
+
 ## 变更与验证
 
 任何成本变化必须同时更新本文件和治理用例。每类可增长操作至少验证：

@@ -264,6 +264,30 @@ impl DisposalJob {
                 self.queue
                     .trace_with(|visitor| pending.job.trace_handles(visitor))?;
             }
+            PendingOperation::DictAccess(pending) => {
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
+                let queue = &mut self.queue;
+                pending.job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
+            PendingOperation::DictBuild(pending) => {
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
+                let queue = &mut self.queue;
+                pending.job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
             PendingOperation::Print(job) => {
                 self.queue
                     .trace_with(|visitor| job.trace_handles(visitor))?;

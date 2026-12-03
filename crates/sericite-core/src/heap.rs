@@ -9,6 +9,9 @@ pub const BIGINT_OVERHEAD_BYTES: u64 = 64;
 pub const STRING_OVERHEAD_BYTES: u64 = 64;
 pub const VM_OVERHEAD_BYTES: u64 = 64;
 pub const SEQUENCE_OVERHEAD_BYTES: u64 = 64;
+pub const DICT_OVERHEAD_BYTES: u64 = 64;
+pub const DICT_ENTRY_BYTES: u64 = size_of::<DictEntry>() as u64;
+pub const DICT_SLOT_BYTES: u64 = size_of::<Option<usize>>() as u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {
@@ -162,10 +165,69 @@ impl SequenceValue {
 }
 
 #[derive(Debug)]
+pub struct DictEntry {
+    pub(crate) hash: u64,
+    pub(crate) key: Value,
+    pub(crate) value: Value,
+}
+
+impl DictEntry {
+    pub fn key(&self) -> Value {
+        self.key
+    }
+
+    pub fn value(&self) -> Value {
+        self.value
+    }
+
+    pub fn hash(&self) -> u64 {
+        self.hash
+    }
+}
+
+#[derive(Debug)]
+pub struct DictMigration {
+    pub(crate) table: Vec<Option<usize>>,
+    pub(crate) next_entry: usize,
+}
+
+#[derive(Debug)]
+pub struct DictValue {
+    pub(crate) entries: Vec<DictEntry>,
+    pub(crate) table: Vec<Option<usize>>,
+    pub(crate) migration: Option<DictMigration>,
+}
+
+impl DictValue {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn entries(&self) -> &[DictEntry] {
+        &self.entries
+    }
+
+    pub fn table_capacity(&self) -> usize {
+        self.table.capacity()
+    }
+
+    pub fn migration_capacity(&self) -> Option<usize> {
+        self.migration
+            .as_ref()
+            .map(|migration| migration.table.capacity())
+    }
+}
+
+#[derive(Debug)]
 pub enum Object {
     BigInt(BigInt),
     String(StringValue),
     Sequence(SequenceValue),
+    Dict(DictValue),
     Vm(VmObject),
 }
 
@@ -189,6 +251,12 @@ impl Trace for Object {
             Self::Sequence(sequence) => {
                 for value in &sequence.elements {
                     value.trace_handles(visitor);
+                }
+            }
+            Self::Dict(dict) => {
+                for entry in &dict.entries {
+                    entry.key.trace_handles(visitor);
+                    entry.value.trace_handles(visitor);
                 }
             }
             Self::Vm(vm) => vm.trace_handles(visitor),
@@ -342,6 +410,40 @@ impl Heap {
         match &mut object.object {
             Object::Sequence(sequence) => Ok(sequence),
             _ => Err(Error::internal("heap handle is not a sequence")),
+        }
+    }
+
+    pub fn dict(&self, handle: Handle) -> Result<&DictValue, Error> {
+        match self.object(handle)? {
+            Object::Dict(dict) => Ok(dict),
+            _ => Err(Error::internal("heap handle is not a dict")),
+        }
+    }
+
+    pub fn dict_mut(&mut self, handle: Handle) -> Result<&mut DictValue, Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::Dict(dict) => Ok(dict),
+            _ => Err(Error::internal("heap handle is not a dict")),
+        }
+    }
+
+    pub(crate) fn dict_with_receipt_mut(
+        &mut self,
+        handle: Handle,
+    ) -> Result<(&mut DictValue, &mut AllocationReceipt), Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::Dict(dict) => Ok((dict, &mut object.receipt)),
+            _ => Err(Error::internal("heap handle is not a dict")),
         }
     }
 

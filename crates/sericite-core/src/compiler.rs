@@ -263,6 +263,8 @@ enum TokenKind {
     RightParen,
     LeftBracket,
     RightBracket,
+    LeftBrace,
+    RightBrace,
     Dot,
     Comma,
     Colon,
@@ -514,7 +516,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 )?;
             }
             b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'(' | b')' | b'.'
-            | b',' | b':' | b'[' | b']' => {
+            | b',' | b':' | b'[' | b']' | b'{' | b'}' => {
                 session.work(1)?;
                 position += 1;
                 let kind = match bytes[start] {
@@ -561,6 +563,8 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     b')' => TokenKind::RightParen,
                     b'[' => TokenKind::LeftBracket,
                     b']' => TokenKind::RightBracket,
+                    b'{' => TokenKind::LeftBrace,
+                    b'}' => TokenKind::RightBrace,
                     b'.' => TokenKind::Dot,
                     b',' => TokenKind::Comma,
                     _ => TokenKind::Colon,
@@ -613,6 +617,9 @@ enum Expression {
     Sequence {
         kind: SequenceKind,
         elements: Vec<Expression>,
+    },
+    Dict {
+        entries: Vec<(Expression, Expression)>,
     },
     Index {
         target: Box<Expression>,
@@ -873,7 +880,7 @@ impl Parser<'_, '_, '_, '_> {
             TokenKind::Name
                 if matches!(
                     self.text(token),
-                    "int" | "float" | "bool" | "list" | "tuple"
+                    "int" | "float" | "bool" | "list" | "tuple" | "dict"
                 ) && self.tokens.get(self.position + 1).map(|token| token.kind)
                     == Some(TokenKind::LeftParen) =>
             {
@@ -941,6 +948,42 @@ impl Parser<'_, '_, '_, '_> {
                     kind: SequenceKind::List,
                     elements,
                 })
+            }
+            TokenKind::LeftBrace => {
+                self.advance();
+                self.depth += 1;
+                if self.depth > self.session.limits.max_syntax_nesting {
+                    return Err(Error::compile_resource(
+                        ResourceKind::SyntaxNesting,
+                        "syntax nesting limit exceeded",
+                    ));
+                }
+                let mut entries = Vec::new();
+                if self.token().kind != TokenKind::RightBrace {
+                    loop {
+                        let key = self.parse_expression()?;
+                        if self.token().kind != TokenKind::Colon {
+                            return Err(Error::syntax("expected ':' after a dict key"));
+                        }
+                        self.advance();
+                        let value = self.parse_expression()?;
+                        entries.push((key, value));
+                        if self.token().kind != TokenKind::Comma {
+                            break;
+                        }
+                        self.advance();
+                        if self.token().kind == TokenKind::RightBrace {
+                            break;
+                        }
+                    }
+                }
+                if self.token().kind != TokenKind::RightBrace {
+                    return Err(Error::syntax("expected '}' after a dict"));
+                }
+                self.advance();
+                self.depth -= 1;
+                self.allocate_node(0)?;
+                Ok(Expression::Dict { entries })
             }
             TokenKind::LeftParen => {
                 self.depth += 1;
@@ -1614,6 +1657,30 @@ impl CodeGenerator<'_, '_> {
                 })?;
                 Ok(dst)
             }
+            Expression::Dict { entries } => {
+                let mut registers = Vec::new();
+                for (key, value) in entries {
+                    registers.push(self.expression(key)?);
+                    self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+                    registers.push(self.expression(value)?);
+                    self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+                }
+                let start = u32::try_from(self.code.native_arguments.len())
+                    .map_err(|_| Error::internal("dict operand index overflow"))?;
+                for register in registers {
+                    self.session.work(1)?;
+                    self.code.native_arguments.push(register);
+                }
+                let pairs = u32::try_from(entries.len())
+                    .map_err(|_| Error::internal("dict entry count overflow"))?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::BuildDict {
+                    dst,
+                    entries_start: start,
+                    entries_len: pairs,
+                })?;
+                Ok(dst)
+            }
             Expression::Index { target, index } => {
                 let target = self.expression(target)?;
                 let index = self.expression(index)?;
@@ -1655,6 +1722,7 @@ impl CodeGenerator<'_, '_> {
                     "bool" => NativeFunction::Bool,
                     "list" => NativeFunction::List,
                     "tuple" => NativeFunction::Tuple,
+                    "dict" => NativeFunction::Dict,
                     _ => return Err(Error::name("unknown native function")),
                 };
                 let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
@@ -2022,6 +2090,25 @@ fn for_each_read(
                 visit(*operand)?;
             }
         }
+        Instruction::BuildDict {
+            entries_start,
+            entries_len,
+            ..
+        } => {
+            let operands = entries_len
+                .checked_mul(2)
+                .ok_or_else(|| Error::internal("liveness dict operand overflow"))?;
+            let end = entries_start
+                .checked_add(operands)
+                .ok_or_else(|| Error::internal("liveness operand range overflow"))?;
+            for operand in code
+                .native_arguments
+                .get(*entries_start as usize..end as usize)
+                .ok_or_else(|| Error::internal("liveness operands are out of bounds"))?
+            {
+                visit(*operand)?;
+            }
+        }
         Instruction::NativeMethodCall {
             target,
             arguments_start,
@@ -2057,6 +2144,7 @@ fn destination(instruction: &Instruction) -> Option<u32> {
         | Instruction::Power { dst, .. }
         | Instruction::Negate { dst, .. }
         | Instruction::BuildSequence { dst, .. }
+        | Instruction::BuildDict { dst, .. }
         | Instruction::GetIndex { dst, .. }
         | Instruction::Slice { dst, .. }
         | Instruction::Not { dst, .. }

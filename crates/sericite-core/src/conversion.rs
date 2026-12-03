@@ -220,6 +220,7 @@ impl ConversionJob {
                 Some(Value::List(handle) | Value::Tuple(handle)) => {
                     !meter.sequence(handle)?.elements.is_empty()
                 }
+                Some(Value::Dict(handle)) => !meter.dict(handle)?.is_empty(),
                 Some(Value::Vm(_)) => true,
             })),
             ConversionKind::Int => match value {

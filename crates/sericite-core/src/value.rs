@@ -15,6 +15,7 @@ pub enum Value {
     String(Handle),
     List(Handle),
     Tuple(Handle),
+    Dict(Handle),
     Vm(Handle),
 }
 
@@ -25,6 +26,7 @@ impl Value {
             | Self::String(handle)
             | Self::List(handle)
             | Self::Tuple(handle)
+            | Self::Dict(handle)
             | Self::Vm(handle) => Some(handle),
             Self::None | Self::Bool(_) | Self::Float(_) => None,
         }
@@ -55,6 +57,13 @@ impl Value {
         match self {
             Self::List(handle) => Some((handle, SequenceKind::List)),
             Self::Tuple(handle) => Some((handle, SequenceKind::Tuple)),
+            _ => None,
+        }
+    }
+
+    pub const fn as_dict(self) -> Option<Handle> {
+        match self {
+            Self::Dict(handle) => Some(handle),
             _ => None,
         }
     }

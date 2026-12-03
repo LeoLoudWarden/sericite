@@ -4,6 +4,7 @@ pub mod compare;
 pub mod compiler;
 pub mod conversion;
 pub mod decimal;
+pub mod dict;
 pub mod disposal;
 pub mod engine;
 pub mod error;
@@ -91,6 +92,10 @@ impl Kernel {
 
     pub fn string(&self, handle: Handle) -> Result<&StringValue, Error> {
         self.heap.string(handle)
+    }
+
+    pub fn dict(&self, handle: Handle) -> Result<&crate::heap::DictValue, Error> {
+        self.heap.dict(handle)
     }
 
     pub fn release(&mut self, account: AccountId, handle: Handle) -> Result<(), Error> {

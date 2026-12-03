@@ -681,6 +681,9 @@ impl PrintJob {
                 Value::List(_) | Value::Tuple(_) => ValuePrintPhase::Sequence(Box::new(
                     SequencePrintJob::new(value, meter, trailing_newline)?,
                 )),
+                Value::Dict(_) => {
+                    return Err(Error::type_error("dict rendering is not implemented yet"));
+                }
                 Value::Vm(_) => {
                     meter.work(1)?;
                     ValuePrintPhase::Scalar {

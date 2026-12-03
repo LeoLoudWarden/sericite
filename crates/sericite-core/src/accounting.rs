@@ -1,13 +1,27 @@
 use crate::disposal::{DisposalJob, DisposalQueue};
 use crate::error::{Error, ResourceKind};
 use crate::heap::{
-    BIGINT_OVERHEAD_BYTES, BigInt, Handle, Heap, Object, SEQUENCE_OVERHEAD_BYTES,
-    STRING_OVERHEAD_BYTES, SequenceValue, StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
+    BIGINT_OVERHEAD_BYTES, BigInt, DICT_ENTRY_BYTES, DICT_OVERHEAD_BYTES, DICT_SLOT_BYTES,
+    DictMigration, DictValue, Handle, Heap, Object, SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES,
+    SequenceValue, StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
 };
 use crate::output::VirtualStdout;
 use crate::value::{SequenceKind, Value};
 
 pub type AccountId = usize;
+
+fn dict_allocation_size(entries: usize, table: usize) -> Result<u64, Error> {
+    let entry_bytes = (entries as u64)
+        .checked_mul(DICT_ENTRY_BYTES)
+        .ok_or_else(|| Error::internal("dict entry capacity overflow"))?;
+    let table_bytes = (table as u64)
+        .checked_mul(DICT_SLOT_BYTES)
+        .ok_or_else(|| Error::internal("dict table capacity overflow"))?;
+    DICT_OVERHEAD_BYTES
+        .checked_add(entry_bytes)
+        .and_then(|bytes| bytes.checked_add(table_bytes))
+        .ok_or_else(|| Error::internal("dict allocation size overflow"))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceLimits {
@@ -18,6 +32,7 @@ pub struct ResourceLimits {
     pub max_integer_bits: u32,
     pub max_text_codepoints: u64,
     pub max_sequence_length: u64,
+    pub max_mapping_entries: u64,
     pub max_output_octets: Option<u64>,
     pub max_nesting_depth: u32,
     pub max_live_descendants: u64,
@@ -33,6 +48,7 @@ impl Default for ResourceLimits {
             max_integer_bits: 4096,
             max_text_codepoints: 1024 * 1024,
             max_sequence_length: 1_000_000,
+            max_mapping_entries: 1_000_000,
             max_output_octets: Some(1024 * 1024),
             max_nesting_depth: 64,
             max_live_descendants: 1024,
@@ -273,6 +289,11 @@ impl Ledger {
         self.accounts.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_limits_for_test(&mut self, id: AccountId, limits: ResourceLimits) {
+        self.accounts[id].limits = limits;
+    }
+
     pub fn route(&self, seeds: &[AccountId]) -> Result<AccountRoute, Error> {
         if seeds.is_empty() {
             return Err(Error::internal("an account route requires an account"));
@@ -467,6 +488,18 @@ impl Ledger {
         }
         Ok(())
     }
+    fn check_mapping_entries(&self, route: &AccountRoute, entries: u64) -> Result<(), Error> {
+        for &id in &route.accounts {
+            if entries > self.account(id)?.limits.max_mapping_entries {
+                return Err(Error::resource(
+                    ResourceKind::MappingEntries,
+                    id,
+                    "mapping entry limit exceeded",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct VmRunParts {
@@ -558,6 +591,10 @@ impl<'a> Meter<'a> {
 
     pub fn check_sequence_length(&self, length: u64) -> Result<(), Error> {
         self.ledger.check_sequence_length(&self.route, length)
+    }
+
+    pub fn check_mapping_entries(&self, entries: u64) -> Result<(), Error> {
+        self.ledger.check_mapping_entries(&self.route, entries)
     }
 
     pub fn check_sequence_repeat(&self, length: u64, count: &BigInt) -> Result<(), Error> {
@@ -729,6 +766,181 @@ impl<'a> Meter<'a> {
             objects: 1,
         };
         Ok(self.heap.insert(index, Object::Sequence(sequence), receipt))
+    }
+
+    pub fn allocate_dict(
+        &mut self,
+        entry_capacity: usize,
+        table_capacity: usize,
+    ) -> Result<Handle, Error> {
+        let requested_bytes = dict_allocation_size(entry_capacity, table_capacity)?;
+        let requested = Charge::allocation(requested_bytes, 1);
+        self.ledger.charge(&self.route, requested)?;
+        let mut dict = DictValue {
+            entries: Vec::new(),
+            table: Vec::new(),
+            migration: None,
+        };
+        if dict.entries.try_reserve_exact(entry_capacity).is_err()
+            || dict.table.try_reserve_exact(table_capacity).is_err()
+        {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.route.accounts[0],
+                "dict allocation could not be reserved",
+            ));
+        }
+        let actual_bytes = dict_allocation_size(dict.entries.capacity(), dict.table.capacity())?;
+        if actual_bytes > requested_bytes {
+            let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger
+                    .rollback(&self.route, Charge::allocation(actual_bytes, 1));
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: actual_bytes,
+            objects: 1,
+        };
+        Ok(self.heap.insert(index, Object::Dict(dict), receipt))
+    }
+
+    pub fn dict(&self, handle: Handle) -> Result<&DictValue, Error> {
+        self.heap.dict(handle)
+    }
+
+    pub fn dict_mut(&mut self, handle: Handle) -> Result<&mut DictValue, Error> {
+        self.heap.dict_mut(handle)
+    }
+
+    pub(crate) fn reserve_dict_entries(
+        &mut self,
+        handle: Handle,
+        required: usize,
+    ) -> Result<(), Error> {
+        let old_capacity = self.heap.dict(handle)?.entries.capacity();
+        if old_capacity >= required {
+            return Ok(());
+        }
+        let requested_bytes = (required - old_capacity) as u64 * DICT_ENTRY_BYTES;
+        let requested = Charge::allocation(requested_bytes, 0);
+        self.ledger.charge(&self.route, requested)?;
+        let (dict, receipt) = self.heap.dict_with_receipt_mut(handle)?;
+        if dict
+            .entries
+            .try_reserve_exact(required - dict.entries.len())
+            .is_err()
+        {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.route.accounts[0],
+                "dict entry allocation could not be reserved",
+            ));
+        }
+        let actual_bytes = (dict.entries.capacity() - old_capacity) as u64 * DICT_ENTRY_BYTES;
+        if actual_bytes > requested_bytes {
+            let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                dict.entries.shrink_to(old_capacity);
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        receipt.bytes += actual_bytes;
+        Ok(())
+    }
+
+    pub(crate) fn begin_dict_resize(
+        &mut self,
+        handle: Handle,
+        table_capacity: usize,
+    ) -> Result<(), Error> {
+        let old_entry_capacity = self.heap.dict(handle)?.entries.capacity();
+        let required_entries = self.heap.dict(handle)?.entries.len() + 1;
+        let new_entry_capacity = old_entry_capacity.max(required_entries);
+        let entry_bytes = (new_entry_capacity - old_entry_capacity) as u64 * DICT_ENTRY_BYTES;
+        let table_bytes = table_capacity as u64 * DICT_SLOT_BYTES;
+        let requested = Charge::allocation(entry_bytes + table_bytes, 0);
+        self.ledger.charge(&self.route, requested)?;
+        let mut table = Vec::new();
+        if table.try_reserve_exact(table_capacity).is_err() {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.route.accounts[0],
+                "dict migration table allocation failed",
+            ));
+        }
+        let (dict, receipt) = self.heap.dict_with_receipt_mut(handle)?;
+        if dict.entries.capacity() < required_entries
+            && dict
+                .entries
+                .try_reserve_exact(required_entries - dict.entries.len())
+                .is_err()
+        {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.route.accounts[0],
+                "dict entry allocation could not be reserved",
+            ));
+        }
+        let actual_entry_bytes =
+            (dict.entries.capacity() - old_entry_capacity) as u64 * DICT_ENTRY_BYTES;
+        let actual_table_bytes = table.capacity() as u64 * DICT_SLOT_BYTES;
+        let actual_bytes = actual_entry_bytes + actual_table_bytes;
+        let requested_bytes = entry_bytes + table_bytes;
+        if actual_bytes > requested_bytes {
+            let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                dict.entries.shrink_to(old_entry_capacity);
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        receipt.bytes += actual_bytes;
+        dict.migration = Some(DictMigration {
+            table,
+            next_entry: 0,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn abort_dict_resize(&mut self, handle: Handle) -> Result<(), Error> {
+        let (dict, receipt) = self.heap.dict_with_receipt_mut(handle)?;
+        let Some(migration) = dict.migration.take() else {
+            return Ok(());
+        };
+        let bytes = migration.table.capacity() as u64 * DICT_SLOT_BYTES;
+        receipt.bytes -= bytes;
+        let route = receipt.route.clone();
+        self.ledger.release_bytes(&route, bytes);
+        Ok(())
+    }
+
+    pub(crate) fn finish_dict_resize(&mut self, handle: Handle) -> Result<(), Error> {
+        let (dict, receipt) = self.heap.dict_with_receipt_mut(handle)?;
+        let migration = dict
+            .migration
+            .take()
+            .ok_or_else(|| Error::internal("dict migration is missing"))?;
+        let old = std::mem::replace(&mut dict.table, migration.table);
+        let bytes = old.capacity() as u64 * DICT_SLOT_BYTES;
+        receipt.bytes -= bytes;
+        let route = receipt.route.clone();
+        self.ledger.release_bytes(&route, bytes);
+        Ok(())
     }
 
     pub fn allocate_vm(&mut self, source_capacity: usize) -> Result<Handle, Error> {

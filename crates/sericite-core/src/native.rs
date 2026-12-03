@@ -1,6 +1,7 @@
 use crate::accounting::{AccountRoute, Meter};
 use crate::compiler::{CompileLimits, CompiledProgram};
 use crate::conversion::{ConversionJob, ConversionKind};
+use crate::dict::DictBuildJob;
 use crate::error::{Error, ErrorKind};
 use crate::heap::{Handle, StringValue, VmState};
 use crate::isa::{NativeFunction, NativeMethod};
@@ -208,6 +209,7 @@ enum NativePhase {
         output: Handle,
     },
     RunVm(VmRunJob),
+    Dict(DictBuildJob),
     Conversion(Box<ConversionJob>),
     TerminateVm {
         target: Handle,
@@ -269,6 +271,15 @@ impl NativeCallJob {
                     finished: false,
                 })
             }
+            NativeFunction::Dict => {
+                if !arguments.is_empty() {
+                    return Err(Error::type_error("dict currently accepts no arguments"));
+                }
+                Ok(Self {
+                    phase: NativePhase::Dict(DictBuildJob::new(0, 0, meter)?),
+                    finished: false,
+                })
+            }
             NativeFunction::Int
             | NativeFunction::Float
             | NativeFunction::Bool
@@ -289,6 +300,7 @@ impl NativeCallJob {
                     NativeFunction::Bool => ConversionKind::Bool,
                     NativeFunction::List => ConversionKind::List,
                     NativeFunction::Tuple => ConversionKind::Tuple,
+                    NativeFunction::Dict => unreachable!(),
                     NativeFunction::Vm => unreachable!(),
                 };
                 Ok(Self {
@@ -354,6 +366,7 @@ impl NativeCallJob {
             }
             NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
             NativePhase::RunVm(job) => job.target.trace_handles(visitor),
+            NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
             NativePhase::TerminateVm { target } | NativePhase::DisposeVm { target } => {
                 target.trace_handles(visitor);
@@ -368,8 +381,10 @@ impl NativeCallJob {
                 meter.release(output)
             }
             NativePhase::RunVm(job) => job.abort(meter),
+            NativePhase::Dict(job) => job.abort(meter),
             NativePhase::Conversion(job) => job.abort(meter),
             NativePhase::Ready(Value::Vm(handle))
+            | NativePhase::Ready(Value::Dict(handle))
             | NativePhase::Ready(Value::String(handle))
             | NativePhase::Ready(Value::BigInt(handle)) => meter.release(handle),
             NativePhase::DisposeVm { .. }
@@ -436,6 +451,13 @@ impl NativeCallJob {
                     Err(error)
                 }
             },
+            NativePhase::Dict(ref mut job) => match job.step_with(&[], &[], meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(value))
+                }
+            },
             NativePhase::Conversion(ref mut job) => match job.step(meter) {
                 Ok(Progress::Continue) => Ok(Progress::Continue),
                 Ok(Progress::Done(value)) => {
@@ -484,6 +506,7 @@ impl Trace for NativeCallJob {
             }
             NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
             NativePhase::RunVm(job) => job.trace_handles(visitor),
+            NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
             NativePhase::TerminateVm { target } | NativePhase::DisposeVm { target } => {
                 target.trace_handles(visitor);

@@ -5,6 +5,7 @@ use crate::arithmetic::{
 };
 use crate::compare::CompareJob;
 use crate::compiler::CompiledProgram;
+use crate::dict::{DictAccessJob, DictBuildJob};
 use crate::error::Error;
 use crate::float::{NumericJob, NumericOperation, canonicalize, from_bits};
 use crate::heap::Handle;
@@ -63,6 +64,18 @@ pub(crate) struct PendingIndex {
 }
 
 #[derive(Debug)]
+pub(crate) struct PendingDictAccess {
+    pub(crate) job: DictAccessJob,
+    dst: Option<u32>,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingDictBuild {
+    pub(crate) job: DictBuildJob,
+    dst: u32,
+}
+
+#[derive(Debug)]
 pub(crate) enum PendingOperation {
     Arithmetic(PendingArithmetic),
     Concat(PendingConcat),
@@ -71,6 +84,8 @@ pub(crate) enum PendingOperation {
     Numeric(PendingNumeric),
     Sequence(PendingSequence),
     Index(PendingIndex),
+    DictAccess(PendingDictAccess),
+    DictBuild(PendingDictBuild),
     Print(PrintJob),
 }
 
@@ -138,6 +153,10 @@ impl RegisterVm {
 
     pub fn instructions_retired(&self) -> u64 {
         self.instructions_retired
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
     }
 
     pub fn stdout(&self) -> &VirtualStdout {
@@ -209,6 +228,8 @@ impl RegisterVm {
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::DictAccess(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::DictBuild(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Print(job) => job.trace_handles(visitor),
             }
         }
@@ -255,6 +276,7 @@ impl RegisterVm {
             Value::List(handle) | Value::Tuple(handle) => {
                 Ok(!meter.sequence(handle)?.elements.is_empty())
             }
+            Value::Dict(handle) => Ok(!meter.dict(handle)?.is_empty()),
             Value::Vm(_) => Ok(true),
         }
     }
@@ -365,6 +387,37 @@ impl RegisterVm {
                         return Ok(Progress::Continue);
                     }
                 },
+                PendingOperation::DictAccess(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(value) => {
+                        if let Some(dst) = pending.dst {
+                            self.registers[dst as usize] = Some(value);
+                        }
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::DictBuild(pending) => {
+                    match pending.job.step_with(
+                        &self.registers,
+                        &program.code.native_arguments,
+                        meter,
+                    )? {
+                        Progress::Continue => return Ok(Progress::Continue),
+                        Progress::Done(value) => {
+                            self.registers[pending.dst as usize] = Some(value);
+                            if let Some(handle) = value.as_handle() {
+                                self.owned.push(handle);
+                            }
+                            self.pending = None;
+                            self.pc += 1;
+                            self.instructions_retired += 1;
+                            return Ok(Progress::Continue);
+                        }
+                    }
+                }
                 PendingOperation::Print(job) => match job.step(&mut self.stdout, meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(()) => {
@@ -588,11 +641,27 @@ impl RegisterVm {
                 let job = SequenceJob::construct(kind, elements_start, elements_len, meter)?;
                 self.pending = Some(PendingOperation::Sequence(PendingSequence { job, dst }));
             }
+            Instruction::BuildDict {
+                dst,
+                entries_start,
+                entries_len,
+            } => {
+                let job = DictBuildJob::new(entries_start, entries_len as usize, meter)?;
+                self.pending = Some(PendingOperation::DictBuild(PendingDictBuild { job, dst }));
+            }
             Instruction::GetIndex { dst, target, index } => {
                 let target = self.operand(target)?;
                 let index = self.operand(index)?;
-                let job = IndexJob::new(target, index, meter)?;
-                self.pending = Some(PendingOperation::Index(PendingIndex { job, dst }));
+                if let Some(handle) = target.as_dict() {
+                    let job = DictAccessJob::get(handle, index, meter)?;
+                    self.pending = Some(PendingOperation::DictAccess(PendingDictAccess {
+                        job,
+                        dst: Some(dst),
+                    }));
+                } else {
+                    let job = IndexJob::new(target, index, meter)?;
+                    self.pending = Some(PendingOperation::Index(PendingIndex { job, dst }));
+                }
             }
             Instruction::Slice {
                 dst,
@@ -613,14 +682,20 @@ impl RegisterVm {
                 index,
                 value,
             } => {
-                set_index(
-                    self.operand(target)?,
-                    self.operand(index)?,
-                    self.operand(value)?,
-                    meter,
-                )?;
-                self.pc += 1;
-                self.instructions_retired += 1;
+                let target = self.operand(target)?;
+                let index = self.operand(index)?;
+                let value = self.operand(value)?;
+                if let Some(handle) = target.as_dict() {
+                    let job = DictAccessJob::set(handle, index, value, meter)?;
+                    self.pending = Some(PendingOperation::DictAccess(PendingDictAccess {
+                        job,
+                        dst: None,
+                    }));
+                } else {
+                    set_index(target, index, value, meter)?;
+                    self.pc += 1;
+                    self.instructions_retired += 1;
+                }
             }
             Instruction::Not { dst, src } => {
                 meter.work(1)?;
@@ -641,7 +716,8 @@ impl RegisterVm {
                     Value::List(handle) | Value::Tuple(handle) => {
                         meter.sequence(handle)?.elements.len() as u64
                     }
-                    _ => return Err(Error::type_error("len requires a string or sequence")),
+                    Value::Dict(handle) => meter.dict(handle)?.len() as u64,
+                    _ => return Err(Error::type_error("len requires a string or container")),
                 };
                 let output = meter.allocate_bigint(2)?;
                 let initialized = (|| {
@@ -787,6 +863,8 @@ impl RegisterVm {
                 PendingOperation::Numeric(_) => {}
                 PendingOperation::Sequence(pending) => pending.job.abort(meter)?,
                 PendingOperation::Index(_) => {}
+                PendingOperation::DictAccess(pending) => pending.job.abort(meter)?,
+                PendingOperation::DictBuild(pending) => pending.job.abort(meter)?,
                 PendingOperation::Print(job) => job.abort(meter)?,
             }
         }
@@ -816,6 +894,8 @@ impl Trace for RegisterVm {
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::DictAccess(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::DictBuild(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Print(job) => job.trace_handles(visitor),
             }
         }

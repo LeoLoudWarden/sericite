@@ -39,6 +39,7 @@ pub enum NativeFunction {
     Bool,
     List,
     Tuple,
+    Dict,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +103,11 @@ pub enum Instruction {
         kind: SequenceKind,
         elements_start: u32,
         elements_len: u32,
+    },
+    BuildDict {
+        dst: u32,
+        entries_start: u32,
+        entries_len: u32,
     },
     GetIndex {
         dst: u32,
