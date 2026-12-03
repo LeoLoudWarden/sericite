@@ -75,6 +75,10 @@ CollectionPolicy 的 `min_allocation_bytes` 默认关闭；设置后，宿主在
 
 阶段 3.14 的 `max_mapping_entries` 是有限 `u64`，默认 1,000,000，按 dict 中实际不同键的数量检查。dict 的 entry、活动哈希表和扩容中的新表都进入同一 AllocationReceipt；扩容期双表同时占用 live 和累计分配账。迁移按 entry 与真实探针逐片收费，key/value 始终可被 GC 追踪；中止扩容只释放新表，销毁对象则释放全部容量。覆盖已有键不增加条目用量，自引用 dict 可以按普通对象图回收。
 
+阶段 3.15 的深比较与序列成员判断使用按 64 帧块增长的 VM scratch，实际容量进入当前 AccountRoute 的 live/累计分配账，完成或 abort 归还。活跃对象对、dict 查找和渲染帧都纳入 pending Trace；work 或 scratch 拒绝不丢失游标。容器 print 使用固定 64 帧栈，循环和深度降级不产生宿主递归。
+
+`str`/`repr` 的结果字符串按实际 UTF-8 容量增长，逐字节计 work、维护码点数并检查 `max_text_codepoints`，但不计 `output_octets`。只有 print 提交结果时才进入 stdout 账。部分渲染结果与比较/渲染 scratch 在失败和销毁路径释放，累计账不退款。
+
 ## 继承与路由
 
 子 VM 的每项上限由相关 caller、home 和祖先配置共同收紧。数值上限取最小值；`None` 只有在没有有限祖先约束时才保持无本层上限。

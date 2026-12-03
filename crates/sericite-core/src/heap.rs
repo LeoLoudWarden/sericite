@@ -394,6 +394,21 @@ impl Heap {
         }
     }
 
+    pub(crate) fn string_with_receipt_mut(
+        &mut self,
+        handle: Handle,
+    ) -> Result<(&mut StringValue, &mut AllocationReceipt), Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::String(string) => Ok((string, &mut object.receipt)),
+            _ => Err(Error::internal("heap handle is not a string")),
+        }
+    }
+
     pub fn sequence(&self, handle: Handle) -> Result<&SequenceValue, Error> {
         match self.object(handle)? {
             Object::Sequence(sequence) => Ok(sequence),

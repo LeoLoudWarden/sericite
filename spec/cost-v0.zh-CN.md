@@ -262,7 +262,7 @@ GraphReport 与 CollectionReport 报告本次临时空间；job 本身仍存活�
 
 ## 实现附录：阶段 3.14 dict 与自有哈希表
 
-`Value::Dict` 指向 `Object::Dict`。每个 dict 保存按插入顺序排列的 entry 数组和开放寻址表；表槽只保存 entry 下标，key/value 始终留在 entry 数组中。覆盖已有键不改变其位置。当前键子集为 `None`、bool、非 NaN binary64、任意精度整数和字符串；list、tuple、dict、VM 及 NaN 键尚未接入。不同 dict 的结构相等、tuple 键和完整 `str/repr` 留到 3.15，本步只有同 Handle 相等快路径。
+`Value::Dict` 指向 `Object::Dict`。每个 dict 保存按插入顺序排列的 entry 数组和开放寻址表；表槽只保存 entry 下标，key/value 始终留在 entry 数组中。覆盖已有键不改变其位置。当前键子集为 `None`、bool、非 NaN binary64、任意精度整数和字符串；list、tuple、dict、VM 按既有键白名单不可哈希。NaN 键需要另行解决立即浮点值缺少对象身份的问题，不能按位型合并不同 NaN。不同 dict 的结构相等和完整安全渲染在 3.15 接入。
 
 哈希策略没有随机种子。字符串使用带独立域前缀的 FNV-1a，逐 UTF-8 字节处理。数值统一使用模 `P = 2^61 - 1` 的表示：整数按小端 limb 累加 `limb * 2^(32*i) mod P`，负数的正余数再取模反；有限浮点把 binary64 表示为 `mantissa * 2^exponent`，用指数模 61 计算同一剩余类，正负零都为 0，正负无穷使用规范固定常数。因而所有数值相等的 int/float 键具有相同哈希，bool 与整数使用不同域，不读取 CPython 的哈希或随机化配置。
 
@@ -273,6 +273,20 @@ GraphReport 与 CollectionReport 报告本次临时空间；job 本身仍存活�
 dict 的逻辑字节为 `64 + size_of::<DictEntry>() * actual_entry_capacity + size_of::<Option<usize>>() * (active_table_capacity + migration_table_capacity)`。扩容期双表同时入账，不能只计算最终表。`max_mapping_entries` 按实际不同键数量检查，覆盖已有键不增加用量；缺失键产生自有 `key_error`，不可哈希键产生 `type_error`。
 
 阶段 3.14 的 `dict()` 只接受零参数。字面量 key/value 严格从左到右交替求值，原生操作数槽连续写入 CodeUnit，活性分析按两个槽对应一个 entry 扫描。测试覆盖数值等价键、碰撞、重复键顺序、真实扩容、迁移中逐片 GC、自引用回收、精确 work 边界、失败清理和嵌套 VM 父子账户路由。
+
+## 实现附录：阶段 3.15 深比较、成员判断与安全渲染
+
+容器 `==`/`!=` 使用 `DeepCompareJob`，不再把不同 Handle 直接判为不等。每个实际访问节点计 work 1，每个实际检查的活跃容器对计 1；标量叶值复用 CompareJob 的入口、limb 和码点成本。list/tuple 要求种类和长度一致并按下标比较；dict 与插入顺序无关，先比较条目数，再按左侧 entry 顺序在右侧执行同一自有哈希查找，最后深比较对应 value。相同 Handle 是常数时间相等快路径，但容器内独立 NaN 仍按标量规则不相等。
+
+循环比较使用当前显式栈中的活跃 `(left_handle, right_handle)` 对，再次遇到同一对时按该分支相等处理，不使用宿主递归或对象地址作为脚本值。栈按 64 个 `DeepTask` 一块增长，逻辑 scratch 为实际新增容量乘 `size_of::<DeepTask>()`；每个分配块有独立 receipt，完成、失败清理和 abort 均释放。栈保存序列/字典游标、右侧 dict 查找结果和标量子 Job，全部进入 Trace。work 或 scratch 被拒绝时保留原节点、活跃对扫描位置及 dict 值游标，提高预算后可恢复。
+
+`CONTAINS` 收指令基础成本 1 和 ContainsJob 入口 1。list/tuple 逐候选执行 DeepCompareJob；dict 复用键哈希与真实探针，但缺失返回 false 而不是 `key_error`；字符串要求 item 也是字符串，按码点进行朴素子串比较，每个实际候选码点检查计 1，空 needle 为真。`not in` 只反转最终 bool，不重复遍历。不支持的容器或不可哈希 dict 键产生 `type_error`。成员判断的比较栈、字符串 UTF-8 游标和 dict continuation 同样可计量、可追踪、可中止。
+
+容器输出统一为固定 64 帧的显式渲染栈，覆盖 list、tuple 和 dict。每个容器访问节点（包括循环或深度降级）计 work 1；dict 按插入顺序依次渲染 key、`: `、value。活跃栈中的循环值显示为 `[...]`、`(...)`、`{...}`，达到 64 帧显示 `<max depth>`。括号、逗号、冒号、空格、引号与转义继续逐字节收费，单元素 tuple 保留尾逗号，嵌套字符串使用 repr。
+
+`str` 与 `repr` 使用同一 PrintJob，但写入 `TextRenderSink` 而不是虚拟 stdout。两者固定一个参数；`str` 的顶层字符串不加引号，`repr` 加引号并转义，容器内字符串始终使用 repr。结果 String 从空缓冲开始按实际容量以 64 字节块增长，每写入一个字节计 work 1，并增量维护码点数、检查 `max_text_codepoints`；不增加 `output_octets`。只有后续 print 该结果才产生 stdout 费用。渲染失败或 abort 释放部分结果与全部帧/scratch，已提交 stdout 前缀仍按原规则保留。
+
+本步不扩大 dict 键白名单：tuple 仍不可哈希，NaN 键仍显式未实现。测试覆盖不同顺序 dict 相等、独立循环图、NaN 叶值、Unicode 子串、混合循环渲染、超过 64 层的比较栈、拒绝后恢复、逐片 GC、`k-1/k` 配额、长返回文本及零输出路由。
 
 ## 变更与验证
 

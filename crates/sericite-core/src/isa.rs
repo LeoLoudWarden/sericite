@@ -37,6 +37,8 @@ pub enum NativeFunction {
     Int,
     Float,
     Bool,
+    Str,
+    Repr,
     List,
     Tuple,
     Dict,
@@ -139,6 +141,12 @@ pub enum Instruction {
         left: u32,
         right: u32,
         op: CompareOp,
+    },
+    Contains {
+        dst: u32,
+        item: u32,
+        container: u32,
+        negated: bool,
     },
     Jump {
         target: u32,

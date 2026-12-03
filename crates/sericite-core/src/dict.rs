@@ -185,6 +185,8 @@ impl Trace for KeyHashJob {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AccessKind {
     Get,
+    GetOptional,
+    Contains,
     Set,
 }
 
@@ -208,6 +210,7 @@ pub struct DictAccessJob {
     key: Value,
     value: Option<Value>,
     kind: AccessKind,
+    matched: Option<bool>,
     hash: u64,
     phase: AccessPhase,
 }
@@ -215,6 +218,14 @@ pub struct DictAccessJob {
 impl DictAccessJob {
     pub fn get(target: Handle, key: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
         Self::new(target, key, None, AccessKind::Get, meter)
+    }
+
+    pub fn get_optional(target: Handle, key: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        Self::new(target, key, None, AccessKind::GetOptional, meter)
+    }
+
+    pub fn contains(target: Handle, key: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        Self::new(target, key, None, AccessKind::Contains, meter)
     }
 
     pub fn set(
@@ -240,9 +251,14 @@ impl DictAccessJob {
             key,
             value,
             kind,
+            matched: None,
             hash: 0,
             phase: AccessPhase::Hash(KeyHashJob::new(key)?),
         })
+    }
+
+    pub fn matched(&self) -> Option<bool> {
+        self.matched
     }
 
     fn table_start(&self, meter: &Meter<'_>) -> Result<usize, Error> {
@@ -258,8 +274,12 @@ impl DictAccessJob {
         entry: usize,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<Value>, Error> {
+        self.matched = Some(true);
         let result = match self.kind {
-            AccessKind::Get => meter.dict(self.target)?.entries[entry].value,
+            AccessKind::Get | AccessKind::GetOptional => {
+                meter.dict(self.target)?.entries[entry].value
+            }
+            AccessKind::Contains => Value::Bool(true),
             AccessKind::Set => {
                 meter.dict_mut(self.target)?.entries[entry].value = self
                     .value
@@ -293,8 +313,19 @@ impl DictAccessJob {
                 }
                 let dict = meter.dict(self.target)?;
                 let Some(entry_index) = dict.table[slot] else {
-                    if self.kind == AccessKind::Get {
-                        return Err(Error::key("missing dict key"));
+                    match self.kind {
+                        AccessKind::Get => return Err(Error::key("missing dict key")),
+                        AccessKind::GetOptional => {
+                            self.matched = Some(false);
+                            self.phase = AccessPhase::Done;
+                            return Ok(Progress::Done(Value::None));
+                        }
+                        AccessKind::Contains => {
+                            self.matched = Some(false);
+                            self.phase = AccessPhase::Done;
+                            return Ok(Progress::Done(Value::Bool(false)));
+                        }
+                        AccessKind::Set => {}
                     }
                     let length = dict.entries.len();
                     if let Err(error) = meter.check_mapping_entries(length as u64 + 1) {

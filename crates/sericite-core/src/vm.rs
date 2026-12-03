@@ -5,6 +5,7 @@ use crate::arithmetic::{
 };
 use crate::compare::CompareJob;
 use crate::compiler::CompiledProgram;
+use crate::deep::{ContainsJob, DeepCompareJob};
 use crate::dict::{DictAccessJob, DictBuildJob};
 use crate::error::Error;
 use crate::float::{NumericJob, NumericOperation, canonicalize, from_bits};
@@ -76,10 +77,26 @@ pub(crate) struct PendingDictBuild {
 }
 
 #[derive(Debug)]
+pub(crate) struct PendingDeep {
+    pub(crate) job: DeepCompareJob,
+    dst: u32,
+    op: crate::isa::CompareOp,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingContains {
+    pub(crate) job: ContainsJob,
+    dst: u32,
+    negated: bool,
+}
+
+#[derive(Debug)]
 pub(crate) enum PendingOperation {
     Arithmetic(PendingArithmetic),
     Concat(PendingConcat),
     Compare(PendingCompare),
+    Deep(PendingDeep),
+    Contains(PendingContains),
     Native(PendingNative),
     Numeric(PendingNumeric),
     Sequence(PendingSequence),
@@ -224,6 +241,8 @@ impl RegisterVm {
                 PendingOperation::Arithmetic(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Concat(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Compare(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Deep(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Contains(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
@@ -318,6 +337,28 @@ impl RegisterVm {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(value) => {
                         self.registers[pending.dst as usize] = Some(Value::Bool(value));
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::Deep(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(equal) => {
+                        self.registers[pending.dst as usize] =
+                            Some(Value::Bool(pending.op.equality(equal)));
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::Contains(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(result) => {
+                        self.registers[pending.dst as usize] =
+                            Some(Value::Bool(if pending.negated { !result } else { result }));
                         self.pending = None;
                         self.pc += 1;
                         self.instructions_retired += 1;
@@ -752,8 +793,35 @@ impl RegisterVm {
             } => {
                 let left = self.operand(left)?;
                 let right = self.operand(right)?;
-                let job = CompareJob::new(left, right, op, meter)?;
-                self.pending = Some(PendingOperation::Compare(PendingCompare { job, dst }));
+                if op.is_equality()
+                    && (matches!(left, Value::List(_) | Value::Tuple(_) | Value::Dict(_))
+                        || matches!(right, Value::List(_) | Value::Tuple(_) | Value::Dict(_)))
+                {
+                    meter.work(1)?;
+                    self.pending = Some(PendingOperation::Deep(PendingDeep {
+                        job: DeepCompareJob::new(left, right),
+                        dst,
+                        op,
+                    }));
+                } else {
+                    let job = CompareJob::new(left, right, op, meter)?;
+                    self.pending = Some(PendingOperation::Compare(PendingCompare { job, dst }));
+                }
+            }
+            Instruction::Contains {
+                dst,
+                item,
+                container,
+                negated,
+            } => {
+                let item = self.operand(item)?;
+                let container = self.operand(container)?;
+                let job = ContainsJob::new(item, container, meter)?;
+                self.pending = Some(PendingOperation::Contains(PendingContains {
+                    job,
+                    dst,
+                    negated,
+                }));
             }
             Instruction::Jump { target } => {
                 let target = target as usize;
@@ -833,6 +901,9 @@ impl RegisterVm {
         match &self.pending {
             Some(PendingOperation::Sequence(pending)) => pending.job.created_len(),
             Some(PendingOperation::Native(pending)) => pending.job.created_len(),
+            Some(PendingOperation::Deep(pending)) => pending.job.disposal_hint(),
+            Some(PendingOperation::Contains(pending)) => pending.job.disposal_hint(),
+            Some(PendingOperation::Print(job)) => job.disposal_hint(),
             _ => 0,
         }
     }
@@ -859,6 +930,8 @@ impl RegisterVm {
                 PendingOperation::Arithmetic(pending) => pending.job.abort(meter)?,
                 PendingOperation::Concat(pending) => pending.job.abort(meter)?,
                 PendingOperation::Compare(_) => {}
+                PendingOperation::Deep(pending) => pending.job.abort(meter)?,
+                PendingOperation::Contains(pending) => pending.job.abort(meter)?,
                 PendingOperation::Native(pending) => pending.job.abort(meter)?,
                 PendingOperation::Numeric(_) => {}
                 PendingOperation::Sequence(pending) => pending.job.abort(meter)?,
@@ -890,6 +963,8 @@ impl Trace for RegisterVm {
                 PendingOperation::Arithmetic(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Concat(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Compare(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Deep(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Contains(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),

@@ -68,14 +68,14 @@ fn constructors_are_shallow_and_index_write_shares_nested_objects() {
 }
 
 #[test]
-fn indexing_len_truthiness_and_identity_follow_sequence_rules() {
+fn indexing_len_truthiness_and_structural_equality_follow_sequence_rules() {
     let stdout = execute(
         "items = [10, 20, 30]\nprint(items[-1])\nprint(len(items))\nprint(len(()))\nprint(not [])\nprint(not [0])\nprint(not ())\ntext = 'A绢🙂'\nprint(text[1])\nprint(text[-1])\nprint(text[0:3:2])\nprint(items == items)\nprint((1,) == (1,))\n",
     )
     .unwrap();
     assert_eq!(
         stdout,
-        "30\n3\n0\nTrue\nFalse\nTrue\n绢\n🙂\nA🙂\nTrue\nFalse\n"
+        "30\n3\n0\nTrue\nFalse\nTrue\n绢\n🙂\nA🙂\nTrue\nTrue\n"
     );
 }
 

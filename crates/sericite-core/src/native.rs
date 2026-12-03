@@ -6,7 +6,7 @@ use crate::error::{Error, ErrorKind};
 use crate::heap::{Handle, StringValue, VmState};
 use crate::isa::{NativeFunction, NativeMethod};
 use crate::job::Progress;
-use crate::output::StdoutReader;
+use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::trace::Trace;
 use crate::value::Value;
 use crate::vm::RegisterVm;
@@ -198,6 +198,54 @@ impl VmRunJob {
 }
 
 #[derive(Debug)]
+struct ValueRenderJob {
+    job: PrintJob,
+    sink: TextRenderSink,
+    finished: bool,
+}
+
+impl ValueRenderJob {
+    fn new(value: Value, repr: bool, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        let sink = TextRenderSink::new(meter)?;
+        match PrintJob::render(value, meter, repr) {
+            Ok(job) => Ok(Self {
+                job,
+                sink,
+                finished: false,
+            }),
+            Err(error) => {
+                sink.abort(meter)?;
+                Err(error)
+            }
+        }
+    }
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if self.finished {
+            return Err(Error::internal("value render job has already finished"));
+        }
+        if let Progress::Done(()) = self.job.step(&mut self.sink, meter)? {
+            self.finished = true;
+            return Ok(Progress::Done(Value::String(self.sink.take_output()?)));
+        }
+        Ok(Progress::Continue)
+    }
+
+    fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let result = self.job.abort(meter);
+        let released = self.sink.abort(meter);
+        result.and(released)
+    }
+}
+
+impl Trace for ValueRenderJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.job.trace_handles(visitor);
+        self.sink.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug)]
 enum NativePhase {
     CreateVm {
         source: Handle,
@@ -210,6 +258,7 @@ enum NativePhase {
     },
     RunVm(VmRunJob),
     Dict(DictBuildJob),
+    Render(ValueRenderJob),
     Conversion(Box<ConversionJob>),
     TerminateVm {
         target: Handle,
@@ -271,6 +320,21 @@ impl NativeCallJob {
                     finished: false,
                 })
             }
+            NativeFunction::Str | NativeFunction::Repr => {
+                if arguments.len() != 1 {
+                    return Err(Error::type_error("str/repr requires one argument"));
+                }
+                meter.work(1)?;
+                let value = Self::argument(arguments, registers, 0)?;
+                Ok(Self {
+                    phase: NativePhase::Render(ValueRenderJob::new(
+                        value,
+                        function == NativeFunction::Repr,
+                        meter,
+                    )?),
+                    finished: false,
+                })
+            }
             NativeFunction::Dict => {
                 if !arguments.is_empty() {
                     return Err(Error::type_error("dict currently accepts no arguments"));
@@ -301,6 +365,7 @@ impl NativeCallJob {
                     NativeFunction::List => ConversionKind::List,
                     NativeFunction::Tuple => ConversionKind::Tuple,
                     NativeFunction::Dict => unreachable!(),
+                    NativeFunction::Str | NativeFunction::Repr => unreachable!(),
                     NativeFunction::Vm => unreachable!(),
                 };
                 Ok(Self {
@@ -345,6 +410,7 @@ impl NativeCallJob {
     pub(crate) fn created_len(&self) -> usize {
         match &self.phase {
             NativePhase::Conversion(job) => job.created_len(),
+            NativePhase::Render(job) => job.job.disposal_hint() + 8,
             _ => 0,
         }
     }
@@ -367,6 +433,7 @@ impl NativeCallJob {
             NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
             NativePhase::RunVm(job) => job.target.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
+            NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
             NativePhase::TerminateVm { target } | NativePhase::DisposeVm { target } => {
                 target.trace_handles(visitor);
@@ -382,6 +449,7 @@ impl NativeCallJob {
             }
             NativePhase::RunVm(job) => job.abort(meter),
             NativePhase::Dict(job) => job.abort(meter),
+            NativePhase::Render(job) => job.abort(meter),
             NativePhase::Conversion(job) => job.abort(meter),
             NativePhase::Ready(Value::Vm(handle))
             | NativePhase::Ready(Value::Dict(handle))
@@ -458,6 +526,13 @@ impl NativeCallJob {
                     Ok(Progress::Done(value))
                 }
             },
+            NativePhase::Render(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(value))
+                }
+            },
             NativePhase::Conversion(ref mut job) => match job.step(meter) {
                 Ok(Progress::Continue) => Ok(Progress::Continue),
                 Ok(Progress::Done(value)) => {
@@ -507,6 +582,7 @@ impl Trace for NativeCallJob {
             NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
             NativePhase::RunVm(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
+            NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
             NativePhase::TerminateVm { target } | NativePhase::DisposeVm { target } => {
                 target.trace_handles(visitor);

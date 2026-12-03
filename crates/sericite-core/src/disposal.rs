@@ -216,6 +216,30 @@ impl DisposalJob {
                 self.queue
                     .trace_with(|visitor| pending.job.trace_handles(visitor))?;
             }
+            PendingOperation::Deep(pending) => {
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
+                let queue = &mut self.queue;
+                pending.job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
+            PendingOperation::Contains(pending) => {
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
+                let queue = &mut self.queue;
+                pending.job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
             PendingOperation::Native(mut pending) => {
                 if let Some((handles, receipt)) = pending.job.take_created() {
                     for handle in handles {

@@ -653,6 +653,11 @@ enum Expression {
     Power(Box<Expression>, Box<Expression>),
     Negate(Box<Expression>),
     Compare(Box<Expression>, Box<Expression>, CompareOp),
+    Contains {
+        item: Box<Expression>,
+        container: Box<Expression>,
+        negated: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -880,7 +885,7 @@ impl Parser<'_, '_, '_, '_> {
             TokenKind::Name
                 if matches!(
                     self.text(token),
-                    "int" | "float" | "bool" | "list" | "tuple" | "dict"
+                    "int" | "float" | "bool" | "str" | "repr" | "list" | "tuple" | "dict"
                 ) && self.tokens.get(self.position + 1).map(|token| token.kind)
                     == Some(TokenKind::LeftParen) =>
             {
@@ -912,7 +917,7 @@ impl Parser<'_, '_, '_, '_> {
                     "None" => Ok(Expression::None),
                     "True" => Ok(Expression::Bool(true)),
                     "False" => Ok(Expression::Bool(false)),
-                    "not" | "and" | "or" => Err(Error::syntax("expected an expression")),
+                    "not" | "and" | "or" | "in" => Err(Error::syntax("expected an expression")),
                     _ => Ok(Expression::Name(self.text(token).to_owned())),
                 }
             }
@@ -1073,6 +1078,31 @@ impl Parser<'_, '_, '_, '_> {
 
     fn parse_comparison(&mut self) -> Result<Expression, Error> {
         let left = self.parse_addition()?;
+        let membership = if self.keyword("in") {
+            Some(false)
+        } else if self.keyword("not")
+            && self
+                .tokens
+                .get(self.position + 1)
+                .is_some_and(|token| token.kind == TokenKind::Name && self.text(*token) == "in")
+        {
+            Some(true)
+        } else {
+            None
+        };
+        if let Some(negated) = membership {
+            self.advance();
+            if negated {
+                self.advance();
+            }
+            let container = self.parse_addition()?;
+            self.allocate_node(0)?;
+            return Ok(Expression::Contains {
+                item: Box::new(left),
+                container: Box::new(container),
+                negated,
+            });
+        }
         let op = match self.token().kind {
             TokenKind::EqualEqual => CompareOp::Equal,
             TokenKind::NotEqual => CompareOp::NotEqual,
@@ -1330,6 +1360,7 @@ impl Parser<'_, '_, '_, '_> {
                 | "not"
                 | "and"
                 | "or"
+                | "in"
                 | "if"
                 | "elif"
                 | "else"
@@ -1720,6 +1751,8 @@ impl CodeGenerator<'_, '_> {
                     "int" => NativeFunction::Int,
                     "float" => NativeFunction::Float,
                     "bool" => NativeFunction::Bool,
+                    "str" => NativeFunction::Str,
+                    "repr" => NativeFunction::Repr,
                     "list" => NativeFunction::List,
                     "tuple" => NativeFunction::Tuple,
                     "dict" => NativeFunction::Dict,
@@ -1844,6 +1877,22 @@ impl CodeGenerator<'_, '_> {
                     left,
                     right,
                     op: *op,
+                })?;
+                Ok(dst)
+            }
+            Expression::Contains {
+                item,
+                container,
+                negated,
+            } => {
+                let item = self.expression(item)?;
+                let container = self.expression(container)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::Contains {
+                    dst,
+                    item,
+                    container,
+                    negated: *negated,
                 })?;
                 Ok(dst)
             }
@@ -2048,6 +2097,9 @@ fn for_each_read(
         | Instruction::Power { left, right, .. }
         | Instruction::Compare { left, right, .. } => pair(*left, *right, &mut visit)?,
         Instruction::GetIndex { target, index, .. } => pair(*target, *index, &mut visit)?,
+        Instruction::Contains {
+            item, container, ..
+        } => pair(*item, *container, &mut visit)?,
         Instruction::SetIndex {
             target,
             index,
@@ -2150,6 +2202,7 @@ fn destination(instruction: &Instruction) -> Option<u32> {
         | Instruction::Not { dst, .. }
         | Instruction::Len { dst, .. }
         | Instruction::Compare { dst, .. }
+        | Instruction::Contains { dst, .. }
         | Instruction::NativeCall { dst, .. }
         | Instruction::NativeMethodCall { dst, .. } => Some(*dst),
         Instruction::SetIndex { .. }

@@ -581,6 +581,49 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    pub fn write_render_byte(&mut self, output: Handle, byte: u8) -> Result<(), Error> {
+        let string = self.heap.string(output)?;
+        if byte & 0xc0 != 0x80 {
+            self.check_text_codepoints(
+                string
+                    .len()
+                    .checked_add(1)
+                    .ok_or_else(|| Error::internal("rendered text length overflow"))?,
+            )?;
+        }
+        if string.bytes.len() == string.bytes.capacity() {
+            let old_capacity = string.bytes.capacity();
+            let requested = Charge::allocation(64, 0);
+            self.ledger.charge(&self.route, requested)?;
+            let (string, receipt) = self.heap.string_with_receipt_mut(output)?;
+            if string.bytes.try_reserve_exact(64).is_err() {
+                self.ledger.rollback(&self.route, requested);
+                return Err(Error::resource(
+                    ResourceKind::LiveHeapBytes,
+                    self.route.accounts[0],
+                    "rendered text allocation failed",
+                ));
+            }
+            let actual_bytes = (string.bytes.capacity() - old_capacity) as u64;
+            if actual_bytes > 64 {
+                let extra = Charge::allocation(actual_bytes - 64, 0);
+                if let Err(error) = self.ledger.charge(&self.route, extra) {
+                    string.bytes.shrink_to(old_capacity);
+                    self.ledger.rollback(&self.route, requested);
+                    return Err(error);
+                }
+            }
+            receipt.bytes += actual_bytes;
+        }
+        self.work(1)?;
+        let string = self.heap.string_mut(output)?;
+        if byte & 0xc0 != 0x80 {
+            string.codepoints += 1;
+        }
+        string.bytes.push(byte);
+        Ok(())
+    }
+
     pub fn check_integer_bits(&self, bits: u32) -> Result<(), Error> {
         self.ledger.check_integer_bits(&self.route, bits)
     }
