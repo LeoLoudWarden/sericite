@@ -811,6 +811,62 @@ impl<'a> Meter<'a> {
         Ok(self.heap.insert(index, Object::Sequence(sequence), receipt))
     }
 
+    pub(crate) fn reserve_sequence_growth(
+        &mut self,
+        capacity: usize,
+    ) -> Result<(Vec<Value>, AllocationReceipt), Error> {
+        let requested_bytes = (capacity as u64)
+            .checked_mul(size_of::<Value>() as u64)
+            .ok_or_else(|| Error::internal("sequence growth size overflow"))?;
+        let requested = Charge::allocation(requested_bytes, 0);
+        self.ledger.charge(&self.route, requested)?;
+        let mut elements = Vec::new();
+        if elements.try_reserve_exact(capacity).is_err() {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.route.accounts[0],
+                "sequence growth allocation could not be reserved",
+            ));
+        }
+        let actual_bytes = elements.capacity() as u64 * size_of::<Value>() as u64;
+        if actual_bytes > requested_bytes {
+            let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        Ok((
+            elements,
+            AllocationReceipt {
+                route: self.route.clone(),
+                bytes: actual_bytes,
+                objects: 0,
+            },
+        ))
+    }
+
+    pub(crate) fn commit_sequence_append(
+        &mut self,
+        handle: Handle,
+        value: Value,
+        growth: Option<(Vec<Value>, AllocationReceipt)>,
+    ) -> Result<(), Error> {
+        let Some((replacement, growth_receipt)) = growth else {
+            self.heap.sequence_mut(handle)?.elements.push(value);
+            return Ok(());
+        };
+        let (sequence, receipt) = self.heap.sequence_with_receipt_mut(handle)?;
+        let old_bytes = sequence.elements.capacity() as u64 * size_of::<Value>() as u64;
+        receipt.bytes = receipt.bytes - old_bytes + growth_receipt.bytes;
+        let route = receipt.route.clone();
+        sequence.elements = replacement;
+        sequence.elements.push(value);
+        self.ledger.release_bytes(&route, old_bytes);
+        Ok(())
+    }
+
     pub fn allocate_dict(
         &mut self,
         entry_capacity: usize,

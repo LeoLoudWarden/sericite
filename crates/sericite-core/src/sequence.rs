@@ -533,6 +533,104 @@ impl Job for SequenceJob {
     }
 }
 
+#[derive(Debug)]
+struct SequenceGrowth {
+    elements: Vec<Value>,
+    receipt: AllocationReceipt,
+}
+
+#[derive(Debug)]
+pub struct ListAppendJob {
+    target: Handle,
+    value: Value,
+    length: usize,
+    position: usize,
+    growth: Option<SequenceGrowth>,
+    finished: bool,
+}
+
+impl ListAppendJob {
+    pub fn new(target: Handle, value: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        meter.work(1)?;
+        let sequence = meter.sequence(target)?;
+        if sequence.kind != SequenceKind::List {
+            return Err(Error::internal("list append target is not a list"));
+        }
+        let length = sequence.elements.len();
+        let required = length
+            .checked_add(1)
+            .ok_or_else(|| Error::internal("list length overflow"))?;
+        meter.check_sequence_length(required as u64)?;
+        let growth = if length == sequence.elements.capacity() {
+            let doubled = sequence
+                .elements
+                .capacity()
+                .max(1)
+                .checked_mul(2)
+                .ok_or_else(|| Error::internal("list capacity overflow"))?;
+            let capacity = if meter.check_sequence_length(doubled as u64).is_ok() {
+                doubled
+            } else {
+                required
+            };
+            let (elements, receipt) = meter.reserve_sequence_growth(capacity)?;
+            Some(SequenceGrowth { elements, receipt })
+        } else {
+            None
+        };
+        Ok(Self {
+            target,
+            value,
+            length,
+            position: 0,
+            growth,
+            finished: false,
+        })
+    }
+
+    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<()>, Error> {
+        if self.finished {
+            return Err(Error::internal("list append job has already finished"));
+        }
+        if let Some(growth) = &mut self.growth
+            && self.position < self.length
+        {
+            let value = meter.sequence(self.target)?.elements[self.position];
+            meter.work(1)?;
+            growth.elements.push(value);
+            self.position += 1;
+            return Ok(Progress::Continue);
+        }
+        meter.work(1)?;
+        let growth = self
+            .growth
+            .take()
+            .map(|growth| (growth.elements, growth.receipt));
+        meter.commit_sequence_append(self.target, self.value, growth)?;
+        self.finished = true;
+        Ok(Progress::Done(()))
+    }
+
+    pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(growth) = self.growth {
+            meter.release_scratch(growth.receipt);
+        }
+        Ok(())
+    }
+}
+
+impl crate::trace::Trace for ListAppendJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.value.trace_handles(visitor);
+        if let Some(growth) = &self.growth {
+            for value in &growth.elements {
+                value.trace_handles(visitor);
+            }
+        }
+    }
+}
+
 fn integer_or_none<C: PrimitiveContext>(value: Value, context: &C) -> Result<Option<i128>, Error> {
     match value {
         Value::None => Ok(None),

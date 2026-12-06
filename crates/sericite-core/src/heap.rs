@@ -428,6 +428,21 @@ impl Heap {
         }
     }
 
+    pub(crate) fn sequence_with_receipt_mut(
+        &mut self,
+        handle: Handle,
+    ) -> Result<(&mut SequenceValue, &mut AllocationReceipt), Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::Sequence(sequence) => Ok((sequence, &mut object.receipt)),
+            _ => Err(Error::internal("heap handle is not a sequence")),
+        }
+    }
+
     pub fn dict(&self, handle: Handle) -> Result<&DictValue, Error> {
         match self.object(handle)? {
             Object::Dict(dict) => Ok(dict),

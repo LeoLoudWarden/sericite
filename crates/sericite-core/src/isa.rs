@@ -129,6 +129,10 @@ pub enum Instruction {
         entries_start: u32,
         entries_len: u32,
     },
+    ListAppend {
+        target: u32,
+        value: u32,
+    },
     GetIndex {
         dst: u32,
         target: u32,

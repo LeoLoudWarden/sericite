@@ -15,7 +15,7 @@ use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
 use crate::native::NativeCallJob;
 use crate::output::{PrintJob, VirtualStdout};
-use crate::sequence::{IndexJob, SequenceJob, set_index};
+use crate::sequence::{IndexJob, ListAppendJob, SequenceJob, set_index};
 use crate::text::StringConcatJob;
 use crate::trace::Trace;
 use crate::value::{ReturnPayload, Value};
@@ -117,6 +117,7 @@ pub(crate) enum PendingOperation {
     Native(PendingNative),
     Numeric(PendingNumeric),
     Sequence(PendingSequence),
+    ListAppend(ListAppendJob),
     Index(PendingIndex),
     DictAccess(PendingDictAccess),
     DictBuild(PendingDictBuild),
@@ -282,6 +283,7 @@ impl RegisterVm {
                 PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::ListAppend(job) => job.trace_handles(visitor),
                 PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::DictAccess(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::DictBuild(pending) => pending.job.trace_handles(visitor),
@@ -560,6 +562,15 @@ impl RegisterVm {
                         }
                     }
                 }
+                PendingOperation::ListAppend(job) => match job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(()) => {
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
                 PendingOperation::Index(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(value) => {
@@ -836,6 +847,16 @@ impl RegisterVm {
             } => {
                 let job = DictBuildJob::new(entries_start, entries_len as usize, meter)?;
                 self.pending = Some(PendingOperation::DictBuild(PendingDictBuild { job, dst }));
+            }
+            Instruction::ListAppend { target, value } => {
+                let target = self
+                    .operand(target)?
+                    .as_sequence()
+                    .map(|(handle, _)| handle)
+                    .ok_or_else(|| Error::internal("list append target is not a sequence"))?;
+                let value = self.operand(value)?;
+                let job = ListAppendJob::new(target, value, meter)?;
+                self.pending = Some(PendingOperation::ListAppend(job));
             }
             Instruction::GetIndex { dst, target, index } => {
                 let target = self.operand(target)?;
@@ -1143,6 +1164,7 @@ impl RegisterVm {
                 PendingOperation::Native(pending) => pending.job.abort(meter)?,
                 PendingOperation::Numeric(_) => {}
                 PendingOperation::Sequence(pending) => pending.job.abort(meter)?,
+                PendingOperation::ListAppend(job) => job.abort(meter)?,
                 PendingOperation::Index(_) => {}
                 PendingOperation::DictAccess(pending) => pending.job.abort(meter)?,
                 PendingOperation::DictBuild(pending) => pending.job.abort(meter)?,
@@ -1181,6 +1203,7 @@ impl Trace for RegisterVm {
                 PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::ListAppend(job) => job.trace_handles(visitor),
                 PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::DictAccess(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::DictBuild(pending) => pending.job.trace_handles(visitor),

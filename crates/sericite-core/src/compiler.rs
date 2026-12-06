@@ -607,6 +607,13 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
 }
 
 #[derive(Debug)]
+struct ComprehensionClause {
+    target: Target,
+    iterable: Expression,
+    conditions: Vec<Expression>,
+}
+
+#[derive(Debug)]
 enum Expression {
     None,
     Bool(bool),
@@ -620,6 +627,15 @@ enum Expression {
     },
     Dict {
         entries: Vec<(Expression, Expression)>,
+    },
+    ListComprehension {
+        element: Box<Expression>,
+        clauses: Vec<ComprehensionClause>,
+    },
+    DictComprehension {
+        key: Box<Expression>,
+        value: Box<Expression>,
+        clauses: Vec<ComprehensionClause>,
     },
     Index {
         target: Box<Expression>,
@@ -853,6 +869,38 @@ impl Parser<'_, '_, '_, '_> {
         }
     }
 
+    fn parse_comprehension_clauses(&mut self) -> Result<Vec<ComprehensionClause>, Error> {
+        let mut clauses = Vec::new();
+        while self.keyword("for") {
+            self.advance();
+            self.allocate_node(0)?;
+            let target = self.parse_target_list()?;
+            if !self.keyword("in") {
+                return Err(Error::syntax("expected 'in' after a comprehension target"));
+            }
+            self.advance();
+            let iterable = self.parse_expression()?;
+            let mut conditions = Vec::new();
+            while self.keyword("if") {
+                self.advance();
+                self.allocate_node(0)?;
+                conditions
+                    .try_reserve(1)
+                    .map_err(|_| Error::internal("comprehension condition allocation failed"))?;
+                conditions.push(self.parse_expression()?);
+            }
+            clauses
+                .try_reserve(1)
+                .map_err(|_| Error::internal("comprehension clause allocation failed"))?;
+            clauses.push(ComprehensionClause {
+                target,
+                iterable,
+                conditions,
+            });
+        }
+        Ok(clauses)
+    }
+
     fn parse_atom(&mut self) -> Result<Expression, Error> {
         let token = self.token();
         match token.kind {
@@ -944,15 +992,27 @@ impl Parser<'_, '_, '_, '_> {
                 }
                 let mut elements = Vec::new();
                 if self.token().kind != TokenKind::RightBracket {
-                    loop {
-                        elements.push(self.parse_expression()?);
-                        if self.token().kind != TokenKind::Comma {
-                            break;
+                    let first = self.parse_expression()?;
+                    if self.keyword("for") {
+                        let clauses = self.parse_comprehension_clauses()?;
+                        if self.token().kind != TokenKind::RightBracket {
+                            return Err(Error::syntax("expected ']' after a list comprehension"));
                         }
+                        self.advance();
+                        self.depth -= 1;
+                        self.allocate_node(0)?;
+                        return Ok(Expression::ListComprehension {
+                            element: Box::new(first),
+                            clauses,
+                        });
+                    }
+                    elements.push(first);
+                    while self.token().kind == TokenKind::Comma {
                         self.advance();
                         if self.token().kind == TokenKind::RightBracket {
                             break;
                         }
+                        elements.push(self.parse_expression()?);
                     }
                 }
                 if self.token().kind != TokenKind::RightBracket {
@@ -977,7 +1037,32 @@ impl Parser<'_, '_, '_, '_> {
                 }
                 let mut entries = Vec::new();
                 if self.token().kind != TokenKind::RightBrace {
-                    loop {
+                    let key = self.parse_expression()?;
+                    if self.token().kind != TokenKind::Colon {
+                        return Err(Error::syntax("expected ':' after a dict key"));
+                    }
+                    self.advance();
+                    let value = self.parse_expression()?;
+                    if self.keyword("for") {
+                        let clauses = self.parse_comprehension_clauses()?;
+                        if self.token().kind != TokenKind::RightBrace {
+                            return Err(Error::syntax("expected '}' after a dict comprehension"));
+                        }
+                        self.advance();
+                        self.depth -= 1;
+                        self.allocate_node(0)?;
+                        return Ok(Expression::DictComprehension {
+                            key: Box::new(key),
+                            value: Box::new(value),
+                            clauses,
+                        });
+                    }
+                    entries.push((key, value));
+                    while self.token().kind == TokenKind::Comma {
+                        self.advance();
+                        if self.token().kind == TokenKind::RightBrace {
+                            break;
+                        }
                         let key = self.parse_expression()?;
                         if self.token().kind != TokenKind::Colon {
                             return Err(Error::syntax("expected ':' after a dict key"));
@@ -985,13 +1070,6 @@ impl Parser<'_, '_, '_, '_> {
                         self.advance();
                         let value = self.parse_expression()?;
                         entries.push((key, value));
-                        if self.token().kind != TokenKind::Comma {
-                            break;
-                        }
-                        self.advance();
-                        if self.token().kind == TokenKind::RightBrace {
-                            break;
-                        }
                     }
                 }
                 if self.token().kind != TokenKind::RightBrace {
@@ -1561,11 +1639,30 @@ struct LoopContext {
     break_jumps: Vec<usize>,
 }
 
+#[derive(Default)]
+struct ComprehensionScope {
+    variables: Vec<(String, u32)>,
+}
+
+struct ComprehensionLoop {
+    iterator: u32,
+    start: u32,
+    next: usize,
+    condition_jumps: Vec<usize>,
+}
+
+#[derive(Clone, Copy)]
+enum ComprehensionBody<'a> {
+    List(&'a Expression),
+    Dict(&'a Expression, &'a Expression),
+}
+
 struct CodeGenerator<'a, 'b> {
     session: &'b mut CompileSession<'a>,
     code: CodeUnit,
     receipts: Vec<AllocationReceipt>,
     loops: Vec<LoopContext>,
+    comprehension_scopes: Vec<ComprehensionScope>,
 }
 
 impl CodeGenerator<'_, '_> {
@@ -1666,6 +1763,14 @@ impl CodeGenerator<'_, '_> {
     }
 
     fn variable(&mut self, name: &str) -> Result<Option<u32>, Error> {
+        for scope in self.comprehension_scopes.iter().rev() {
+            for (candidate, register) in &scope.variables {
+                self.session.work(1)?;
+                if candidate == name {
+                    return Ok(Some(*register));
+                }
+            }
+        }
         for (index, candidate) in self.code.variables.iter().enumerate() {
             self.session.work(1)?;
             if candidate == name {
@@ -1695,6 +1800,36 @@ impl CodeGenerator<'_, '_> {
         )?;
         self.receipts.push(receipt);
         Ok(index)
+    }
+
+    fn comprehension_variable(&mut self, name: &str) -> Result<Option<u32>, Error> {
+        let scope = self
+            .comprehension_scopes
+            .last()
+            .ok_or_else(|| Error::internal("comprehension scope is missing"))?;
+        for (candidate, register) in &scope.variables {
+            self.session.work(1)?;
+            if candidate == name {
+                return Ok(Some(*register));
+            }
+        }
+        Ok(None)
+    }
+
+    fn define_comprehension_variable(&mut self, name: &str) -> Result<u32, Error> {
+        let register = self.temporary()?;
+        self.session
+            .allocate_temporary(size_of::<(String, u32)>() as u64 + name.len() as u64)?;
+        let scope = self
+            .comprehension_scopes
+            .last_mut()
+            .ok_or_else(|| Error::internal("comprehension scope is missing"))?;
+        scope
+            .variables
+            .try_reserve(1)
+            .map_err(|_| Error::internal("comprehension variable allocation failed"))?;
+        scope.variables.push((name.to_owned(), register));
+        Ok(register)
     }
 
     fn parse_constant(&mut self, text: &str) -> Result<Handle, Error> {
@@ -1836,6 +1971,139 @@ impl CodeGenerator<'_, '_> {
         }
     }
 
+    fn comprehension(
+        &mut self,
+        clauses: &[ComprehensionClause],
+        body: ComprehensionBody<'_>,
+    ) -> Result<u32, Error> {
+        let first = clauses
+            .first()
+            .ok_or_else(|| Error::internal("comprehension has no clauses"))?;
+        let first_source = self.expression(&first.iterable)?;
+        let result = self.temporary()?;
+        match body {
+            ComprehensionBody::List(_) => {
+                self.emit(Instruction::BuildSequence {
+                    dst: result,
+                    kind: SequenceKind::List,
+                    elements_start: 0,
+                    elements_len: 0,
+                })?;
+            }
+            ComprehensionBody::Dict(_, _) => {
+                self.emit(Instruction::BuildDict {
+                    dst: result,
+                    entries_start: 0,
+                    entries_len: 0,
+                })?;
+            }
+        }
+        self.session
+            .allocate_temporary(size_of::<ComprehensionScope>() as u64)?;
+        self.comprehension_scopes
+            .try_reserve(1)
+            .map_err(|_| Error::internal("comprehension scope allocation failed"))?;
+        self.comprehension_scopes
+            .push(ComprehensionScope::default());
+        let generated = (|| {
+            let mut loops = Vec::new();
+            for (index, clause) in clauses.iter().enumerate() {
+                let source = if index == 0 {
+                    first_source
+                } else {
+                    self.expression(&clause.iterable)?
+                };
+                let iterator = self.code.iterator_count;
+                self.code.iterator_count = self
+                    .code
+                    .iterator_count
+                    .checked_add(1)
+                    .ok_or_else(|| Error::internal("iterator index overflow"))?;
+                self.emit(Instruction::IterReset { iterator })?;
+                let start = self.current_target()?;
+                let destination = match &clause.target {
+                    Target::Name(name) => match self.comprehension_variable(name)? {
+                        Some(register) => register,
+                        None => self.define_comprehension_variable(name)?,
+                    },
+                    Target::Tuple(_) => self.temporary()?,
+                };
+                let next = self.emit(Instruction::IterNext {
+                    iterator,
+                    source,
+                    continuation: CallContinuation {
+                        on_value: ValueRoute {
+                            destination,
+                            next: 0,
+                        },
+                        on_vacuum: VacuumAction::Branch { next: 0 },
+                    },
+                })?;
+                let item_target = self.current_target()?;
+                self.patch_iter_value(next, item_target)?;
+                if matches!(clause.target, Target::Tuple(_)) {
+                    self.bind_comprehension_target(&clause.target, destination)?;
+                }
+                let mut condition_jumps = Vec::new();
+                for condition in &clause.conditions {
+                    let src = self.expression(condition)?;
+                    self.session.allocate_temporary(4)?;
+                    condition_jumps
+                        .try_reserve(1)
+                        .map_err(|_| Error::internal("condition jump allocation failed"))?;
+                    condition_jumps.push(self.emit(Instruction::JumpIfFalse { src, target: 0 })?);
+                }
+                self.session
+                    .allocate_temporary(size_of::<ComprehensionLoop>() as u64)?;
+                loops
+                    .try_reserve(1)
+                    .map_err(|_| Error::internal("comprehension loop allocation failed"))?;
+                loops.push(ComprehensionLoop {
+                    iterator,
+                    start,
+                    next,
+                    condition_jumps,
+                });
+            }
+            match body {
+                ComprehensionBody::List(element) => {
+                    let value = self.expression(element)?;
+                    self.emit(Instruction::ListAppend {
+                        target: result,
+                        value,
+                    })?;
+                }
+                ComprehensionBody::Dict(key, value) => {
+                    let key = self.expression(key)?;
+                    let value = self.expression(value)?;
+                    self.emit(Instruction::SetIndex {
+                        target: result,
+                        index: key,
+                        value,
+                    })?;
+                }
+            }
+            for context in loops.iter().rev() {
+                self.emit(Instruction::Jump {
+                    target: context.start,
+                })?;
+                let normal_exit = self.current_target()?;
+                self.patch_iter_no_value(context.next, normal_exit)?;
+                for jump in context.condition_jumps.iter().copied() {
+                    self.patch_jump(jump, context.start)?;
+                }
+                self.emit(Instruction::IterDrop {
+                    iterator: context.iterator,
+                })?;
+            }
+            Ok(result)
+        })();
+        self.comprehension_scopes
+            .pop()
+            .ok_or_else(|| Error::internal("comprehension scope is missing"))?;
+        generated
+    }
+
     fn expression(&mut self, expression: &Expression) -> Result<u32, Error> {
         match expression {
             Expression::None => self.scalar(Value::None),
@@ -1904,6 +2172,14 @@ impl CodeGenerator<'_, '_> {
                 })?;
                 Ok(dst)
             }
+            Expression::ListComprehension { element, clauses } => {
+                self.comprehension(clauses, ComprehensionBody::List(element))
+            }
+            Expression::DictComprehension {
+                key,
+                value,
+                clauses,
+            } => self.comprehension(clauses, ComprehensionBody::Dict(key, value)),
             Expression::Index { target, index } => {
                 let target = self.expression(target)?;
                 let index = self.expression(index)?;
@@ -2094,12 +2370,35 @@ impl CodeGenerator<'_, '_> {
     }
 
     fn bind_target(&mut self, target: &Target, source: u32) -> Result<(), Error> {
+        self.bind_target_with_scope(target, source, false)
+    }
+
+    fn bind_comprehension_target(&mut self, target: &Target, source: u32) -> Result<(), Error> {
+        self.bind_target_with_scope(target, source, true)
+    }
+
+    fn binding_variable(&mut self, name: &str, comprehension_local: bool) -> Result<u32, Error> {
+        let existing = if comprehension_local {
+            self.comprehension_variable(name)?
+        } else {
+            self.variable(name)?
+        };
+        match existing {
+            Some(register) => Ok(register),
+            None if comprehension_local => self.define_comprehension_variable(name),
+            None => self.define_variable(name),
+        }
+    }
+
+    fn bind_target_with_scope(
+        &mut self,
+        target: &Target,
+        source: u32,
+        comprehension_local: bool,
+    ) -> Result<(), Error> {
         match target {
             Target::Name(name) => {
-                let dst = match self.variable(name)? {
-                    Some(index) => index,
-                    None => self.define_variable(name)?,
-                };
+                let dst = self.binding_variable(name, comprehension_local)?;
                 if source != dst {
                     self.emit(Instruction::Move { dst, src: source })?;
                 }
@@ -2109,10 +2408,7 @@ impl CodeGenerator<'_, '_> {
                 let mut destinations = Vec::new();
                 for target in targets {
                     let register = match target {
-                        Target::Name(name) => match self.variable(name)? {
-                            Some(index) => index,
-                            None => self.define_variable(name)?,
-                        },
+                        Target::Name(name) => self.binding_variable(name, comprehension_local)?,
                         Target::Tuple(_) => self.temporary()?,
                     };
                     destinations.push(register);
@@ -2131,7 +2427,7 @@ impl CodeGenerator<'_, '_> {
                 })?;
                 for (target, register) in targets.iter().zip(destinations.iter().copied()) {
                     if matches!(target, Target::Tuple(_)) {
-                        self.bind_target(target, register)?;
+                        self.bind_target_with_scope(target, register, comprehension_local)?;
                     }
                 }
                 Ok(())
@@ -2399,6 +2695,7 @@ fn for_each_read(
         | Instruction::Modulo { left, right, .. }
         | Instruction::Power { left, right, .. }
         | Instruction::Compare { left, right, .. } => pair(*left, *right, &mut visit)?,
+        Instruction::ListAppend { target, value } => pair(*target, *value, &mut visit)?,
         Instruction::GetIndex { target, index, .. } => pair(*target, *index, &mut visit)?,
         Instruction::Contains {
             item, container, ..
@@ -2532,6 +2829,7 @@ fn for_each_definition(
             }
         }
         Instruction::SetIndex { .. }
+        | Instruction::ListAppend { .. }
         | Instruction::Jump { .. }
         | Instruction::JumpIfFalse { .. }
         | Instruction::JumpIfTrue { .. }
@@ -2712,6 +3010,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         code,
         receipts,
         loops: Vec::new(),
+        comprehension_scopes: Vec::new(),
     };
     let generated = (|| {
         generator.statements(&statements)?;
