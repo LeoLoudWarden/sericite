@@ -297,3 +297,16 @@ dict 的逻辑字节为 `64 + size_of::<DictEntry>() * actual_entry_capacity + s
 3. 多账户路由要么全部提交，要么全部不提交；
 4. 中途失败后已执行工作保留，未执行工作和未提交副作用不收费、不发生；
 5. 同一输入和配置在支持的宿主上得到相同结果与 work。
+
+
+## 实现附录：阶段 3.16 迭代与固定长度解构
+
+核心只使用 `ReturnPayload::Value(Value)` 与 `ReturnPayload::Vacuum` 表达内置 next 的有值/无值结果，不引入独立的 IterationOutcome，也不把真空加入 Value。普通原生调用同样经 CallContinuation 完成。调用 continuation 分为 `on_value: ValueRoute { destination, next }` 与 `on_vacuum: VacuumAction`；普通调用的真空动作是 `MaterializeNone`，迭代使用 `Branch { next }`。未来函数返回、result-else 和显式裸返回转发都可复用该控制边界，不需要额外的真空传播动作。
+
+`ITER_RESET`、`ITER_NEXT`、`ITER_DROP` 各收指令基础成本 1。迭代器不是公开脚本值；VM 只按 CodeUnit 中实际循环数量分配稠密内部槽，不为无循环程序创建迭代槽或收取初始化 work。reset 防止循环重入续用旧游标，drop 在正常退出、break 和销毁路径释放内部状态。
+
+list/tuple 保持活视图，每个实际读取元素计原生 work 1；dict 在开始迭代时逐键复制快照，每复制或读取一个键各计 1；str 每读取一个码点计 1，并分配一个长度为 1 的新字符串。所有源 Handle、快照和新字符串都进入 Trace；pending、驻留游标、普通 dispose 与增量 DisposalJob 共用释放规则。
+
+固定长度解构复用 next 的 ReturnPayload，但由 Unpack 驱动器解释：提前 Vacuum 为 `value_error`，期望数量后的 Vacuum 为成功，额外元素为 `value_error`。解构目标槽按实际数量进入 CodeUnit 操作数表和活性分析；嵌套目标使用后续 Unpack，不使用异常或寄存器空槽判断正常结束。
+
+`for/else` 只由 Vacuum 出口进入；break 经 IterDrop 跳过 else。`range` 不属于本阶段，仍是待补全的普通列表内建。

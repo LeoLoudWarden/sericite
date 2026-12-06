@@ -1,5 +1,5 @@
 use crate::heap::Handle;
-use crate::value::Value;
+use crate::value::{ReturnPayload, Value};
 
 pub trait Trace {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle));
@@ -15,6 +15,14 @@ impl Trace for Value {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         if let Some(handle) = self.as_handle() {
             visitor(handle);
+        }
+    }
+}
+
+impl Trace for ReturnPayload {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        if let ReturnPayload::Value(value) = self {
+            value.trace_handles(visitor);
         }
     }
 }

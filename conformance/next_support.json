@@ -78,7 +78,16 @@
     "nested_vm_run_rejects_arguments",
     "nested_vm_terminated_run_returns_retained_stdout",
     "nested_vm_terminate_done_is_noop",
-    "nested_vm_disposed_handle_cannot_terminate"
+    "nested_vm_disposed_handle_cannot_terminate",
+    "iteration_list_tuple_string_and_dict",
+    "iteration_else_continue_and_break",
+    "iteration_list_live_view_and_dict_key_snapshot",
+    "iteration_nested_loop_reentry_resets_cursor",
+    "iteration_nested_fixed_length_targets",
+    "iteration_singleton_string_and_dict_unpacking",
+    "iteration_unpack_not_enough_values",
+    "iteration_unpack_too_many_values",
+    "iteration_non_iterable_is_type_error"
   ],
   "unsupported": {
     "arithmetic_precedence_and_right_associative_power": "missing_multi_argument_print",

@@ -19,6 +19,12 @@ pub enum Value {
     Vm(Handle),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnPayload {
+    Value(Value),
+    Vacuum,
+}
+
 impl Value {
     pub const fn as_handle(self) -> Option<Handle> {
         match self {

@@ -6,7 +6,7 @@ use sericite_core::heap::VmState;
 use sericite_core::isa::NativeFunction;
 use sericite_core::job::Progress;
 use sericite_core::native::NativeCallJob;
-use sericite_core::value::Value;
+use sericite_core::value::{ReturnPayload, Value};
 use sericite_core::vm::RegisterVm;
 
 fn execute(source: &str) -> Result<String, Error> {
@@ -185,7 +185,7 @@ fn native_vm_copy_slices_are_bounded_and_abort_releases_the_handle() {
                 job.abort(&mut meter).unwrap();
                 break None;
             }
-            if let Progress::Done(value) = progress {
+            if let Progress::Done(ReturnPayload::Value(value)) = progress {
                 break Some(value.as_vm().unwrap());
             }
         };

@@ -52,6 +52,24 @@ pub enum NativeMethod {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VacuumAction {
+    MaterializeNone,
+    Branch { next: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValueRoute {
+    pub destination: u32,
+    pub next: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallContinuation {
+    pub on_value: ValueRoute,
+    pub on_vacuum: VacuumAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instruction {
     LoadConst {
         dst: u32,
@@ -160,17 +178,33 @@ pub enum Instruction {
         target: u32,
     },
     NativeCall {
-        dst: u32,
+        continuation: CallContinuation,
         function: NativeFunction,
         arguments_start: u32,
         arguments_len: u32,
     },
     NativeMethodCall {
-        dst: u32,
+        continuation: CallContinuation,
         target: u32,
         method: NativeMethod,
         arguments_start: u32,
         arguments_len: u32,
+    },
+    IterReset {
+        iterator: u32,
+    },
+    IterNext {
+        iterator: u32,
+        source: u32,
+        continuation: CallContinuation,
+    },
+    IterDrop {
+        iterator: u32,
+    },
+    Unpack {
+        source: u32,
+        destinations_start: u32,
+        destinations_len: u32,
     },
     Print {
         src: u32,
@@ -188,4 +222,5 @@ pub struct CodeUnit {
     pub live_registers: Vec<u64>,
     pub live_words: u32,
     pub register_count: u32,
+    pub iterator_count: u32,
 }

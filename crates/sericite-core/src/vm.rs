@@ -10,17 +10,19 @@ use crate::dict::{DictAccessJob, DictBuildJob};
 use crate::error::Error;
 use crate::float::{NumericJob, NumericOperation, canonicalize, from_bits};
 use crate::heap::Handle;
-use crate::isa::Instruction;
+use crate::isa::{CallContinuation, Instruction, VacuumAction};
+use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
 use crate::native::NativeCallJob;
 use crate::output::{PrintJob, VirtualStdout};
 use crate::sequence::{IndexJob, SequenceJob, set_index};
 use crate::text::StringConcatJob;
 use crate::trace::Trace;
-use crate::value::Value;
+use crate::value::{ReturnPayload, Value};
 
 const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
 const OWNED_SLOT_BYTES: u64 = 8;
+const ITERATOR_SLOT_BYTES: u64 = size_of::<Option<NextJob>>() as u64;
 
 #[derive(Debug)]
 pub(crate) struct PendingArithmetic {
@@ -43,7 +45,22 @@ pub(crate) struct PendingConcat {
 #[derive(Debug)]
 pub(crate) struct PendingNative {
     pub(crate) job: NativeCallJob,
-    dst: u32,
+    continuation: CallContinuation,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingIteration {
+    pub(crate) job: NextJob,
+    continuation: CallContinuation,
+    iterator: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingUnpack {
+    pub(crate) job: NextJob,
+    destinations_start: u32,
+    expected: usize,
+    position: usize,
 }
 
 #[derive(Debug)]
@@ -103,6 +120,8 @@ pub(crate) enum PendingOperation {
     Index(PendingIndex),
     DictAccess(PendingDictAccess),
     DictBuild(PendingDictBuild),
+    Iteration(PendingIteration),
+    Unpack(PendingUnpack),
     Print(PrintJob),
 }
 
@@ -112,6 +131,7 @@ pub struct RegisterVm {
     owned: Vec<Handle>,
     pc: usize,
     pending: Option<PendingOperation>,
+    iterators: Vec<Option<NextJob>>,
     stdout: VirtualStdout,
     receipts: Vec<AllocationReceipt>,
     instructions_retired: u64,
@@ -122,19 +142,25 @@ impl RegisterVm {
     pub fn new(program: &CompiledProgram, meter: &mut Meter<'_>) -> Result<Self, Error> {
         let register_count = program.code.register_count as usize;
         let owned_capacity = program.code.instructions.len();
-        let estimated =
-            register_count as u64 * REGISTER_SLOT_BYTES + owned_capacity as u64 * OWNED_SLOT_BYTES;
+        let estimated = register_count as u64 * REGISTER_SLOT_BYTES
+            + owned_capacity as u64 * OWNED_SLOT_BYTES
+            + program.code.iterator_count as u64 * ITERATOR_SLOT_BYTES;
         let base = meter.allocate_scratch(estimated)?;
         let mut registers = Vec::new();
         let mut owned = Vec::new();
+        let mut iterators = Vec::new();
         if registers.try_reserve_exact(register_count).is_err()
             || owned.try_reserve_exact(owned_capacity).is_err()
+            || iterators
+                .try_reserve_exact(program.code.iterator_count as usize)
+                .is_err()
         {
             meter.release_scratch(base);
             return Err(Error::internal("VM register buffer allocation failed"));
         }
         let actual = registers.capacity() as u64 * REGISTER_SLOT_BYTES
-            + owned.capacity() as u64 * OWNED_SLOT_BYTES;
+            + owned.capacity() as u64 * OWNED_SLOT_BYTES
+            + iterators.capacity() as u64 * ITERATOR_SLOT_BYTES;
         let mut receipts = vec![base];
         if actual > estimated {
             match meter.allocate_scratch(actual - estimated) {
@@ -156,11 +182,21 @@ impl RegisterVm {
             }
             registers.push(None);
         }
+        for _ in 0..program.code.iterator_count {
+            if let Err(error) = meter.work(1) {
+                for receipt in receipts {
+                    meter.release_scratch(receipt);
+                }
+                return Err(error);
+            }
+            iterators.push(None);
+        }
         Ok(Self {
             registers,
             owned,
             pc: 0,
             pending: None,
+            iterators,
             stdout: VirtualStdout::default(),
             receipts,
             instructions_retired: 0,
@@ -249,8 +285,13 @@ impl RegisterVm {
                 PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::DictAccess(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::DictBuild(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Iteration(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Unpack(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Print(job) => job.trace_handles(visitor),
             }
+        }
+        for job in self.iterators.iter().flatten() {
+            job.trace_handles(visitor);
         }
     }
 
@@ -298,6 +339,45 @@ impl RegisterVm {
             Value::Dict(handle) => Ok(!meter.dict(handle)?.is_empty()),
             Value::Vm(_) => Ok(true),
         }
+    }
+
+    fn complete_outcome(
+        &mut self,
+        program: &CompiledProgram,
+        outcome: ReturnPayload,
+        continuation: CallContinuation,
+        owns_value: bool,
+    ) -> Result<(), Error> {
+        let next = match outcome {
+            ReturnPayload::Value(value) => {
+                let slot = self
+                    .registers
+                    .get_mut(continuation.on_value.destination as usize)
+                    .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
+                *slot = Some(value);
+                if owns_value && let Some(handle) = value.as_handle() {
+                    self.owned.push(handle);
+                }
+                continuation.on_value.next
+            }
+            ReturnPayload::Vacuum => match continuation.on_vacuum {
+                VacuumAction::MaterializeNone => {
+                    let slot = self
+                        .registers
+                        .get_mut(continuation.on_value.destination as usize)
+                        .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
+                    *slot = Some(Value::None);
+                    continuation.on_value.next
+                }
+                VacuumAction::Branch { next } => next,
+            },
+        } as usize;
+        if next >= program.code.instructions.len() {
+            return Err(Error::internal("continuation target is out of bounds"));
+        }
+        self.pc = next;
+        self.instructions_retired += 1;
+        Ok(())
     }
 
     pub fn step(
@@ -367,11 +447,8 @@ impl RegisterVm {
                 },
                 PendingOperation::Native(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
-                    Progress::Done(value) => {
-                        self.registers[pending.dst as usize] = Some(value);
-                        if let Some(handle) = value.as_handle() {
-                            self.owned.push(handle);
-                        }
+                    Progress::Done(outcome) => {
+                        let continuation = pending.continuation;
                         if let Some((created, receipt)) = pending.job.take_created() {
                             self.owned.extend(created);
                             if let Some(receipt) = receipt {
@@ -379,6 +456,76 @@ impl RegisterVm {
                             }
                         }
                         self.pending = None;
+                        self.complete_outcome(program, outcome, continuation, true)?;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::Iteration(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(outcome) => {
+                        let continuation = pending.continuation;
+                        let iterator = pending.iterator;
+                        let created = pending.job.take_created();
+                        let job = match self.pending.take() {
+                            Some(PendingOperation::Iteration(pending)) => pending.job,
+                            _ => {
+                                return Err(Error::internal(
+                                    "iteration pending state is corrupted",
+                                ));
+                            }
+                        };
+                        if matches!(outcome, ReturnPayload::Value(_)) {
+                            let slot = self
+                                .iterators
+                                .get_mut(iterator)
+                                .ok_or_else(|| Error::internal("iterator slot is out of bounds"))?;
+                            *slot = Some(job);
+                        } else {
+                            job.abort(meter)?;
+                        }
+                        self.complete_outcome(program, outcome, continuation, created.is_some())?;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::Unpack(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(outcome) => {
+                        let continuation_error = match outcome {
+                            ReturnPayload::Value(value) if pending.position < pending.expected => {
+                                let destination = *program
+                                    .code
+                                    .native_arguments
+                                    .get(pending.destinations_start as usize + pending.position)
+                                    .ok_or_else(|| {
+                                        Error::internal("unpack destination is out of bounds")
+                                    })?;
+                                let created = pending.job.take_created();
+                                self.registers[destination as usize] = Some(value);
+                                if let Some(handle) = created {
+                                    self.owned.push(handle);
+                                }
+                                pending.position += 1;
+                                return Ok(Progress::Continue);
+                            }
+                            ReturnPayload::Value(_) => {
+                                Some(Error::value("too many values to unpack"))
+                            }
+                            ReturnPayload::Vacuum if pending.position == pending.expected => None,
+                            ReturnPayload::Vacuum => {
+                                Some(Error::value("not enough values to unpack"))
+                            }
+                        };
+                        let mut pending = match self.pending.take() {
+                            Some(PendingOperation::Unpack(pending)) => pending,
+                            _ => return Err(Error::internal("unpack pending state is corrupted")),
+                        };
+                        if let Some(handle) = pending.job.take_created() {
+                            meter.release(handle)?;
+                        }
+                        pending.job.abort(meter)?;
+                        if let Some(error) = continuation_error {
+                            return Err(error);
+                        }
                         self.pc += 1;
                         self.instructions_retired += 1;
                         return Ok(Progress::Continue);
@@ -852,17 +999,20 @@ impl RegisterVm {
                 self.instructions_retired += 1;
             }
             Instruction::NativeCall {
-                dst,
+                continuation,
                 function,
                 arguments_start,
                 arguments_len,
             } => {
                 let arguments = Self::native_arguments(program, arguments_start, arguments_len)?;
                 let job = NativeCallJob::call(function, arguments, &self.registers, meter)?;
-                self.pending = Some(PendingOperation::Native(PendingNative { job, dst }));
+                self.pending = Some(PendingOperation::Native(PendingNative {
+                    job,
+                    continuation,
+                }));
             }
             Instruction::NativeMethodCall {
-                dst,
+                continuation,
                 target,
                 method,
                 arguments_start,
@@ -871,7 +1021,56 @@ impl RegisterVm {
                 let target = self.operand(target)?;
                 let arguments = Self::native_arguments(program, arguments_start, arguments_len)?;
                 let job = NativeCallJob::method(method, target, arguments, &self.registers, meter)?;
-                self.pending = Some(PendingOperation::Native(PendingNative { job, dst }));
+                self.pending = Some(PendingOperation::Native(PendingNative {
+                    job,
+                    continuation,
+                }));
+            }
+            Instruction::IterReset { iterator } | Instruction::IterDrop { iterator } => {
+                if let Some(job) = self
+                    .iterators
+                    .get_mut(iterator as usize)
+                    .ok_or_else(|| Error::internal("iterator slot is out of bounds"))?
+                    .take()
+                {
+                    job.abort(meter)?;
+                }
+                self.pc += 1;
+                self.instructions_retired += 1;
+            }
+            Instruction::IterNext {
+                iterator,
+                source,
+                continuation,
+            } => {
+                let source = self.operand(source)?;
+                let job = match self
+                    .iterators
+                    .get_mut(iterator as usize)
+                    .and_then(Option::take)
+                {
+                    Some(job) => job,
+                    None => NextJob::new(source, meter)?,
+                };
+                self.pending = Some(PendingOperation::Iteration(PendingIteration {
+                    job,
+                    continuation,
+                    iterator: iterator as usize,
+                }));
+            }
+            Instruction::Unpack {
+                source,
+                destinations_start,
+                destinations_len,
+            } => {
+                let source = self.operand(source)?;
+                let job = NextJob::new(source, meter)?;
+                self.pending = Some(PendingOperation::Unpack(PendingUnpack {
+                    job,
+                    destinations_start,
+                    expected: destinations_len as usize,
+                    position: 0,
+                }));
             }
             Instruction::Print { src } => {
                 let value = self.operand(src)?;
@@ -912,6 +1111,15 @@ impl RegisterVm {
         self.pending.take()
     }
 
+    pub(crate) fn pop_iterator(&mut self) -> Option<NextJob> {
+        for slot in &mut self.iterators {
+            if let Some(job) = slot.take() {
+                return Some(job);
+            }
+        }
+        None
+    }
+
     pub(crate) fn pop_owned(&mut self) -> Option<Handle> {
         self.owned.pop()
     }
@@ -938,8 +1146,13 @@ impl RegisterVm {
                 PendingOperation::Index(_) => {}
                 PendingOperation::DictAccess(pending) => pending.job.abort(meter)?,
                 PendingOperation::DictBuild(pending) => pending.job.abort(meter)?,
+                PendingOperation::Iteration(pending) => pending.job.abort(meter)?,
+                PendingOperation::Unpack(pending) => pending.job.abort(meter)?,
                 PendingOperation::Print(job) => job.abort(meter)?,
             }
+        }
+        for job in self.iterators.drain(..).flatten() {
+            job.abort(meter)?;
         }
         for handle in self.owned.drain(..) {
             if meter.is_live(handle) {
@@ -971,8 +1184,13 @@ impl Trace for RegisterVm {
                 PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::DictAccess(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::DictBuild(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Iteration(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Unpack(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Print(job) => job.trace_handles(visitor),
             }
+        }
+        for job in self.iterators.iter().flatten() {
+            job.trace_handles(visitor);
         }
     }
 }

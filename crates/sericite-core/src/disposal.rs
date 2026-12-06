@@ -6,6 +6,7 @@ use crate::compiler::CompiledProgram;
 use crate::engine::{EngineError, EngineScratch, EngineScratchReceipt};
 use crate::error::Error;
 use crate::heap::{Handle, VmState};
+use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::trace::Trace;
 use crate::vm::{PendingOperation, RegisterVm};
@@ -182,6 +183,19 @@ impl DisposalJob {
         meter.release_scratch(receipt);
     }
 
+    fn disassemble_next(&mut self, job: NextJob, meter: &mut Meter<'_>) -> Result<(), EngineError> {
+        self.queue
+            .trace_with(|visitor| job.trace_handles(visitor))?;
+        let queue = &mut self.queue;
+        job.abort(&mut Meter::new_deferred(
+            &mut *meter.ledger,
+            &mut *meter.heap,
+            meter.route.clone(),
+            queue,
+        ))?;
+        self.queue.take_failure()
+    }
+
     fn disassemble_pending(
         &mut self,
         pending: PendingOperation,
@@ -312,6 +326,12 @@ impl DisposalJob {
                 ))?;
                 self.queue.take_failure()?;
             }
+            PendingOperation::Iteration(pending) => {
+                self.disassemble_next(pending.job, meter)?;
+            }
+            PendingOperation::Unpack(pending) => {
+                self.disassemble_next(pending.job, meter)?;
+            }
             PendingOperation::Print(job) => {
                 self.queue
                     .trace_with(|visitor| job.trace_handles(visitor))?;
@@ -357,6 +377,9 @@ impl DisposalJob {
                 if let Some(pending) = execution.take_pending() {
                     self.queue.execution(execution)?;
                     self.disassemble_pending(pending, meter)?;
+                } else if let Some(job) = execution.pop_iterator() {
+                    self.queue.execution(execution)?;
+                    self.disassemble_next(job, meter)?;
                 } else if let Some(handle) = execution.pop_owned() {
                     self.queue.execution(execution)?;
                     self.queue.object(handle)?;

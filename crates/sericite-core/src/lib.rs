@@ -15,6 +15,7 @@ pub mod float_render;
 pub mod gc;
 pub mod heap;
 pub mod isa;
+pub mod iteration;
 pub mod job;
 pub mod native;
 pub mod output;

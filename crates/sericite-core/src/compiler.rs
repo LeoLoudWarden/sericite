@@ -5,9 +5,9 @@ use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::float_parse::FloatParseJob;
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
-    CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CodeUnit, CompareOp, INSTRUCTION_BYTES, Instruction,
-    NATIVE_ARGUMENT_BYTES, NativeFunction, NativeMethod, VARIABLE_REGISTER_BYTES,
-    VARIABLE_SLOT_BYTES,
+    CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallContinuation, CodeUnit, CompareOp,
+    INSTRUCTION_BYTES, Instruction, NATIVE_ARGUMENT_BYTES, NativeFunction, NativeMethod,
+    VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
 };
 use crate::job::Progress;
 use crate::trace::Trace;
@@ -661,9 +661,15 @@ enum Expression {
 }
 
 #[derive(Debug)]
+enum Target {
+    Name(String),
+    Tuple(Vec<Target>),
+}
+
+#[derive(Debug)]
 enum Statement {
     Assignment {
-        name: String,
+        target: Target,
         value: Expression,
     },
     IndexAssignment {
@@ -679,6 +685,12 @@ enum Statement {
     },
     While {
         test: Expression,
+        body: Vec<Statement>,
+        else_body: Vec<Statement>,
+    },
+    For {
+        target: Target,
+        iterable: Expression,
         body: Vec<Statement>,
         else_body: Vec<Statement>,
     },
@@ -1284,8 +1296,148 @@ impl Parser<'_, '_, '_, '_> {
         })
     }
 
+    fn target_name_allowed(name: &str) -> bool {
+        !matches!(
+            name,
+            "None"
+                | "True"
+                | "False"
+                | "not"
+                | "and"
+                | "or"
+                | "in"
+                | "if"
+                | "elif"
+                | "else"
+                | "while"
+                | "for"
+                | "break"
+                | "continue"
+        )
+    }
+
+    fn parse_target_primary(&mut self) -> Result<Target, Error> {
+        let token = self.token();
+        match token.kind {
+            TokenKind::Name => {
+                let name = self.text(token).to_owned();
+                if !Self::target_name_allowed(&name) {
+                    return Err(Error::syntax("cannot assign to a keyword"));
+                }
+                self.advance();
+                self.allocate_node(token.end - token.start)?;
+                Ok(Target::Name(name))
+            }
+            TokenKind::LeftParen => {
+                self.advance();
+                self.depth += 1;
+                if self.depth > self.session.limits.max_syntax_nesting {
+                    return Err(Error::compile_resource(
+                        ResourceKind::SyntaxNesting,
+                        "syntax nesting limit exceeded",
+                    ));
+                }
+                let target = self.parse_target_list()?;
+                if self.token().kind != TokenKind::RightParen {
+                    return Err(Error::syntax("expected ')' after an unpack target"));
+                }
+                self.advance();
+                self.depth -= 1;
+                Ok(target)
+            }
+            _ => Err(Error::syntax("expected an unpack target")),
+        }
+    }
+
+    fn parse_target_list(&mut self) -> Result<Target, Error> {
+        let first = self.parse_target_primary()?;
+        if self.token().kind != TokenKind::Comma {
+            return Ok(first);
+        }
+        let mut targets = vec![first];
+        while self.token().kind == TokenKind::Comma {
+            self.advance();
+            if self.token().kind == TokenKind::RightParen
+                || self.token().kind == TokenKind::Equal
+                || self.keyword("in")
+            {
+                break;
+            }
+            targets.push(self.parse_target_primary()?);
+        }
+        self.allocate_node(0)?;
+        Ok(Target::Tuple(targets))
+    }
+
+    fn parse_assignment_with_target(&mut self, target: Target) -> Result<Statement, Error> {
+        if self.token().kind != TokenKind::Equal {
+            return Err(Error::syntax("expected '=' after an unpack target"));
+        }
+        self.advance();
+        let value = self.parse_expression()?;
+        self.finish_statement()?;
+        self.allocate_node(0)?;
+        Ok(Statement::Assignment { target, value })
+    }
+
+    fn parenthesized_assignment(&mut self) -> Result<bool, Error> {
+        let mut depth = 0_usize;
+        for (offset, token) in self.tokens[self.position..].iter().enumerate() {
+            self.session.work(1)?;
+            match token.kind {
+                TokenKind::LeftParen => depth += 1,
+                TokenKind::RightParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(self
+                            .tokens
+                            .get(self.position + offset + 1)
+                            .is_some_and(|token| token.kind == TokenKind::Equal));
+                    }
+                }
+                TokenKind::Newline | TokenKind::End => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    fn parse_for(&mut self) -> Result<Statement, Error> {
+        self.advance();
+        self.allocate_node(0)?;
+        let target = self.parse_target_list()?;
+        if !self.keyword("in") {
+            return Err(Error::syntax("expected 'in' after a for target"));
+        }
+        self.advance();
+        let iterable = self.parse_expression()?;
+        self.loop_depth += 1;
+        let body = self.parse_block();
+        self.loop_depth -= 1;
+        let body = body?;
+        let else_body = if self.keyword("else") {
+            self.advance();
+            self.parse_block()?
+        } else {
+            Vec::new()
+        };
+        Ok(Statement::For {
+            target,
+            iterable,
+            body,
+            else_body,
+        })
+    }
+
     fn parse_statement(&mut self) -> Result<Statement, Error> {
         let name = self.token();
+        if name.kind == TokenKind::LeftParen {
+            if !self.parenthesized_assignment()? {
+                return Err(Error::syntax("expected a statement"));
+            }
+            let target = self.parse_target_primary()?;
+            return self.parse_assignment_with_target(target);
+        }
         if name.kind != TokenKind::Name {
             return Err(Error::syntax("expected a statement"));
         }
@@ -1294,6 +1446,9 @@ impl Parser<'_, '_, '_, '_> {
         }
         if self.keyword("while") {
             return self.parse_while();
+        }
+        if self.keyword("for") {
+            return self.parse_for();
         }
         if self.keyword("break") || self.keyword("continue") {
             if self.loop_depth == 0 {
@@ -1308,6 +1463,14 @@ impl Parser<'_, '_, '_, '_> {
             } else {
                 Statement::Continue
             });
+        }
+        if self
+            .tokens
+            .get(self.position + 1)
+            .is_some_and(|token| token.kind == TokenKind::Comma)
+        {
+            let target = self.parse_target_list()?;
+            return self.parse_assignment_with_target(target);
         }
         if self.text(name) == "print"
             && self.tokens.get(self.position + 1).map(|token| token.kind)
@@ -1352,22 +1515,7 @@ impl Parser<'_, '_, '_, '_> {
             self.allocate_node(0)?;
             return Ok(Statement::Expression(target));
         }
-        if matches!(
-            self.text(name),
-            "None"
-                | "True"
-                | "False"
-                | "not"
-                | "and"
-                | "or"
-                | "in"
-                | "if"
-                | "elif"
-                | "else"
-                | "while"
-                | "break"
-                | "continue"
-        ) {
+        if !Self::target_name_allowed(self.text(name)) {
             return Err(Error::syntax("cannot assign to a keyword"));
         }
         self.advance();
@@ -1379,7 +1527,7 @@ impl Parser<'_, '_, '_, '_> {
         self.finish_statement()?;
         self.allocate_node(name.end - name.start)?;
         Ok(Statement::Assignment {
-            name: self.text(name).to_owned(),
+            target: Target::Name(self.text(name).to_owned()),
             value,
         })
     }
@@ -1463,6 +1611,36 @@ impl CodeGenerator<'_, '_> {
         Ok(())
     }
 
+    fn patch_iter_value(&mut self, index: usize, target: u32) -> Result<(), Error> {
+        self.session.work(1)?;
+        match &mut self.code.instructions[index] {
+            Instruction::IterNext { continuation, .. } => {
+                continuation.on_value.next = target;
+            }
+            _ => {
+                return Err(Error::internal(
+                    "attempted to patch a non-iterator instruction",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn patch_iter_no_value(&mut self, index: usize, target: u32) -> Result<(), Error> {
+        self.session.work(1)?;
+        match &mut self.code.instructions[index] {
+            Instruction::IterNext { continuation, .. } => {
+                continuation.on_vacuum = VacuumAction::Branch { next: target };
+            }
+            _ => {
+                return Err(Error::internal(
+                    "attempted to patch a non-iterator instruction",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn temporary(&mut self) -> Result<u32, Error> {
         self.session.work(1)?;
         self.code.register_count = self
@@ -1471,6 +1649,20 @@ impl CodeGenerator<'_, '_> {
             .checked_add(1)
             .ok_or_else(|| Error::internal("register index overflow"))?;
         Ok(self.code.register_count - 1)
+    }
+
+    fn ordinary_continuation(&self, dst: u32) -> Result<CallContinuation, Error> {
+        let next = self
+            .current_target()?
+            .checked_add(1)
+            .ok_or_else(|| Error::internal("call successor overflow"))?;
+        Ok(CallContinuation {
+            on_value: ValueRoute {
+                destination: dst,
+                next,
+            },
+            on_vacuum: VacuumAction::MaterializeNone,
+        })
     }
 
     fn variable(&mut self, name: &str) -> Result<Option<u32>, Error> {
@@ -1760,8 +1952,9 @@ impl CodeGenerator<'_, '_> {
                 };
                 let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
                 let dst = self.temporary()?;
+                let continuation = self.ordinary_continuation(dst)?;
                 self.emit(Instruction::NativeCall {
-                    dst,
+                    continuation,
                     function,
                     arguments_start,
                     arguments_len,
@@ -1782,8 +1975,9 @@ impl CodeGenerator<'_, '_> {
                     _ => return Err(Error::name("unknown native method")),
                 };
                 let dst = self.temporary()?;
+                let continuation = self.ordinary_continuation(dst)?;
                 self.emit(Instruction::NativeMethodCall {
-                    dst,
+                    continuation,
                     target,
                     method,
                     arguments_start,
@@ -1899,17 +2093,57 @@ impl CodeGenerator<'_, '_> {
         }
     }
 
-    fn statement(&mut self, statement: &Statement) -> Result<(), Error> {
-        match statement {
-            Statement::Assignment { name, value } => {
-                let value = self.expression(value)?;
+    fn bind_target(&mut self, target: &Target, source: u32) -> Result<(), Error> {
+        match target {
+            Target::Name(name) => {
                 let dst = match self.variable(name)? {
                     Some(index) => index,
                     None => self.define_variable(name)?,
                 };
-                if value != dst {
-                    self.emit(Instruction::Move { dst, src: value })?;
+                if source != dst {
+                    self.emit(Instruction::Move { dst, src: source })?;
                 }
+                Ok(())
+            }
+            Target::Tuple(targets) => {
+                let mut destinations = Vec::new();
+                for target in targets {
+                    let register = match target {
+                        Target::Name(name) => match self.variable(name)? {
+                            Some(index) => index,
+                            None => self.define_variable(name)?,
+                        },
+                        Target::Tuple(_) => self.temporary()?,
+                    };
+                    destinations.push(register);
+                    self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+                }
+                let start = u32::try_from(self.code.native_arguments.len())
+                    .map_err(|_| Error::internal("unpack destination index overflow"))?;
+                for register in destinations.iter().copied() {
+                    self.session.work(1)?;
+                    self.code.native_arguments.push(register);
+                }
+                self.emit(Instruction::Unpack {
+                    source,
+                    destinations_start: start,
+                    destinations_len: targets.len() as u32,
+                })?;
+                for (target, register) in targets.iter().zip(destinations.iter().copied()) {
+                    if matches!(target, Target::Tuple(_)) {
+                        self.bind_target(target, register)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn statement(&mut self, statement: &Statement) -> Result<(), Error> {
+        match statement {
+            Statement::Assignment { target, value } => {
+                let value = self.expression(value)?;
+                self.bind_target(target, value)?;
             }
             Statement::IndexAssignment {
                 target,
@@ -1979,6 +2213,68 @@ impl CodeGenerator<'_, '_> {
                 let end = self.current_target()?;
                 for jump in context.break_jumps {
                     self.patch_jump(jump, end)?;
+                }
+            }
+            Statement::For {
+                target,
+                iterable,
+                body,
+                else_body,
+            } => {
+                let source = self.expression(iterable)?;
+                let iterator = self.code.iterator_count;
+                self.code.iterator_count = self
+                    .code
+                    .iterator_count
+                    .checked_add(1)
+                    .ok_or_else(|| Error::internal("iterator index overflow"))?;
+                self.emit(Instruction::IterReset { iterator })?;
+                let start = self.current_target()?;
+                let destination = match target {
+                    Target::Name(name) => match self.variable(name)? {
+                        Some(index) => index,
+                        None => self.define_variable(name)?,
+                    },
+                    Target::Tuple(_) => self.temporary()?,
+                };
+                let next = self.emit(Instruction::IterNext {
+                    iterator,
+                    source,
+                    continuation: CallContinuation {
+                        on_value: ValueRoute {
+                            destination,
+                            next: 0,
+                        },
+                        on_vacuum: VacuumAction::Branch { next: 0 },
+                    },
+                })?;
+                let item_target = self.current_target()?;
+                self.patch_iter_value(next, item_target)?;
+                if matches!(target, Target::Tuple(_)) {
+                    self.bind_target(target, destination)?;
+                }
+                self.loops.push(LoopContext {
+                    continue_target: start,
+                    break_jumps: Vec::new(),
+                });
+                let generated = self.statements(body);
+                let context = self
+                    .loops
+                    .pop()
+                    .ok_or_else(|| Error::internal("loop context is missing"))?;
+                generated?;
+                self.emit(Instruction::Jump { target: start })?;
+                let normal_exit = self.current_target()?;
+                self.patch_iter_no_value(next, normal_exit)?;
+                self.statements(else_body)?;
+                let drop = self.current_target()?;
+                self.emit(Instruction::IterDrop { iterator })?;
+                let end = self.current_target()?;
+                for jump in context.break_jumps {
+                    self.patch_jump(jump, drop)?;
+                }
+                if end != drop + 1 {
+                    return Err(Error::internal("iterator drop target is inconsistent"));
                 }
             }
             Statement::Break => {
@@ -2080,7 +2376,14 @@ fn for_each_read(
         visit(right)
     };
     match instruction {
-        Instruction::LoadConst { .. } | Instruction::Jump { .. } | Instruction::Return => {}
+        Instruction::LoadConst { .. }
+        | Instruction::Jump { .. }
+        | Instruction::IterReset { .. }
+        | Instruction::IterDrop { .. }
+        | Instruction::Return => {}
+        Instruction::IterNext { source, .. } | Instruction::Unpack { source, .. } => {
+            visit(*source)?;
+        }
         Instruction::Move { src, .. }
         | Instruction::Negate { src, .. }
         | Instruction::Not { src, .. }
@@ -2183,7 +2486,11 @@ fn for_each_read(
     Ok(())
 }
 
-fn destination(instruction: &Instruction) -> Option<u32> {
+fn for_each_definition(
+    code: &CodeUnit,
+    instruction: &Instruction,
+    mut visit: impl FnMut(u32) -> Result<(), Error>,
+) -> Result<(), Error> {
     match instruction {
         Instruction::LoadConst { dst, .. }
         | Instruction::Move { dst, .. }
@@ -2202,16 +2509,38 @@ fn destination(instruction: &Instruction) -> Option<u32> {
         | Instruction::Not { dst, .. }
         | Instruction::Len { dst, .. }
         | Instruction::Compare { dst, .. }
-        | Instruction::Contains { dst, .. }
-        | Instruction::NativeCall { dst, .. }
-        | Instruction::NativeMethodCall { dst, .. } => Some(*dst),
+        | Instruction::Contains { dst, .. } => visit(*dst)?,
+        Instruction::NativeCall { continuation, .. }
+        | Instruction::NativeMethodCall { continuation, .. }
+        | Instruction::IterNext { continuation, .. } => {
+            visit(continuation.on_value.destination)?;
+        }
+        Instruction::Unpack {
+            destinations_start,
+            destinations_len,
+            ..
+        } => {
+            let end = destinations_start
+                .checked_add(*destinations_len)
+                .ok_or_else(|| Error::internal("liveness unpack range overflow"))?;
+            for destination in code
+                .native_arguments
+                .get(*destinations_start as usize..end as usize)
+                .ok_or_else(|| Error::internal("liveness unpack range is out of bounds"))?
+            {
+                visit(*destination)?;
+            }
+        }
         Instruction::SetIndex { .. }
         | Instruction::Jump { .. }
         | Instruction::JumpIfFalse { .. }
         | Instruction::JumpIfTrue { .. }
+        | Instruction::IterReset { .. }
+        | Instruction::IterDrop { .. }
         | Instruction::Print { .. }
-        | Instruction::Return => None,
+        | Instruction::Return => {}
     }
+    Ok(())
 }
 
 fn compute_liveness(
@@ -2264,14 +2593,23 @@ fn compute_liveness(
                     add_successor(*target as usize)?;
                     add_successor(pc + 1)?;
                 }
+                Instruction::NativeCall { continuation, .. }
+                | Instruction::NativeMethodCall { continuation, .. }
+                | Instruction::IterNext { continuation, .. } => {
+                    add_successor(continuation.on_value.next as usize)?;
+                    if let VacuumAction::Branch { next } = continuation.on_vacuum {
+                        add_successor(next as usize)?;
+                    }
+                }
                 Instruction::Return => {}
                 _ => add_successor(pc + 1)?,
             }
-            if let Some(dst) = destination(instruction) {
+            for_each_definition(code, instruction, |dst| {
                 let index = dst as usize / 64;
                 let bit = 1_u64 << (dst % 64);
                 next[index] &= !bit;
-            }
+                Ok(())
+            })?;
             for_each_read(code, instruction, |register| {
                 session.work(1)?;
                 let index = register as usize / 64;
@@ -2321,6 +2659,7 @@ fn reserve_code(
         live_registers: Vec::new(),
         live_words: 0,
         register_count: 0,
+        iterator_count: 0,
     };
     if code
         .instructions
@@ -2475,6 +2814,7 @@ mod liveness_tests {
             live_registers: Vec::new(),
             live_words: 0,
             register_count,
+            iterator_count: 0,
         };
         let receipt = compute_liveness(&mut code, &mut session).unwrap();
         let work = session.work_used();

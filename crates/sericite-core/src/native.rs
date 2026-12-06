@@ -8,7 +8,7 @@ use crate::isa::{NativeFunction, NativeMethod};
 use crate::job::Progress;
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::trace::Trace;
-use crate::value::Value;
+use crate::value::{ReturnPayload, Value};
 use crate::vm::RegisterVm;
 
 #[derive(Debug)]
@@ -461,7 +461,7 @@ impl NativeCallJob {
         }
     }
 
-    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<ReturnPayload>, Error> {
         if self.finished {
             return Err(Error::internal("native call job has already finished"));
         }
@@ -512,7 +512,7 @@ impl NativeCallJob {
                 Ok(Progress::Continue) => Ok(Progress::Continue),
                 Ok(Progress::Done(value)) => {
                     self.finished = true;
-                    Ok(Progress::Done(value))
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
                 Err(error) => {
                     self.phase = NativePhase::Ready(Value::None);
@@ -523,37 +523,37 @@ impl NativeCallJob {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
-                    Ok(Progress::Done(value))
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
             NativePhase::Render(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
-                    Ok(Progress::Done(value))
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
             NativePhase::Conversion(ref mut job) => match job.step(meter) {
                 Ok(Progress::Continue) => Ok(Progress::Continue),
                 Ok(Progress::Done(value)) => {
                     self.finished = true;
-                    Ok(Progress::Done(value))
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
                 Err(error) => Err(error),
             },
             NativePhase::TerminateVm { target } => {
                 meter.terminate_vm(target)?;
                 self.finished = true;
-                Ok(Progress::Done(Value::None))
+                Ok(Progress::Done(ReturnPayload::Value(Value::None)))
             }
             NativePhase::DisposeVm { target } => {
                 meter.dispose_vm(target)?;
                 self.finished = true;
-                Ok(Progress::Done(Value::None))
+                Ok(Progress::Done(ReturnPayload::Value(Value::None)))
             }
             NativePhase::Ready(value) => {
                 self.finished = true;
-                Ok(Progress::Done(value))
+                Ok(Progress::Done(ReturnPayload::Value(value)))
             }
         }
     }
