@@ -1,52 +1,36 @@
-# Prior art and related work
+# Prior Art and Related Work
 
-Sericite does not claim that in-language isolation is a new idea. It claims the idea was proven once, abandoned unfinished for historical reasons, and is now worth completing. ([中文](prior-art.zh-CN.md))
+This document compares Safe-Tcl / Tcl, Starlark, and WebAssembly, explaining the problems each set out to solve and how their design boundaries differ from Sericite's. Sericite's own design argument is in the [design notes](design.md).
 
-## Safe-Tcl: the direct ancestor
+## 1. Safe-Tcl and Tcl
 
-Tcl has had safe interpreters as a language built-in since Tcl 7.5 (released 1996-04-21), descending from the Safe-Tcl prototype implemented by Nathaniel Borenstein and Marshall Rose in 1992. The prototype was built for "active email": code arriving over a channel — an email message — to be executed locally in a restricted interpreter. That is the same problem shape as today's LLM tool calls: code arrives over a channel (model output) and must execute locally without being trusted.
+Among existing general-purpose languages, Tcl is closest to Sericite. Safe-Tcl was originally aimed at active email: a program carried by email needed to execute in the recipient's environment without freely obtaining local capabilities. Tcl 7.5 later generalized this mechanism into the language's built-in safe interpreters. A safe interpreter can keep creating safe child interpreters, and the parent provides mediated operations to its children through aliases. In-language isolation, recursive creation, and explicit capability grants therefore all already have public Tcl implementations.
 
-The mechanism, as built into Tcl:
+But recursively creating interpreters is not the same as **recursive transparent control**. What Sericite requires is not merely isolation and restricted permissions, but that every level can drive, observe, meter, and terminate the next level, and that this control relationship holds in the same way at any lower level. Tcl's `interp` interface provides evaluation, deletion, cancellation, and some debugging information, but it does not treat lower-level execution as a uniformly inspectable object, nor does it aggregate descendant consumption into the accounts of the ancestors on the creation chain. It has recursive isolation, but has not yet formed complete recursive transparent control.
 
-- A safe interpreter starts with the dangerous commands disabled or removed (file access, `exec`, sockets, …) — zero capabilities by default.
-- The master grants mediated capabilities back through **aliases**: commands visible in the slave that execute in the master's context. The Tcl manual describes this as "protected communication (analogous to a kernel call) between a slave interpreter and its master".
-- Any slave can itself create further slaves, for which it is the master, "resulting in a hierarchy of interpreters"; a slave created by a safe interpreter is automatically safe. Recursive nesting of distrust is native to the design.
+Sericite's starting point is exactly this difference: making recursive transparent control a property the language must preserve, and further specifying its cost structure. For Safe-Tcl's history, see the [security model paper](https://www.usenix.org/publications/library/proceedings/usenix98/full_papers/levy/levy.pdf); for the current mechanism, see the [Tcl interp manual](https://www.tcl-lang.org/man/tcl8.6/TclCmd/interp.htm).
 
-Where Safe-Tcl stopped — in its own words:
+## 2. Starlark
 
-- The 1998 USENIX security-model paper (Levy, Demailly, Ousterhout, Welch) states: "Safe-Tcl currently does not prevent most denial-of-service attacks. We will address this in the future with a combination of resource controls and a kill-key that lets a user intervene when an applet misbehaves."
-- Resource controls arrived only in Tcl 8.5 via TIP 143 (2003), whose rationale concedes that "it is trivial for scripts running in even safe Tcl interpreters to conduct a denial-of-service attack". TIP 143 added exactly two kinds of limit — wall-clock time and command count — per individual interpreter. Memory limits were explicitly deferred as too expensive; output accounting does not exist. And nothing is charged upward: a limited interpreter's children inherit the time limit but get a fresh command budget — the TIP merely suggests a master "might want to" deduct quotas itself.
-- The kill-key arrived even later: `interp cancel` via TIP 285, in Tcl 8.6.
+Starlark likewise uses Python-style syntax and also emphasizes hermetic evaluation and host-injected capabilities, so it bears an obvious superficial resemblance to Sericite. Its specification requires no access to the filesystem, network, or system clock by default, and aims for determinism, hermetic evaluation, and parallel evaluation.
 
-So the historical record is: the isolation mechanism was sound and shipped in 1996; the resource-governance half was promised in 1998, delivered partially a decade later, and never delivered as a hierarchy-wide accounting model. Meanwhile the mechanism earned outside recognition: NIST's *Countermeasures for Mobile Agent Security* (2000) calls Safe Tcl "probably the best known of the safe interpreters for script-based languages". The alternative mainstream approach — Java's SecurityManager — was deprecated for removal (JEP 411, JDK 17) and permanently disabled (JEP 486, JDK 24).
+These choices serve reproducible configuration evaluation. Starlark cares about whether the host can evaluate a piece of configuration reliably, not whether that code can continue creating and governing another level of execution environment inside the language. Recursive creation, downward transparent control, and cross-level authorization are therefore not the core of its language; capabilities such as resource control are provided separately by concrete implementations and embedding interfaces.
 
-Safe-Tcl did not die because the mechanism lost. It faded with its host language's ecosystem. The padded cell lost nothing; Tcl lost the market.
+Sericite's similarity to Starlark comes mainly from syntax and the host boundary; the design problems are not the same. For the relevant goals, see the [Starlark language specification](https://starlark-lang.org/spec.html).
 
-## Comparison
+## 3. WebAssembly
 
-| | Safe-Tcl (1992/1996) | Starlark | WASM runtimes | Sericite |
-|---|---|---|---|---|
-| Isolation is a language-level statement | yes (`interp create -safe`) | no (embedding API) | no (external runtime) | yes (`VM(...)`) |
-| Recursive nesting of isolated worlds | yes (children of safe interps are safe) | no | host-mediated | yes |
-| Capability granting to children | yes (aliases) | partial (globals injection) | yes (host imports) | yes (FFI, pure-data deep copy both ways) |
-| Resource quotas | none until Tcl 8.5; then time + command count only, per interpreter, no ancestor accounting | implementation-specific (starlark-go: configurable step limit) | engine-specific (fuel/metering, not spec-level) | instructions, memory, output, files, children, depth; tighten-only; a child's consumption charged to all ancestors |
-| Parent-side introspection of a running child | none (`interp cancel` only, 8.6) | none | engine-specific | step / step_instruction / snapshot / terminate |
-| Hermetic, deterministic core | no | yes (a core goal) | yes | no (I/O and files are the point, via explicit grants) |
+WebAssembly defines a portable binary instruction format and stack-based execution semantics. Modules obtain host capabilities through explicit imports, and linear memory plus control-flow rules form its sandbox boundary. These mechanisms, like Sericite's, involve isolated execution and controlled authorization.
 
-What Sericite takes from Safe-Tcl: the padded-cell model, zero-default capabilities, granting as the only path to power, and nesting as the natural shape of distrust.
+The two operate at different levels. WebAssembly's starting point is a portable compilation target and its host boundary; Sericite's starting point is the recursive creative relationship inside the language. Module instantiation, fuel metering, and debugging interfaces can be provided by the host or runtime, but the concrete capabilities depend on the chosen environment and cannot be directly inferred from the WebAssembly core specification. The specification itself also does not require that every program possess the ability to create and transparently control a next-level environment of the same kind.
 
-What Sericite adds that Safe-Tcl never had: the quota tree (tighten-only, charged to all ancestors), and treatment of a running child as a debuggable, snapshot-able object rather than a black box.
+Thus WebAssembly can provide portable execution and host-isolation mechanisms, while Sericite specifies the creation, authorization, and governance relationships between nested environments. For the relevant definitions, see the [WebAssembly core specification](https://webassembly.github.io/spec/core/) and the [security notes](https://webassembly.org/docs/security/).
 
-What Sericite explicitly does not inherit: Safe-Tcl's premise that the host interpreter implementation is trustworthy. See the [security model](security.md) — Sericite-PY runs in the host process and is not your only boundary.
+## 4. Comparison
 
-## Sources
-
-- Levy, Demailly, Ousterhout, Welch, "The Safe-Tcl Security Model", USENIX Annual Technical Conference, 1998. <https://www.usenix.org/publications/library/proceedings/usenix98/full_papers/levy/levy.pdf>
-- Borenstein, "Email with a Mind of Its Own: The Safe-Tcl Language for Enabled Mail", IFIP WG 6.5, 1994. <http://guppylake.com/pubs/ulpaa-94.pdf>
-- Tcl 7.5 release notes (1996-04-21). <https://www.tcl-lang.org/software/tcltk/7.5.html>
-- Tcl `interp` manual (safe interpreters, aliases, hierarchy). <https://www.tcl-lang.org/man/tcl8.6/TclCmd/interp.htm>
-- TIP 143, "Resource Limits for Tcl Interpreters" (Tcl 8.5). <https://core.tcl-lang.org/tips/doc/trunk/tip/143.md>
-- TIP 285, "Script Cancellation with [interp cancel]" (Tcl 8.6). <https://core.tcl-lang.org/tips/doc/trunk/tip/285.md>
-- Jansen (NIST), "Countermeasures for Mobile Agent Security", Computer Communications 23(17), 2000. <https://csrc.nist.gov/csrc/media/projects/mobile-security-and-forensics/documents/mobile_agents/ppcountermeas.pdf>
-- JEP 411, "Deprecate the Security Manager for Removal" (JDK 17); Security Manager permanently disabled in JDK 24 (JEP 486). <https://openjdk.org/jeps/411>
-- starlark-go `Thread.SetMaxExecutionSteps`. <https://pkg.go.dev/go.starlark.net/starlark>
+| System | Mechanisms similar to Sericite | Difference in design focus |
+|---|---|---|
+| Safe-Tcl / Tcl | In-language isolation, recursive child interpreters, explicit capability mediation | Provides recursive isolation and interpreter management, but has not formed recursive transparent control covering execution observation, resource aggregation, and lifecycle governance |
+| Starlark | Python-style syntax, hermetic evaluation, host injection | Aims at deterministic, reproducible configuration evaluation; recursive creation and downward governance are not the core of its language |
+| WebAssembly | Sandbox isolation, explicit imports, host control | Aims at a portable execution format and its host boundary; does not specify the recursive creative relationship inside a language |
+| Sericite | Creates, drives, and governs isolated environments inside the language | Takes recursive transparent control as the capability baseline, carries all levels with a single control plane, and designs resource governance, execution inspection, and cross-level authorization accordingly |
