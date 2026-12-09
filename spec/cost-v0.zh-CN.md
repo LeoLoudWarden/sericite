@@ -320,3 +320,17 @@ list/tuple 保持活视图，每个实际读取元素计原生 work 1；dict 在
 `LIST_APPEND` 收指令基础成本 1 和 ListAppendJob 入口 1，每实际复制一个扩容前的既有元素计 1，写入新元素计 1。需要扩容时先按新缓冲实际容量计入 VM scratch，再逐元素浅拷贝；只有最后写入时才把新缓冲所有权并入原序列 receipt 并释放旧容量的 live 账，累计分配不退款。work 拒绝发生在复制或写入前，abort 保留原列表并释放未完成的新缓冲；目标、新元素和已复制引用全部进入 Trace。结果长度在追加前检查；当翻倍的扩容容量超过逻辑上限时，回退到实际所需容量，不得因此拒绝仍在上限内的结果。
 
 dict 推导式复用 `SET_INDEX` 与 DictAccessJob 的哈希、探针、扩容和写入成本；重复键保留首次插入位置和后写入的值。空结果容器仍复用既有 BuildSequence/BuildDict 成本。新增一致性用例不使用 `range`，后者继续留到内建补全阶段。
+
+## 实现附录：阶段 3.18 基础函数与显式帧栈
+
+每个 `def` 生成独立函数 CodeUnit，参数和局部名字在函数体生成前预声明；未命中的读取通过 `LOAD_GLOBAL` 读取根帧寄存器，不把根寄存器编号当作当前帧编号。所有函数 CodeUnit 的常量、活性图和操作数表均进入同一 CompiledProgram 的 Trace 与销毁路径。`max_emitted_instructions` 按整个 CompileSession 的实际发射总数累计，不能通过拆分函数 CodeUnit 绕过。
+
+`MAKE_FUNCTION` 收指令基础成本 1 和 FunctionBuildJob 入口 1，每实际保存一个默认参数值计 1。函数对象逻辑字节为 `64 + size_of::<Value>() * actual_default_capacity`；默认值在定义环境从左到右求值一次并浅保存。默认参数操作数先完整求值、收集寄存器，再连续写入操作数表，容器元素和嵌套调用不得交错父级区间。函数相等按 Handle 身份，函数不可作为 dict 键。
+
+`CALL` 收指令基础成本 1 和 FunctionCallJob 入口 1。参数绑定槽初始化每槽计 1；每个实际检查的关键字候选参数名计 1；每个实参绑定计 1；每个检查或填充默认值的参数计 1；新帧每个逻辑寄存器和内部迭代器槽初始化各计 1；每个参数写入新帧计 1。缺参、多参、未知关键字和重复绑定使用 `arity_error`，重复显式关键字标签、位置实参跟在关键字后为编译期 `syntax_error`。
+
+帧逻辑字节为固定 64 字节加实际寄存器与内部迭代器容量。调用者按链式 Frame 保存，根帧单独保存，因此 `LOAD_GLOBAL` 只收指令基础成本 1，不扫描调用链。`max_frames` 包含根帧，在安装新帧前沿 AccountRoute 检查；递归通过 VM 帧切换执行，不调用宿主递归。CALL 只有在被调用者返回并完成调用 continuation 后才退休。
+
+`RETURN` 收指令基础成本 1；返回清理每个实际迭代器槽、寄存器槽和帧 receipt 各计 1。裸返回和自然结束产生 Vacuum，带值返回产生 Value；普通调用 continuation 将 Vacuum 物化为 None。返回清理期间调用者已恢复，被调用者 Frame 由 pending Job 持有；清理 Job 只追踪 payload 和尚未拆除的迭代器，不把已经死亡的寄存器槽继续当作 GC root。`STOP` 只用于根帧并收指令基础成本 1。
+
+挂起调用者、根帧、部分初始化的新帧、函数默认参数和返回 payload 全部接入 Trace、普通 dispose 与增量 DisposalJob。调用和返回的每个续跑片最多计一个工作单位；精确 `k-1/k`、调用深度、逐步 GC 和嵌套 VM 中运行函数的销毁均有专项测试。

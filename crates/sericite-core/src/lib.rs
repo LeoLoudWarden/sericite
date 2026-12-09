@@ -12,6 +12,7 @@ pub mod error;
 pub mod float;
 pub mod float_parse;
 pub mod float_render;
+pub mod function;
 pub mod gc;
 pub mod heap;
 pub mod isa;

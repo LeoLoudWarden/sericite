@@ -364,7 +364,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         .map_err(EngineError::InvalidGraph)?
                     {
                         Object::BigInt(_) | Object::String(_) => {}
-                        Object::Sequence(_) | Object::Dict(_) => {
+                        Object::Sequence(_) | Object::Dict(_) | Object::Function(_) => {
                             self.current = Some(ObjectCursor {
                                 handle,
                                 cursor: 0,
@@ -418,6 +418,23 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             current.cursor += 1;
                             self.mark_value(kernel, value)?;
                         }
+                    } else {
+                        self.current = None;
+                    }
+                    return Ok(Progress::Continue);
+                }
+                if matches!(kernel.heap.object(current.handle), Ok(Object::Function(_))) {
+                    let value = kernel
+                        .heap
+                        .function(current.handle)
+                        .map_err(EngineError::InvalidGraph)?
+                        .defaults
+                        .get(current.cursor)
+                        .copied();
+                    if let Some(value) = value {
+                        kernel.engine.work(1)?;
+                        self.current.as_mut().unwrap().cursor += 1;
+                        self.mark_value(kernel, value)?;
                     } else {
                         self.current = None;
                     }

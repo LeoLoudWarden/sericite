@@ -33,7 +33,7 @@ fn source_compiles_to_register_instructions_without_runtime_work() {
             .iter()
             .any(|instruction| matches!(instruction, Instruction::Add { .. }))
     );
-    assert_eq!(program.code.instructions.last(), Some(&Instruction::Return));
+    assert_eq!(program.code.instructions.last(), Some(&Instruction::Stop));
     let vm = RegisterVm::new(&program, &mut kernel.meter(kernel.route(&[root]).unwrap())).unwrap();
     dispose(&mut kernel, vm, program);
     assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);

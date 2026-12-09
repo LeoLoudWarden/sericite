@@ -16,6 +16,7 @@ pub enum Value {
     List(Handle),
     Tuple(Handle),
     Dict(Handle),
+    Function(Handle),
     Vm(Handle),
 }
 
@@ -33,6 +34,7 @@ impl Value {
             | Self::List(handle)
             | Self::Tuple(handle)
             | Self::Dict(handle)
+            | Self::Function(handle)
             | Self::Vm(handle) => Some(handle),
             Self::None | Self::Bool(_) | Self::Float(_) => None,
         }
@@ -70,6 +72,13 @@ impl Value {
     pub const fn as_dict(self) -> Option<Handle> {
         match self {
             Self::Dict(handle) => Some(handle),
+            _ => None,
+        }
+    }
+
+    pub const fn as_function(self) -> Option<Handle> {
+        match self {
+            Self::Function(handle) => Some(handle),
             _ => None,
         }
     }

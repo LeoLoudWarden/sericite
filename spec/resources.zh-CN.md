@@ -20,7 +20,7 @@
 | 类别 | 字段 | 限制对象 | 用量性质 |
 |---|---|---|---|
 | 执行 | `max_work` | VM 及其后代的累计抽象工作 | 累计，可不设本层上限 |
-| 调用 | `max_call_depth` | 单 VM 的活跃逻辑调用帧 | 当前结构量 |
+| 调用 | `max_frames` | 单 VM 的活跃逻辑调用帧，包含根帧 | 当前结构量 |
 | 堆内存 | `max_live_heap_bytes` | 归本账户约束的当前存活自管堆字节 | 当前量，回收后可下降 |
 | 分配 | `max_allocation_bytes` | 累计分配的自管堆字节 | 累计，可不设本层上限 |
 | 对象 | `max_heap_objects` | 当前存活的自管堆对象数 | 当前结构量 |
@@ -39,7 +39,7 @@
 
 这组字段取代旧版 `max_instructions`、`max_total_bytes`、`max_string_bytes` 等混合或近似口径。实现不得以兼容为由把旧字段逐个复制到新核心。
 
-当前纵切面实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects`、`max_integer_bits`、`max_text_codepoints`、`max_sequence_length`、`max_mapping_entries`、`max_output_octets`、`max_nesting_depth` 和 `max_live_descendants`。其他字段仍是后续模块必须遵守的目标契约，不表示当前核心已经具备对应语言功能。
+当前纵切面实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects`、`max_integer_bits`、`max_text_codepoints`、`max_sequence_length`、`max_mapping_entries`、`max_output_octets`、`max_nesting_depth`、`max_live_descendants` 和 `max_frames`。其他字段仍是后续模块必须遵守的目标契约，不表示当前核心已经具备对应语言功能。
 
 阶段 2 已加入 root `CompileSession` 的五项局部限制和独立 work 账；编译产物使用目标账户的内存账，root 编译不消耗运行 work。脚本 `VM()` 的最小 caller→child 编译路由已接入；`exec`、import 和完整 caller/home/target 规则尚未接入。
 
@@ -78,6 +78,10 @@ CollectionPolicy 的 `min_allocation_bytes` 默认关闭；设置后，宿主在
 阶段 3.15 的深比较与序列成员判断使用按 64 帧块增长的 VM scratch，实际容量进入当前 AccountRoute 的 live/累计分配账，完成或 abort 归还。活跃对象对、dict 查找和渲染帧都纳入 pending Trace；work 或 scratch 拒绝不丢失游标。容器 print 使用固定 64 帧栈，循环和深度降级不产生宿主递归。
 
 `str`/`repr` 的结果字符串按实际 UTF-8 容量增长，逐字节计 work、维护码点数并检查 `max_text_codepoints`，但不计 `output_octets`。只有 print 提交结果时才进入 stdout 账。部分渲染结果与比较/渲染 scratch 在失败和销毁路径释放，累计账不退款。
+
+## 调用帧资源
+
+阶段 3.18 的 `max_frames` 是有限 `u32`，默认 100，根帧计入深度 1。每次脚本函数调用在安装新帧前沿 AccountRoute 检查全部相关账户，拒绝时不修改当前帧。函数对象按 `64 + size_of::<Value>() * actual_default_capacity` 入账；每个活跃帧另有固定 64 字节及其实际寄存器、内部迭代器容量。调用者帧链式保存，根帧单独保存，挂起与返回清理中的帧都进入对象图 root 和销毁路径。
 
 ## 继承与路由
 

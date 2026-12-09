@@ -10,6 +10,7 @@ pub const STRING_OVERHEAD_BYTES: u64 = 64;
 pub const VM_OVERHEAD_BYTES: u64 = 64;
 pub const SEQUENCE_OVERHEAD_BYTES: u64 = 64;
 pub const DICT_OVERHEAD_BYTES: u64 = 64;
+pub const FUNCTION_OVERHEAD_BYTES: u64 = 64;
 pub const DICT_ENTRY_BYTES: u64 = size_of::<DictEntry>() as u64;
 pub const DICT_SLOT_BYTES: u64 = size_of::<Option<usize>>() as u64;
 
@@ -223,11 +224,28 @@ impl DictValue {
 }
 
 #[derive(Debug)]
+pub struct FunctionValue {
+    pub(crate) definition: u32,
+    pub(crate) defaults: Vec<Value>,
+}
+
+impl FunctionValue {
+    pub fn definition(&self) -> u32 {
+        self.definition
+    }
+
+    pub fn defaults(&self) -> &[Value] {
+        &self.defaults
+    }
+}
+
+#[derive(Debug)]
 pub enum Object {
     BigInt(BigInt),
     String(StringValue),
     Sequence(SequenceValue),
     Dict(DictValue),
+    Function(FunctionValue),
     Vm(VmObject),
 }
 
@@ -257,6 +275,11 @@ impl Trace for Object {
                 for entry in &dict.entries {
                     entry.key.trace_handles(visitor);
                     entry.value.trace_handles(visitor);
+                }
+            }
+            Self::Function(function) => {
+                for value in &function.defaults {
+                    value.trace_handles(visitor);
                 }
             }
             Self::Vm(vm) => vm.trace_handles(visitor),
@@ -474,6 +497,25 @@ impl Heap {
         match &mut object.object {
             Object::Dict(dict) => Ok((dict, &mut object.receipt)),
             _ => Err(Error::internal("heap handle is not a dict")),
+        }
+    }
+
+    pub fn function(&self, handle: Handle) -> Result<&FunctionValue, Error> {
+        match self.object(handle)? {
+            Object::Function(function) => Ok(function),
+            _ => Err(Error::internal("heap handle is not a function")),
+        }
+    }
+
+    pub fn function_mut(&mut self, handle: Handle) -> Result<&mut FunctionValue, Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::Function(function) => Ok(function),
+            _ => Err(Error::internal("heap handle is not a function")),
         }
     }
 

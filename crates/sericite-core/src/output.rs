@@ -805,10 +805,14 @@ impl PrintJob {
                 Value::List(_) | Value::Tuple(_) | Value::Dict(_) => ValuePrintPhase::Sequence(
                     Box::new(SequencePrintJob::new(value, meter, trailing_newline)?),
                 ),
-                Value::Vm(_) => {
+                Value::Function(_) | Value::Vm(_) => {
                     meter.work(1)?;
                     ValuePrintPhase::Scalar {
-                        bytes: b"<VM>",
+                        bytes: if matches!(value, Value::Function(_)) {
+                            b"<function>"
+                        } else {
+                            b"<VM>"
+                        },
                         position: 0,
                     }
                 }

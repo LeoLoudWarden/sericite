@@ -95,7 +95,11 @@ impl KeyHashJob {
                 position: 0,
                 accumulator: FNV_OFFSET ^ 0x5354_5249_4e47,
             },
-            Value::List(_) | Value::Tuple(_) | Value::Dict(_) | Value::Vm(_) => {
+            Value::List(_)
+            | Value::Tuple(_)
+            | Value::Dict(_)
+            | Value::Function(_)
+            | Value::Vm(_) => {
                 return Err(Error::type_error("dict key is not hashable"));
             }
         };

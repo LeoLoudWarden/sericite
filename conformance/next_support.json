@@ -95,7 +95,17 @@
     "comprehension_dict_duplicate_keys_and_empty_result",
     "comprehension_non_iterable_is_type_error",
     "comprehension_unpack_length_is_value_error",
-    "comprehension_set_and_generator_forms_are_syntax_errors"
+    "comprehension_set_and_generator_forms_are_syntax_errors",
+    "function_positional_keyword_defaults_and_alias",
+    "function_default_container_is_shared",
+    "function_bare_natural_and_forwarded_return",
+    "function_direct_and_mutual_recursion",
+    "function_reads_global_from_definition_module",
+    "function_assigned_name_is_local_before_assignment",
+    "function_missing_argument_is_arity_error",
+    "function_unknown_keyword_is_arity_error",
+    "function_duplicate_binding_is_arity_error",
+    "function_nested_calls_and_containers"
   ],
   "unsupported": {
     "arithmetic_precedence_and_right_associative_power": "missing_multi_argument_print",

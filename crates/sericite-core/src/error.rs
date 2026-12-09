@@ -13,6 +13,7 @@ pub enum ErrorKind {
     IndexError,
     KeyError,
     ValueError,
+    ArityError,
     InternalError,
 }
 
@@ -32,6 +33,7 @@ pub enum ResourceKind {
     SourceBytes,
     SyntaxNesting,
     EmittedInstructions,
+    Frames,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +106,10 @@ impl Error {
 
     pub const fn value(message: &'static str) -> Self {
         Self::new(ErrorKind::ValueError, message)
+    }
+
+    pub const fn arity(message: &'static str) -> Self {
+        Self::new(ErrorKind::ArityError, message)
     }
 
     pub const fn internal(message: &'static str) -> Self {

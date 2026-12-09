@@ -2,8 +2,9 @@ use crate::disposal::{DisposalJob, DisposalQueue};
 use crate::error::{Error, ResourceKind};
 use crate::heap::{
     BIGINT_OVERHEAD_BYTES, BigInt, DICT_ENTRY_BYTES, DICT_OVERHEAD_BYTES, DICT_SLOT_BYTES,
-    DictMigration, DictValue, Handle, Heap, Object, SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES,
-    SequenceValue, StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
+    DictMigration, DictValue, FUNCTION_OVERHEAD_BYTES, FunctionValue, Handle, Heap, Object,
+    SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES, SequenceValue, StringValue, VM_OVERHEAD_BYTES,
+    VmObject, VmState,
 };
 use crate::output::VirtualStdout;
 use crate::value::{SequenceKind, Value};
@@ -36,6 +37,7 @@ pub struct ResourceLimits {
     pub max_output_octets: Option<u64>,
     pub max_nesting_depth: u32,
     pub max_live_descendants: u64,
+    pub max_frames: u32,
 }
 
 impl Default for ResourceLimits {
@@ -52,6 +54,7 @@ impl Default for ResourceLimits {
             max_output_octets: Some(1024 * 1024),
             max_nesting_depth: 64,
             max_live_descendants: 1024,
+            max_frames: 100,
         }
     }
 }
@@ -636,6 +639,19 @@ impl<'a> Meter<'a> {
         self.ledger.check_sequence_length(&self.route, length)
     }
 
+    pub fn check_frames(&self, depth: u32) -> Result<(), Error> {
+        for &id in &self.route.accounts {
+            if depth > self.ledger.account(id)?.limits.max_frames {
+                return Err(Error::resource(
+                    ResourceKind::Frames,
+                    id,
+                    "call depth limit exceeded",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn check_mapping_entries(&self, entries: u64) -> Result<(), Error> {
         self.ledger.check_mapping_entries(&self.route, entries)
     }
@@ -914,8 +930,70 @@ impl<'a> Meter<'a> {
         Ok(self.heap.insert(index, Object::Dict(dict), receipt))
     }
 
+    pub fn allocate_function(
+        &mut self,
+        definition: u32,
+        default_capacity: usize,
+    ) -> Result<Handle, Error> {
+        let payload = (default_capacity as u64)
+            .checked_mul(size_of::<Value>() as u64)
+            .ok_or_else(|| Error::internal("function defaults size overflow"))?;
+        let requested_bytes = FUNCTION_OVERHEAD_BYTES
+            .checked_add(payload)
+            .ok_or_else(|| Error::internal("function allocation size overflow"))?;
+        let requested = Charge::allocation(requested_bytes, 1);
+        self.ledger.charge(&self.route, requested)?;
+        let mut function = FunctionValue {
+            definition,
+            defaults: Vec::new(),
+        };
+        if function
+            .defaults
+            .try_reserve_exact(default_capacity)
+            .is_err()
+        {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.route.accounts[0],
+                "function defaults allocation could not be reserved",
+            ));
+        }
+        let actual_bytes = FUNCTION_OVERHEAD_BYTES
+            + function.defaults.capacity() as u64 * size_of::<Value>() as u64;
+        if actual_bytes > requested_bytes {
+            let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger
+                    .rollback(&self.route, Charge::allocation(actual_bytes, 1));
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: actual_bytes,
+            objects: 1,
+        };
+        Ok(self.heap.insert(index, Object::Function(function), receipt))
+    }
+
     pub fn dict(&self, handle: Handle) -> Result<&DictValue, Error> {
         self.heap.dict(handle)
+    }
+
+    pub fn function(&self, handle: Handle) -> Result<&FunctionValue, Error> {
+        self.heap.function(handle)
+    }
+
+    pub fn function_mut(&mut self, handle: Handle) -> Result<&mut FunctionValue, Error> {
+        self.heap.function_mut(handle)
     }
 
     pub fn dict_mut(&mut self, handle: Handle) -> Result<&mut DictValue, Error> {

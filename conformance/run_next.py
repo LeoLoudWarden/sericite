@@ -31,6 +31,7 @@ ERROR_KINDS = {
     10: "index_error",
     11: "value_error",
     12: "key_error",
+    13: "arity_error",
 }
 COMPILE_ERROR_STATUSES = {4, 5}
 COMPILE_WORK = 10_000_000

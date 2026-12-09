@@ -5,9 +5,10 @@ use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::float_parse::FloatParseJob;
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
-    CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallContinuation, CodeUnit, CompareOp,
-    INSTRUCTION_BYTES, Instruction, NATIVE_ARGUMENT_BYTES, NativeFunction, NativeMethod,
-    VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
+    CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallContinuation, CallOperand,
+    CodeUnit, CompareOp, FunctionDefinition, INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES,
+    NATIVE_ARGUMENT_BYTES, NativeFunction, NativeMethod, VARIABLE_REGISTER_BYTES,
+    VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
 };
 use crate::job::Progress;
 use crate::trace::Trace;
@@ -42,6 +43,7 @@ pub struct CompileSession<'a> {
     owner: AccountId,
     limits: CompileLimits,
     work_used: u64,
+    emitted_instructions: u64,
     temporary: Vec<AllocationReceipt>,
     persistent_route: Option<AccountRoute>,
     charge_runtime: bool,
@@ -65,6 +67,7 @@ impl<'a> CompileSession<'a> {
             owner,
             limits,
             work_used: 0,
+            emitted_instructions: 0,
             temporary: Vec::new(),
             persistent_route: None,
             charge_runtime: false,
@@ -614,6 +617,18 @@ struct ComprehensionClause {
 }
 
 #[derive(Debug)]
+struct Parameter {
+    name: String,
+    default: Option<Expression>,
+}
+
+#[derive(Debug)]
+struct Argument {
+    value: Expression,
+    keyword: Option<String>,
+}
+
+#[derive(Debug)]
 enum Expression {
     None,
     Bool(bool),
@@ -651,6 +666,10 @@ enum Expression {
     NativeCall {
         name: String,
         arguments: Vec<Expression>,
+    },
+    Call {
+        target: Box<Expression>,
+        arguments: Vec<Argument>,
     },
     NativeMethodCall {
         target: Box<Expression>,
@@ -695,6 +714,13 @@ enum Statement {
     },
     Print(Expression),
     Expression(Expression),
+    Function {
+        name: String,
+        parameters: Vec<Parameter>,
+        body: Vec<Statement>,
+        nodes: usize,
+    },
+    Return(Option<Expression>),
     If {
         branches: Vec<(Expression, Vec<Statement>)>,
         else_body: Vec<Statement>,
@@ -720,6 +746,7 @@ struct Parser<'source, 'tokens, 'session, 'meter> {
     position: usize,
     depth: u32,
     loop_depth: u32,
+    function_depth: u32,
     nodes: usize,
     session: &'session mut CompileSession<'meter>,
 }
@@ -788,8 +815,81 @@ impl Parser<'_, '_, '_, '_> {
         Ok(arguments)
     }
 
+    fn parse_call_arguments(&mut self) -> Result<Vec<Argument>, Error> {
+        if self.token().kind != TokenKind::LeftParen {
+            return Err(Error::syntax("expected '(' after a callable expression"));
+        }
+        self.advance();
+        self.depth += 1;
+        if self.depth > self.session.limits.max_syntax_nesting {
+            return Err(Error::compile_resource(
+                ResourceKind::SyntaxNesting,
+                "syntax nesting limit exceeded",
+            ));
+        }
+        let mut arguments: Vec<Argument> = Vec::new();
+        let mut saw_keyword = false;
+        if self.token().kind != TokenKind::RightParen {
+            loop {
+                let keyword = if self.token().kind == TokenKind::Name
+                    && self.tokens.get(self.position + 1).map(|token| token.kind)
+                        == Some(TokenKind::Equal)
+                {
+                    let token = self.token();
+                    let name = self.text(token).to_owned();
+                    for argument in &arguments {
+                        self.session.work(1)?;
+                        if argument.keyword.as_deref() == Some(name.as_str()) {
+                            return Err(Error::syntax("duplicate keyword argument"));
+                        }
+                    }
+                    self.advance();
+                    self.advance();
+                    self.allocate_node(token.end - token.start)?;
+                    saw_keyword = true;
+                    Some(name)
+                } else {
+                    if saw_keyword {
+                        return Err(Error::syntax("positional argument follows a keyword"));
+                    }
+                    None
+                };
+                let value = self.parse_expression()?;
+                arguments
+                    .try_reserve(1)
+                    .map_err(|_| Error::internal("call argument allocation failed"))?;
+                arguments.push(Argument { value, keyword });
+                if self.token().kind != TokenKind::Comma {
+                    break;
+                }
+                self.advance();
+                if self.token().kind == TokenKind::RightParen {
+                    break;
+                }
+            }
+        }
+        if self.token().kind != TokenKind::RightParen {
+            return Err(Error::syntax("expected ')' after call arguments"));
+        }
+        self.advance();
+        self.depth -= 1;
+        Ok(arguments)
+    }
+
     fn parse_postfix(&mut self, mut expression: Expression) -> Result<Expression, Error> {
         loop {
+            if self.token().kind == TokenKind::LeftParen {
+                if matches!(&expression, Expression::Name(name) if name == "range") {
+                    return Err(Error::syntax("range is not implemented yet"));
+                }
+                let arguments = self.parse_call_arguments()?;
+                self.allocate_node(0)?;
+                expression = Expression::Call {
+                    target: Box::new(expression),
+                    arguments,
+                };
+                continue;
+            }
             if self.token().kind == TokenKind::Dot {
                 self.advance();
                 let method = self.token();
@@ -977,7 +1077,9 @@ impl Parser<'_, '_, '_, '_> {
                     "None" => Ok(Expression::None),
                     "True" => Ok(Expression::Bool(true)),
                     "False" => Ok(Expression::Bool(false)),
-                    "not" | "and" | "or" | "in" => Err(Error::syntax("expected an expression")),
+                    "not" | "and" | "or" | "in" | "def" | "return" => {
+                        Err(Error::syntax("expected an expression"))
+                    }
                     _ => Ok(Expression::Name(self.text(token).to_owned())),
                 }
             }
@@ -1391,6 +1493,8 @@ impl Parser<'_, '_, '_, '_> {
                 | "for"
                 | "break"
                 | "continue"
+                | "def"
+                | "return"
         )
     }
 
@@ -1480,6 +1584,94 @@ impl Parser<'_, '_, '_, '_> {
         Ok(false)
     }
 
+    fn parse_def(&mut self) -> Result<Statement, Error> {
+        let nodes = self.nodes;
+        self.advance();
+        self.allocate_node(0)?;
+        let name = self.token();
+        if name.kind != TokenKind::Name || !Self::target_name_allowed(self.text(name)) {
+            return Err(Error::syntax("expected a function name"));
+        }
+        let name = self.text(name).to_owned();
+        self.advance();
+        self.allocate_node(name.len())?;
+        if self.token().kind != TokenKind::LeftParen {
+            return Err(Error::syntax("expected '(' after a function name"));
+        }
+        self.advance();
+        self.depth += 1;
+        if self.depth > self.session.limits.max_syntax_nesting {
+            return Err(Error::compile_resource(
+                ResourceKind::SyntaxNesting,
+                "syntax nesting limit exceeded",
+            ));
+        }
+        let mut parameters: Vec<Parameter> = Vec::new();
+        let mut saw_default = false;
+        if self.token().kind != TokenKind::RightParen {
+            loop {
+                let parameter = self.token();
+                if parameter.kind != TokenKind::Name
+                    || !Self::target_name_allowed(self.text(parameter))
+                {
+                    return Err(Error::syntax("expected a parameter name"));
+                }
+                let parameter_name = self.text(parameter).to_owned();
+                for existing in &parameters {
+                    self.session.work(1)?;
+                    if existing.name == parameter_name {
+                        return Err(Error::syntax("duplicate parameter name"));
+                    }
+                }
+                self.advance();
+                self.allocate_node(parameter.end - parameter.start)?;
+                let default = if self.token().kind == TokenKind::Equal {
+                    self.advance();
+                    saw_default = true;
+                    Some(self.parse_expression()?)
+                } else {
+                    if saw_default {
+                        return Err(Error::syntax("required parameter follows a default"));
+                    }
+                    None
+                };
+                parameters
+                    .try_reserve(1)
+                    .map_err(|_| Error::internal("parameter allocation failed"))?;
+                parameters.push(Parameter {
+                    name: parameter_name,
+                    default,
+                });
+                if self.token().kind != TokenKind::Comma {
+                    break;
+                }
+                self.advance();
+                if self.token().kind == TokenKind::RightParen {
+                    break;
+                }
+            }
+        }
+        if self.token().kind != TokenKind::RightParen {
+            return Err(Error::syntax("expected ')' after parameters"));
+        }
+        self.advance();
+        self.depth -= 1;
+        let loop_depth = self.loop_depth;
+        self.loop_depth = 0;
+        self.function_depth += 1;
+        let body = self.parse_block();
+        self.function_depth -= 1;
+        self.loop_depth = loop_depth;
+        let body = body?;
+        let nodes = self.nodes - nodes;
+        Ok(Statement::Function {
+            name,
+            parameters,
+            body,
+            nodes,
+        })
+    }
+
     fn parse_for(&mut self) -> Result<Statement, Error> {
         self.advance();
         self.allocate_node(0)?;
@@ -1518,6 +1710,26 @@ impl Parser<'_, '_, '_, '_> {
         }
         if name.kind != TokenKind::Name {
             return Err(Error::syntax("expected a statement"));
+        }
+        if self.keyword("def") {
+            return self.parse_def();
+        }
+        if self.keyword("return") {
+            if self.function_depth == 0 {
+                return Err(Error::syntax("return used outside a function"));
+            }
+            self.advance();
+            let value = if matches!(
+                self.token().kind,
+                TokenKind::Newline | TokenKind::Dedent | TokenKind::End
+            ) {
+                None
+            } else {
+                Some(self.parse_expression()?)
+            };
+            self.finish_statement()?;
+            self.allocate_node(0)?;
+            return Ok(Statement::Return(value));
         }
         if self.keyword("if") {
             return self.parse_if();
@@ -1660,20 +1872,24 @@ enum ComprehensionBody<'a> {
 struct CodeGenerator<'a, 'b> {
     session: &'b mut CompileSession<'a>,
     code: CodeUnit,
+    functions: Vec<FunctionDefinition>,
     receipts: Vec<AllocationReceipt>,
     loops: Vec<LoopContext>,
     comprehension_scopes: Vec<ComprehensionScope>,
+    globals: Option<Vec<(String, u32)>>,
+    in_function: bool,
 }
 
 impl CodeGenerator<'_, '_> {
     fn emit(&mut self, instruction: Instruction) -> Result<usize, Error> {
-        if self.code.instructions.len() as u64 >= self.session.limits.max_emitted_instructions {
+        if self.session.emitted_instructions >= self.session.limits.max_emitted_instructions {
             return Err(Error::compile_resource(
                 ResourceKind::EmittedInstructions,
                 "emitted instruction limit exceeded",
             ));
         }
         self.session.work(1)?;
+        self.session.emitted_instructions += 1;
         let index = self.code.instructions.len();
         self.code.instructions.push(instruction);
         Ok(index)
@@ -1786,6 +2002,19 @@ impl CodeGenerator<'_, '_> {
         Ok(None)
     }
 
+    fn global_variable(&mut self, name: &str) -> Result<Option<u32>, Error> {
+        let Some(globals) = &self.globals else {
+            return Ok(None);
+        };
+        for (candidate, register) in globals {
+            self.session.work(1)?;
+            if candidate == name {
+                return Ok(Some(*register));
+            }
+        }
+        Ok(None)
+    }
+
     fn define_variable(&mut self, name: &str) -> Result<u32, Error> {
         let index = self.code.register_count;
         self.code.register_count = self
@@ -1800,6 +2029,66 @@ impl CodeGenerator<'_, '_> {
         )?;
         self.receipts.push(receipt);
         Ok(index)
+    }
+
+    fn declare_variable(&mut self, name: &str) -> Result<(), Error> {
+        if self.variable(name)?.is_none() {
+            self.define_variable(name)?;
+        }
+        Ok(())
+    }
+
+    fn predeclare_target(&mut self, target: &Target) -> Result<(), Error> {
+        match target {
+            Target::Name(name) => self.declare_variable(name),
+            Target::Tuple(targets) => {
+                for target in targets {
+                    self.predeclare_target(target)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn predeclare_statements(&mut self, statements: &[Statement]) -> Result<(), Error> {
+        for statement in statements {
+            match statement {
+                Statement::Assignment { target, .. } => self.predeclare_target(target)?,
+                Statement::Function { name, .. } => self.declare_variable(name)?,
+                Statement::If {
+                    branches,
+                    else_body,
+                } => {
+                    for (_, body) in branches {
+                        self.predeclare_statements(body)?;
+                    }
+                    self.predeclare_statements(else_body)?;
+                }
+                Statement::While {
+                    body, else_body, ..
+                } => {
+                    self.predeclare_statements(body)?;
+                    self.predeclare_statements(else_body)?;
+                }
+                Statement::For {
+                    target,
+                    body,
+                    else_body,
+                    ..
+                } => {
+                    self.predeclare_target(target)?;
+                    self.predeclare_statements(body)?;
+                    self.predeclare_statements(else_body)?;
+                }
+                Statement::IndexAssignment { .. }
+                | Statement::Print(_)
+                | Statement::Expression(_)
+                | Statement::Return(_)
+                | Statement::Break
+                | Statement::Continue => {}
+            }
+        }
+        Ok(())
     }
 
     fn comprehension_variable(&mut self, name: &str) -> Result<Option<u32>, Error> {
@@ -1961,6 +2250,41 @@ impl CodeGenerator<'_, '_> {
         }
         let len = u32::try_from(arguments.len())
             .map_err(|_| Error::internal("native argument count overflow"))?;
+        Ok((start, len))
+    }
+
+    fn call_keyword(&mut self, name: &str) -> Result<u32, Error> {
+        for (index, candidate) in self.code.call_keywords.iter().enumerate() {
+            self.session.work(1)?;
+            if candidate == name {
+                return Ok(index as u32);
+            }
+        }
+        let index = self.code.call_keywords.len() as u32;
+        self.code.call_keywords.push(name.to_owned());
+        let receipt = self
+            .session
+            .allocate_persistent(KEYWORD_SLOT_BYTES + name.len() as u64)?;
+        self.receipts.push(receipt);
+        Ok(index)
+    }
+
+    fn call_arguments(&mut self, arguments: &[Argument]) -> Result<(u32, u32), Error> {
+        let mut operands = Vec::new();
+        for argument in arguments {
+            let register = self.expression(&argument.value)?;
+            let keyword = match &argument.keyword {
+                Some(name) => Some(self.call_keyword(name)?),
+                None => None,
+            };
+            self.session.allocate_temporary(CALL_OPERAND_BYTES)?;
+            operands.push(CallOperand { register, keyword });
+        }
+        let start = u32::try_from(self.code.call_operands.len())
+            .map_err(|_| Error::internal("call operand index overflow"))?;
+        self.code.call_operands.extend(operands);
+        let len = u32::try_from(arguments.len())
+            .map_err(|_| Error::internal("call argument count overflow"))?;
         Ok((start, len))
     }
 
@@ -2128,9 +2452,17 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::LoadConst { dst, constant })?;
                 Ok(dst)
             }
-            Expression::Name(name) => self
-                .variable(name)?
-                .ok_or_else(|| Error::name("undefined name in minimal compiler")),
+            Expression::Name(name) => {
+                if let Some(register) = self.variable(name)? {
+                    return Ok(register);
+                }
+                if let Some(source) = self.global_variable(name)? {
+                    let dst = self.temporary()?;
+                    self.emit(Instruction::LoadGlobal { dst, source })?;
+                    return Ok(dst);
+                }
+                Err(Error::name("undefined name in minimal compiler"))
+            }
             Expression::Not(value) => {
                 let src = self.expression(value)?;
                 let dst = self.temporary()?;
@@ -2232,6 +2564,19 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::NativeCall {
                     continuation,
                     function,
+                    arguments_start,
+                    arguments_len,
+                })?;
+                Ok(dst)
+            }
+            Expression::Call { target, arguments } => {
+                let target = self.expression(target)?;
+                let (arguments_start, arguments_len) = self.call_arguments(arguments)?;
+                let dst = self.temporary()?;
+                let continuation = self.ordinary_continuation(dst)?;
+                self.emit(Instruction::Call {
+                    continuation,
+                    target,
                     arguments_start,
                     arguments_len,
                 })?;
@@ -2435,6 +2780,107 @@ impl CodeGenerator<'_, '_> {
         }
     }
 
+    fn compile_function(
+        &mut self,
+        name: &str,
+        parameters: &[Parameter],
+        body: &[Statement],
+        nodes: usize,
+    ) -> Result<FunctionDefinition, Error> {
+        let mut globals = Vec::new();
+        for (name, register) in self
+            .code
+            .variables
+            .iter()
+            .zip(self.code.variable_registers.iter().copied())
+        {
+            self.session
+                .allocate_temporary(size_of::<(String, u32)>() as u64 + name.len() as u64)?;
+            globals
+                .try_reserve(1)
+                .map_err(|_| Error::internal("global binding allocation failed"))?;
+            globals.push((name.clone(), register));
+        }
+        let (code, receipts) = reserve_code(nodes, self.session)?;
+        let mut generator = CodeGenerator {
+            session: self.session,
+            code,
+            functions: Vec::new(),
+            receipts,
+            loops: Vec::new(),
+            comprehension_scopes: Vec::new(),
+            globals: Some(globals),
+            in_function: true,
+        };
+        let generated = (|| {
+            for parameter in parameters {
+                generator.define_variable(&parameter.name)?;
+            }
+            generator.predeclare_statements(body)?;
+            generator.statements(body)?;
+            generator.emit(Instruction::Return { source: None })?;
+            let receipt = compute_liveness(&mut generator.code, generator.session)?;
+            generator.receipts.push(receipt);
+            let metadata_bytes = size_of::<FunctionDefinition>() as u64
+                + (parameters.len() + 1) as u64 * VARIABLE_SLOT_BYTES
+                + name.len() as u64
+                + parameters
+                    .iter()
+                    .map(|parameter| parameter.name.len() as u64)
+                    .sum::<u64>();
+            let receipt = generator.session.allocate_persistent(metadata_bytes)?;
+            generator.receipts.push(receipt);
+            let mut names = Vec::new();
+            names
+                .try_reserve_exact(parameters.len())
+                .map_err(|_| Error::internal("function parameter metadata allocation failed"))?;
+            for parameter in parameters {
+                names.push(parameter.name.clone());
+            }
+            let required = parameters.len()
+                - parameters
+                    .iter()
+                    .filter(|parameter| parameter.default.is_some())
+                    .count();
+            Ok(FunctionDefinition {
+                name: name.to_owned(),
+                parameters: names,
+                required,
+                code: std::mem::replace(
+                    &mut generator.code,
+                    CodeUnit {
+                        instructions: Vec::new(),
+                        constants: Vec::new(),
+                        variables: Vec::new(),
+                        variable_registers: Vec::new(),
+                        native_arguments: Vec::new(),
+                        call_operands: Vec::new(),
+                        call_keywords: Vec::new(),
+                        live_registers: Vec::new(),
+                        live_words: 0,
+                        register_count: 0,
+                        iterator_count: 0,
+                    },
+                ),
+            })
+        })();
+        match generated {
+            Ok(function) => {
+                self.receipts.extend(generator.receipts);
+                Ok(function)
+            }
+            Err(error) => {
+                for value in generator.code.constants.drain(..) {
+                    generator.session.meter.release_value(value)?;
+                }
+                for receipt in generator.receipts.drain(..) {
+                    generator.session.meter.release_scratch(receipt);
+                }
+                Err(error)
+            }
+        }
+    }
+
     fn statement(&mut self, statement: &Statement) -> Result<(), Error> {
         match statement {
             Statement::Assignment { target, value } => {
@@ -2461,6 +2907,55 @@ impl CodeGenerator<'_, '_> {
             }
             Statement::Expression(value) => {
                 self.expression(value)?;
+            }
+            Statement::Function {
+                name,
+                parameters,
+                body,
+                nodes,
+            } => {
+                if self.in_function {
+                    return Err(Error::syntax(
+                        "nested functions require lexical closure support",
+                    ));
+                }
+                let mut defaults = Vec::new();
+                for parameter in parameters {
+                    if let Some(default) = &parameter.default {
+                        defaults.push(self.expression(default)?);
+                        self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+                    }
+                }
+                let defaults_start = self.code.native_arguments.len() as u32;
+                for register in defaults.iter().copied() {
+                    self.session.work(1)?;
+                    self.code.native_arguments.push(register);
+                }
+                let defaults_len = defaults.len();
+                let definition = self.functions.len() as u32;
+                self.functions
+                    .try_reserve(1)
+                    .map_err(|_| Error::internal("function definition allocation failed"))?;
+                let function = self.compile_function(name, parameters, body, *nodes)?;
+                self.functions.push(function);
+                let dst = self.temporary()?;
+                self.emit(Instruction::MakeFunction {
+                    dst,
+                    definition,
+                    defaults_start,
+                    defaults_len: defaults_len as u32,
+                })?;
+                self.bind_target(&Target::Name(name.clone()), dst)?;
+            }
+            Statement::Return(value) => {
+                if !self.in_function {
+                    return Err(Error::internal("return generator used outside a function"));
+                }
+                let source = match value {
+                    Some(value) => Some(self.expression(value)?),
+                    None => None,
+                };
+                self.emit(Instruction::Return { source })?;
             }
             Statement::If {
                 branches,
@@ -2605,14 +3100,21 @@ impl CodeGenerator<'_, '_> {
 #[derive(Debug)]
 pub struct CompiledProgram {
     pub code: CodeUnit,
+    pub functions: Vec<FunctionDefinition>,
     receipts: Vec<AllocationReceipt>,
     compile_work: u64,
+    constant_unit: usize,
 }
 
 impl Trace for CompiledProgram {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         for value in &self.code.constants {
             value.trace_handles(visitor);
+        }
+        for function in &self.functions {
+            for value in &function.code.constants {
+                value.trace_handles(visitor);
+            }
         }
     }
 }
@@ -2622,8 +3124,34 @@ impl CompiledProgram {
         self.compile_work
     }
 
+    pub(crate) fn code_unit(&self, function: Option<u32>) -> Result<&CodeUnit, Error> {
+        match function {
+            None => Ok(&self.code),
+            Some(index) => self
+                .function_definition(index)
+                .map(|function| &function.code),
+        }
+    }
+
+    pub(crate) fn function_definition(&self, index: u32) -> Result<&FunctionDefinition, Error> {
+        self.functions
+            .get(index as usize)
+            .ok_or_else(|| Error::internal("function definition is out of bounds"))
+    }
+
     pub(crate) fn gc_constant(&self, index: usize) -> Option<Value> {
-        self.code.constants.get(index).copied()
+        let root_len = self.code.constants.len();
+        if index < root_len {
+            return self.code.constants.get(index).copied();
+        }
+        let mut remaining = index - root_len;
+        for function in &self.functions {
+            if remaining < function.code.constants.len() {
+                return function.code.constants.get(remaining).copied();
+            }
+            remaining -= function.code.constants.len();
+        }
+        None
     }
 
     pub fn variable(&self, name: &str) -> Option<u32> {
@@ -2636,7 +3164,22 @@ impl CompiledProgram {
     }
 
     pub(crate) fn pop_constant(&mut self) -> Option<crate::value::Value> {
-        self.code.constants.pop()
+        loop {
+            let value = if self.constant_unit == 0 {
+                self.code.constants.pop()
+            } else {
+                self.functions
+                    .get_mut(self.constant_unit - 1)
+                    .and_then(|function| function.code.constants.pop())
+            };
+            if value.is_some() {
+                return value;
+            }
+            if self.constant_unit == self.functions.len() {
+                return None;
+            }
+            self.constant_unit += 1;
+        }
     }
 
     pub(crate) fn pop_receipt(&mut self) -> Option<AllocationReceipt> {
@@ -2649,11 +3192,20 @@ impl CompiledProgram {
 
     pub(crate) fn has_constants(&self) -> bool {
         !self.code.constants.is_empty()
+            || self
+                .functions
+                .iter()
+                .any(|function| !function.code.constants.is_empty())
     }
 
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         for value in self.code.constants.drain(..) {
             meter.release_value(value)?;
+        }
+        for function in &mut self.functions {
+            for value in function.code.constants.drain(..) {
+                meter.release_value(value)?;
+            }
         }
         for receipt in self.receipts.drain(..) {
             meter.release_scratch(receipt);
@@ -2673,10 +3225,16 @@ fn for_each_read(
     };
     match instruction {
         Instruction::LoadConst { .. }
+        | Instruction::LoadGlobal { .. }
         | Instruction::Jump { .. }
         | Instruction::IterReset { .. }
         | Instruction::IterDrop { .. }
-        | Instruction::Return => {}
+        | Instruction::Stop => {}
+        Instruction::Return { source } => {
+            if let Some(source) = source {
+                visit(*source)?;
+            }
+        }
         Instruction::IterNext { source, .. } | Instruction::Unpack { source, .. } => {
             visit(*source)?;
         }
@@ -2726,6 +3284,11 @@ fn for_each_read(
             elements_len,
             ..
         }
+        | Instruction::MakeFunction {
+            defaults_start: elements_start,
+            defaults_len: elements_len,
+            ..
+        }
         | Instruction::NativeCall {
             arguments_start: elements_start,
             arguments_len: elements_len,
@@ -2761,6 +3324,24 @@ fn for_each_read(
                 visit(*operand)?;
             }
         }
+        Instruction::Call {
+            target,
+            arguments_start,
+            arguments_len,
+            ..
+        } => {
+            visit(*target)?;
+            let end = arguments_start
+                .checked_add(*arguments_len)
+                .ok_or_else(|| Error::internal("liveness call operand overflow"))?;
+            for operand in code
+                .call_operands
+                .get(*arguments_start as usize..end as usize)
+                .ok_or_else(|| Error::internal("liveness call operands are out of bounds"))?
+            {
+                visit(operand.register)?;
+            }
+        }
         Instruction::NativeMethodCall {
             target,
             arguments_start,
@@ -2790,6 +3371,7 @@ fn for_each_definition(
 ) -> Result<(), Error> {
     match instruction {
         Instruction::LoadConst { dst, .. }
+        | Instruction::LoadGlobal { dst, .. }
         | Instruction::Move { dst, .. }
         | Instruction::Add { dst, .. }
         | Instruction::Subtract { dst, .. }
@@ -2801,6 +3383,7 @@ fn for_each_definition(
         | Instruction::Negate { dst, .. }
         | Instruction::BuildSequence { dst, .. }
         | Instruction::BuildDict { dst, .. }
+        | Instruction::MakeFunction { dst, .. }
         | Instruction::GetIndex { dst, .. }
         | Instruction::Slice { dst, .. }
         | Instruction::Not { dst, .. }
@@ -2809,6 +3392,7 @@ fn for_each_definition(
         | Instruction::Contains { dst, .. } => visit(*dst)?,
         Instruction::NativeCall { continuation, .. }
         | Instruction::NativeMethodCall { continuation, .. }
+        | Instruction::Call { continuation, .. }
         | Instruction::IterNext { continuation, .. } => {
             visit(continuation.on_value.destination)?;
         }
@@ -2836,7 +3420,8 @@ fn for_each_definition(
         | Instruction::IterReset { .. }
         | Instruction::IterDrop { .. }
         | Instruction::Print { .. }
-        | Instruction::Return => {}
+        | Instruction::Return { .. }
+        | Instruction::Stop => {}
     }
     Ok(())
 }
@@ -2893,13 +3478,14 @@ fn compute_liveness(
                 }
                 Instruction::NativeCall { continuation, .. }
                 | Instruction::NativeMethodCall { continuation, .. }
+                | Instruction::Call { continuation, .. }
                 | Instruction::IterNext { continuation, .. } => {
                     add_successor(continuation.on_value.next as usize)?;
                     if let VacuumAction::Branch { next } = continuation.on_vacuum {
                         add_successor(next as usize)?;
                     }
                 }
-                Instruction::Return => {}
+                Instruction::Return { .. } | Instruction::Stop => {}
                 _ => add_successor(pc + 1)?,
             }
             for_each_definition(code, instruction, |dst| {
@@ -2946,7 +3532,8 @@ fn reserve_code(
         + instruction_capacity as u64 * INSTRUCTION_BYTES
         + nodes as u64 * CONSTANT_SLOT_BYTES
         + nodes as u64 * (VARIABLE_SLOT_BYTES + VARIABLE_REGISTER_BYTES)
-        + nodes as u64 * NATIVE_ARGUMENT_BYTES;
+        + nodes as u64 * NATIVE_ARGUMENT_BYTES
+        + nodes as u64 * (CALL_OPERAND_BYTES + KEYWORD_SLOT_BYTES);
     let base = session.allocate_persistent(base_bytes)?;
     let mut code = CodeUnit {
         instructions: Vec::new(),
@@ -2954,6 +3541,8 @@ fn reserve_code(
         variables: Vec::new(),
         variable_registers: Vec::new(),
         native_arguments: Vec::new(),
+        call_operands: Vec::new(),
+        call_keywords: Vec::new(),
         live_registers: Vec::new(),
         live_words: 0,
         register_count: 0,
@@ -2967,6 +3556,8 @@ fn reserve_code(
         || code.variables.try_reserve_exact(nodes).is_err()
         || code.variable_registers.try_reserve_exact(nodes).is_err()
         || code.native_arguments.try_reserve_exact(nodes).is_err()
+        || code.call_operands.try_reserve_exact(nodes).is_err()
+        || code.call_keywords.try_reserve_exact(nodes).is_err()
     {
         session.meter.release_scratch(base);
         return Err(Error::internal("code buffer allocation failed"));
@@ -2976,7 +3567,9 @@ fn reserve_code(
         + code.constants.capacity() as u64 * CONSTANT_SLOT_BYTES
         + code.variables.capacity() as u64 * VARIABLE_SLOT_BYTES
         + code.variable_registers.capacity() as u64 * VARIABLE_REGISTER_BYTES
-        + code.native_arguments.capacity() as u64 * NATIVE_ARGUMENT_BYTES;
+        + code.native_arguments.capacity() as u64 * NATIVE_ARGUMENT_BYTES
+        + code.call_operands.capacity() as u64 * CALL_OPERAND_BYTES
+        + code.call_keywords.capacity() as u64 * KEYWORD_SLOT_BYTES;
     let mut receipts = vec![base];
     if actual > base_bytes {
         match session.allocate_persistent(actual - base_bytes) {
@@ -3000,6 +3593,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         position: 0,
         depth: 0,
         loop_depth: 0,
+        function_depth: 0,
         nodes: 0,
         session,
     }
@@ -3008,13 +3602,17 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
     let mut generator = CodeGenerator {
         session,
         code,
+        functions: Vec::new(),
         receipts,
         loops: Vec::new(),
         comprehension_scopes: Vec::new(),
+        globals: None,
+        in_function: false,
     };
     let generated = (|| {
+        generator.predeclare_statements(&statements)?;
         generator.statements(&statements)?;
-        generator.emit(Instruction::Return)?;
+        generator.emit(Instruction::Stop)?;
         let receipt = compute_liveness(&mut generator.code, generator.session)?;
         generator.receipts.push(receipt);
         Ok(())
@@ -3022,6 +3620,11 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
     if let Err(error) = generated {
         for value in generator.code.constants.drain(..) {
             generator.session.meter.release_value(value)?;
+        }
+        for function in &mut generator.functions {
+            for value in function.code.constants.drain(..) {
+                generator.session.meter.release_value(value)?;
+            }
         }
         for receipt in generator.receipts.drain(..) {
             generator.session.meter.release_scratch(receipt);
@@ -3032,8 +3635,10 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
     generator.session.release_temporary();
     Ok(CompiledProgram {
         code: generator.code,
+        functions: generator.functions,
         receipts: generator.receipts,
         compile_work: generator.session.work_used,
+        constant_unit: 0,
     })
 }
 
@@ -3104,12 +3709,14 @@ mod liveness_tests {
                     dst: 1,
                     constant: 0,
                 },
-                Instruction::Return,
+                Instruction::Stop,
             ],
             constants: vec![Value::None],
             variables: Vec::new(),
             variable_registers: Vec::new(),
             native_arguments: vec![0; operands],
+            call_operands: Vec::new(),
+            call_keywords: Vec::new(),
             live_registers: Vec::new(),
             live_words: 0,
             register_count,

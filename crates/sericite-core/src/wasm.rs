@@ -131,6 +131,7 @@ fn fail(error: Error) -> u32 {
         ErrorKind::IndexError => 10,
         ErrorKind::ValueError => 11,
         ErrorKind::KeyError => 12,
+        ErrorKind::ArityError => 13,
     }
 }
 
@@ -170,6 +171,7 @@ pub extern "C" fn sericite_parse_decimal(
         max_output_octets: None,
         max_nesting_depth: 64,
         max_live_descendants: 1024,
+        max_frames: 100,
     });
     let root = kernel.root();
     match kernel.parse_decimal(root, input) {
@@ -277,6 +279,7 @@ fn run_source(
         max_output_octets: Some(max_output_octets),
         max_nesting_depth: 64,
         max_live_descendants: 1024,
+        max_frames: 100,
     });
     let root = kernel.root();
     let program = match kernel.compile_root(

@@ -9,6 +9,7 @@ use crate::deep::{ContainsJob, DeepCompareJob};
 use crate::dict::{DictAccessJob, DictBuildJob};
 use crate::error::Error;
 use crate::float::{NumericJob, NumericOperation, canonicalize, from_bits};
+use crate::function::{Frame, FrameCode, FrameReturnJob, FunctionBuildJob, FunctionCallJob};
 use crate::heap::Handle;
 use crate::isa::{CallContinuation, Instruction, VacuumAction};
 use crate::iteration::NextJob;
@@ -20,9 +21,7 @@ use crate::text::StringConcatJob;
 use crate::trace::Trace;
 use crate::value::{ReturnPayload, Value};
 
-const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
 const OWNED_SLOT_BYTES: u64 = 8;
-const ITERATOR_SLOT_BYTES: u64 = size_of::<Option<NextJob>>() as u64;
 
 #[derive(Debug)]
 pub(crate) struct PendingArithmetic {
@@ -76,6 +75,12 @@ pub(crate) struct PendingSequence {
 }
 
 #[derive(Debug)]
+pub(crate) struct PendingFunctionBuild {
+    pub(crate) job: FunctionBuildJob,
+    dst: u32,
+}
+
+#[derive(Debug)]
 pub(crate) struct PendingIndex {
     pub(crate) job: IndexJob,
     dst: u32,
@@ -117,6 +122,9 @@ pub(crate) enum PendingOperation {
     Native(PendingNative),
     Numeric(PendingNumeric),
     Sequence(PendingSequence),
+    FunctionBuild(PendingFunctionBuild),
+    Call(FunctionCallJob),
+    FrameReturn(FrameReturnJob),
     ListAppend(ListAppendJob),
     Index(PendingIndex),
     DictAccess(PendingDictAccess),
@@ -128,11 +136,17 @@ pub(crate) enum PendingOperation {
 
 #[derive(Debug)]
 pub struct RegisterVm {
+    code: FrameCode,
     registers: Vec<Option<Value>>,
     owned: Vec<Handle>,
     pc: usize,
     pending: Option<PendingOperation>,
     iterators: Vec<Option<NextJob>>,
+    continuation: Option<CallContinuation>,
+    frame_receipts: Vec<AllocationReceipt>,
+    root_frame: Option<Box<Frame>>,
+    callers: Option<Box<Frame>>,
+    frame_depth: u32,
     stdout: VirtualStdout,
     receipts: Vec<AllocationReceipt>,
     instructions_retired: u64,
@@ -141,63 +155,58 @@ pub struct RegisterVm {
 
 impl RegisterVm {
     pub fn new(program: &CompiledProgram, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        let register_count = program.code.register_count as usize;
-        let owned_capacity = program.code.instructions.len();
-        let estimated = register_count as u64 * REGISTER_SLOT_BYTES
-            + owned_capacity as u64 * OWNED_SLOT_BYTES
-            + program.code.iterator_count as u64 * ITERATOR_SLOT_BYTES;
-        let base = meter.allocate_scratch(estimated)?;
-        let mut registers = Vec::new();
-        let mut owned = Vec::new();
-        let mut iterators = Vec::new();
-        if registers.try_reserve_exact(register_count).is_err()
-            || owned.try_reserve_exact(owned_capacity).is_err()
-            || iterators
-                .try_reserve_exact(program.code.iterator_count as usize)
-                .is_err()
-        {
-            meter.release_scratch(base);
-            return Err(Error::internal("VM register buffer allocation failed"));
+        let mut root = Frame::allocate(FrameCode::Root, &program.code, None, meter)?;
+        loop {
+            match root.initialize_step(meter) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => {
+                    root.abort(meter)?;
+                    return Err(error);
+                }
+            }
         }
-        let actual = registers.capacity() as u64 * REGISTER_SLOT_BYTES
-            + owned.capacity() as u64 * OWNED_SLOT_BYTES
-            + iterators.capacity() as u64 * ITERATOR_SLOT_BYTES;
+        let owned_capacity = program.code.instructions.len();
+        let requested_bytes = owned_capacity as u64 * OWNED_SLOT_BYTES;
+        let base = match meter.allocate_scratch(requested_bytes) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                root.abort(meter)?;
+                return Err(error);
+            }
+        };
+        let mut owned = Vec::new();
+        if owned.try_reserve_exact(owned_capacity).is_err() {
+            meter.release_scratch(base);
+            root.abort(meter)?;
+            return Err(Error::internal("VM owned buffer allocation failed"));
+        }
+        let actual_bytes = owned.capacity() as u64 * OWNED_SLOT_BYTES;
         let mut receipts = vec![base];
-        if actual > estimated {
-            match meter.allocate_scratch(actual - estimated) {
+        if actual_bytes > requested_bytes {
+            match meter.allocate_scratch(actual_bytes - requested_bytes) {
                 Ok(extra) => receipts.push(extra),
                 Err(error) => {
                     for receipt in receipts {
                         meter.release_scratch(receipt);
                     }
+                    root.abort(meter)?;
                     return Err(error);
                 }
             }
         }
-        for _ in 0..register_count {
-            if let Err(error) = meter.work(1) {
-                for receipt in receipts {
-                    meter.release_scratch(receipt);
-                }
-                return Err(error);
-            }
-            registers.push(None);
-        }
-        for _ in 0..program.code.iterator_count {
-            if let Err(error) = meter.work(1) {
-                for receipt in receipts {
-                    meter.release_scratch(receipt);
-                }
-                return Err(error);
-            }
-            iterators.push(None);
-        }
         Ok(Self {
-            registers,
+            code: FrameCode::Root,
+            registers: root.registers,
             owned,
             pc: 0,
             pending: None,
-            iterators,
+            iterators: root.iterators,
+            continuation: None,
+            frame_receipts: root.receipts,
+            root_frame: None,
+            callers: None,
+            frame_depth: 1,
             stdout: VirtualStdout::default(),
             receipts,
             instructions_retired: 0,
@@ -207,6 +216,10 @@ impl RegisterVm {
 
     pub fn instructions_retired(&self) -> u64 {
         self.instructions_retired
+    }
+
+    pub fn frame_depth(&self) -> u32 {
+        self.frame_depth
     }
 
     pub fn has_pending(&self) -> bool {
@@ -225,9 +238,92 @@ impl RegisterVm {
         self.stdout = stdout;
     }
 
+    fn root_registers(&self) -> &[Option<Value>] {
+        if self.code == FrameCode::Root {
+            &self.registers
+        } else {
+            self.root_frame
+                .as_deref()
+                .map(|frame| frame.registers.as_slice())
+                .unwrap_or(&[])
+        }
+    }
+
+    fn active_code<'a>(
+        &self,
+        program: &'a CompiledProgram,
+    ) -> Result<&'a crate::isa::CodeUnit, Error> {
+        match self.code {
+            FrameCode::Root => program.code_unit(None),
+            FrameCode::Function(index) => program.code_unit(Some(index)),
+        }
+    }
+
+    fn push_frame(&mut self, mut frame: Frame) {
+        let register_count = self.registers.len();
+        let iterator_count = self.iterators.len();
+        let mut caller = Frame {
+            code: self.code,
+            registers: std::mem::take(&mut self.registers),
+            pc: self.pc,
+            iterators: std::mem::take(&mut self.iterators),
+            register_count,
+            iterator_count,
+            receipts: std::mem::take(&mut self.frame_receipts),
+            continuation: self.continuation.take(),
+            caller: self.callers.take(),
+        };
+        if self.code == FrameCode::Root {
+            caller.caller = None;
+            self.root_frame = Some(Box::new(caller));
+        } else {
+            self.callers = Some(Box::new(caller));
+        }
+        self.code = frame.code;
+        self.registers = std::mem::take(&mut frame.registers);
+        self.pc = frame.pc;
+        self.iterators = std::mem::take(&mut frame.iterators);
+        self.frame_receipts = std::mem::take(&mut frame.receipts);
+        self.continuation = frame.continuation.take();
+        self.frame_depth += 1;
+    }
+
+    fn begin_return(&mut self, payload: ReturnPayload) -> Result<FrameReturnJob, Error> {
+        if self.continuation.is_none() {
+            return Err(Error::internal("return used in the root frame"));
+        }
+        let register_count = self.registers.len();
+        let iterator_count = self.iterators.len();
+        let frame = Frame {
+            code: self.code,
+            registers: std::mem::take(&mut self.registers),
+            pc: self.pc,
+            iterators: std::mem::take(&mut self.iterators),
+            register_count,
+            iterator_count,
+            receipts: std::mem::take(&mut self.frame_receipts),
+            continuation: self.continuation.take(),
+            caller: None,
+        };
+        let mut caller = self
+            .callers
+            .take()
+            .or_else(|| self.root_frame.take())
+            .ok_or_else(|| Error::internal("caller frame is missing"))?;
+        self.code = caller.code;
+        self.registers = std::mem::take(&mut caller.registers);
+        self.pc = caller.pc;
+        self.iterators = std::mem::take(&mut caller.iterators);
+        self.frame_receipts = std::mem::take(&mut caller.receipts);
+        self.continuation = caller.continuation.take();
+        self.callers = caller.caller.take();
+        self.frame_depth -= 1;
+        Ok(FrameReturnJob::new(frame, payload))
+    }
+
     pub fn register(&self, program: &CompiledProgram, name: &str) -> Option<Value> {
         let index = program.variable(name)? as usize;
-        self.registers.get(index).copied().flatten()
+        self.root_registers().get(index).copied().flatten()
     }
 
     pub(crate) fn gc_variable(
@@ -235,8 +331,50 @@ impl RegisterVm {
         program: &CompiledProgram,
         index: usize,
     ) -> Option<Option<Value>> {
-        let register = program.code.variable_registers.get(index).copied()?;
-        self.registers.get(register as usize).copied()
+        let mut remaining = index;
+        let mut code = self.active_code(program).ok()?;
+        if remaining < code.variable_registers.len() {
+            let register = code.variable_registers[remaining] as usize;
+            return self.registers.get(register).copied();
+        }
+        remaining -= code.variable_registers.len();
+        let mut caller = self.callers.as_deref();
+        while let Some(frame) = caller {
+            code = match frame.code {
+                FrameCode::Root => program.code_unit(None).ok()?,
+                FrameCode::Function(function) => program.code_unit(Some(function)).ok()?,
+            };
+            if remaining < code.variable_registers.len() {
+                let register = code.variable_registers[remaining] as usize;
+                return frame.registers.get(register).copied();
+            }
+            remaining -= code.variable_registers.len();
+            caller = frame.caller.as_deref();
+        }
+        let root = self.root_frame.as_deref()?;
+        let code = program.code_unit(None).ok()?;
+        if remaining < code.variable_registers.len() {
+            let register = code.variable_registers[remaining] as usize;
+            return root.registers.get(register).copied();
+        }
+        None
+    }
+
+    fn frame_live_slot(
+        code: &crate::isa::CodeUnit,
+        registers: &[Option<Value>],
+        pc: usize,
+        index: usize,
+    ) -> Option<(bool, Option<Value>)> {
+        let value = *registers.get(index)?;
+        let words = code.live_words as usize;
+        if code.instructions.is_empty() {
+            return Some((false, None));
+        }
+        let pc = pc.min(code.instructions.len() - 1);
+        let live = words != 0
+            && code.live_registers[pc * words + index / 64] & (1_u64 << (index % 64)) != 0;
+        Some((live, if live { value } else { None }))
     }
 
     pub(crate) fn gc_live_slot(
@@ -244,14 +382,30 @@ impl RegisterVm {
         program: &CompiledProgram,
         index: usize,
     ) -> Option<(bool, Option<Value>)> {
-        if index >= self.registers.len() {
-            return None;
+        let mut remaining = index;
+        let mut code = self.active_code(program).ok()?;
+        if remaining < self.registers.len() {
+            return Self::frame_live_slot(code, &self.registers, self.pc, remaining);
         }
-        let words = program.code.live_words as usize;
-        let pc = self.pc.min(program.code.instructions.len() - 1);
-        let live = words != 0
-            && program.code.live_registers[pc * words + index / 64] & (1_u64 << (index % 64)) != 0;
-        Some((live, if live { self.registers[index] } else { None }))
+        remaining -= self.registers.len();
+        let mut caller = self.callers.as_deref();
+        while let Some(frame) = caller {
+            code = match frame.code {
+                FrameCode::Root => program.code_unit(None).ok()?,
+                FrameCode::Function(function) => program.code_unit(Some(function)).ok()?,
+            };
+            if remaining < frame.registers.len() {
+                return Self::frame_live_slot(code, &frame.registers, frame.pc, remaining);
+            }
+            remaining -= frame.registers.len();
+            caller = frame.caller.as_deref();
+        }
+        let root = self.root_frame.as_deref()?;
+        let code = program.code_unit(None).ok()?;
+        if remaining < root.registers.len() {
+            return Self::frame_live_slot(code, &root.registers, root.pc, remaining);
+        }
+        None
     }
 
     pub(crate) fn trace_for_program(
@@ -259,14 +413,48 @@ impl RegisterVm {
         program: &CompiledProgram,
         visitor: &mut dyn FnMut(Handle),
     ) {
-        for register in &program.code.variable_registers {
-            if let Some(value) = self.registers.get(*register as usize).copied().flatten() {
-                value.trace_handles(visitor);
+        fn trace_frame(
+            code: &crate::isa::CodeUnit,
+            registers: &[Option<Value>],
+            pc: usize,
+            visitor: &mut dyn FnMut(Handle),
+        ) {
+            for register in &code.variable_registers {
+                if let Some(value) = registers.get(*register as usize).copied().flatten() {
+                    value.trace_handles(visitor);
+                }
+            }
+            for index in 0..registers.len() {
+                if let Some((true, Some(value))) =
+                    RegisterVm::frame_live_slot(code, registers, pc, index)
+                {
+                    value.trace_handles(visitor);
+                }
             }
         }
-        for index in 0..self.registers.len() {
-            if let Some((true, Some(value))) = self.gc_live_slot(program, index) {
-                value.trace_handles(visitor);
+        if let Ok(code) = self.active_code(program) {
+            trace_frame(code, &self.registers, self.pc, visitor);
+        }
+        let mut caller = self.callers.as_deref();
+        while let Some(frame) = caller {
+            let code = match frame.code {
+                FrameCode::Root => program.code_unit(None),
+                FrameCode::Function(function) => program.code_unit(Some(function)),
+            };
+            if let Ok(code) = code {
+                trace_frame(code, &frame.registers, frame.pc, visitor);
+            }
+            for job in frame.iterators.iter().flatten() {
+                job.trace_handles(visitor);
+            }
+            caller = frame.caller.as_deref();
+        }
+        if let Some(root) = self.root_frame.as_deref()
+            && let Ok(code) = program.code_unit(None)
+        {
+            trace_frame(code, &root.registers, root.pc, visitor);
+            for job in root.iterators.iter().flatten() {
+                job.trace_handles(visitor);
             }
         }
         self.trace_gc_pending(visitor);
@@ -283,6 +471,9 @@ impl RegisterVm {
                 PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::FunctionBuild(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Call(job) => job.trace_handles(visitor),
+                PendingOperation::FrameReturn(job) => job.trace_handles(visitor),
                 PendingOperation::ListAppend(job) => job.trace_handles(visitor),
                 PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::DictAccess(pending) => pending.job.trace_handles(visitor),
@@ -317,13 +508,15 @@ impl RegisterVm {
         Ok(())
     }
 
-    fn native_arguments(program: &CompiledProgram, start: u32, len: u32) -> Result<&[u32], Error> {
+    fn native_arguments(
+        code: &crate::isa::CodeUnit,
+        start: u32,
+        len: u32,
+    ) -> Result<&[u32], Error> {
         let end = start
             .checked_add(len)
             .ok_or_else(|| Error::internal("native argument range overflow"))?;
-        program
-            .code
-            .native_arguments
+        code.native_arguments
             .get(start as usize..end as usize)
             .ok_or_else(|| Error::internal("native argument range is out of bounds"))
     }
@@ -339,13 +532,13 @@ impl RegisterVm {
                 Ok(!meter.sequence(handle)?.elements.is_empty())
             }
             Value::Dict(handle) => Ok(!meter.dict(handle)?.is_empty()),
-            Value::Vm(_) => Ok(true),
+            Value::Function(_) | Value::Vm(_) => Ok(true),
         }
     }
 
     fn complete_outcome(
         &mut self,
-        program: &CompiledProgram,
+        code: &crate::isa::CodeUnit,
         outcome: ReturnPayload,
         continuation: CallContinuation,
         owns_value: bool,
@@ -374,7 +567,7 @@ impl RegisterVm {
                 VacuumAction::Branch { next } => next,
             },
         } as usize;
-        if next >= program.code.instructions.len() {
+        if next >= code.instructions.len() {
             return Err(Error::internal("continuation target is out of bounds"));
         }
         self.pc = next;
@@ -390,6 +583,7 @@ impl RegisterVm {
         if self.done {
             return Ok(Progress::Done(()));
         }
+        let code = self.active_code(program)?;
         if let Some(pending) = &mut self.pending {
             match pending {
                 PendingOperation::Arithmetic(pending) => match pending.job.step(meter)? {
@@ -458,7 +652,7 @@ impl RegisterVm {
                             }
                         }
                         self.pending = None;
-                        self.complete_outcome(program, outcome, continuation, true)?;
+                        self.complete_outcome(code, outcome, continuation, true)?;
                         return Ok(Progress::Continue);
                     }
                 },
@@ -485,7 +679,7 @@ impl RegisterVm {
                         } else {
                             job.abort(meter)?;
                         }
-                        self.complete_outcome(program, outcome, continuation, created.is_some())?;
+                        self.complete_outcome(code, outcome, continuation, created.is_some())?;
                         return Ok(Progress::Continue);
                     }
                 },
@@ -494,8 +688,7 @@ impl RegisterVm {
                     Progress::Done(outcome) => {
                         let continuation_error = match outcome {
                             ReturnPayload::Value(value) if pending.position < pending.expected => {
-                                let destination = *program
-                                    .code
+                                let destination = *code
                                     .native_arguments
                                     .get(pending.destinations_start as usize + pending.position)
                                     .ok_or_else(|| {
@@ -544,11 +737,10 @@ impl RegisterVm {
                     }
                 },
                 PendingOperation::Sequence(pending) => {
-                    match pending.job.step_with(
-                        &self.registers,
-                        &program.code.native_arguments,
-                        meter,
-                    )? {
+                    match pending
+                        .job
+                        .step_with(&self.registers, &code.native_arguments, meter)?
+                    {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(value) => {
                             self.registers[pending.dst as usize] = Some(value);
@@ -562,6 +754,44 @@ impl RegisterVm {
                         }
                     }
                 }
+                PendingOperation::FunctionBuild(pending) => {
+                    match pending
+                        .job
+                        .step_with(&self.registers, &code.native_arguments, meter)?
+                    {
+                        Progress::Continue => return Ok(Progress::Continue),
+                        Progress::Done(value) => {
+                            self.registers[pending.dst as usize] = Some(value);
+                            if let Some(handle) = value.as_handle() {
+                                self.owned.push(handle);
+                            }
+                            self.pending = None;
+                            self.pc += 1;
+                            self.instructions_retired += 1;
+                            return Ok(Progress::Continue);
+                        }
+                    }
+                }
+                PendingOperation::Call(job) => {
+                    match job.step_with(code, &self.registers, program, meter)? {
+                        Progress::Continue => return Ok(Progress::Continue),
+                        Progress::Done(frame) => {
+                            self.pending = None;
+                            self.push_frame(frame);
+                            return Ok(Progress::Continue);
+                        }
+                    }
+                }
+                PendingOperation::FrameReturn(job) => match job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(payload) => {
+                        let continuation = job.continuation();
+                        self.pending = None;
+                        self.instructions_retired += 1;
+                        self.complete_outcome(code, payload, continuation, false)?;
+                        return Ok(Progress::Continue);
+                    }
+                },
                 PendingOperation::ListAppend(job) => match job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(()) => {
@@ -599,11 +829,10 @@ impl RegisterVm {
                     }
                 },
                 PendingOperation::DictBuild(pending) => {
-                    match pending.job.step_with(
-                        &self.registers,
-                        &program.code.native_arguments,
-                        meter,
-                    )? {
+                    match pending
+                        .job
+                        .step_with(&self.registers, &code.native_arguments, meter)?
+                    {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(value) => {
                             self.registers[pending.dst as usize] = Some(value);
@@ -628,16 +857,14 @@ impl RegisterVm {
                 },
             }
         }
-        let instruction = *program
-            .code
+        let instruction = *code
             .instructions
             .get(self.pc)
             .ok_or_else(|| Error::internal("VM pc is out of bounds"))?;
         meter.work(1)?;
         match instruction {
             Instruction::LoadConst { dst, constant } => {
-                let value = *program
-                    .code
+                let value = *code
                     .constants
                     .get(constant as usize)
                     .ok_or_else(|| Error::internal("constant index is out of bounds"))?;
@@ -646,6 +873,34 @@ impl RegisterVm {
                     .get_mut(dst as usize)
                     .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
                 *slot = Some(value);
+                self.pc += 1;
+                self.instructions_retired += 1;
+            }
+            Instruction::MakeFunction {
+                dst,
+                definition,
+                defaults_start,
+                defaults_len,
+            } => {
+                let job = FunctionBuildJob::new(
+                    definition,
+                    defaults_start,
+                    defaults_len as usize,
+                    meter,
+                )?;
+                self.pending = Some(PendingOperation::FunctionBuild(PendingFunctionBuild {
+                    job,
+                    dst,
+                }));
+            }
+            Instruction::LoadGlobal { dst, source } => {
+                let value = self
+                    .root_registers()
+                    .get(source as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| Error::name("undefined global name at runtime"))?;
+                self.registers[dst as usize] = Some(value);
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -993,7 +1248,7 @@ impl RegisterVm {
             }
             Instruction::Jump { target } => {
                 let target = target as usize;
-                if target >= program.code.instructions.len() {
+                if target >= code.instructions.len() {
                     return Err(Error::internal("jump target is out of bounds"));
                 }
                 self.pc = target;
@@ -1003,7 +1258,7 @@ impl RegisterVm {
                 meter.work(1)?;
                 let truthy = Self::truthy(self.operand(src)?, meter)?;
                 let target = if truthy { self.pc + 1 } else { target as usize };
-                if target >= program.code.instructions.len() {
+                if target >= code.instructions.len() {
                     return Err(Error::internal("jump target is out of bounds"));
                 }
                 self.pc = target;
@@ -1013,7 +1268,7 @@ impl RegisterVm {
                 meter.work(1)?;
                 let truthy = Self::truthy(self.operand(src)?, meter)?;
                 let target = if truthy { target as usize } else { self.pc + 1 };
-                if target >= program.code.instructions.len() {
+                if target >= code.instructions.len() {
                     return Err(Error::internal("jump target is out of bounds"));
                 }
                 self.pc = target;
@@ -1025,12 +1280,30 @@ impl RegisterVm {
                 arguments_start,
                 arguments_len,
             } => {
-                let arguments = Self::native_arguments(program, arguments_start, arguments_len)?;
+                let arguments = Self::native_arguments(code, arguments_start, arguments_len)?;
                 let job = NativeCallJob::call(function, arguments, &self.registers, meter)?;
                 self.pending = Some(PendingOperation::Native(PendingNative {
                     job,
                     continuation,
                 }));
+            }
+            Instruction::Call {
+                continuation,
+                target,
+                arguments_start,
+                arguments_len,
+            } => {
+                let target = self.operand(target)?;
+                let job = FunctionCallJob::new(
+                    target,
+                    continuation,
+                    arguments_start,
+                    arguments_len as usize,
+                    self.frame_depth + 1,
+                    program,
+                    meter,
+                )?;
+                self.pending = Some(PendingOperation::Call(job));
             }
             Instruction::NativeMethodCall {
                 continuation,
@@ -1040,7 +1313,7 @@ impl RegisterVm {
                 arguments_len,
             } => {
                 let target = self.operand(target)?;
-                let arguments = Self::native_arguments(program, arguments_start, arguments_len)?;
+                let arguments = Self::native_arguments(code, arguments_start, arguments_len)?;
                 let job = NativeCallJob::method(method, target, arguments, &self.registers, meter)?;
                 self.pending = Some(PendingOperation::Native(PendingNative {
                     job,
@@ -1098,7 +1371,15 @@ impl RegisterVm {
                 let job = PrintJob::new(value, meter)?;
                 self.pending = Some(PendingOperation::Print(job));
             }
-            Instruction::Return => {
+            Instruction::Return { source } => {
+                let payload = match source {
+                    Some(source) => ReturnPayload::Value(self.operand(source)?),
+                    None => ReturnPayload::Vacuum,
+                };
+                let job = self.begin_return(payload)?;
+                self.pending = Some(PendingOperation::FrameReturn(job));
+            }
+            Instruction::Stop => {
                 self.done = true;
                 self.instructions_retired += 1;
                 return Ok(Progress::Done(()));
@@ -1120,6 +1401,7 @@ impl RegisterVm {
     pub(crate) fn disposal_created_hint(&self) -> usize {
         match &self.pending {
             Some(PendingOperation::Sequence(pending)) => pending.job.created_len(),
+            Some(PendingOperation::FunctionBuild(_)) => 1,
             Some(PendingOperation::Native(pending)) => pending.job.created_len(),
             Some(PendingOperation::Deep(pending)) => pending.job.disposal_hint(),
             Some(PendingOperation::Contains(pending)) => pending.job.disposal_hint(),
@@ -1138,6 +1420,22 @@ impl RegisterVm {
                 return Some(job);
             }
         }
+        let mut caller = self.callers.as_deref_mut();
+        while let Some(frame) = caller {
+            for slot in &mut frame.iterators {
+                if let Some(job) = slot.take() {
+                    return Some(job);
+                }
+            }
+            caller = frame.caller.as_deref_mut();
+        }
+        if let Some(root) = self.root_frame.as_deref_mut() {
+            for slot in &mut root.iterators {
+                if let Some(job) = slot.take() {
+                    return Some(job);
+                }
+            }
+        }
         None
     }
 
@@ -1146,11 +1444,53 @@ impl RegisterVm {
     }
 
     pub(crate) fn pop_receipt(&mut self) -> Option<AllocationReceipt> {
+        if let Some(receipt) = self.frame_receipts.pop() {
+            return Some(receipt);
+        }
+        let mut caller = self.callers.as_deref_mut();
+        while let Some(frame) = caller {
+            if let Some(receipt) = frame.receipts.pop() {
+                return Some(receipt);
+            }
+            caller = frame.caller.as_deref_mut();
+        }
+        if let Some(receipt) = self
+            .root_frame
+            .as_deref_mut()
+            .and_then(|frame| frame.receipts.pop())
+        {
+            return Some(receipt);
+        }
         self.receipts.pop()
     }
 
     pub(crate) fn has_receipts(&self) -> bool {
-        !self.receipts.is_empty()
+        if !self.receipts.is_empty() || !self.frame_receipts.is_empty() {
+            return true;
+        }
+        let mut caller = self.callers.as_deref();
+        while let Some(frame) = caller {
+            if !frame.receipts.is_empty() {
+                return true;
+            }
+            caller = frame.caller.as_deref();
+        }
+        self.root_frame
+            .as_deref()
+            .is_some_and(|frame| !frame.receipts.is_empty())
+    }
+
+    pub(crate) fn has_callers(&self) -> bool {
+        self.callers.is_some() || self.root_frame.is_some()
+    }
+
+    pub(crate) fn detach_caller(&mut self) -> Option<Frame> {
+        if self.callers.is_none() {
+            return self.root_frame.take().map(|frame| *frame);
+        }
+        let mut caller = self.callers.take()?;
+        self.callers = caller.caller.take();
+        Some(*caller)
     }
 
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -1164,6 +1504,9 @@ impl RegisterVm {
                 PendingOperation::Native(pending) => pending.job.abort(meter)?,
                 PendingOperation::Numeric(_) => {}
                 PendingOperation::Sequence(pending) => pending.job.abort(meter)?,
+                PendingOperation::FunctionBuild(pending) => pending.job.abort(meter)?,
+                PendingOperation::Call(job) => job.abort(meter)?,
+                PendingOperation::FrameReturn(job) => job.abort(meter)?,
                 PendingOperation::ListAppend(job) => job.abort(meter)?,
                 PendingOperation::Index(_) => {}
                 PendingOperation::DictAccess(pending) => pending.job.abort(meter)?,
@@ -1175,6 +1518,26 @@ impl RegisterVm {
         }
         for job in self.iterators.drain(..).flatten() {
             job.abort(meter)?;
+        }
+        for receipt in self.frame_receipts.drain(..) {
+            meter.release_scratch(receipt);
+        }
+        while let Some(mut caller) = self.callers.take() {
+            self.callers = caller.caller.take();
+            for job in caller.iterators.drain(..).flatten() {
+                job.abort(meter)?;
+            }
+            for receipt in caller.receipts.drain(..) {
+                meter.release_scratch(receipt);
+            }
+        }
+        if let Some(mut root) = self.root_frame.take() {
+            for job in root.iterators.drain(..).flatten() {
+                job.abort(meter)?;
+            }
+            for receipt in root.receipts.drain(..) {
+                meter.release_scratch(receipt);
+            }
         }
         for handle in self.owned.drain(..) {
             if meter.is_live(handle) {
@@ -1193,6 +1556,8 @@ impl Trace for RegisterVm {
         for value in self.registers.iter().flatten() {
             value.trace_handles(visitor);
         }
+        self.callers.trace_handles(visitor);
+        self.root_frame.trace_handles(visitor);
         if let Some(pending) = &self.pending {
             match pending {
                 PendingOperation::Arithmetic(pending) => pending.job.trace_handles(visitor),
@@ -1203,6 +1568,9 @@ impl Trace for RegisterVm {
                 PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::FunctionBuild(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Call(job) => job.trace_handles(visitor),
+                PendingOperation::FrameReturn(job) => job.trace_handles(visitor),
                 PendingOperation::ListAppend(job) => job.trace_handles(visitor),
                 PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::DictAccess(pending) => pending.job.trace_handles(visitor),

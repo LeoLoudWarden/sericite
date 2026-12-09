@@ -298,6 +298,42 @@ impl DisposalJob {
                 ))?;
                 self.queue.take_failure()?;
             }
+            PendingOperation::FunctionBuild(pending) => {
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
+                let queue = &mut self.queue;
+                pending.job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
+            PendingOperation::Call(job) => {
+                self.queue
+                    .trace_with(|visitor| job.trace_handles(visitor))?;
+                let queue = &mut self.queue;
+                job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
+            PendingOperation::FrameReturn(job) => {
+                self.queue
+                    .trace_with(|visitor| job.trace_handles(visitor))?;
+                let queue = &mut self.queue;
+                job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
             PendingOperation::ListAppend(job) => {
                 self.queue
                     .trace_with(|visitor| job.trace_handles(visitor))?;
@@ -397,9 +433,19 @@ impl DisposalJob {
                     self.queue.object(handle)?;
                 } else if let Some(receipt) = execution.pop_receipt() {
                     self.release_receipt(receipt, meter);
-                    if execution.has_receipts() {
+                    if execution.has_receipts() || execution.has_callers() {
                         self.queue.execution(execution)?;
                     }
+                } else if let Some(frame) = execution.detach_caller() {
+                    self.queue.execution(execution)?;
+                    let queue = &mut self.queue;
+                    frame.abort(&mut Meter::new_deferred(
+                        &mut *meter.ledger,
+                        &mut *meter.heap,
+                        meter.route.clone(),
+                        queue,
+                    ))?;
+                    self.queue.take_failure()?;
                 }
             }
             DisposalPart::Scratch(receipt) => self.release_receipt(receipt, meter),

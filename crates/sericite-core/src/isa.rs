@@ -6,6 +6,8 @@ pub const CONSTANT_SLOT_BYTES: u64 = size_of::<Value>() as u64;
 pub const VARIABLE_SLOT_BYTES: u64 = 24;
 pub const VARIABLE_REGISTER_BYTES: u64 = 4;
 pub const NATIVE_ARGUMENT_BYTES: u64 = 4;
+pub const CALL_OPERAND_BYTES: u64 = size_of::<CallOperand>() as u64;
+pub const KEYWORD_SLOT_BYTES: u64 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompareOp {
@@ -67,6 +69,12 @@ pub struct ValueRoute {
 pub struct CallContinuation {
     pub on_value: ValueRoute,
     pub on_vacuum: VacuumAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallOperand {
+    pub register: u32,
+    pub keyword: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +195,22 @@ pub enum Instruction {
         arguments_start: u32,
         arguments_len: u32,
     },
+    Call {
+        continuation: CallContinuation,
+        target: u32,
+        arguments_start: u32,
+        arguments_len: u32,
+    },
+    MakeFunction {
+        dst: u32,
+        definition: u32,
+        defaults_start: u32,
+        defaults_len: u32,
+    },
+    LoadGlobal {
+        dst: u32,
+        source: u32,
+    },
     NativeMethodCall {
         continuation: CallContinuation,
         target: u32,
@@ -213,7 +237,10 @@ pub enum Instruction {
     Print {
         src: u32,
     },
-    Return,
+    Return {
+        source: Option<u32>,
+    },
+    Stop,
 }
 
 #[derive(Debug)]
@@ -223,8 +250,18 @@ pub struct CodeUnit {
     pub variables: Vec<String>,
     pub variable_registers: Vec<u32>,
     pub native_arguments: Vec<u32>,
+    pub call_operands: Vec<CallOperand>,
+    pub call_keywords: Vec<String>,
     pub live_registers: Vec<u64>,
     pub live_words: u32,
     pub register_count: u32,
     pub iterator_count: u32,
+}
+
+#[derive(Debug)]
+pub struct FunctionDefinition {
+    pub name: String,
+    pub parameters: Vec<String>,
+    pub required: usize,
+    pub code: CodeUnit,
 }
