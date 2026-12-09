@@ -1,16 +1,19 @@
 use crate::accounting::{AllocationReceipt, Meter};
 use crate::compiler::CompiledProgram;
+use crate::dict::DictAccessJob;
 use crate::error::Error;
 use crate::heap::Handle;
-use crate::isa::{CallContinuation, CodeUnit};
+use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit};
 use crate::iteration::NextJob;
 use crate::job::Progress;
+use crate::sequence::ListAppendJob;
 use crate::trace::Trace;
-use crate::value::{ReturnPayload, Value};
+use crate::value::{ReturnPayload, SequenceKind, Value};
 
 const FRAME_OVERHEAD_BYTES: u64 = 64;
 const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
 const ITERATOR_SLOT_BYTES: u64 = size_of::<Option<NextJob>>() as u64;
+const CELL_SLOT_BYTES: u64 = size_of::<Handle>() as u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameCode {
@@ -24,6 +27,7 @@ pub(crate) struct Frame {
     pub(crate) registers: Vec<Option<Value>>,
     pub(crate) pc: usize,
     pub(crate) iterators: Vec<Option<NextJob>>,
+    pub(crate) cells: Vec<Handle>,
     pub(crate) register_count: usize,
     pub(crate) iterator_count: usize,
     pub(crate) receipts: Vec<AllocationReceipt>,
@@ -36,25 +40,30 @@ impl Frame {
         code: FrameCode,
         unit: &CodeUnit,
         continuation: Option<CallContinuation>,
+        cell_count: usize,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         let register_count = unit.register_count as usize;
         let iterator_count = unit.iterator_count as usize;
         let estimated = FRAME_OVERHEAD_BYTES
             + register_count as u64 * REGISTER_SLOT_BYTES
-            + iterator_count as u64 * ITERATOR_SLOT_BYTES;
+            + iterator_count as u64 * ITERATOR_SLOT_BYTES
+            + cell_count as u64 * CELL_SLOT_BYTES;
         let base = meter.allocate_scratch(estimated)?;
         let mut registers = Vec::new();
         let mut iterators = Vec::new();
+        let mut cells = Vec::new();
         if registers.try_reserve_exact(register_count).is_err()
             || iterators.try_reserve_exact(iterator_count).is_err()
+            || cells.try_reserve_exact(cell_count).is_err()
         {
             meter.release_scratch(base);
             return Err(Error::internal("frame buffer allocation failed"));
         }
         let actual = FRAME_OVERHEAD_BYTES
             + registers.capacity() as u64 * REGISTER_SLOT_BYTES
-            + iterators.capacity() as u64 * ITERATOR_SLOT_BYTES;
+            + iterators.capacity() as u64 * ITERATOR_SLOT_BYTES
+            + cells.capacity() as u64 * CELL_SLOT_BYTES;
         let mut receipts = vec![base];
         if actual > estimated {
             match meter.allocate_scratch(actual - estimated) {
@@ -72,6 +81,7 @@ impl Frame {
             registers,
             pc: 0,
             iterators,
+            cells,
             register_count,
             iterator_count,
             receipts,
@@ -113,6 +123,9 @@ impl Trace for Frame {
         for job in self.iterators.iter().flatten() {
             job.trace_handles(visitor);
         }
+        for handle in &self.cells {
+            handle.trace_handles(visitor);
+        }
         if let Some(caller) = &self.caller {
             caller.trace_handles(visitor);
         }
@@ -124,6 +137,8 @@ pub(crate) struct FunctionBuildJob {
     output: Handle,
     defaults_start: u32,
     defaults_len: usize,
+    captures_start: u32,
+    captures_len: usize,
     position: usize,
     finished: bool,
 }
@@ -133,14 +148,18 @@ impl FunctionBuildJob {
         definition: u32,
         defaults_start: u32,
         defaults_len: usize,
+        captures_start: u32,
+        captures_len: usize,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         meter.work(1)?;
-        let output = meter.allocate_function(definition, defaults_len)?;
+        let output = meter.allocate_function(definition, defaults_len, captures_len)?;
         Ok(Self {
             output,
             defaults_start,
             defaults_len,
+            captures_start,
+            captures_len,
             position: 0,
             finished: false,
         })
@@ -150,28 +169,45 @@ impl FunctionBuildJob {
         &mut self,
         registers: &[Option<Value>],
         operands: &[u32],
+        cells: &[Handle],
+        cell_operands: &[u32],
         meter: &mut Meter<'_>,
     ) -> Result<Progress<Value>, Error> {
         if self.finished {
             return Err(Error::internal("function build job has already finished"));
         }
-        if self.position == self.defaults_len {
-            self.finished = true;
-            return Ok(Progress::Done(Value::Function(self.output)));
+        if self.position < self.defaults_len {
+            let register = operands
+                .get(self.defaults_start as usize + self.position)
+                .copied()
+                .ok_or_else(|| Error::internal("function default operand is out of bounds"))?;
+            let value = registers
+                .get(register as usize)
+                .copied()
+                .flatten()
+                .ok_or_else(|| Error::name("undefined function default at runtime"))?;
+            meter.work(1)?;
+            meter.function_mut(self.output)?.defaults.push(value);
+            self.position += 1;
+            return Ok(Progress::Continue);
         }
-        let register = operands
-            .get(self.defaults_start as usize + self.position)
-            .copied()
-            .ok_or_else(|| Error::internal("function default operand is out of bounds"))?;
-        let value = registers
-            .get(register as usize)
-            .copied()
-            .flatten()
-            .ok_or_else(|| Error::name("undefined function default at runtime"))?;
-        meter.work(1)?;
-        meter.function_mut(self.output)?.defaults.push(value);
-        self.position += 1;
-        Ok(Progress::Continue)
+        let capture = self.position - self.defaults_len;
+        if capture < self.captures_len {
+            let cell = cell_operands
+                .get(self.captures_start as usize + capture)
+                .copied()
+                .ok_or_else(|| Error::internal("function capture operand is out of bounds"))?;
+            let handle = cells
+                .get(cell as usize)
+                .copied()
+                .ok_or_else(|| Error::internal("function capture cell is out of bounds"))?;
+            meter.work(1)?;
+            meter.function_mut(self.output)?.captures.push(handle);
+            self.position += 1;
+            return Ok(Progress::Continue);
+        }
+        self.finished = true;
+        Ok(Progress::Done(Value::Function(self.output)))
     }
 
     pub(crate) fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -185,6 +221,30 @@ impl Trace for FunctionBuildJob {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallPhase {
+    InitializeBindings,
+    InitializeKeywordTables,
+    Collect,
+    BindPositionals,
+    BindKeywords,
+    FillDefaults,
+    PrepareVarargs,
+    CopyVarargs,
+    AllocateFrame,
+    InitializeFrame,
+    AllocateLocalCells,
+    CopyCaptures,
+    CopyParameters,
+    Done,
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedCall {
+    pub(crate) frame: Frame,
+    pub(crate) created: Vec<Handle>,
+}
+
 #[derive(Debug)]
 pub(crate) struct FunctionCallJob {
     target: Handle,
@@ -192,15 +252,32 @@ pub(crate) struct FunctionCallJob {
     continuation: CallContinuation,
     operands_start: u32,
     operands_len: usize,
+    phase: CallPhase,
+    positionals: Handle,
+    keywords: Handle,
+    varargs: Option<Handle>,
+    kwargs: Option<Handle>,
+    created: Vec<Handle>,
+    argument_index: usize,
+    expansion: Option<NextJob>,
+    pending_expanded: Option<Value>,
+    mapping_index: usize,
+    append: Option<ListAppendJob>,
+    append_expanded: bool,
+    write: Option<DictAccessJob>,
+    reject_duplicate_write: bool,
     bindings: Vec<Option<Value>>,
     bindings_receipt: Option<AllocationReceipt>,
-    argument_index: usize,
+    positional_index: usize,
+    keyword_index: usize,
     keyword_candidate: usize,
-    resolved_parameter: Option<usize>,
+    keyword_byte_index: usize,
     default_index: usize,
+    varargs_index: usize,
     frame: Option<Frame>,
+    local_cell_index: usize,
+    capture_index: usize,
     parameter_index: usize,
-    finished: bool,
 }
 
 impl FunctionCallJob {
@@ -217,14 +294,58 @@ impl FunctionCallJob {
         let target = target
             .as_function()
             .ok_or_else(|| Error::type_error("value is not callable"))?;
-        let definition = meter.function(target)?.definition;
-        let parameters = program.function_definition(definition)?.parameters.len();
+        let definition_index = meter.function(target)?.definition;
+        let definition = program.function_definition(definition_index)?;
+        let parameter_count = definition.parameters.len();
         meter.check_frames(depth)?;
-        let requested_bytes = parameters as u64 * size_of::<Option<Value>>() as u64;
-        let base = meter.allocate_scratch(requested_bytes)?;
+        let mut created = Vec::new();
+        created
+            .try_reserve_exact(operands_len + 4)
+            .map_err(|_| Error::internal("call ownership allocation failed"))?;
+        let positionals = meter.allocate_sequence(SequenceKind::List, operands_len)?;
+        let table_capacity = operands_len
+            .checked_mul(2)
+            .and_then(|value| value.checked_next_power_of_two())
+            .unwrap_or(1);
+        let keywords = match meter.allocate_dict(operands_len, table_capacity) {
+            Ok(handle) => handle,
+            Err(error) => {
+                meter.release(positionals)?;
+                return Err(error);
+            }
+        };
+        let kwargs = if definition.kwargs.is_some() {
+            match meter.allocate_dict(operands_len, table_capacity) {
+                Ok(handle) => Some(handle),
+                Err(error) => {
+                    meter.release(positionals)?;
+                    meter.release(keywords)?;
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        let requested_bytes = parameter_count as u64 * size_of::<Option<Value>>() as u64;
+        let base = match meter.allocate_scratch(requested_bytes) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                meter.release(positionals)?;
+                meter.release(keywords)?;
+                if let Some(kwargs) = kwargs {
+                    meter.release(kwargs)?;
+                }
+                return Err(error);
+            }
+        };
         let mut bindings = Vec::new();
-        if bindings.try_reserve_exact(parameters).is_err() {
+        if bindings.try_reserve_exact(parameter_count).is_err() {
             meter.release_scratch(base);
+            meter.release(positionals)?;
+            meter.release(keywords)?;
+            if let Some(kwargs) = kwargs {
+                meter.release(kwargs)?;
+            }
             return Err(Error::internal("call binding allocation failed"));
         }
         let actual_bytes = bindings.capacity() as u64 * size_of::<Option<Value>>() as u64;
@@ -233,6 +354,11 @@ impl FunctionCallJob {
                 Ok(receipt) => receipt,
                 Err(error) => {
                     meter.release_scratch(base);
+                    meter.release(positionals)?;
+                    meter.release(keywords)?;
+                    if let Some(kwargs) = kwargs {
+                        meter.release(kwargs)?;
+                    }
                     return Err(error);
                 }
             };
@@ -244,22 +370,92 @@ impl FunctionCallJob {
         } else {
             base
         };
+        created.push(positionals);
+        created.push(keywords);
+        if let Some(kwargs) = kwargs {
+            created.push(kwargs);
+        }
         Ok(Self {
             target,
-            definition,
+            definition: definition_index,
             continuation,
             operands_start,
             operands_len,
+            phase: CallPhase::InitializeBindings,
+            positionals,
+            keywords,
+            varargs: None,
+            kwargs,
+            created,
+            argument_index: 0,
+            expansion: None,
+            pending_expanded: None,
+            mapping_index: 0,
+            append: None,
+            append_expanded: false,
+            write: None,
+            reject_duplicate_write: false,
             bindings,
             bindings_receipt: Some(bindings_receipt),
-            argument_index: 0,
+            positional_index: 0,
+            keyword_index: 0,
             keyword_candidate: 0,
-            resolved_parameter: None,
+            keyword_byte_index: 0,
             default_index: 0,
+            varargs_index: 0,
             frame: None,
+            local_cell_index: 0,
+            capture_index: 0,
             parameter_index: 0,
-            finished: false,
         })
+    }
+
+    fn operand(
+        unit: &CodeUnit,
+        registers: &[Option<Value>],
+        start: u32,
+        index: usize,
+    ) -> Result<(CallArgumentKind, Value), Error> {
+        let operand = unit
+            .call_operands
+            .get(start as usize + index)
+            .copied()
+            .ok_or_else(|| Error::internal("call operand is out of bounds"))?;
+        let value = registers
+            .get(operand.register as usize)
+            .copied()
+            .flatten()
+            .ok_or_else(|| Error::name("undefined call argument at runtime"))?;
+        Ok((operand.kind, value))
+    }
+
+    fn start_write(
+        &mut self,
+        target: Handle,
+        key: Value,
+        value: Value,
+        reject_duplicate: bool,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        if !matches!(key, Value::String(_)) {
+            return Err(Error::type_error("keyword keys must be strings"));
+        }
+        self.write = Some(DictAccessJob::set(target, key, value, meter)?);
+        self.reject_duplicate_write = reject_duplicate;
+        Ok(())
+    }
+
+    fn finish_write(&mut self) -> Result<bool, Error> {
+        let matched = self
+            .write
+            .as_ref()
+            .and_then(DictAccessJob::matched)
+            .unwrap_or(false);
+        self.write = None;
+        if self.reject_duplicate_write && matched {
+            return Err(Error::arity("keyword argument was provided more than once"));
+        }
+        Ok(matched)
     }
 
     pub(crate) fn step_with(
@@ -268,108 +464,328 @@ impl FunctionCallJob {
         registers: &[Option<Value>],
         program: &CompiledProgram,
         meter: &mut Meter<'_>,
-    ) -> Result<Progress<Frame>, Error> {
-        if self.finished {
+    ) -> Result<Progress<PreparedCall>, Error> {
+        if self.phase == CallPhase::Done {
             return Err(Error::internal("function call job has already finished"));
         }
         let definition = program.function_definition(self.definition)?;
         let parameter_count = definition.parameters.len();
-        if self.bindings.len() < parameter_count {
-            meter.work(1)?;
-            self.bindings.push(None);
+        if let Some(job) = &mut self.append {
+            if job.step(meter)? == Progress::Done(()) {
+                self.append = None;
+                if !self.append_expanded {
+                    self.argument_index += 1;
+                }
+            }
             return Ok(Progress::Continue);
         }
-        if self.argument_index < self.operands_len {
-            let operand = unit
-                .call_operands
-                .get(self.operands_start as usize + self.argument_index)
-                .copied()
-                .ok_or_else(|| Error::internal("call operand is out of bounds"))?;
-            if let Some(keyword) = operand.keyword
-                && self.resolved_parameter.is_none()
-            {
-                if self.keyword_candidate == parameter_count {
-                    return Err(Error::arity("unexpected keyword argument"));
+        if let Some(job) = &mut self.write {
+            if job.step(meter)? == Progress::Done(Value::None) {
+                self.finish_write()?;
+                if self.phase == CallPhase::Collect
+                    && self.expansion.is_none()
+                    && self.mapping_index == 0
+                {
+                    self.argument_index += 1;
                 }
-                let name = unit
-                    .call_keywords
-                    .get(keyword as usize)
-                    .ok_or_else(|| Error::internal("call keyword is out of bounds"))?;
+            }
+            return Ok(Progress::Continue);
+        }
+        match self.phase {
+            CallPhase::InitializeBindings => {
+                if self.bindings.len() == parameter_count {
+                    self.phase = CallPhase::InitializeKeywordTables;
+                    return Ok(Progress::Continue);
+                }
                 meter.work(1)?;
-                if definition.parameters[self.keyword_candidate] == *name {
-                    self.resolved_parameter = Some(self.keyword_candidate);
-                } else {
+                self.bindings.push(None);
+            }
+            CallPhase::InitializeKeywordTables => {
+                let keywords_ready = meter.dict(self.keywords)?.table.len()
+                    == meter.dict(self.keywords)?.table.capacity();
+                let kwargs_ready = self.kwargs.is_none_or(|handle| {
+                    meter
+                        .dict(handle)
+                        .is_ok_and(|dict| dict.table.len() == dict.table.capacity())
+                });
+                if keywords_ready && kwargs_ready {
+                    self.phase = CallPhase::Collect;
+                    return Ok(Progress::Continue);
+                }
+                meter.work(1)?;
+                if !keywords_ready {
+                    meter.dict_mut(self.keywords)?.table.push(None);
+                } else if let Some(kwargs) = self.kwargs {
+                    meter.dict_mut(kwargs)?.table.push(None);
+                }
+            }
+            CallPhase::Collect => {
+                if self.argument_index == self.operands_len {
+                    self.phase = CallPhase::BindPositionals;
+                    return Ok(Progress::Continue);
+                }
+                let (kind, value) =
+                    Self::operand(unit, registers, self.operands_start, self.argument_index)?;
+                match kind {
+                    CallArgumentKind::Positional => {
+                        self.append_expanded = false;
+                        self.append = Some(ListAppendJob::new(self.positionals, value, meter)?);
+                    }
+                    CallArgumentKind::Keyword { key, .. } => {
+                        let key = registers
+                            .get(key as usize)
+                            .copied()
+                            .flatten()
+                            .ok_or_else(|| Error::name("undefined keyword name at runtime"))?;
+                        self.start_write(self.keywords, key, value, true, meter)?;
+                    }
+                    CallArgumentKind::ExpandSequence => {
+                        if self.expansion.is_none() {
+                            self.expansion = Some(NextJob::new(value, meter)?);
+                            return Ok(Progress::Continue);
+                        }
+                        if let Some(item) = self.pending_expanded.take() {
+                            self.append_expanded = true;
+                            self.append = Some(ListAppendJob::new(self.positionals, item, meter)?);
+                            return Ok(Progress::Continue);
+                        }
+                        let result = self.expansion.as_mut().unwrap().step(meter)?;
+                        match result {
+                            Progress::Continue => {}
+                            Progress::Done(ReturnPayload::Vacuum) => {
+                                let job = self.expansion.take().unwrap();
+                                job.abort(meter)?;
+                                self.argument_index += 1;
+                            }
+                            Progress::Done(ReturnPayload::Value(item)) => {
+                                if let Some(created) =
+                                    self.expansion.as_mut().unwrap().take_created()
+                                {
+                                    self.created.push(created);
+                                }
+                                self.pending_expanded = Some(item);
+                            }
+                        }
+                    }
+                    CallArgumentKind::ExpandMapping => {
+                        let source = value
+                            .as_dict()
+                            .ok_or_else(|| Error::type_error("** expansion requires a dict"))?;
+                        let entry = meter
+                            .dict(source)?
+                            .entries
+                            .get(self.mapping_index)
+                            .map(|entry| (entry.key, entry.value));
+                        if let Some((key, item)) = entry {
+                            self.mapping_index += 1;
+                            self.start_write(self.keywords, key, item, true, meter)?;
+                        } else {
+                            self.argument_index += 1;
+                            self.mapping_index = 0;
+                        }
+                    }
+                }
+            }
+            CallPhase::BindPositionals => {
+                let length = meter.sequence(self.positionals)?.elements.len();
+                if self.positional_index == length {
+                    self.phase = CallPhase::BindKeywords;
+                    return Ok(Progress::Continue);
+                }
+                meter.work(1)?;
+                let value = meter.sequence(self.positionals)?.elements[self.positional_index];
+                if self.positional_index < parameter_count {
+                    self.bindings[self.positional_index] = Some(value);
+                } else if definition.varargs.is_none() {
+                    return Err(Error::arity("too many positional arguments"));
+                }
+                self.positional_index += 1;
+            }
+            CallPhase::BindKeywords => {
+                let entry = meter
+                    .dict(self.keywords)?
+                    .entries
+                    .get(self.keyword_index)
+                    .map(|entry| (entry.key, entry.value));
+                let Some((_, value)) = entry else {
+                    self.phase = CallPhase::FillDefaults;
+                    return Ok(Progress::Continue);
+                };
+                if self.keyword_candidate == parameter_count {
+                    if definition.kwargs.is_none() {
+                        return Err(Error::arity("unexpected keyword argument"));
+                    }
+                    let key = meter.dict(self.keywords)?.entries[self.keyword_index].key;
+                    let target = self.kwargs.ok_or_else(|| {
+                        Error::internal("variadic keyword destination is missing")
+                    })?;
+                    self.start_write(target, key, value, false, meter)?;
+                    self.keyword_index += 1;
+                    self.keyword_candidate = 0;
+                    self.keyword_byte_index = 0;
+                    return Ok(Progress::Continue);
+                }
+                let key = meter.dict(self.keywords)?.entries[self.keyword_index].key;
+                let key_handle = key.as_string().unwrap();
+                let candidate = definition.parameters[self.keyword_candidate].as_bytes();
+                let key_length = meter.string(key_handle)?.as_bytes().len();
+                if key_length != candidate.len() {
+                    meter.work(1)?;
                     self.keyword_candidate += 1;
+                    self.keyword_byte_index = 0;
+                    return Ok(Progress::Continue);
                 }
-                return Ok(Progress::Continue);
-            }
-            let parameter = self.resolved_parameter.unwrap_or(self.argument_index);
-            let value = registers
-                .get(operand.register as usize)
-                .copied()
-                .flatten()
-                .ok_or_else(|| Error::name("undefined call argument at runtime"))?;
-            meter.work(1)?;
-            if parameter >= parameter_count {
-                return Err(Error::arity("too many positional arguments"));
-            }
-            if self.bindings[parameter].is_some() {
-                return Err(Error::arity("argument was bound more than once"));
-            }
-            self.bindings[parameter] = Some(value);
-            self.argument_index += 1;
-            self.keyword_candidate = 0;
-            self.resolved_parameter = None;
-            return Ok(Progress::Continue);
-        }
-        if self.default_index < parameter_count {
-            let index = self.default_index;
-            meter.work(1)?;
-            if self.bindings[index].is_none() {
-                if index < definition.required {
-                    return Err(Error::arity("missing required argument"));
+                if self.keyword_byte_index < candidate.len() {
+                    let matches = meter.string(key_handle)?.as_bytes()[self.keyword_byte_index]
+                        == candidate[self.keyword_byte_index];
+                    meter.work(1)?;
+                    self.keyword_byte_index += 1;
+                    if !matches {
+                        self.keyword_candidate += 1;
+                        self.keyword_byte_index = 0;
+                    }
+                    return Ok(Progress::Continue);
                 }
-                let default = meter
-                    .function(self.target)?
-                    .defaults
-                    .get(index - definition.required)
-                    .copied()
-                    .ok_or_else(|| Error::internal("function default is missing"))?;
-                self.bindings[index] = Some(default);
+                meter.work(1)?;
+                if self.bindings[self.keyword_candidate].is_some() {
+                    return Err(Error::arity("argument was bound more than once"));
+                }
+                self.bindings[self.keyword_candidate] = Some(value);
+                self.keyword_index += 1;
+                self.keyword_candidate = 0;
+                self.keyword_byte_index = 0;
             }
-            self.default_index += 1;
-            return Ok(Progress::Continue);
+            CallPhase::FillDefaults => {
+                if self.default_index == parameter_count {
+                    self.phase = if definition.varargs.is_some() {
+                        CallPhase::PrepareVarargs
+                    } else {
+                        CallPhase::AllocateFrame
+                    };
+                    return Ok(Progress::Continue);
+                }
+                meter.work(1)?;
+                if self.bindings[self.default_index].is_none() {
+                    if self.default_index < definition.required {
+                        return Err(Error::arity("missing required argument"));
+                    }
+                    let default = meter
+                        .function(self.target)?
+                        .defaults
+                        .get(self.default_index - definition.required)
+                        .copied()
+                        .ok_or_else(|| Error::internal("function default is missing"))?;
+                    self.bindings[self.default_index] = Some(default);
+                }
+                self.default_index += 1;
+            }
+            CallPhase::PrepareVarargs => {
+                let length = meter.sequence(self.positionals)?.elements.len();
+                let extra = length.saturating_sub(parameter_count);
+                let output = meter.allocate_sequence(SequenceKind::Tuple, extra)?;
+                self.created.push(output);
+                self.varargs = Some(output);
+                self.phase = CallPhase::CopyVarargs;
+            }
+            CallPhase::CopyVarargs => {
+                let output = self.varargs.unwrap();
+                let extra = meter.sequence(self.positionals)?.elements.len() - parameter_count;
+                if self.varargs_index == extra {
+                    self.phase = CallPhase::AllocateFrame;
+                    return Ok(Progress::Continue);
+                }
+                let value = meter.sequence(self.positionals)?.elements
+                    [parameter_count + self.varargs_index];
+                meter.work(1)?;
+                meter.sequence_mut(output)?.elements.push(value);
+                self.varargs_index += 1;
+            }
+            CallPhase::AllocateFrame => {
+                let cell_count = definition.code.variables.len() + definition.captures.len();
+                self.frame = Some(Frame::allocate(
+                    FrameCode::Function(self.definition),
+                    &definition.code,
+                    Some(self.continuation),
+                    cell_count,
+                    meter,
+                )?);
+                self.phase = CallPhase::InitializeFrame;
+            }
+            CallPhase::InitializeFrame => {
+                if self.frame.as_mut().unwrap().initialize_step(meter)? {
+                    self.phase = CallPhase::AllocateLocalCells;
+                }
+            }
+            CallPhase::AllocateLocalCells => {
+                if self.local_cell_index == definition.code.variables.len() {
+                    self.phase = CallPhase::CopyCaptures;
+                    return Ok(Progress::Continue);
+                }
+                meter.work(1)?;
+                let cell = meter.allocate_cell(None)?;
+                self.created.push(cell);
+                self.frame.as_mut().unwrap().cells.push(cell);
+                self.local_cell_index += 1;
+            }
+            CallPhase::CopyCaptures => {
+                let captures = meter.function(self.target)?.captures.len();
+                if self.capture_index == captures {
+                    self.phase = CallPhase::CopyParameters;
+                    return Ok(Progress::Continue);
+                }
+                let cell = meter.function(self.target)?.captures[self.capture_index];
+                meter.work(1)?;
+                self.frame.as_mut().unwrap().cells.push(cell);
+                self.capture_index += 1;
+            }
+            CallPhase::CopyParameters => {
+                let count = parameter_count
+                    + usize::from(definition.varargs.is_some())
+                    + usize::from(definition.kwargs.is_some());
+                if self.parameter_index == count {
+                    self.phase = CallPhase::Done;
+                    meter.release_scratch(self.bindings_receipt.take().unwrap());
+                    return Ok(Progress::Done(PreparedCall {
+                        frame: self.frame.take().unwrap(),
+                        created: std::mem::take(&mut self.created),
+                    }));
+                }
+                let value = if self.parameter_index < parameter_count {
+                    self.bindings[self.parameter_index]
+                        .take()
+                        .ok_or_else(|| Error::internal("bound parameter is missing"))?
+                } else if definition.varargs == Some(self.parameter_index) {
+                    Value::Tuple(self.varargs.unwrap())
+                } else if definition.kwargs == Some(self.parameter_index) {
+                    Value::Dict(self.kwargs.unwrap())
+                } else {
+                    return Err(Error::internal("parameter storage mapping is invalid"));
+                };
+                let cell = self.frame.as_ref().unwrap().cells[self.parameter_index];
+                meter.work(1)?;
+                meter.cell_mut(cell)?.value = Some(value);
+                self.parameter_index += 1;
+            }
+            CallPhase::Done => unreachable!(),
         }
-        if self.frame.is_none() {
-            self.frame = Some(Frame::allocate(
-                FrameCode::Function(self.definition),
-                &definition.code,
-                Some(self.continuation),
-                meter,
-            )?);
-            return Ok(Progress::Continue);
-        }
-        if !self.frame.as_mut().unwrap().initialize_step(meter)? {
-            return Ok(Progress::Continue);
-        }
-        if self.parameter_index < parameter_count {
-            meter.work(1)?;
-            self.frame.as_mut().unwrap().registers[self.parameter_index] =
-                self.bindings[self.parameter_index].take();
-            self.parameter_index += 1;
-            return Ok(Progress::Continue);
-        }
-        self.finished = true;
-        meter.release_scratch(self.bindings_receipt.take().unwrap());
-        Ok(Progress::Done(self.frame.take().unwrap()))
+        Ok(Progress::Continue)
     }
 
-    pub(crate) fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+    pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(job) = self.append.take() {
+            job.abort(meter)?;
+        }
+        if let Some(job) = self.expansion.take() {
+            job.abort(meter)?;
+        }
         if let Some(receipt) = self.bindings_receipt {
             meter.release_scratch(receipt);
         }
         if let Some(frame) = self.frame {
             frame.abort(meter)?;
+        }
+        for handle in self.created.drain(..) {
+            meter.release(handle)?;
         }
         Ok(())
     }
@@ -378,9 +794,16 @@ impl FunctionCallJob {
 impl Trace for FunctionCallJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
+        for handle in &self.created {
+            handle.trace_handles(visitor);
+        }
         for value in self.bindings.iter().flatten() {
             value.trace_handles(visitor);
         }
+        self.expansion.trace_handles(visitor);
+        self.pending_expanded.trace_handles(visitor);
+        self.append.trace_handles(visitor);
+        self.write.trace_handles(visitor);
         self.frame.trace_handles(visitor);
     }
 }

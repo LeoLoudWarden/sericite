@@ -105,7 +105,12 @@
     "function_missing_argument_is_arity_error",
     "function_unknown_keyword_is_arity_error",
     "function_duplicate_binding_is_arity_error",
-    "function_nested_calls_and_containers"
+    "function_nested_calls_and_containers",
+    "function_closures_share_cells_with_independent_calls",
+    "function_multilevel_closure_reads_latest_outer_binding",
+    "function_global_declaration_updates_module",
+    "variadic_arguments_and_expansion",
+    "decorators_apply_from_inner_to_outer"
   ],
   "unsupported": {
     "arithmetic_precedence_and_right_associative_power": "missing_multi_argument_print",
@@ -125,10 +130,8 @@
     "list_and_tuple_structural_search": "missing_containers_and_methods",
     "input_returns_lines_without_newline": "missing_input_strings_and_len",
     "default_argument_is_evaluated_once": "missing_functions_containers_and_general_print",
-    "closures_share_cells_within_one_outer_call": "missing_functions_closures_and_general_print",
-    "variadic_arguments_and_expansion": "missing_functions_variadics_and_containers",
-    "decorators_apply_from_inner_to_outer": "missing_functions_decorators_and_strings",
-    "global_declaration_updates_defining_module": "missing_functions_global_and_compound_assignment",
+    "closures_share_cells_within_one_outer_call": "missing_general_print",
+    "global_declaration_updates_defining_module": "missing_general_print",
     "function_contract_is_checked_at_call": "missing_functions_annotations_and_contracts",
     "successful_module_is_cached_per_vm": "missing_modules_members_and_strings",
     "package_relative_import_uses_definition_module": "missing_modules_and_vfs",

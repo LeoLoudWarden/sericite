@@ -50,6 +50,21 @@
       "name": "function_nested_calls_and_containers",
       "source": "def identity(value):\n    return value\ndef pair(a, b):\n    return (a, b)\nprint(pair(identity(1), [identity(2)]))\nprint(pair(a=identity(3), b={'x': identity(4)}))\n",
       "expected": {"state": "done", "stdout": "(1, [2])\n(3, {'x': 4})\n"}
+    },
+    {
+      "name": "function_closures_share_cells_with_independent_calls",
+      "source": "def make_counter():\n    value = 0\n    def next_value():\n        nonlocal value\n        value += 1\n        return value\n    return next_value\nfirst = make_counter()\nsecond = make_counter()\nprint((first(), first(), second(), first()))\n",
+      "expected": {"state": "done", "stdout": "(1, 2, 1, 3)\n"}
+    },
+    {
+      "name": "function_multilevel_closure_reads_latest_outer_binding",
+      "source": "def outer():\n    value = 1\n    def middle():\n        def inner():\n            return value\n        return inner\n    value = 2\n    return middle\nprint(outer()()())\n",
+      "expected": {"state": "done", "stdout": "2\n"}
+    },
+    {
+      "name": "function_global_declaration_updates_module",
+      "source": "count = 0\ndef increment():\n    global count\n    count += 1\nincrement()\nincrement()\nprint(count)\n",
+      "expected": {"state": "done", "stdout": "2\n"}
     }
   ]
 }

@@ -123,7 +123,7 @@ pub(crate) enum PendingOperation {
     Numeric(PendingNumeric),
     Sequence(PendingSequence),
     FunctionBuild(PendingFunctionBuild),
-    Call(FunctionCallJob),
+    Call(Box<FunctionCallJob>),
     FrameReturn(FrameReturnJob),
     ListAppend(ListAppendJob),
     Index(PendingIndex),
@@ -142,6 +142,7 @@ pub struct RegisterVm {
     pc: usize,
     pending: Option<PendingOperation>,
     iterators: Vec<Option<NextJob>>,
+    cells: Vec<Handle>,
     continuation: Option<CallContinuation>,
     frame_receipts: Vec<AllocationReceipt>,
     root_frame: Option<Box<Frame>>,
@@ -155,7 +156,7 @@ pub struct RegisterVm {
 
 impl RegisterVm {
     pub fn new(program: &CompiledProgram, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        let mut root = Frame::allocate(FrameCode::Root, &program.code, None, meter)?;
+        let mut root = Frame::allocate(FrameCode::Root, &program.code, None, 0, meter)?;
         loop {
             match root.initialize_step(meter) {
                 Ok(true) => break,
@@ -202,6 +203,7 @@ impl RegisterVm {
             pc: 0,
             pending: None,
             iterators: root.iterators,
+            cells: root.cells,
             continuation: None,
             frame_receipts: root.receipts,
             root_frame: None,
@@ -249,6 +251,17 @@ impl RegisterVm {
         }
     }
 
+    fn root_registers_mut(&mut self) -> &mut [Option<Value>] {
+        if self.code == FrameCode::Root {
+            &mut self.registers
+        } else {
+            self.root_frame
+                .as_deref_mut()
+                .map(|frame| frame.registers.as_mut_slice())
+                .unwrap_or(&mut [])
+        }
+    }
+
     fn active_code<'a>(
         &self,
         program: &'a CompiledProgram,
@@ -267,6 +280,7 @@ impl RegisterVm {
             registers: std::mem::take(&mut self.registers),
             pc: self.pc,
             iterators: std::mem::take(&mut self.iterators),
+            cells: std::mem::take(&mut self.cells),
             register_count,
             iterator_count,
             receipts: std::mem::take(&mut self.frame_receipts),
@@ -283,6 +297,7 @@ impl RegisterVm {
         self.registers = std::mem::take(&mut frame.registers);
         self.pc = frame.pc;
         self.iterators = std::mem::take(&mut frame.iterators);
+        self.cells = std::mem::take(&mut frame.cells);
         self.frame_receipts = std::mem::take(&mut frame.receipts);
         self.continuation = frame.continuation.take();
         self.frame_depth += 1;
@@ -299,6 +314,7 @@ impl RegisterVm {
             registers: std::mem::take(&mut self.registers),
             pc: self.pc,
             iterators: std::mem::take(&mut self.iterators),
+            cells: std::mem::take(&mut self.cells),
             register_count,
             iterator_count,
             receipts: std::mem::take(&mut self.frame_receipts),
@@ -314,6 +330,7 @@ impl RegisterVm {
         self.registers = std::mem::take(&mut caller.registers);
         self.pc = caller.pc;
         self.iterators = std::mem::take(&mut caller.iterators);
+        self.cells = std::mem::take(&mut caller.cells);
         self.frame_receipts = std::mem::take(&mut caller.receipts);
         self.continuation = caller.continuation.take();
         self.callers = caller.caller.take();
@@ -435,6 +452,9 @@ impl RegisterVm {
         if let Ok(code) = self.active_code(program) {
             trace_frame(code, &self.registers, self.pc, visitor);
         }
+        for handle in &self.cells {
+            handle.trace_handles(visitor);
+        }
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
             let code = match frame.code {
@@ -446,6 +466,9 @@ impl RegisterVm {
             }
             for job in frame.iterators.iter().flatten() {
                 job.trace_handles(visitor);
+            }
+            for handle in &frame.cells {
+                handle.trace_handles(visitor);
             }
             caller = frame.caller.as_deref();
         }
@@ -485,6 +508,16 @@ impl RegisterVm {
         }
         for job in self.iterators.iter().flatten() {
             job.trace_handles(visitor);
+        }
+        for handle in &self.cells {
+            handle.trace_handles(visitor);
+        }
+        let mut caller = self.callers.as_deref();
+        while let Some(frame) = caller {
+            for handle in &frame.cells {
+                handle.trace_handles(visitor);
+            }
+            caller = frame.caller.as_deref();
         }
     }
 
@@ -755,10 +788,13 @@ impl RegisterVm {
                     }
                 }
                 PendingOperation::FunctionBuild(pending) => {
-                    match pending
-                        .job
-                        .step_with(&self.registers, &code.native_arguments, meter)?
-                    {
+                    match pending.job.step_with(
+                        &self.registers,
+                        &code.native_arguments,
+                        &self.cells,
+                        &code.cell_operands,
+                        meter,
+                    )? {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(value) => {
                             self.registers[pending.dst as usize] = Some(value);
@@ -775,9 +811,10 @@ impl RegisterVm {
                 PendingOperation::Call(job) => {
                     match job.step_with(code, &self.registers, program, meter)? {
                         Progress::Continue => return Ok(Progress::Continue),
-                        Progress::Done(frame) => {
+                        Progress::Done(prepared) => {
                             self.pending = None;
-                            self.push_frame(frame);
+                            self.owned.extend(prepared.created);
+                            self.push_frame(prepared.frame);
                             return Ok(Progress::Continue);
                         }
                     }
@@ -881,17 +918,46 @@ impl RegisterVm {
                 definition,
                 defaults_start,
                 defaults_len,
+                captures_start,
+                captures_len,
             } => {
                 let job = FunctionBuildJob::new(
                     definition,
                     defaults_start,
                     defaults_len as usize,
+                    captures_start,
+                    captures_len as usize,
                     meter,
                 )?;
                 self.pending = Some(PendingOperation::FunctionBuild(PendingFunctionBuild {
                     job,
                     dst,
                 }));
+            }
+            Instruction::LoadCell { dst, cell } => {
+                let handle = self
+                    .cells
+                    .get(cell as usize)
+                    .copied()
+                    .ok_or_else(|| Error::internal("cell index is out of bounds"))?;
+                let value = meter
+                    .cell(handle)?
+                    .value
+                    .ok_or_else(|| Error::name("undefined local name at runtime"))?;
+                self.registers[dst as usize] = Some(value);
+                self.pc += 1;
+                self.instructions_retired += 1;
+            }
+            Instruction::StoreCell { cell, src } => {
+                let handle = self
+                    .cells
+                    .get(cell as usize)
+                    .copied()
+                    .ok_or_else(|| Error::internal("cell index is out of bounds"))?;
+                let value = self.operand(src)?;
+                meter.cell_mut(handle)?.value = Some(value);
+                self.pc += 1;
+                self.instructions_retired += 1;
             }
             Instruction::LoadGlobal { dst, source } => {
                 let value = self
@@ -901,6 +967,16 @@ impl RegisterVm {
                     .flatten()
                     .ok_or_else(|| Error::name("undefined global name at runtime"))?;
                 self.registers[dst as usize] = Some(value);
+                self.pc += 1;
+                self.instructions_retired += 1;
+            }
+            Instruction::StoreGlobal { target, src } => {
+                let value = self.operand(src)?;
+                let slot = self
+                    .root_registers_mut()
+                    .get_mut(target as usize)
+                    .ok_or_else(|| Error::internal("global target register is out of bounds"))?;
+                *slot = Some(value);
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -1303,7 +1379,7 @@ impl RegisterVm {
                     program,
                     meter,
                 )?;
-                self.pending = Some(PendingOperation::Call(job));
+                self.pending = Some(PendingOperation::Call(Box::new(job)));
             }
             Instruction::NativeMethodCall {
                 continuation,
@@ -1555,6 +1631,9 @@ impl Trace for RegisterVm {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         for value in self.registers.iter().flatten() {
             value.trace_handles(visitor);
+        }
+        for handle in &self.cells {
+            handle.trace_handles(visitor);
         }
         self.callers.trace_handles(visitor);
         self.root_frame.trace_handles(visitor);

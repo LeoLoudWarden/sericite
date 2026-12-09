@@ -1,10 +1,10 @@
 use crate::disposal::{DisposalJob, DisposalQueue};
 use crate::error::{Error, ResourceKind};
 use crate::heap::{
-    BIGINT_OVERHEAD_BYTES, BigInt, DICT_ENTRY_BYTES, DICT_OVERHEAD_BYTES, DICT_SLOT_BYTES,
-    DictMigration, DictValue, FUNCTION_OVERHEAD_BYTES, FunctionValue, Handle, Heap, Object,
-    SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES, SequenceValue, StringValue, VM_OVERHEAD_BYTES,
-    VmObject, VmState,
+    BIGINT_OVERHEAD_BYTES, BigInt, CELL_OVERHEAD_BYTES, CellValue, DICT_ENTRY_BYTES,
+    DICT_OVERHEAD_BYTES, DICT_SLOT_BYTES, DictMigration, DictValue, FUNCTION_OVERHEAD_BYTES,
+    FunctionValue, Handle, Heap, Object, SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES,
+    SequenceValue, StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
 };
 use crate::output::VirtualStdout;
 use crate::value::{SequenceKind, Value};
@@ -934,10 +934,16 @@ impl<'a> Meter<'a> {
         &mut self,
         definition: u32,
         default_capacity: usize,
+        capture_capacity: usize,
     ) -> Result<Handle, Error> {
         let payload = (default_capacity as u64)
             .checked_mul(size_of::<Value>() as u64)
-            .ok_or_else(|| Error::internal("function defaults size overflow"))?;
+            .and_then(|bytes| {
+                (capture_capacity as u64)
+                    .checked_mul(size_of::<Handle>() as u64)
+                    .and_then(|captures| bytes.checked_add(captures))
+            })
+            .ok_or_else(|| Error::internal("function payload size overflow"))?;
         let requested_bytes = FUNCTION_OVERHEAD_BYTES
             .checked_add(payload)
             .ok_or_else(|| Error::internal("function allocation size overflow"))?;
@@ -946,11 +952,16 @@ impl<'a> Meter<'a> {
         let mut function = FunctionValue {
             definition,
             defaults: Vec::new(),
+            captures: Vec::new(),
         };
         if function
             .defaults
             .try_reserve_exact(default_capacity)
             .is_err()
+            || function
+                .captures
+                .try_reserve_exact(capture_capacity)
+                .is_err()
         {
             self.ledger.rollback(&self.route, requested);
             return Err(Error::resource(
@@ -960,7 +971,8 @@ impl<'a> Meter<'a> {
             ));
         }
         let actual_bytes = FUNCTION_OVERHEAD_BYTES
-            + function.defaults.capacity() as u64 * size_of::<Value>() as u64;
+            + function.defaults.capacity() as u64 * size_of::<Value>() as u64
+            + function.captures.capacity() as u64 * size_of::<Handle>() as u64;
         if actual_bytes > requested_bytes {
             let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
             if let Err(error) = self.ledger.charge(&self.route, extra) {
@@ -984,8 +996,36 @@ impl<'a> Meter<'a> {
         Ok(self.heap.insert(index, Object::Function(function), receipt))
     }
 
+    pub fn allocate_cell(&mut self, value: Option<Value>) -> Result<Handle, Error> {
+        let requested = Charge::allocation(CELL_OVERHEAD_BYTES, 1);
+        self.ledger.charge(&self.route, requested)?;
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: CELL_OVERHEAD_BYTES,
+            objects: 1,
+        };
+        Ok(self
+            .heap
+            .insert(index, Object::Cell(CellValue { value }), receipt))
+    }
+
     pub fn dict(&self, handle: Handle) -> Result<&DictValue, Error> {
         self.heap.dict(handle)
+    }
+
+    pub fn cell(&self, handle: Handle) -> Result<&CellValue, Error> {
+        self.heap.cell(handle)
+    }
+
+    pub fn cell_mut(&mut self, handle: Handle) -> Result<&mut CellValue, Error> {
+        self.heap.cell_mut(handle)
     }
 
     pub fn function(&self, handle: Handle) -> Result<&FunctionValue, Error> {

@@ -5,10 +5,10 @@ use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::float_parse::FloatParseJob;
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
-    CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallContinuation, CallOperand,
-    CodeUnit, CompareOp, FunctionDefinition, INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES,
-    NATIVE_ARGUMENT_BYTES, NativeFunction, NativeMethod, VARIABLE_REGISTER_BYTES,
-    VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
+    CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallArgumentKind,
+    CallContinuation, CallOperand, CodeUnit, CompareOp, FunctionDefinition, INSTRUCTION_BYTES,
+    Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES, NativeFunction, NativeMethod,
+    VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
 };
 use crate::job::Progress;
 use crate::trace::Trace;
@@ -45,6 +45,7 @@ pub struct CompileSession<'a> {
     work_used: u64,
     emitted_instructions: u64,
     temporary: Vec<AllocationReceipt>,
+    functions: Vec<FunctionDefinition>,
     persistent_route: Option<AccountRoute>,
     charge_runtime: bool,
 }
@@ -69,6 +70,7 @@ impl<'a> CompileSession<'a> {
             work_used: 0,
             emitted_instructions: 0,
             temporary: Vec::new(),
+            functions: Vec::new(),
             persistent_route: None,
             charge_runtime: false,
         })
@@ -256,12 +258,19 @@ enum TokenKind {
     Greater,
     GreaterEqual,
     Plus,
+    PlusEqual,
     Minus,
+    MinusEqual,
     Star,
+    StarEqual,
     DoubleStar,
+    DoubleStarEqual,
     DoubleSlash,
+    DoubleSlashEqual,
     Slash,
+    SlashEqual,
     Percent,
+    PercentEqual,
     LeftParen,
     RightParen,
     LeftBracket,
@@ -269,6 +278,7 @@ enum TokenKind {
     LeftBrace,
     RightBrace,
     Dot,
+    At,
     Comma,
     Colon,
     Newline,
@@ -519,7 +529,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 )?;
             }
             b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'(' | b')' | b'.'
-            | b',' | b':' | b'[' | b']' | b'{' | b'}' => {
+            | b'@' | b',' | b':' | b'[' | b']' | b'{' | b'}' => {
                 session.work(1)?;
                 position += 1;
                 let kind = match bytes[start] {
@@ -547,20 +557,57 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                         TokenKind::GreaterEqual
                     }
                     b'>' => TokenKind::Greater,
+                    b'+' if bytes.get(position) == Some(&b'=') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::PlusEqual
+                    }
                     b'+' => TokenKind::Plus,
+                    b'-' if bytes.get(position) == Some(&b'=') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::MinusEqual
+                    }
                     b'-' => TokenKind::Minus,
                     b'*' if bytes.get(position) == Some(&b'*') => {
                         session.work(1)?;
                         position += 1;
-                        TokenKind::DoubleStar
+                        if bytes.get(position) == Some(&b'=') {
+                            session.work(1)?;
+                            position += 1;
+                            TokenKind::DoubleStarEqual
+                        } else {
+                            TokenKind::DoubleStar
+                        }
+                    }
+                    b'*' if bytes.get(position) == Some(&b'=') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::StarEqual
                     }
                     b'*' => TokenKind::Star,
                     b'/' if bytes.get(position) == Some(&b'/') => {
                         session.work(1)?;
                         position += 1;
-                        TokenKind::DoubleSlash
+                        if bytes.get(position) == Some(&b'=') {
+                            session.work(1)?;
+                            position += 1;
+                            TokenKind::DoubleSlashEqual
+                        } else {
+                            TokenKind::DoubleSlash
+                        }
+                    }
+                    b'/' if bytes.get(position) == Some(&b'=') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::SlashEqual
                     }
                     b'/' => TokenKind::Slash,
+                    b'%' if bytes.get(position) == Some(&b'=') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::PercentEqual
+                    }
                     b'%' => TokenKind::Percent,
                     b'(' => TokenKind::LeftParen,
                     b')' => TokenKind::RightParen,
@@ -569,6 +616,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     b'{' => TokenKind::LeftBrace,
                     b'}' => TokenKind::RightBrace,
                     b'.' => TokenKind::Dot,
+                    b'@' => TokenKind::At,
                     b',' => TokenKind::Comma,
                     _ => TokenKind::Colon,
                 };
@@ -622,10 +670,25 @@ struct Parameter {
     default: Option<Expression>,
 }
 
+#[derive(Debug, Default)]
+struct Parameters {
+    ordinary: Vec<Parameter>,
+    varargs: Option<String>,
+    kwargs: Option<String>,
+}
+
+#[derive(Debug)]
+enum ArgumentKind {
+    Positional,
+    Keyword(String),
+    ExpandSequence,
+    ExpandMapping,
+}
+
 #[derive(Debug)]
 struct Argument {
     value: Expression,
-    keyword: Option<String>,
+    kind: ArgumentKind,
 }
 
 #[derive(Debug)]
@@ -701,11 +764,31 @@ enum Target {
     Tuple(Vec<Target>),
 }
 
+#[derive(Debug, Clone, Copy)]
+enum AugmentedOperator {
+    Add,
+    Subtract,
+    Multiply,
+    FloorDivide,
+    Divide,
+    Modulo,
+    Power,
+}
+
 #[derive(Debug)]
 enum Statement {
     Assignment {
         target: Target,
         value: Expression,
+    },
+    AugmentedAssignment {
+        target: Expression,
+        operator: AugmentedOperator,
+        value: Expression,
+    },
+    Scope {
+        global: bool,
+        names: Vec<String>,
     },
     IndexAssignment {
         target: Expression,
@@ -716,7 +799,8 @@ enum Statement {
     Expression(Expression),
     Function {
         name: String,
-        parameters: Vec<Parameter>,
+        parameters: Parameters,
+        decorators: Vec<Expression>,
         body: Vec<Statement>,
         nodes: usize,
     },
@@ -831,7 +915,15 @@ impl Parser<'_, '_, '_, '_> {
         let mut saw_keyword = false;
         if self.token().kind != TokenKind::RightParen {
             loop {
-                let keyword = if self.token().kind == TokenKind::Name
+                let kind = if self.token().kind == TokenKind::Star {
+                    self.advance();
+                    self.allocate_node(0)?;
+                    ArgumentKind::ExpandSequence
+                } else if self.token().kind == TokenKind::DoubleStar {
+                    self.advance();
+                    self.allocate_node(0)?;
+                    ArgumentKind::ExpandMapping
+                } else if self.token().kind == TokenKind::Name
                     && self.tokens.get(self.position + 1).map(|token| token.kind)
                         == Some(TokenKind::Equal)
                 {
@@ -839,7 +931,8 @@ impl Parser<'_, '_, '_, '_> {
                     let name = self.text(token).to_owned();
                     for argument in &arguments {
                         self.session.work(1)?;
-                        if argument.keyword.as_deref() == Some(name.as_str()) {
+                        if matches!(&argument.kind, ArgumentKind::Keyword(existing) if existing == &name)
+                        {
                             return Err(Error::syntax("duplicate keyword argument"));
                         }
                     }
@@ -847,18 +940,18 @@ impl Parser<'_, '_, '_, '_> {
                     self.advance();
                     self.allocate_node(token.end - token.start)?;
                     saw_keyword = true;
-                    Some(name)
+                    ArgumentKind::Keyword(name)
                 } else {
                     if saw_keyword {
                         return Err(Error::syntax("positional argument follows a keyword"));
                     }
-                    None
+                    ArgumentKind::Positional
                 };
                 let value = self.parse_expression()?;
                 arguments
                     .try_reserve(1)
                     .map_err(|_| Error::internal("call argument allocation failed"))?;
-                arguments.push(Argument { value, keyword });
+                arguments.push(Argument { value, kind });
                 if self.token().kind != TokenKind::Comma {
                     break;
                 }
@@ -1495,6 +1588,8 @@ impl Parser<'_, '_, '_, '_> {
                 | "continue"
                 | "def"
                 | "return"
+                | "global"
+                | "nonlocal"
         )
     }
 
@@ -1584,7 +1679,7 @@ impl Parser<'_, '_, '_, '_> {
         Ok(false)
     }
 
-    fn parse_def(&mut self) -> Result<Statement, Error> {
+    fn parse_def(&mut self, decorators: Vec<Expression>) -> Result<Statement, Error> {
         let nodes = self.nodes;
         self.advance();
         self.allocate_node(0)?;
@@ -1606,10 +1701,21 @@ impl Parser<'_, '_, '_, '_> {
                 "syntax nesting limit exceeded",
             ));
         }
-        let mut parameters: Vec<Parameter> = Vec::new();
+        let mut parameters = Parameters::default();
         let mut saw_default = false;
         if self.token().kind != TokenKind::RightParen {
             loop {
+                let parameter_kind = if self.token().kind == TokenKind::Star {
+                    self.advance();
+                    self.allocate_node(0)?;
+                    1
+                } else if self.token().kind == TokenKind::DoubleStar {
+                    self.advance();
+                    self.allocate_node(0)?;
+                    2
+                } else {
+                    0
+                };
                 let parameter = self.token();
                 if parameter.kind != TokenKind::Name
                     || !Self::target_name_allowed(self.text(parameter))
@@ -1617,31 +1723,71 @@ impl Parser<'_, '_, '_, '_> {
                     return Err(Error::syntax("expected a parameter name"));
                 }
                 let parameter_name = self.text(parameter).to_owned();
-                for existing in &parameters {
+                for existing in &parameters.ordinary {
                     self.session.work(1)?;
                     if existing.name == parameter_name {
                         return Err(Error::syntax("duplicate parameter name"));
                     }
                 }
+                if parameters.varargs.as_deref() == Some(parameter_name.as_str())
+                    || parameters.kwargs.as_deref() == Some(parameter_name.as_str())
+                {
+                    return Err(Error::syntax("duplicate parameter name"));
+                }
                 self.advance();
                 self.allocate_node(parameter.end - parameter.start)?;
-                let default = if self.token().kind == TokenKind::Equal {
+                if self.token().kind == TokenKind::Star
+                    || self.token().kind == TokenKind::DoubleStar
+                {
+                    return Err(Error::syntax("invalid variadic parameter"));
+                }
+                if parameters.kwargs.is_some() {
+                    return Err(Error::syntax("parameter follows **kwargs"));
+                }
+                if parameter_kind == 0 && parameters.varargs.is_some() {
+                    return Err(Error::syntax("keyword-only parameters are not supported"));
+                }
+                if parameter_kind == 1 {
+                    if parameters.varargs.is_some() {
+                        return Err(Error::syntax("duplicate *args parameter"));
+                    }
+                    if self.token().kind == TokenKind::Equal {
+                        return Err(Error::syntax("*args cannot have a default"));
+                    }
+                    parameters.varargs = Some(parameter_name);
+                } else if parameter_kind == 2 {
+                    if parameters.kwargs.is_some() {
+                        return Err(Error::syntax("duplicate **kwargs parameter"));
+                    }
+                    if self.token().kind == TokenKind::Equal {
+                        return Err(Error::syntax("**kwargs cannot have a default"));
+                    }
+                    parameters.kwargs = Some(parameter_name);
+                } else if self.token().kind == TokenKind::Equal {
                     self.advance();
                     saw_default = true;
-                    Some(self.parse_expression()?)
+                    let default = Some(self.parse_expression()?);
+                    parameters
+                        .ordinary
+                        .try_reserve(1)
+                        .map_err(|_| Error::internal("parameter allocation failed"))?;
+                    parameters.ordinary.push(Parameter {
+                        name: parameter_name,
+                        default,
+                    });
                 } else {
                     if saw_default {
                         return Err(Error::syntax("required parameter follows a default"));
                     }
-                    None
-                };
-                parameters
-                    .try_reserve(1)
-                    .map_err(|_| Error::internal("parameter allocation failed"))?;
-                parameters.push(Parameter {
-                    name: parameter_name,
-                    default,
-                });
+                    parameters
+                        .ordinary
+                        .try_reserve(1)
+                        .map_err(|_| Error::internal("parameter allocation failed"))?;
+                    parameters.ordinary.push(Parameter {
+                        name: parameter_name,
+                        default: None,
+                    });
+                }
                 if self.token().kind != TokenKind::Comma {
                     break;
                 }
@@ -1667,9 +1813,29 @@ impl Parser<'_, '_, '_, '_> {
         Ok(Statement::Function {
             name,
             parameters,
+            decorators,
             body,
             nodes,
         })
+    }
+
+    fn parse_decorated(&mut self) -> Result<Statement, Error> {
+        let mut decorators = Vec::new();
+        while self.token().kind == TokenKind::At {
+            self.advance();
+            decorators.push(self.parse_expression()?);
+            self.finish_statement()?;
+            if self.token().kind == TokenKind::Newline {
+                self.advance();
+            }
+            self.allocate_node(0)?;
+        }
+        if !self.keyword("def") {
+            return Err(Error::syntax(
+                "decorators must precede a function definition",
+            ));
+        }
+        self.parse_def(decorators)
     }
 
     fn parse_for(&mut self) -> Result<Statement, Error> {
@@ -1699,8 +1865,60 @@ impl Parser<'_, '_, '_, '_> {
         })
     }
 
+    fn augmented_operator(kind: TokenKind) -> Option<AugmentedOperator> {
+        match kind {
+            TokenKind::PlusEqual => Some(AugmentedOperator::Add),
+            TokenKind::MinusEqual => Some(AugmentedOperator::Subtract),
+            TokenKind::StarEqual => Some(AugmentedOperator::Multiply),
+            TokenKind::DoubleSlashEqual => Some(AugmentedOperator::FloorDivide),
+            TokenKind::SlashEqual => Some(AugmentedOperator::Divide),
+            TokenKind::PercentEqual => Some(AugmentedOperator::Modulo),
+            TokenKind::DoubleStarEqual => Some(AugmentedOperator::Power),
+            _ => None,
+        }
+    }
+
+    fn parse_augmented(
+        &mut self,
+        target: Expression,
+        operator: AugmentedOperator,
+    ) -> Result<Statement, Error> {
+        self.advance();
+        let value = self.parse_expression()?;
+        self.finish_statement()?;
+        self.allocate_node(0)?;
+        Ok(Statement::AugmentedAssignment {
+            target,
+            operator,
+            value,
+        })
+    }
+
+    fn parse_scope(&mut self, global: bool) -> Result<Statement, Error> {
+        self.advance();
+        let mut names = Vec::new();
+        loop {
+            let name = self.token();
+            if name.kind != TokenKind::Name || !Self::target_name_allowed(self.text(name)) {
+                return Err(Error::syntax("expected a name after a scope declaration"));
+            }
+            names.push(self.text(name).to_owned());
+            self.advance();
+            self.allocate_node(name.end - name.start)?;
+            if self.token().kind != TokenKind::Comma {
+                break;
+            }
+            self.advance();
+        }
+        self.finish_statement()?;
+        Ok(Statement::Scope { global, names })
+    }
+
     fn parse_statement(&mut self) -> Result<Statement, Error> {
         let name = self.token();
+        if name.kind == TokenKind::At {
+            return self.parse_decorated();
+        }
         if name.kind == TokenKind::LeftParen {
             if !self.parenthesized_assignment()? {
                 return Err(Error::syntax("expected a statement"));
@@ -1712,7 +1930,11 @@ impl Parser<'_, '_, '_, '_> {
             return Err(Error::syntax("expected a statement"));
         }
         if self.keyword("def") {
-            return self.parse_def();
+            return self.parse_def(Vec::new());
+        }
+        if self.keyword("global") || self.keyword("nonlocal") {
+            let global = self.keyword("global");
+            return self.parse_scope(global);
         }
         if self.keyword("return") {
             if self.function_depth == 0 {
@@ -1785,8 +2007,24 @@ impl Parser<'_, '_, '_, '_> {
             self.allocate_node(0)?;
             return Ok(Statement::Print(value));
         }
+        if let Some(operator) = Self::augmented_operator(
+            self.tokens
+                .get(self.position + 1)
+                .map(|token| token.kind)
+                .unwrap_or(TokenKind::End),
+        ) {
+            let target = Expression::Name(self.text(name).to_owned());
+            self.advance();
+            return self.parse_augmented(target, operator);
+        }
         if self.tokens.get(self.position + 1).map(|token| token.kind) != Some(TokenKind::Equal) {
             let target = self.parse_expression()?;
+            if let Some(operator) = Self::augmented_operator(self.token().kind) {
+                if !matches!(target, Expression::Index { .. }) {
+                    return Err(Error::syntax("augmented assignment needs a name or index"));
+                }
+                return self.parse_augmented(target, operator);
+            }
             if self.token().kind == TokenKind::Equal {
                 let Expression::Index { target, index } = target else {
                     return Err(Error::syntax("assignment target must be a name or index"));
@@ -1851,6 +2089,27 @@ struct LoopContext {
     break_jumps: Vec<usize>,
 }
 
+#[derive(Clone)]
+struct OuterScope {
+    locals: Vec<String>,
+    globals: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OuterBinding {
+    Missing,
+    Local,
+    Global,
+}
+
+#[derive(Default)]
+struct ScopeUse {
+    assigned: Vec<String>,
+    loaded: Vec<String>,
+    globals: Vec<String>,
+    nonlocals: Vec<String>,
+}
+
 #[derive(Default)]
 struct ComprehensionScope {
     variables: Vec<(String, u32)>,
@@ -1872,11 +2131,14 @@ enum ComprehensionBody<'a> {
 struct CodeGenerator<'a, 'b> {
     session: &'b mut CompileSession<'a>,
     code: CodeUnit,
-    functions: Vec<FunctionDefinition>,
     receipts: Vec<AllocationReceipt>,
     loops: Vec<LoopContext>,
     comprehension_scopes: Vec<ComprehensionScope>,
     globals: Option<Vec<(String, u32)>>,
+    outer_scopes: Vec<OuterScope>,
+    global_declarations: Vec<String>,
+    nonlocal_declarations: Vec<String>,
+    captures: Vec<String>,
     in_function: bool,
 }
 
@@ -2002,6 +2264,87 @@ impl CodeGenerator<'_, '_> {
         Ok(None)
     }
 
+    fn code_variable(&mut self, name: &str) -> Result<Option<u32>, Error> {
+        for (index, candidate) in self.code.variables.iter().enumerate() {
+            self.session.work(1)?;
+            if candidate == name {
+                return self
+                    .code
+                    .variable_registers
+                    .get(index)
+                    .copied()
+                    .ok_or_else(|| Error::internal("variable register mapping is missing"))
+                    .map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    fn declared_global(&self, name: &str) -> bool {
+        self.global_declarations
+            .iter()
+            .any(|candidate| candidate == name)
+    }
+
+    fn declared_nonlocal(&self, name: &str) -> bool {
+        self.nonlocal_declarations
+            .iter()
+            .any(|candidate| candidate == name)
+    }
+
+    fn outer_binding(&mut self, name: &str) -> Result<OuterBinding, Error> {
+        for scope in &self.outer_scopes {
+            for candidate in &scope.locals {
+                self.session.work(1)?;
+                if candidate == name {
+                    return Ok(OuterBinding::Local);
+                }
+            }
+            for candidate in &scope.globals {
+                self.session.work(1)?;
+                if candidate == name {
+                    return Ok(OuterBinding::Global);
+                }
+            }
+        }
+        Ok(OuterBinding::Missing)
+    }
+
+    fn capture(&mut self, name: &str) -> Result<u32, Error> {
+        if self.outer_binding(name)? != OuterBinding::Local {
+            if self.declared_nonlocal(name) {
+                return Err(Error::syntax("nonlocal binding was not found"));
+            }
+            return Err(Error::name("undefined name in minimal compiler"));
+        }
+        for (index, candidate) in self.captures.iter().enumerate() {
+            self.session.work(1)?;
+            if candidate == name {
+                return Ok((self.code.variables.len() + index) as u32);
+            }
+        }
+        let index = self.code.variables.len() + self.captures.len();
+        self.captures.push(name.to_owned());
+        let receipt = self
+            .session
+            .allocate_persistent(VARIABLE_SLOT_BYTES + NATIVE_ARGUMENT_BYTES + name.len() as u64)?;
+        self.receipts.push(receipt);
+        Ok(index as u32)
+    }
+
+    fn local_or_captured_cell(&mut self, name: &str) -> Result<Option<u32>, Error> {
+        if self.declared_global(name) {
+            return Ok(None);
+        }
+        if let Some(register) = self.code_variable(name)? {
+            return Ok(Some(register));
+        }
+        if self.declared_nonlocal(name) || self.outer_binding(name)? == OuterBinding::Local {
+            return self.capture(name).map(Some);
+        }
+        Ok(None)
+    }
+
     fn global_variable(&mut self, name: &str) -> Result<Option<u32>, Error> {
         let Some(globals) = &self.globals else {
             return Ok(None);
@@ -2032,6 +2375,9 @@ impl CodeGenerator<'_, '_> {
     }
 
     fn declare_variable(&mut self, name: &str) -> Result<(), Error> {
+        if self.in_function && (self.declared_global(name) || self.declared_nonlocal(name)) {
+            return Ok(());
+        }
         if self.variable(name)?.is_none() {
             self.define_variable(name)?;
         }
@@ -2048,6 +2394,339 @@ impl CodeGenerator<'_, '_> {
                 Ok(())
             }
         }
+    }
+
+    fn scope_read(&mut self, usage: &mut ScopeUse, name: &str) -> Result<(), Error> {
+        self.session.work(1)?;
+        if !usage.loaded.iter().any(|candidate| candidate == name) {
+            usage.loaded.push(name.to_owned());
+        }
+        Ok(())
+    }
+
+    fn scope_write(&mut self, usage: &mut ScopeUse, name: &str) -> Result<(), Error> {
+        self.session.work(1)?;
+        if !usage.assigned.iter().any(|candidate| candidate == name) {
+            usage.assigned.push(name.to_owned());
+        }
+        Ok(())
+    }
+
+    fn scope_target(&mut self, usage: &mut ScopeUse, target: &Target) -> Result<(), Error> {
+        match target {
+            Target::Name(name) => self.scope_write(usage, name),
+            Target::Tuple(targets) => {
+                for target in targets {
+                    self.scope_target(usage, target)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn scope_expression(
+        &mut self,
+        usage: &mut ScopeUse,
+        expression: &Expression,
+    ) -> Result<(), Error> {
+        match expression {
+            Expression::Name(name) => self.scope_read(usage, name)?,
+            Expression::Sequence { elements, .. } => {
+                for element in elements {
+                    self.scope_expression(usage, element)?;
+                }
+            }
+            Expression::Dict { entries } => {
+                for (key, value) in entries {
+                    self.scope_expression(usage, key)?;
+                    self.scope_expression(usage, value)?;
+                }
+            }
+            Expression::ListComprehension { element, clauses } => {
+                self.scope_comprehension(usage, clauses)?;
+                self.scope_expression(usage, element)?;
+            }
+            Expression::DictComprehension {
+                key,
+                value,
+                clauses,
+            } => {
+                self.scope_comprehension(usage, clauses)?;
+                self.scope_expression(usage, key)?;
+                self.scope_expression(usage, value)?;
+            }
+            Expression::Index { target, index } => {
+                self.scope_expression(usage, target)?;
+                self.scope_expression(usage, index)?;
+            }
+            Expression::Slice {
+                target,
+                start,
+                stop,
+                step,
+            } => {
+                self.scope_expression(usage, target)?;
+                for bound in [start, stop, step].into_iter().flatten() {
+                    self.scope_expression(usage, bound)?;
+                }
+            }
+            Expression::Len(value) | Expression::Not(value) | Expression::Negate(value) => {
+                self.scope_expression(usage, value)?;
+            }
+            Expression::NativeCall { arguments, .. }
+            | Expression::NativeMethodCall { arguments, .. } => {
+                for argument in arguments {
+                    self.scope_expression(usage, argument)?;
+                }
+                if let Expression::NativeMethodCall { target, .. } = expression {
+                    self.scope_expression(usage, target)?;
+                }
+            }
+            Expression::Call { target, arguments } => {
+                self.scope_expression(usage, target)?;
+                for argument in arguments {
+                    self.scope_expression(usage, &argument.value)?;
+                }
+            }
+            Expression::And(left, right)
+            | Expression::Or(left, right)
+            | Expression::Add(left, right)
+            | Expression::Subtract(left, right)
+            | Expression::Multiply(left, right)
+            | Expression::FloorDivide(left, right)
+            | Expression::Divide(left, right)
+            | Expression::Modulo(left, right)
+            | Expression::Power(left, right)
+            | Expression::Compare(left, right, _) => {
+                self.scope_expression(usage, left)?;
+                self.scope_expression(usage, right)?;
+            }
+            Expression::Contains {
+                item, container, ..
+            } => {
+                self.scope_expression(usage, item)?;
+                self.scope_expression(usage, container)?;
+            }
+            Expression::None
+            | Expression::Bool(_)
+            | Expression::Integer(_)
+            | Expression::Float(_)
+            | Expression::String(_) => {}
+        }
+        Ok(())
+    }
+
+    fn scope_comprehension(
+        &mut self,
+        usage: &mut ScopeUse,
+        clauses: &[ComprehensionClause],
+    ) -> Result<(), Error> {
+        for clause in clauses {
+            self.scope_expression(usage, &clause.iterable)?;
+            for condition in &clause.conditions {
+                self.scope_expression(usage, condition)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_declaration_order(
+        &mut self,
+        statements: &[Statement],
+        parameters: &[String],
+    ) -> Result<(), Error> {
+        let mut usage = ScopeUse::default();
+        self.validate_declaration_statements(statements, parameters, &mut usage)
+    }
+
+    fn validate_declaration_statements(
+        &mut self,
+        statements: &[Statement],
+        parameters: &[String],
+        usage: &mut ScopeUse,
+    ) -> Result<(), Error> {
+        for statement in statements {
+            match statement {
+                Statement::Assignment { target, value } => {
+                    self.scope_expression(usage, value)?;
+                    self.scope_target(usage, target)?;
+                }
+                Statement::AugmentedAssignment { target, value, .. } => {
+                    if let Expression::Name(name) = target {
+                        self.scope_write(usage, name)?;
+                    } else {
+                        self.scope_expression(usage, target)?;
+                    }
+                    self.scope_expression(usage, value)?;
+                }
+                Statement::IndexAssignment {
+                    target,
+                    index,
+                    value,
+                } => {
+                    self.scope_expression(usage, target)?;
+                    self.scope_expression(usage, index)?;
+                    self.scope_expression(usage, value)?;
+                }
+                Statement::Print(value)
+                | Statement::Expression(value)
+                | Statement::Return(Some(value)) => self.scope_expression(usage, value)?,
+                Statement::Function {
+                    name,
+                    parameters: function_parameters,
+                    decorators,
+                    ..
+                } => {
+                    for decorator in decorators {
+                        self.scope_expression(usage, decorator)?;
+                    }
+                    for parameter in &function_parameters.ordinary {
+                        if let Some(default) = &parameter.default {
+                            self.scope_expression(usage, default)?;
+                        }
+                    }
+                    self.scope_write(usage, name)?;
+                }
+                Statement::Scope { global, names } => {
+                    for name in names {
+                        if parameters.contains(name)
+                            || usage.assigned.contains(name)
+                            || usage.loaded.contains(name)
+                            || usage.globals.contains(name)
+                            || usage.nonlocals.contains(name)
+                        {
+                            return Err(Error::syntax(
+                                "scope declaration conflicts with an earlier binding or use",
+                            ));
+                        }
+                        self.session.work(1)?;
+                        if *global {
+                            usage.globals.push(name.clone());
+                        } else {
+                            usage.nonlocals.push(name.clone());
+                        }
+                    }
+                }
+                Statement::If {
+                    branches,
+                    else_body,
+                } => {
+                    for (test, body) in branches {
+                        self.scope_expression(usage, test)?;
+                        self.validate_declaration_statements(body, parameters, usage)?;
+                    }
+                    self.validate_declaration_statements(else_body, parameters, usage)?;
+                }
+                Statement::While {
+                    test,
+                    body,
+                    else_body,
+                } => {
+                    self.scope_expression(usage, test)?;
+                    self.validate_declaration_statements(body, parameters, usage)?;
+                    self.validate_declaration_statements(else_body, parameters, usage)?;
+                }
+                Statement::For {
+                    target,
+                    iterable,
+                    body,
+                    else_body,
+                } => {
+                    self.scope_expression(usage, iterable)?;
+                    self.scope_target(usage, target)?;
+                    self.validate_declaration_statements(body, parameters, usage)?;
+                    self.validate_declaration_statements(else_body, parameters, usage)?;
+                }
+                Statement::Return(None) | Statement::Break | Statement::Continue => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn predeclare_declarations(&mut self, statements: &[Statement]) -> Result<(), Error> {
+        for statement in statements {
+            match statement {
+                Statement::Scope { global, names } => {
+                    for name in names {
+                        if !self.in_function && !global {
+                            return Err(Error::syntax("nonlocal used outside a function"));
+                        }
+                        if (*global && self.declared_nonlocal(name))
+                            || (!*global && self.declared_global(name))
+                            || self.global_declarations.contains(name)
+                            || self.nonlocal_declarations.contains(name)
+                        {
+                            return Err(Error::syntax("conflicting scope declaration"));
+                        }
+                        if !global && self.outer_binding(name)? != OuterBinding::Local {
+                            return Err(Error::syntax("nonlocal binding was not found"));
+                        }
+                        self.session.work(1)?;
+                        if *global {
+                            self.global_declarations.push(name.clone());
+                        } else {
+                            self.nonlocal_declarations.push(name.clone());
+                        }
+                    }
+                }
+                Statement::If {
+                    branches,
+                    else_body,
+                } => {
+                    for (_, body) in branches {
+                        self.predeclare_declarations(body)?;
+                    }
+                    self.predeclare_declarations(else_body)?;
+                }
+                Statement::While {
+                    body, else_body, ..
+                }
+                | Statement::For {
+                    body, else_body, ..
+                } => {
+                    self.predeclare_declarations(body)?;
+                    self.predeclare_declarations(else_body)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn predeclare_root_globals(&mut self, statements: &[Statement]) -> Result<(), Error> {
+        for statement in statements {
+            match statement {
+                Statement::Scope {
+                    global: true,
+                    names,
+                } => {
+                    for name in names {
+                        self.declare_variable(name)?;
+                    }
+                }
+                Statement::Function { body, .. } => self.predeclare_root_globals(body)?,
+                Statement::If {
+                    branches,
+                    else_body,
+                } => {
+                    for (_, body) in branches {
+                        self.predeclare_root_globals(body)?;
+                    }
+                    self.predeclare_root_globals(else_body)?;
+                }
+                Statement::While {
+                    body, else_body, ..
+                }
+                | Statement::For {
+                    body, else_body, ..
+                } => {
+                    self.predeclare_root_globals(body)?;
+                    self.predeclare_root_globals(else_body)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn predeclare_statements(&mut self, statements: &[Statement]) -> Result<(), Error> {
@@ -2080,7 +2759,13 @@ impl CodeGenerator<'_, '_> {
                     self.predeclare_statements(body)?;
                     self.predeclare_statements(else_body)?;
                 }
+                Statement::AugmentedAssignment {
+                    target: Expression::Name(name),
+                    ..
+                } => self.declare_variable(name)?,
                 Statement::IndexAssignment { .. }
+                | Statement::AugmentedAssignment { .. }
+                | Statement::Scope { .. }
                 | Statement::Print(_)
                 | Statement::Expression(_)
                 | Statement::Return(_)
@@ -2273,12 +2958,21 @@ impl CodeGenerator<'_, '_> {
         let mut operands = Vec::new();
         for argument in arguments {
             let register = self.expression(&argument.value)?;
-            let keyword = match &argument.keyword {
-                Some(name) => Some(self.call_keyword(name)?),
-                None => None,
+            let kind = match &argument.kind {
+                ArgumentKind::Keyword(name) => {
+                    let handle = self.parse_string_constant(&format!("\"{name}\""))?;
+                    let key = self.scalar(Value::String(handle))?;
+                    CallArgumentKind::Keyword {
+                        name: self.call_keyword(name)?,
+                        key,
+                    }
+                }
+                ArgumentKind::Positional => CallArgumentKind::Positional,
+                ArgumentKind::ExpandSequence => CallArgumentKind::ExpandSequence,
+                ArgumentKind::ExpandMapping => CallArgumentKind::ExpandMapping,
             };
             self.session.allocate_temporary(CALL_OPERAND_BYTES)?;
-            operands.push(CallOperand { register, keyword });
+            operands.push(CallOperand { register, kind });
         }
         let start = u32::try_from(self.code.call_operands.len())
             .map_err(|_| Error::internal("call operand index overflow"))?;
@@ -2454,7 +3148,24 @@ impl CodeGenerator<'_, '_> {
             }
             Expression::Name(name) => {
                 if let Some(register) = self.variable(name)? {
+                    if self.in_function && self.code_variable(name)? == Some(register) {
+                        let dst = self.temporary()?;
+                        self.emit(Instruction::LoadCell {
+                            dst,
+                            cell: register,
+                        })?;
+                        return Ok(dst);
+                    }
                     return Ok(register);
+                }
+                if !self.declared_global(name)
+                    && (self.declared_nonlocal(name)
+                        || self.outer_binding(name)? == OuterBinding::Local)
+                {
+                    let cell = self.capture(name)?;
+                    let dst = self.temporary()?;
+                    self.emit(Instruction::LoadCell { dst, cell })?;
+                    return Ok(dst);
                 }
                 if let Some(source) = self.global_variable(name)? {
                     let dst = self.temporary()?;
@@ -2735,6 +3446,36 @@ impl CodeGenerator<'_, '_> {
         }
     }
 
+    fn store_name(
+        &mut self,
+        name: &str,
+        source: u32,
+        comprehension_local: bool,
+    ) -> Result<(), Error> {
+        if !comprehension_local && self.in_function {
+            if self.declared_global(name) {
+                let target = self
+                    .global_variable(name)?
+                    .ok_or_else(|| Error::internal("global target register is missing"))?;
+                self.emit(Instruction::StoreGlobal {
+                    target,
+                    src: source,
+                })?;
+                return Ok(());
+            }
+            let cell = self
+                .local_or_captured_cell(name)?
+                .ok_or_else(|| Error::internal("local cell target is missing"))?;
+            self.emit(Instruction::StoreCell { cell, src: source })?;
+            return Ok(());
+        }
+        let dst = self.binding_variable(name, comprehension_local)?;
+        if source != dst {
+            self.emit(Instruction::Move { dst, src: source })?;
+        }
+        Ok(())
+    }
+
     fn bind_target_with_scope(
         &mut self,
         target: &Target,
@@ -2742,19 +3483,15 @@ impl CodeGenerator<'_, '_> {
         comprehension_local: bool,
     ) -> Result<(), Error> {
         match target {
-            Target::Name(name) => {
-                let dst = self.binding_variable(name, comprehension_local)?;
-                if source != dst {
-                    self.emit(Instruction::Move { dst, src: source })?;
-                }
-                Ok(())
-            }
+            Target::Name(name) => self.store_name(name, source, comprehension_local),
             Target::Tuple(targets) => {
                 let mut destinations = Vec::new();
                 for target in targets {
                     let register = match target {
-                        Target::Name(name) => self.binding_variable(name, comprehension_local)?,
-                        Target::Tuple(_) => self.temporary()?,
+                        Target::Name(name) if comprehension_local || !self.in_function => {
+                            self.binding_variable(name, comprehension_local)?
+                        }
+                        Target::Name(_) | Target::Tuple(_) => self.temporary()?,
                     };
                     destinations.push(register);
                     self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
@@ -2771,8 +3508,14 @@ impl CodeGenerator<'_, '_> {
                     destinations_len: targets.len() as u32,
                 })?;
                 for (target, register) in targets.iter().zip(destinations.iter().copied()) {
-                    if matches!(target, Target::Tuple(_)) {
-                        self.bind_target_with_scope(target, register, comprehension_local)?;
+                    match target {
+                        Target::Name(name) if !comprehension_local && self.in_function => {
+                            self.store_name(name, register, false)?;
+                        }
+                        Target::Tuple(_) => {
+                            self.bind_target_with_scope(target, register, comprehension_local)?;
+                        }
+                        Target::Name(_) => {}
                     }
                 }
                 Ok(())
@@ -2783,7 +3526,7 @@ impl CodeGenerator<'_, '_> {
     fn compile_function(
         &mut self,
         name: &str,
-        parameters: &[Parameter],
+        parameters: &Parameters,
         body: &[Statement],
         nodes: usize,
     ) -> Result<FunctionDefinition, Error> {
@@ -2801,67 +3544,108 @@ impl CodeGenerator<'_, '_> {
                 .map_err(|_| Error::internal("global binding allocation failed"))?;
             globals.push((name.clone(), register));
         }
+        let mut outer_scopes = Vec::new();
+        if self.in_function {
+            outer_scopes.push(OuterScope {
+                locals: self.code.variables.clone(),
+                globals: self.global_declarations.clone(),
+            });
+            outer_scopes.extend(self.outer_scopes.clone());
+        }
         let (code, receipts) = reserve_code(nodes, self.session)?;
         let mut generator = CodeGenerator {
             session: self.session,
             code,
-            functions: Vec::new(),
             receipts,
             loops: Vec::new(),
             comprehension_scopes: Vec::new(),
             globals: Some(globals),
+            outer_scopes,
+            global_declarations: Vec::new(),
+            nonlocal_declarations: Vec::new(),
+            captures: Vec::new(),
             in_function: true,
         };
         let generated = (|| {
-            for parameter in parameters {
+            generator.predeclare_declarations(body)?;
+            for parameter in &parameters.ordinary {
+                if generator.declared_global(&parameter.name)
+                    || generator.declared_nonlocal(&parameter.name)
+                {
+                    return Err(Error::syntax(
+                        "parameter conflicts with a scope declaration",
+                    ));
+                }
                 generator.define_variable(&parameter.name)?;
             }
+            let varargs = parameters.varargs.as_ref().map(|name| {
+                if generator.declared_global(name) || generator.declared_nonlocal(name) {
+                    return Err(Error::syntax(
+                        "parameter conflicts with a scope declaration",
+                    ));
+                }
+                generator.define_variable(name)
+            });
+            let varargs = match varargs {
+                Some(Ok(index)) => Some(index as usize),
+                Some(Err(error)) => return Err(error),
+                None => None,
+            };
+            let kwargs = parameters.kwargs.as_ref().map(|name| {
+                if generator.declared_global(name) || generator.declared_nonlocal(name) {
+                    return Err(Error::syntax(
+                        "parameter conflicts with a scope declaration",
+                    ));
+                }
+                generator.define_variable(name)
+            });
+            let kwargs = match kwargs {
+                Some(Ok(index)) => Some(index as usize),
+                Some(Err(error)) => return Err(error),
+                None => None,
+            };
+            let parameter_names = generator.code.variables.clone();
+            generator.validate_declaration_order(body, &parameter_names)?;
             generator.predeclare_statements(body)?;
             generator.statements(body)?;
             generator.emit(Instruction::Return { source: None })?;
             let receipt = compute_liveness(&mut generator.code, generator.session)?;
             generator.receipts.push(receipt);
+            let parameter_count = parameters.ordinary.len()
+                + usize::from(parameters.varargs.is_some())
+                + usize::from(parameters.kwargs.is_some());
             let metadata_bytes = size_of::<FunctionDefinition>() as u64
-                + (parameters.len() + 1) as u64 * VARIABLE_SLOT_BYTES
+                + (parameter_count + 1) as u64 * VARIABLE_SLOT_BYTES
                 + name.len() as u64
                 + parameters
+                    .ordinary
                     .iter()
                     .map(|parameter| parameter.name.len() as u64)
-                    .sum::<u64>();
+                    .sum::<u64>()
+                + parameters.varargs.as_ref().map_or(0, String::len) as u64
+                + parameters.kwargs.as_ref().map_or(0, String::len) as u64;
             let receipt = generator.session.allocate_persistent(metadata_bytes)?;
             generator.receipts.push(receipt);
             let mut names = Vec::new();
             names
-                .try_reserve_exact(parameters.len())
+                .try_reserve_exact(parameters.ordinary.len())
                 .map_err(|_| Error::internal("function parameter metadata allocation failed"))?;
-            for parameter in parameters {
+            for parameter in &parameters.ordinary {
                 names.push(parameter.name.clone());
             }
-            let required = parameters.len()
-                - parameters
-                    .iter()
-                    .filter(|parameter| parameter.default.is_some())
-                    .count();
+            let required = parameters
+                .ordinary
+                .iter()
+                .filter(|parameter| parameter.default.is_none())
+                .count();
             Ok(FunctionDefinition {
                 name: name.to_owned(),
                 parameters: names,
                 required,
-                code: std::mem::replace(
-                    &mut generator.code,
-                    CodeUnit {
-                        instructions: Vec::new(),
-                        constants: Vec::new(),
-                        variables: Vec::new(),
-                        variable_registers: Vec::new(),
-                        native_arguments: Vec::new(),
-                        call_operands: Vec::new(),
-                        call_keywords: Vec::new(),
-                        live_registers: Vec::new(),
-                        live_words: 0,
-                        register_count: 0,
-                        iterator_count: 0,
-                    },
-                ),
+                varargs,
+                kwargs,
+                captures: std::mem::take(&mut generator.captures),
+                code: std::mem::take(&mut generator.code),
             })
         })();
         match generated {
@@ -2881,12 +3665,66 @@ impl CodeGenerator<'_, '_> {
         }
     }
 
+    fn augmented_operation(
+        &mut self,
+        operator: AugmentedOperator,
+        dst: u32,
+        left: u32,
+        right: u32,
+    ) -> Result<(), Error> {
+        match operator {
+            AugmentedOperator::Add => self.emit(Instruction::Add { dst, left, right }),
+            AugmentedOperator::Subtract => self.emit(Instruction::Subtract { dst, left, right }),
+            AugmentedOperator::Multiply => self.emit(Instruction::Multiply { dst, left, right }),
+            AugmentedOperator::FloorDivide => {
+                self.emit(Instruction::FloorDivide { dst, left, right })
+            }
+            AugmentedOperator::Divide => self.emit(Instruction::Divide { dst, left, right }),
+            AugmentedOperator::Modulo => self.emit(Instruction::Modulo { dst, left, right }),
+            AugmentedOperator::Power => self.emit(Instruction::Power { dst, left, right }),
+        }?;
+        Ok(())
+    }
+
     fn statement(&mut self, statement: &Statement) -> Result<(), Error> {
         match statement {
             Statement::Assignment { target, value } => {
                 let value = self.expression(value)?;
                 self.bind_target(target, value)?;
             }
+            Statement::AugmentedAssignment {
+                target,
+                operator,
+                value,
+            } => match target {
+                Expression::Name(name) => {
+                    let left = self.expression(target)?;
+                    let right = self.expression(value)?;
+                    let result = self.temporary()?;
+                    self.augmented_operation(*operator, result, left, right)?;
+                    self.store_name(name, result, false)?;
+                }
+                Expression::Index { target, index } => {
+                    let container = self.expression(target)?;
+                    let index = self.expression(index)?;
+                    let left = self.temporary()?;
+                    self.emit(Instruction::GetIndex {
+                        dst: left,
+                        target: container,
+                        index,
+                    })?;
+                    let right = self.expression(value)?;
+                    let result = self.temporary()?;
+                    self.augmented_operation(*operator, result, left, right)?;
+                    self.emit(Instruction::SetIndex {
+                        target: container,
+                        index,
+                        value: result,
+                    })?;
+                }
+                _ => return Err(Error::internal("invalid augmented assignment target")),
+            },
+            Statement::Scope { .. } => {}
             Statement::IndexAssignment {
                 target,
                 index,
@@ -2911,16 +3749,17 @@ impl CodeGenerator<'_, '_> {
             Statement::Function {
                 name,
                 parameters,
+                decorators,
                 body,
                 nodes,
             } => {
-                if self.in_function {
-                    return Err(Error::syntax(
-                        "nested functions require lexical closure support",
-                    ));
+                let mut decorator_registers = Vec::new();
+                for decorator in decorators {
+                    decorator_registers.push(self.expression(decorator)?);
+                    self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
                 }
                 let mut defaults = Vec::new();
-                for parameter in parameters {
+                for parameter in &parameters.ordinary {
                     if let Some(default) = &parameter.default {
                         defaults.push(self.expression(default)?);
                         self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
@@ -2932,20 +3771,57 @@ impl CodeGenerator<'_, '_> {
                     self.code.native_arguments.push(register);
                 }
                 let defaults_len = defaults.len();
-                let definition = self.functions.len() as u32;
-                self.functions
+                let definition = self.session.functions.len() as u32;
+                self.session
+                    .functions
                     .try_reserve(1)
                     .map_err(|_| Error::internal("function definition allocation failed"))?;
+                self.session.functions.push(FunctionDefinition {
+                    name: name.clone(),
+                    parameters: Vec::new(),
+                    required: 0,
+                    varargs: None,
+                    kwargs: None,
+                    captures: Vec::new(),
+                    code: CodeUnit::default(),
+                });
                 let function = self.compile_function(name, parameters, body, *nodes)?;
-                self.functions.push(function);
-                let dst = self.temporary()?;
+                let captures_start = self.code.cell_operands.len() as u32;
+                for capture in &function.captures {
+                    let cell = self
+                        .local_or_captured_cell(capture)?
+                        .ok_or_else(|| Error::internal("closure capture source is missing"))?;
+                    self.session.work(1)?;
+                    self.code.cell_operands.push(cell);
+                }
+                let captures_len = function.captures.len() as u32;
+                self.session.functions[definition as usize] = function;
+                let mut value = self.temporary()?;
                 self.emit(Instruction::MakeFunction {
-                    dst,
+                    dst: value,
                     definition,
                     defaults_start,
                     defaults_len: defaults_len as u32,
+                    captures_start,
+                    captures_len,
                 })?;
-                self.bind_target(&Target::Name(name.clone()), dst)?;
+                for decorator in decorator_registers.iter().rev().copied() {
+                    let arguments_start = self.code.call_operands.len() as u32;
+                    self.code.call_operands.push(CallOperand {
+                        register: value,
+                        kind: CallArgumentKind::Positional,
+                    });
+                    let dst = self.temporary()?;
+                    let continuation = self.ordinary_continuation(dst)?;
+                    self.emit(Instruction::Call {
+                        continuation,
+                        target: decorator,
+                        arguments_start,
+                        arguments_len: 1,
+                    })?;
+                    value = dst;
+                }
+                self.bind_target(&Target::Name(name.clone()), value)?;
             }
             Statement::Return(value) => {
                 if !self.in_function {
@@ -3022,11 +3898,11 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::IterReset { iterator })?;
                 let start = self.current_target()?;
                 let destination = match target {
-                    Target::Name(name) => match self.variable(name)? {
+                    Target::Name(name) if !self.in_function => match self.variable(name)? {
                         Some(index) => index,
                         None => self.define_variable(name)?,
                     },
-                    Target::Tuple(_) => self.temporary()?,
+                    Target::Name(_) | Target::Tuple(_) => self.temporary()?,
                 };
                 let next = self.emit(Instruction::IterNext {
                     iterator,
@@ -3041,7 +3917,7 @@ impl CodeGenerator<'_, '_> {
                 })?;
                 let item_target = self.current_target()?;
                 self.patch_iter_value(next, item_target)?;
-                if matches!(target, Target::Tuple(_)) {
+                if self.in_function || matches!(target, Target::Tuple(_)) {
                     self.bind_target(target, destination)?;
                 }
                 self.loops.push(LoopContext {
@@ -3225,6 +4101,7 @@ fn for_each_read(
     };
     match instruction {
         Instruction::LoadConst { .. }
+        | Instruction::LoadCell { .. }
         | Instruction::LoadGlobal { .. }
         | Instruction::Jump { .. }
         | Instruction::IterReset { .. }
@@ -3239,6 +4116,8 @@ fn for_each_read(
             visit(*source)?;
         }
         Instruction::Move { src, .. }
+        | Instruction::StoreCell { src, .. }
+        | Instruction::StoreGlobal { src, .. }
         | Instruction::Negate { src, .. }
         | Instruction::Not { src, .. }
         | Instruction::Len { src, .. }
@@ -3340,6 +4219,9 @@ fn for_each_read(
                 .ok_or_else(|| Error::internal("liveness call operands are out of bounds"))?
             {
                 visit(operand.register)?;
+                if let CallArgumentKind::Keyword { key, .. } = operand.kind {
+                    visit(key)?;
+                }
             }
         }
         Instruction::NativeMethodCall {
@@ -3371,6 +4253,7 @@ fn for_each_definition(
 ) -> Result<(), Error> {
     match instruction {
         Instruction::LoadConst { dst, .. }
+        | Instruction::LoadCell { dst, .. }
         | Instruction::LoadGlobal { dst, .. }
         | Instruction::Move { dst, .. }
         | Instruction::Add { dst, .. }
@@ -3413,6 +4296,8 @@ fn for_each_definition(
             }
         }
         Instruction::SetIndex { .. }
+        | Instruction::StoreCell { .. }
+        | Instruction::StoreGlobal { .. }
         | Instruction::ListAppend { .. }
         | Instruction::Jump { .. }
         | Instruction::JumpIfFalse { .. }
@@ -3533,7 +4418,8 @@ fn reserve_code(
         + nodes as u64 * CONSTANT_SLOT_BYTES
         + nodes as u64 * (VARIABLE_SLOT_BYTES + VARIABLE_REGISTER_BYTES)
         + nodes as u64 * NATIVE_ARGUMENT_BYTES
-        + nodes as u64 * (CALL_OPERAND_BYTES + KEYWORD_SLOT_BYTES);
+        + nodes as u64 * (CALL_OPERAND_BYTES + KEYWORD_SLOT_BYTES)
+        + nodes as u64 * NATIVE_ARGUMENT_BYTES;
     let base = session.allocate_persistent(base_bytes)?;
     let mut code = CodeUnit {
         instructions: Vec::new(),
@@ -3543,6 +4429,7 @@ fn reserve_code(
         native_arguments: Vec::new(),
         call_operands: Vec::new(),
         call_keywords: Vec::new(),
+        cell_operands: Vec::new(),
         live_registers: Vec::new(),
         live_words: 0,
         register_count: 0,
@@ -3558,6 +4445,7 @@ fn reserve_code(
         || code.native_arguments.try_reserve_exact(nodes).is_err()
         || code.call_operands.try_reserve_exact(nodes).is_err()
         || code.call_keywords.try_reserve_exact(nodes).is_err()
+        || code.cell_operands.try_reserve_exact(nodes).is_err()
     {
         session.meter.release_scratch(base);
         return Err(Error::internal("code buffer allocation failed"));
@@ -3569,7 +4457,8 @@ fn reserve_code(
         + code.variable_registers.capacity() as u64 * VARIABLE_REGISTER_BYTES
         + code.native_arguments.capacity() as u64 * NATIVE_ARGUMENT_BYTES
         + code.call_operands.capacity() as u64 * CALL_OPERAND_BYTES
-        + code.call_keywords.capacity() as u64 * KEYWORD_SLOT_BYTES;
+        + code.call_keywords.capacity() as u64 * KEYWORD_SLOT_BYTES
+        + code.cell_operands.capacity() as u64 * NATIVE_ARGUMENT_BYTES;
     let mut receipts = vec![base];
     if actual > base_bytes {
         match session.allocate_persistent(actual - base_bytes) {
@@ -3602,14 +4491,20 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
     let mut generator = CodeGenerator {
         session,
         code,
-        functions: Vec::new(),
         receipts,
         loops: Vec::new(),
         comprehension_scopes: Vec::new(),
         globals: None,
+        outer_scopes: Vec::new(),
+        global_declarations: Vec::new(),
+        nonlocal_declarations: Vec::new(),
+        captures: Vec::new(),
         in_function: false,
     };
     let generated = (|| {
+        generator.predeclare_declarations(&statements)?;
+        generator.predeclare_root_globals(&statements)?;
+        generator.validate_declaration_order(&statements, &[])?;
         generator.predeclare_statements(&statements)?;
         generator.statements(&statements)?;
         generator.emit(Instruction::Stop)?;
@@ -3621,7 +4516,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         for value in generator.code.constants.drain(..) {
             generator.session.meter.release_value(value)?;
         }
-        for function in &mut generator.functions {
+        for function in &mut generator.session.functions {
             for value in function.code.constants.drain(..) {
                 generator.session.meter.release_value(value)?;
             }
@@ -3635,7 +4530,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
     generator.session.release_temporary();
     Ok(CompiledProgram {
         code: generator.code,
-        functions: generator.functions,
+        functions: std::mem::take(&mut generator.session.functions),
         receipts: generator.receipts,
         compile_work: generator.session.work_used,
         constant_unit: 0,
@@ -3717,6 +4612,7 @@ mod liveness_tests {
             native_arguments: vec![0; operands],
             call_operands: Vec::new(),
             call_keywords: Vec::new(),
+            cell_operands: Vec::new(),
             live_registers: Vec::new(),
             live_words: 0,
             register_count,

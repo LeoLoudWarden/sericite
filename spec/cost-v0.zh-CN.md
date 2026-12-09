@@ -334,3 +334,20 @@ dict 推导式复用 `SET_INDEX` 与 DictAccessJob 的哈希、探针、扩容�
 `RETURN` 收指令基础成本 1；返回清理每个实际迭代器槽、寄存器槽和帧 receipt 各计 1。裸返回和自然结束产生 Vacuum，带值返回产生 Value；普通调用 continuation 将 Vacuum 物化为 None。返回清理期间调用者已恢复，被调用者 Frame 由 pending Job 持有；清理 Job 只追踪 payload 和尚未拆除的迭代器，不把已经死亡的寄存器槽继续当作 GC root。`STOP` 只用于根帧并收指令基础成本 1。
 
 挂起调用者、根帧、部分初始化的新帧、函数默认参数和返回 payload 全部接入 Trace、普通 dispose 与增量 DisposalJob。调用和返回的每个续跑片最多计一个工作单位；精确 `k-1/k`、调用深度、逐步 GC 和嵌套 VM 中运行函数的销毁均有专项测试。
+
+
+## 实现附录：阶段 3.19 闭包、完整参数与装饰器
+
+函数定义统一注册到整个 CompileSession，嵌套 CodeUnit 使用稳定的全局定义编号。编译器先分析当前作用域的声明、读写和捕获，再生成函数体；作用域分析按实际访问的名字声明、引用和外层候选计 compile work。声明前读写、参数冲突、重复声明、缺失的 `nonlocal` 绑定及中间 `global` 屏障均为 `syntax_error`。
+
+当前所有函数局部绑定都使用 Cell 对象，根模块绑定仍使用根帧寄存器。Cell 的逻辑字节为固定 64；函数对象逻辑字节改为 `64 + size_of::<Value>() * actual_default_capacity + size_of::<Handle>() * actual_capture_capacity`。帧另按实际 Cell Handle 容量计入逻辑字节。每次调用每创建一个局部 Cell、保存一个继承捕获 Handle 各计 work 1；参数写入对应 Cell 每槽计 1。局部 Cell 从创建起归 VM 所有，返回时不随死亡帧强制释放，是否存活由闭包对象图决定。
+
+`MAKE_FUNCTION` 除默认参数外，每实际保存一个捕获 Handle 计 work 1。`LOAD_CELL`、`STORE_CELL`、`LOAD_GLOBAL` 和 `STORE_GLOBAL` 都是 O(1) 指令，各收指令基础成本 1；未初始化 Cell 读取为 `name_error`。普通读取捕获与 `nonlocal` 写入使用同一 Cell，不复制外层值。
+
+`CALL` 先以实际显式操作数数量预留临时位置 list、关键字 dict 和可选的输出 kwargs dict；这些容器按既有实际容量公式计 live heap，哈希表每个初始化槽计 work 1。直接位置实参复用 ListAppendJob，`*iterable` 复用 NextJob 并逐项追加；直接关键字和 `**dict` 逐项复用 DictAccessJob，字符串键的哈希、探针、迁移与写入按既有规则收费。普通关键字名编译为字符串常量，和动态展开键走同一路径。重复动态关键字在发现时产生 `arity_error`，此前已经完成的展开和分配收费保留。
+
+位置绑定和默认值检查仍每项计 work 1；关键字候选名按长度检查或实际比较的字节逐项计 work 1，不做免费的整段宿主字符串比较。`*args` 的结果 tuple 按实际剩余位置数分配，每复制一个元素计 1；未知关键字只有函数声明 `**kwargs` 时才写入输出 dict。参数展开和绑定完成后才安装新帧。临时参数容器、迭代快照、部分结果、Cell 和捕获 Handle 均进入 Trace、abort 与 VM 最终清理。
+
+装饰器表达式按源码从上到下各求值一次，函数创建后按逆序产生普通 `CALL`，没有免费或特殊的装饰器调用通道。名字和索引增强赋值复用既有读取、二元运算与写回指令，分别计量；作用域声明决定最终写入根寄存器、当前 Cell 或捕获 Cell。
+
+本阶段继续以逐片 GC、多个挂起点销毁、嵌套递归、装饰器透明转发及精确 `k-1/k` work 测试验证账户与对象图。Cell 全覆盖是现阶段的保守实现，不代表后续不能对未捕获局部变量做寄存器优化。

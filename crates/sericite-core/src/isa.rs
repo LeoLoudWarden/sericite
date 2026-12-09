@@ -72,9 +72,17 @@ pub struct CallContinuation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallArgumentKind {
+    Positional,
+    Keyword { name: u32, key: u32 },
+    ExpandSequence,
+    ExpandMapping,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallOperand {
     pub register: u32,
-    pub keyword: Option<u32>,
+    pub kind: CallArgumentKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,10 +214,24 @@ pub enum Instruction {
         definition: u32,
         defaults_start: u32,
         defaults_len: u32,
+        captures_start: u32,
+        captures_len: u32,
+    },
+    LoadCell {
+        dst: u32,
+        cell: u32,
+    },
+    StoreCell {
+        cell: u32,
+        src: u32,
     },
     LoadGlobal {
         dst: u32,
         source: u32,
+    },
+    StoreGlobal {
+        target: u32,
+        src: u32,
     },
     NativeMethodCall {
         continuation: CallContinuation,
@@ -243,7 +265,7 @@ pub enum Instruction {
     Stop,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct CodeUnit {
     pub instructions: Vec<Instruction>,
     pub constants: Vec<Value>,
@@ -252,6 +274,7 @@ pub struct CodeUnit {
     pub native_arguments: Vec<u32>,
     pub call_operands: Vec<CallOperand>,
     pub call_keywords: Vec<String>,
+    pub cell_operands: Vec<u32>,
     pub live_registers: Vec<u64>,
     pub live_words: u32,
     pub register_count: u32,
@@ -263,5 +286,8 @@ pub struct FunctionDefinition {
     pub name: String,
     pub parameters: Vec<String>,
     pub required: usize,
+    pub varargs: Option<usize>,
+    pub kwargs: Option<usize>,
+    pub captures: Vec<String>,
     pub code: CodeUnit,
 }

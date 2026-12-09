@@ -11,6 +11,7 @@ pub const VM_OVERHEAD_BYTES: u64 = 64;
 pub const SEQUENCE_OVERHEAD_BYTES: u64 = 64;
 pub const DICT_OVERHEAD_BYTES: u64 = 64;
 pub const FUNCTION_OVERHEAD_BYTES: u64 = 64;
+pub const CELL_OVERHEAD_BYTES: u64 = 64;
 pub const DICT_ENTRY_BYTES: u64 = size_of::<DictEntry>() as u64;
 pub const DICT_SLOT_BYTES: u64 = size_of::<Option<usize>>() as u64;
 
@@ -227,6 +228,7 @@ impl DictValue {
 pub struct FunctionValue {
     pub(crate) definition: u32,
     pub(crate) defaults: Vec<Value>,
+    pub(crate) captures: Vec<Handle>,
 }
 
 impl FunctionValue {
@@ -237,6 +239,15 @@ impl FunctionValue {
     pub fn defaults(&self) -> &[Value] {
         &self.defaults
     }
+
+    pub fn captures(&self) -> &[Handle] {
+        &self.captures
+    }
+}
+
+#[derive(Debug)]
+pub struct CellValue {
+    pub(crate) value: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -246,6 +257,7 @@ pub enum Object {
     Sequence(SequenceValue),
     Dict(DictValue),
     Function(FunctionValue),
+    Cell(CellValue),
     Vm(VmObject),
 }
 
@@ -281,7 +293,11 @@ impl Trace for Object {
                 for value in &function.defaults {
                     value.trace_handles(visitor);
                 }
+                for handle in &function.captures {
+                    handle.trace_handles(visitor);
+                }
             }
+            Self::Cell(cell) => cell.value.trace_handles(visitor),
             Self::Vm(vm) => vm.trace_handles(visitor),
         }
     }
@@ -516,6 +532,25 @@ impl Heap {
         match &mut object.object {
             Object::Function(function) => Ok(function),
             _ => Err(Error::internal("heap handle is not a function")),
+        }
+    }
+
+    pub fn cell(&self, handle: Handle) -> Result<&CellValue, Error> {
+        match self.object(handle)? {
+            Object::Cell(cell) => Ok(cell),
+            _ => Err(Error::internal("heap handle is not a cell")),
+        }
+    }
+
+    pub fn cell_mut(&mut self, handle: Handle) -> Result<&mut CellValue, Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::Cell(cell) => Ok(cell),
+            _ => Err(Error::internal("heap handle is not a cell")),
         }
     }
 

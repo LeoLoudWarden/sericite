@@ -364,7 +364,10 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         .map_err(EngineError::InvalidGraph)?
                     {
                         Object::BigInt(_) | Object::String(_) => {}
-                        Object::Sequence(_) | Object::Dict(_) | Object::Function(_) => {
+                        Object::Sequence(_)
+                        | Object::Dict(_)
+                        | Object::Function(_)
+                        | Object::Cell(_) => {
                             self.current = Some(ObjectCursor {
                                 handle,
                                 cursor: 0,
@@ -424,20 +427,51 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                     return Ok(Progress::Continue);
                 }
                 if matches!(kernel.heap.object(current.handle), Ok(Object::Function(_))) {
+                    if current.part == 0 {
+                        let value = kernel
+                            .heap
+                            .function(current.handle)
+                            .map_err(EngineError::InvalidGraph)?
+                            .defaults
+                            .get(current.cursor)
+                            .copied();
+                        if let Some(value) = value {
+                            kernel.engine.work(1)?;
+                            self.current.as_mut().unwrap().cursor += 1;
+                            self.mark_value(kernel, value)?;
+                        } else {
+                            self.current.as_mut().unwrap().part = 1;
+                            self.current.as_mut().unwrap().cursor = 0;
+                        }
+                    } else {
+                        let capture = kernel
+                            .heap
+                            .function(current.handle)
+                            .map_err(EngineError::InvalidGraph)?
+                            .captures
+                            .get(current.cursor)
+                            .copied();
+                        if let Some(capture) = capture {
+                            kernel.engine.work(1)?;
+                            self.current.as_mut().unwrap().cursor += 1;
+                            self.mark(kernel, capture)?;
+                        } else {
+                            self.current = None;
+                        }
+                    }
+                    return Ok(Progress::Continue);
+                }
+                if matches!(kernel.heap.object(current.handle), Ok(Object::Cell(_))) {
                     let value = kernel
                         .heap
-                        .function(current.handle)
+                        .cell(current.handle)
                         .map_err(EngineError::InvalidGraph)?
-                        .defaults
-                        .get(current.cursor)
-                        .copied();
+                        .value;
+                    kernel.engine.work(1)?;
                     if let Some(value) = value {
-                        kernel.engine.work(1)?;
-                        self.current.as_mut().unwrap().cursor += 1;
                         self.mark_value(kernel, value)?;
-                    } else {
-                        self.current = None;
                     }
+                    self.current = None;
                     return Ok(Progress::Continue);
                 }
                 let vm = kernel

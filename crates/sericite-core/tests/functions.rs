@@ -107,7 +107,6 @@ fn invalid_function_syntax_is_rejected_without_leaks() {
         "def f(a=1, b):\n    return b\n",
         "def f(a):\n    return a\nf(1, a=2, a=3)\n",
         "def f(a):\n    return a\nf(a=1, 2)\n",
-        "def outer():\n    def inner():\n        return 1\n    return inner\n",
         "value = 1\ndef f():\n    break\n",
     ] {
         let mut kernel = Kernel::default();
@@ -226,6 +225,9 @@ fn function_execution_has_exact_work_boundaries() {
         "def add(a, b=2):\n    return a + b\nprint(add(1, b=4))\n",
         "def factorial(n):\n    if n <= 1:\n        return 1\n    return n * factorial(n - 1)\nprint(factorial(5))\n",
         "def f(value=[1, 2]):\n    return value\nprint(f())\n",
+        "def collect(a, *args, **kwargs):\n    return (a, args, kwargs)\nprint(collect(1, *'ab', **{'x': 3}))\n",
+        "def outer():\n    value = 0\n    def next_value():\n        nonlocal value\n        value += 1\n        return value\n    return next_value\nclosure = outer()\nprint((closure(), closure()))\n",
+        "def trace(function):\n    def wrapped(*args, **kwargs):\n        return function(*args, **kwargs)\n    return wrapped\n@trace\ndef add(a, b=2):\n    return a + b\nprint(add(1, b=4))\n",
     ] {
         let (_, required) = execute_with_limits(source, limits()).unwrap();
         let error = execute_with_limits(
@@ -251,30 +253,35 @@ fn function_execution_has_exact_work_boundaries() {
 
 #[test]
 fn every_pending_function_slice_charges_at_most_one_work() {
-    let source = "def factorial(n):\n    if n <= 1:\n        return 1\n    return n * factorial(n - 1)\nprint(factorial(4))\n";
-    let mut kernel = Kernel::new(limits());
-    let root = kernel.root();
-    let program = kernel
-        .compile_root(root, source, CompileLimits::default())
-        .unwrap();
-    let route = kernel.route(&[root]).unwrap();
-    let mut meter = kernel.meter(route);
-    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
-    loop {
-        let resumed = vm.has_pending();
-        let before = meter.account_work(root).unwrap();
-        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
-        let charged = meter.account_work(root).unwrap() - before;
-        if resumed {
-            assert!(charged <= 1, "resumed slice charged {charged}");
+    for source in [
+        "def factorial(n):\n    if n <= 1:\n        return 1\n    return n * factorial(n - 1)\nprint(factorial(4))\n",
+        "def collect(*args, **kwargs):\n    return (args, kwargs)\nprint(collect(*'abc', **{'first': 1, 'x': 2}))\n",
+        "def outer():\n    value = 0\n    def inner():\n        nonlocal value\n        value += 1\n        return value\n    return inner\nclosure = outer()\nprint(closure())\n",
+    ] {
+        let mut kernel = Kernel::new(limits());
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        loop {
+            let resumed = vm.has_pending();
+            let before = meter.account_work(root).unwrap();
+            let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+            let charged = meter.account_work(root).unwrap() - before;
+            if resumed {
+                assert!(charged <= 1, "resumed slice charged {charged}: {source:?}");
+            }
+            if done {
+                break;
+            }
         }
-        if done {
-            break;
-        }
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
     }
-    vm.dispose(&mut meter).unwrap();
-    program.dispose(&mut meter).unwrap();
-    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
 }
 
 #[test]
@@ -360,6 +367,194 @@ fn nested_vm_disposal_dismantles_suspended_function_frames() {
     program.dispose(&mut meter).unwrap();
     assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
     assert_eq!(kernel.account(root).unwrap().live_descendants(), 0);
+}
+
+#[test]
+fn variadic_parameters_and_sequence_expansion_follow_reference_semantics() {
+    let stdout = execute(
+        "def collect(a, *args, **kwargs):\n    return [a, args, kwargs]\nprint(collect(1, *[2, 3], x=4))\nprint(collect(1, *(2, 3), *'ab', **{'x': 4, 'y': 5}))\nprint(collect(1, *{'k': 9}))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "[1, (2, 3), {'x': 4}]\n[1, (2, 3, 'a', 'b'), {'x': 4, 'y': 5}]\n[1, ('k',), {}]\n"
+    );
+}
+
+#[test]
+fn expansion_and_variadic_errors_are_stable_and_do_not_leak() {
+    for (source, kind) in [
+        (
+            "def f(*args):\n    return args\nf(*1)\n",
+            ErrorKind::TypeError,
+        ),
+        (
+            "def f(**kwargs):\n    return kwargs\nf(**[])\n",
+            ErrorKind::TypeError,
+        ),
+        (
+            "def f(**kwargs):\n    return kwargs\nf(**{1: 2})\n",
+            ErrorKind::TypeError,
+        ),
+        (
+            "def f(a):\n    return a\nf(**{'a': 1}, a=2)\n",
+            ErrorKind::ArityError,
+        ),
+        ("def f(a):\n    return a\nf(1, 2)\n", ErrorKind::ArityError),
+    ] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, kind, "{source:?}");
+    }
+}
+
+#[test]
+fn closures_share_cells_and_calls_have_independent_environments() {
+    let stdout = execute(
+        "def make_counter():\n    value = 0\n    def next_value():\n        nonlocal value\n        value += 1\n        return value\n    def current():\n        return value\n    return (next_value, current)\nfirst = make_counter()\nsecond = make_counter()\nprint((first[0](), first[0](), first[1](), second[0]()))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "(1, 2, 2, 1)\n");
+}
+
+#[test]
+fn nested_closures_capture_by_reference_through_intermediate_scopes() {
+    let stdout = execute(
+        "def outer():\n    value = ['start']\n    def middle():\n        def inner():\n            nonlocal value\n            value[0] = 'changed'\n            return value\n        return inner\n    return middle()\nclosure = outer()\nprint(closure())\nprint(closure())\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "['changed']\n['changed']\n");
+}
+
+#[test]
+fn closures_read_latest_binding_while_defaults_snapshot_values() {
+    let stdout = execute(
+        "def make():\n    value = 0\n    def read():\n        return value\n    def snapshot(current=value):\n        return current\n    value = 4\n    return (read, snapshot)\nresult = make()\nprint((result[0](), result[1]()))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "(4, 0)\n");
+}
+
+#[test]
+fn global_nonlocal_and_augmented_assignment_use_declared_storage() {
+    let stdout = execute(
+        "count = 0\ndef increment():\n    global count\n    count += 1\ndef outer():\n    value = 10\n    def middle():\n        def inner():\n            nonlocal value\n            value *= 2\n            return value\n        return inner\n    return middle()\nincrement()\nincrement()\nclosure = outer()\nprint((count, closure()))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "(2, 20)\n");
+}
+
+#[test]
+fn decorators_evaluate_top_down_and_apply_bottom_up() {
+    let stdout = execute(
+        "def tag(text):\n    def decorate(function):\n        def wrapped():\n            return text + function()\n        return wrapped\n    return decorate\n@tag('a')\n@tag('b')\ndef value():\n    return 'x'\nprint(value())\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "abx\n");
+}
+
+#[test]
+fn augmented_index_assignment_evaluates_container_and_index_once() {
+    let stdout = execute("values = [1]\nvalues[0] += 4\nvalues[0] **= 2\nprint(values)\n").unwrap();
+    assert_eq!(stdout, "[25]\n");
+}
+
+#[test]
+fn invalid_variadic_and_scope_syntax_is_rejected_without_leaks() {
+    for source in [
+        "def f(*args, *other):\n    return args\n",
+        "def f(**kwargs, **other):\n    return kwargs\n",
+        "def f(*args, value):\n    return value\n",
+        "def f(*args=()):\n    return args\n",
+        "def f(**kwargs={}):\n    return kwargs\n",
+        "nonlocal value\n",
+        "def f():\n    nonlocal value\n",
+        "def outer():\n    def inner():\n        nonlocal value\n",
+        "def f(value):\n    global value\n",
+        "def f(value):\n    global value\n    nonlocal value\n",
+        "def f():\n    value = 1\n    global value\n",
+        "value = 1\ndef f():\n    print(value)\n    global value\n",
+        "value = 0\ndef outer():\n    value = 1\n    def middle():\n        global value\n        def inner():\n            nonlocal value\n",
+    ] {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let error = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::SyntaxError, "{source:?}");
+        assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+    }
+}
+
+#[test]
+fn nested_recursion_and_declared_loop_unpack_function_bindings_work() {
+    let stdout = execute(
+        "def outer():\n    first = 0\n    second = 0\n    generated = None\n    def bind():\n        nonlocal first, second, generated\n        for first in [1]:\n            (first, second) = (2, 3)\n        def generated():\n            return 4\n    def fib(n):\n        if n < 2:\n            return n\n        return fib(n - 1) + fib(n - 2)\n    bind()\n    return (first, second, generated(), fib(8))\nprint(outer())\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "(2, 3, 4, 21)\n");
+}
+
+#[test]
+fn variadic_containers_can_be_captured_and_forwarded_by_decorators() {
+    let stdout = execute(
+        "def trace(function):\n    def wrapped(*args, **kwargs):\n        return function(*args, **kwargs)\n    return wrapped\n@trace\ndef collect(a, *args, **kwargs):\n    return [a, args, kwargs]\nprint(collect(1, *[2, 3], x=4))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "[1, (2, 3), {'x': 4}]\n");
+}
+
+#[test]
+fn collection_between_every_slice_preserves_expansions_and_closure_cells() {
+    let source = "def trace(function):\n    def wrapped(*args, **kwargs):\n        return function(*args, **kwargs)\n    return wrapped\ndef make():\n    value = ['cell']\n    @trace\n    def read(*args, **kwargs):\n        return (value, args, kwargs)\n    return read\nclosure = make()\nresult = closure(*'ab', **{'x': [1]})\nprint(result)\n";
+    let mut kernel = Kernel::new(limits());
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    loop {
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        drop(meter);
+        let mut roots = EngineRoots::default();
+        roots.add_session(&program, &vm);
+        kernel.run_collection(&roots).unwrap();
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        String::from_utf8(vm.stdout().bytes()).unwrap(),
+        "(['cell'], ('a', 'b'), {'x': [1]})\n"
+    );
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn disposal_during_expansion_and_closure_construction_releases_everything() {
+    let source = "def outer():\n    value = ['x']\n    def inner(*args, **kwargs):\n        return (value, args, kwargs)\n    return inner\nresult = outer()(*'abcdef', **{'x': 1, 'y': 2})\nprint(result)\n";
+    for steps in [20, 50, 100, 200, 400, 800] {
+        let mut kernel = Kernel::new(limits());
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        for _ in 0..steps {
+            if vm.step(&program, &mut meter).unwrap() == Progress::Done(()) {
+                break;
+            }
+        }
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0, "steps={steps}");
+    }
 }
 
 #[test]
