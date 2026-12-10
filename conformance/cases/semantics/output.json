@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "general_print_zero_and_multiple_values",
+      "source": "print()\nprint(1, 'x', True, [2])\n",
+      "expected": {"state": "done", "stdout": "\n1 x True [2]\n"}
+    },
+    {
+      "name": "general_print_sep_end_and_expression_result",
+      "source": "print('a', 'b', sep='绢', end='!')\nprint('c', end='')\nresult = print('d', sep='', end='')\nprint(result)\n",
+      "expected": {"state": "done", "stdout": "a绢b!cdNone\n"}
+    },
+    {
+      "name": "general_print_sequence_and_mapping_expansion",
+      "source": "print(*[1, 2], **{'sep': '-', 'end': '!'})\nprint(*'绢🙂', sep='', end='')\n",
+      "expected": {"state": "done", "stdout": "1-2!绢🙂"}
+    },
+    {
+      "name": "general_print_sep_must_be_string",
+      "source": "print(*'abc', sep=1)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "general_print_end_must_be_string",
+      "source": "print(1, end=None)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "general_print_unknown_keyword_is_type_error",
+      "source": "print('bad', **{'other': 1})\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "general_print_expanded_duplicate_is_arity_error",
+      "source": "print('bad', sep=' ', **{'sep': '-'})\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}
+    },
+    {
+      "name": "general_print_mapping_keys_must_be_strings",
+      "source": "print('bad', **{1: 2})\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "general_print_duplicate_keyword_is_syntax_error",
+      "source": "print(1, sep='-', sep='.')\n",
+      "expected": {"stdout": "", "error_kind": "syntax_error"}
+    },
+    {
+      "name": "general_print_positional_after_keyword_is_syntax_error",
+      "source": "print(1, end='', 2)\n",
+      "expected": {"stdout": "", "error_kind": "syntax_error"}
+    }
+  ]
+}

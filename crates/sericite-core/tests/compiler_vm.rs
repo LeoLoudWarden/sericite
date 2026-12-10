@@ -149,7 +149,7 @@ fn invalid_source_and_undefined_names_leave_no_live_objects() {
     for source in [
         "result = (1 + 2\n",
         "result = missing + 1\n",
-        "print(1, 2)\n",
+        "print(1 2)\n",
     ] {
         let mut kernel = Kernel::default();
         let root = kernel.root();

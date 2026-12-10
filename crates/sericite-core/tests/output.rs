@@ -1,7 +1,7 @@
 use sericite_core::Kernel;
 use sericite_core::accounting::ResourceLimits;
 use sericite_core::compiler::{CompileLimits, CompiledProgram};
-use sericite_core::error::{ErrorKind, ResourceKind};
+use sericite_core::error::{Error, ErrorKind, ResourceKind};
 use sericite_core::job::Progress;
 use sericite_core::output::{DecimalPrintJob, VirtualStdout};
 use sericite_core::vm::RegisterVm;
@@ -389,4 +389,194 @@ fn scalar_print_uses_the_same_exact_output_boundary() {
     assert_eq!(meter.account_output_octets(root).unwrap(), 5);
     drop(meter);
     dispose(&mut accepted, vm, program);
+}
+
+fn execute(source: &str, limits: ResourceLimits) -> Result<(Vec<u8>, u64), Error> {
+    let mut kernel = Kernel::new(limits);
+    let root = kernel.root();
+    let program = kernel.compile_root(root, source, CompileLimits::default())?;
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter)?;
+    let result = vm.run(&program, &mut meter);
+    let stdout = vm.stdout().bytes();
+    let work = meter.account_work(root).unwrap();
+    vm.dispose(&mut meter)?;
+    program.dispose(&mut meter)?;
+    assert_eq!(meter.live_heap_bytes(root)?, 0);
+    result.map(|()| (stdout, work))
+}
+
+#[test]
+fn general_print_supports_values_options_and_expression_results() {
+    let (stdout, _) = execute(
+        "print()\nprint(1, 'x', True, [2])\nprint('a', 'b', sep='绢', end='!')\nprint('c', end='')\nresult = print('d', sep='', end='')\nprint(result)\n",
+        ResourceLimits {
+            max_work: None,
+            max_output_octets: None,
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "\n1 x True [2]\na绢b!cdNone\n".as_bytes());
+}
+
+#[test]
+fn general_print_validates_keywords_and_text_options() {
+    for source in [
+        "print(1, sep=2)\n",
+        "print(1, end=None)\n",
+        "print(1, other=2)\n",
+        "print('bad', **{'other': 1})\n",
+        "print('bad', **{1: 2})\n",
+        "print(*'abc', sep=1)\n",
+        "print(*'abc', **{'other': 1})\n",
+    ] {
+        let error = execute(source, ResourceLimits::default()).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TypeError, "source {source:?}");
+    }
+    let duplicate = execute(
+        "print('bad', sep=' ', **{'sep': '-'})\n",
+        ResourceLimits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(duplicate.kind, ErrorKind::ArityError);
+    for source in ["print(1, sep='-', sep='.')\n", "print(1, end='', 2)\n"] {
+        let error = execute(source, ResourceLimits::default()).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::SyntaxError, "source {source:?}");
+    }
+}
+
+#[test]
+fn general_print_output_limit_preserves_the_committed_prefix() {
+    let source = "print('ab', 'cd', sep='绢', end='!')\n";
+    let error = execute(
+        source,
+        ResourceLimits {
+            max_work: None,
+            max_output_octets: Some(7),
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::OutputOctets));
+
+    let mut denied = Kernel::new(ResourceLimits {
+        max_work: None,
+        max_output_octets: Some(7),
+        ..ResourceLimits::default()
+    });
+    let root = denied.root();
+    let program = denied
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = denied.route(&[root]).unwrap();
+    let mut meter = denied.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    assert!(vm.run(&program, &mut meter).is_err());
+    assert_eq!(vm.stdout().bytes(), "ab绢cd".as_bytes());
+    assert_eq!(
+        vm.instructions_retired(),
+        instructions_before_print(&program)
+    );
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+
+    let (stdout, _) = execute(
+        source,
+        ResourceLimits {
+            max_work: None,
+            max_output_octets: Some(8),
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "ab绢cd!".as_bytes());
+}
+
+#[test]
+fn general_print_has_an_exact_work_boundary() {
+    let source = "print(12345678901234567890, '绢', [1, 2], sep='..', end='!')\n";
+    let (_, required) = execute(
+        source,
+        ResourceLimits {
+            max_work: None,
+            max_output_octets: None,
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap();
+    let error = execute(
+        source,
+        ResourceLimits {
+            max_work: Some(required - 1),
+            max_output_octets: None,
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    let (_, actual) = execute(
+        source,
+        ResourceLimits {
+            max_work: Some(required),
+            max_output_octets: None,
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(actual, required);
+}
+
+#[test]
+fn general_print_collects_sequence_and_mapping_expansion_before_output() {
+    let (stdout, _) = execute(
+        "print(*[1, 2], **{'sep': '-', 'end': '!'})\nprint(*'绢🙂', sep='', end='')\n",
+        ResourceLimits {
+            max_work: None,
+            max_output_octets: None,
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "1-2!绢🙂".as_bytes());
+}
+
+#[test]
+fn every_general_print_slice_charges_at_most_one_work() {
+    let mut kernel = kernel();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            "print(*[12345678901234567890, '绢'], **{'sep': '..', 'end': '!'})\n",
+            CompileLimits::default(),
+        )
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    while vm.instructions_retired() < instructions_before_print(&program) {
+        vm.step(&program, &mut meter).unwrap();
+    }
+    let mut slice = 0_u32;
+    loop {
+        slice += 1;
+        let before = meter.account_work(root).unwrap();
+        let progress = vm.step(&program, &mut meter).unwrap();
+        let charged = meter.account_work(root).unwrap() - before;
+        assert!(
+            charged <= 1,
+            "charged {charged} at slice {slice} retired {} with {progress:?}",
+            vm.instructions_retired()
+        );
+        if progress == Progress::Done(()) {
+            break;
+        }
+    }
+    assert_eq!(vm.stdout().bytes(), "12345678901234567890..绢!".as_bytes());
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
 }

@@ -23,7 +23,7 @@ use crate::isa::{
 use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
 use crate::native::NativeCallJob;
-use crate::output::{PrintJob, VirtualStdout};
+use crate::output::{PrintCallJob, VirtualStdout};
 use crate::record::{AttributeJob, ContractCheckJob, SchemaBuildJob, resolve_contract};
 use crate::sequence::{IndexJob, ListAppendJob, SequenceJob, set_index};
 use crate::text::StringConcatJob;
@@ -53,6 +53,12 @@ pub(crate) struct PendingConcat {
 #[derive(Debug)]
 pub(crate) struct PendingNative {
     pub(crate) job: NativeCallJob,
+    continuation: CallContinuation,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingPrint {
+    pub(crate) job: PrintCallJob,
     continuation: CallContinuation,
 }
 
@@ -234,7 +240,7 @@ pub(crate) enum PendingOperation {
     DictBuild(PendingDictBuild),
     Iteration(PendingIteration),
     Unpack(PendingUnpack),
-    Print(PrintJob),
+    Print(PendingPrint),
     Raise(RaiseJob),
     BareRaise(BareRaiseJob),
     Capture(PendingCapture),
@@ -734,7 +740,7 @@ impl RegisterVm {
                 PendingOperation::DictBuild(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Iteration(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Unpack(pending) => pending.job.trace_handles(visitor),
-                PendingOperation::Print(job) => job.trace_handles(visitor),
+                PendingOperation::Print(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Raise(job) => job.trace_handles(visitor),
                 PendingOperation::BareRaise(_) | PendingOperation::Capture(_) => {}
                 PendingOperation::ExceptionRecord(pending) => pending.job.trace_handles(visitor),
@@ -879,7 +885,7 @@ impl RegisterVm {
             PendingOperation::DictBuild(pending) => pending.job.abort(meter)?,
             PendingOperation::Iteration(pending) => pending.job.abort(meter)?,
             PendingOperation::Unpack(pending) => pending.job.abort(meter)?,
-            PendingOperation::Print(job) => job.abort(meter)?,
+            PendingOperation::Print(pending) => pending.job.abort(meter)?,
             PendingOperation::Raise(_)
             | PendingOperation::BareRaise(_)
             | PendingOperation::Capture(_) => {}
@@ -1488,12 +1494,22 @@ impl RegisterVm {
                         return Ok(Progress::Continue);
                     }
                 },
-                PendingOperation::Print(job) => match job.step(&mut self.stdout, meter)? {
+                PendingOperation::Print(pending) => match pending.job.step_with(
+                    &mut self.stdout,
+                    &self.registers,
+                    &code.call_operands,
+                    meter,
+                )? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(()) => {
+                        let continuation = pending.continuation;
                         self.pending = None;
-                        self.pc += 1;
-                        self.instructions_retired += 1;
+                        self.complete_outcome(
+                            code,
+                            ReturnPayload::Value(Value::None),
+                            continuation,
+                            false,
+                        )?;
                         return Ok(Progress::Continue);
                     }
                 },
@@ -2144,10 +2160,13 @@ impl RegisterVm {
                     position: 0,
                 }));
             }
-            Instruction::Print { src } => {
-                let value = self.operand(src)?;
-                let job = PrintJob::new(value, meter)?;
-                self.pending = Some(PendingOperation::Print(job));
+            Instruction::Print {
+                continuation,
+                operands_start,
+                operands_len,
+            } => {
+                let job = PrintCallJob::new(operands_start, operands_len, meter)?;
+                self.pending = Some(PendingOperation::Print(PendingPrint { job, continuation }));
             }
             Instruction::Raise {
                 source,
@@ -2249,7 +2268,7 @@ impl RegisterVm {
             Some(PendingOperation::Native(pending)) => pending.job.created_len(),
             Some(PendingOperation::Deep(pending)) => pending.job.disposal_hint(),
             Some(PendingOperation::Contains(pending)) => pending.job.disposal_hint(),
-            Some(PendingOperation::Print(job)) => job.disposal_hint(),
+            Some(PendingOperation::Print(pending)) => pending.job.disposal_hint(),
             Some(PendingOperation::ExceptionRecord(pending)) => pending.job.created_len(),
             _ => 0,
         }
@@ -2427,7 +2446,7 @@ impl Trace for RegisterVm {
                 PendingOperation::DictBuild(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Iteration(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Unpack(pending) => pending.job.trace_handles(visitor),
-                PendingOperation::Print(job) => job.trace_handles(visitor),
+                PendingOperation::Print(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Raise(job) => job.trace_handles(visitor),
                 PendingOperation::BareRaise(_) | PendingOperation::Capture(_) => {}
                 PendingOperation::ExceptionRecord(pending) => pending.job.trace_handles(visitor),

@@ -331,7 +331,9 @@ pub enum Instruction {
         destinations_len: u32,
     },
     Print {
-        src: u32,
+        continuation: CallContinuation,
+        operands_start: u32,
+        operands_len: u32,
     },
     Raise {
         source: Option<u32>,

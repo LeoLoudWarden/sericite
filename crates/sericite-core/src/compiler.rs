@@ -819,6 +819,9 @@ enum Expression {
         name: String,
         arguments: Vec<Expression>,
     },
+    Print {
+        arguments: Vec<Argument>,
+    },
     Call {
         target: Box<Expression>,
         arguments: Vec<Argument>,
@@ -912,7 +915,7 @@ enum StatementKind {
         fields: Vec<SchemaFieldNode>,
     },
     Pass,
-    Print(Expression),
+    Print(Vec<Argument>),
     Expression(Expression),
     Function {
         name: String,
@@ -1272,6 +1275,16 @@ impl Parser<'_, '_, '_, '_> {
                 self.depth -= 1;
                 self.allocate_node(0)?;
                 Ok(Expression::Len(Box::new(value)))
+            }
+            TokenKind::Name
+                if self.text(token) == "print"
+                    && self.tokens.get(self.position + 1).map(|token| token.kind)
+                        == Some(TokenKind::LeftParen) =>
+            {
+                self.advance();
+                let arguments = self.parse_call_arguments()?;
+                self.allocate_node(0)?;
+                Ok(Expression::Print { arguments })
             }
             TokenKind::Name
                 if matches!(
@@ -2431,23 +2444,10 @@ impl Parser<'_, '_, '_, '_> {
                 == Some(TokenKind::LeftParen)
         {
             self.advance();
-            self.advance();
-            self.depth += 1;
-            if self.depth > self.session.limits.max_syntax_nesting {
-                return Err(Error::compile_resource(
-                    ResourceKind::SyntaxNesting,
-                    "syntax nesting limit exceeded",
-                ));
-            }
-            let value = self.parse_expression()?;
-            if self.token().kind != TokenKind::RightParen {
-                return Err(Error::syntax("expected ')' after print argument"));
-            }
-            self.advance();
-            self.depth -= 1;
+            let arguments = self.parse_call_arguments()?;
             self.finish_statement()?;
             self.allocate_node(0)?;
-            return Ok(StatementKind::Print(value));
+            return Ok(StatementKind::Print(arguments));
         }
         if self.tokens.get(self.position + 1).map(|token| token.kind) == Some(TokenKind::Colon) {
             let name = self.text(name).to_owned();
@@ -3122,6 +3122,11 @@ impl CodeGenerator<'_, '_> {
                     self.scope_expression(usage, target)?;
                 }
             }
+            Expression::Print { arguments } => {
+                for argument in arguments {
+                    self.scope_expression(usage, &argument.value)?;
+                }
+            }
             Expression::Call { target, arguments } => {
                 self.scope_expression(usage, target)?;
                 for argument in arguments {
@@ -3208,8 +3213,12 @@ impl CodeGenerator<'_, '_> {
                     self.scope_expression(usage, index)?;
                     self.scope_expression(usage, value)?;
                 }
-                StatementKind::Print(value)
-                | StatementKind::Expression(value)
+                StatementKind::Print(arguments) => {
+                    for argument in arguments {
+                        self.scope_expression(usage, &argument.value)?;
+                    }
+                }
+                StatementKind::Expression(value)
                 | StatementKind::Return(Some(value))
                 | StatementKind::Raise(Some(value)) => self.scope_expression(usage, value)?,
                 StatementKind::AttributeAssignment { target, value, .. } => {
@@ -3688,6 +3697,18 @@ impl CodeGenerator<'_, '_> {
         Ok((start, len))
     }
 
+    fn print_expression(&mut self, arguments: &[Argument]) -> Result<u32, Error> {
+        let (operands_start, operands_len) = self.call_arguments(arguments)?;
+        let dst = self.temporary()?;
+        let continuation = self.ordinary_continuation(dst)?;
+        self.emit(Instruction::Print {
+            continuation,
+            operands_start,
+            operands_len,
+        })?;
+        Ok(dst)
+    }
+
     fn call_keyword(&mut self, name: &str) -> Result<u32, Error> {
         for (index, candidate) in self.code.call_keywords.iter().enumerate() {
             self.session.work(1)?;
@@ -4097,6 +4118,7 @@ impl CodeGenerator<'_, '_> {
                 })?;
                 Ok(dst)
             }
+            Expression::Print { arguments } => self.print_expression(arguments),
             Expression::Call { target, arguments } => {
                 let diagnostic_label = self.expression_label(target)?;
                 let target = self.expression(target)?;
@@ -4891,9 +4913,8 @@ impl CodeGenerator<'_, '_> {
                 })?;
             }
             StatementKind::Pass => {}
-            StatementKind::Print(value) => {
-                let src = self.expression(value)?;
-                self.emit(Instruction::Print { src })?;
+            StatementKind::Print(arguments) => {
+                self.print_expression(arguments)?;
             }
             StatementKind::Expression(value) => {
                 self.expression(value)?;
@@ -5394,8 +5415,26 @@ fn for_each_read(
         | Instruction::Not { src, .. }
         | Instruction::Len { src, .. }
         | Instruction::JumpIfFalse { src, .. }
-        | Instruction::JumpIfTrue { src, .. }
-        | Instruction::Print { src } => visit(*src)?,
+        | Instruction::JumpIfTrue { src, .. } => visit(*src)?,
+        Instruction::Print {
+            operands_start,
+            operands_len,
+            ..
+        } => {
+            let end = operands_start
+                .checked_add(*operands_len)
+                .ok_or_else(|| Error::internal("liveness print operand overflow"))?;
+            for operand in code
+                .call_operands
+                .get(*operands_start as usize..end as usize)
+                .ok_or_else(|| Error::internal("liveness print operands are out of bounds"))?
+            {
+                visit(operand.register)?;
+                if let CallArgumentKind::Keyword { key, .. } = operand.kind {
+                    visit(key)?;
+                }
+            }
+        }
         Instruction::Add { left, right, .. }
         | Instruction::Subtract { left, right, .. }
         | Instruction::Multiply { left, right, .. }
@@ -5590,6 +5629,7 @@ fn for_each_definition(
         | Instruction::Compare { dst, .. }
         | Instruction::Contains { dst, .. } => visit(*dst)?,
         Instruction::NativeCall { continuation, .. }
+        | Instruction::Print { continuation, .. }
         | Instruction::CheckContract { continuation, .. }
         | Instruction::NativeMethodCall { continuation, .. }
         | Instruction::Call { continuation, .. }
@@ -5626,7 +5666,6 @@ fn for_each_definition(
         | Instruction::JumpIfTrue { .. }
         | Instruction::IterReset { .. }
         | Instruction::IterDrop { .. }
-        | Instruction::Print { .. }
         | Instruction::Raise { .. }
         | Instruction::BindException { .. }
         | Instruction::EnterFinally { .. }
@@ -5691,6 +5730,7 @@ fn compute_liveness(
                     add_successor(pc + 1)?;
                 }
                 Instruction::NativeCall { continuation, .. }
+                | Instruction::Print { continuation, .. }
                 | Instruction::CheckContract { continuation, .. }
                 | Instruction::NativeMethodCall { continuation, .. }
                 | Instruction::Call { continuation, .. }

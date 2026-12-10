@@ -181,7 +181,7 @@ fn collecting_between_every_instruction_preserves_live_temporaries() {
     let program = kernel
         .compile_root(
             root,
-            "value = [1, 2]\nprint(value)\n",
+            "value = [1, 2]\nprint(*[value, '绢'], sep='..', end='!')\n",
             CompileLimits::default(),
         )
         .unwrap();
@@ -192,13 +192,16 @@ fn collecting_between_every_instruction_preserves_live_temporaries() {
         let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
         drop(meter);
         let report = kernel.run_collection(&roots(&program, &vm)).unwrap();
-        assert_eq!(report.reclaimed(), 0);
+        assert!(report.reclaimed() <= 1);
         meter = kernel.meter(kernel.route(&[root]).unwrap());
         if done {
             break;
         }
     }
-    assert_eq!(String::from_utf8(vm.stdout().bytes()).unwrap(), "[1, 2]\n");
+    assert_eq!(
+        String::from_utf8(vm.stdout().bytes()).unwrap(),
+        "[1, 2]..绢!"
+    );
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();
 }

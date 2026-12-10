@@ -425,11 +425,11 @@ impl DisposalJob {
             PendingOperation::Unpack(pending) => {
                 self.disassemble_next(pending.job, meter)?;
             }
-            PendingOperation::Print(job) => {
+            PendingOperation::Print(pending) => {
                 self.queue
-                    .trace_with(|visitor| job.trace_handles(visitor))?;
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
-                job.abort(&mut Meter::new_deferred(
+                pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
                     meter.route.clone(),

@@ -124,7 +124,7 @@ fn immediate_constants_and_results_do_not_create_heap_objects() {
     let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
     vm.run(&program, &mut meter).unwrap();
     assert_eq!(vm.stdout().bytes(), b"None\nFalse\n");
-    assert_eq!(meter.account_work(root).unwrap(), 25);
+    assert_eq!(meter.account_work(root).unwrap(), 31);
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();
     assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
