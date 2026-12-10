@@ -25,6 +25,16 @@
       "name": "unwrap_is_a_shallow_copy",
       "source": "class Bag:\n    content\noriginal = Bag([1])\ncopied = unwrap(original)\ncopied['content'].append(2)\nprint(original.content, copied['content'])\n",
       "expected": {"state": "done", "stdout": "[1, 2] [...]\n"}
+    },
+    {
+      "name": "record_construction_and_unwrap_single_print",
+      "source": "class Point:\n    x: int\n    y: int\npoint = Point(1, y=2)\npoint.x = 3\nprint((point.x, point.y, unwrap(point)))\n",
+      "expected": {"state": "done", "stdout": "(3, 2, {'x': 3, 'y': 2})\n"}
+    },
+    {
+      "name": "schema_contract_uses_width_check_single_print",
+      "source": "class Point:\n    x: int\n    y: int\nclass Extended:\n    x: int\n    y: int\n    z: int\ndef read(value: Point):\n    return (value.x, value.y)\nprint(read(Extended(1, 2, 3)))\n",
+      "expected": {"state": "done", "stdout": "(1, 2)\n"}
     }
   ]
 }

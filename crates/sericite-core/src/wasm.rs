@@ -132,6 +132,8 @@ fn fail(error: Error) -> u32 {
         ErrorKind::ValueError => 11,
         ErrorKind::KeyError => 12,
         ErrorKind::ArityError => 13,
+        ErrorKind::ContractError => 14,
+        ErrorKind::AttributeError => 15,
     }
 }
 

@@ -5,7 +5,7 @@ use crate::error::Error;
 use crate::float_render::{FloatRenderJob, FloatText};
 use crate::heap::Handle;
 use crate::job::{Job, Progress};
-use crate::value::Value;
+use crate::value::{Contract, Value};
 
 const OUTPUT_CHUNK_BYTES: usize = 64;
 
@@ -482,6 +482,8 @@ enum RenderKind {
     List,
     Tuple,
     Dict,
+    Record,
+    Schema,
 }
 
 impl RenderKind {
@@ -490,6 +492,8 @@ impl RenderKind {
             Self::List => b"[",
             Self::Tuple => b"(",
             Self::Dict => b"{",
+            Self::Record => b"record(",
+            Self::Schema => b"schema(",
         }
     }
 
@@ -498,6 +502,7 @@ impl RenderKind {
             Self::List => b"]",
             Self::Tuple => b")",
             Self::Dict => b"}",
+            Self::Record | Self::Schema => b")",
         }
     }
 
@@ -506,6 +511,8 @@ impl RenderKind {
             Self::List => b"[...]",
             Self::Tuple => b"(...)",
             Self::Dict => b"{...}",
+            Self::Record => b"record(...)",
+            Self::Schema => b"schema(...)",
         }
     }
 }
@@ -525,8 +532,10 @@ pub struct SequencePrintJob {
     frames: Vec<SequenceFrame>,
     receipt: Option<AllocationReceipt>,
     punctuation: Option<(&'static [u8], usize)>,
+    name_output: Option<(Handle, usize)>,
     pending: Option<Box<PrintJob>>,
     next_value: Option<Value>,
+    next_contract: Option<Contract>,
     trailing_newline: bool,
     newline_done: bool,
     finished: bool,
@@ -554,6 +563,16 @@ impl SequencePrintJob {
                 meter.sequence(handle)?.elements.len(),
             ),
             Value::Dict(handle) => (handle, RenderKind::Dict, meter.dict(handle)?.len()),
+            Value::Record(handle) => (
+                handle,
+                RenderKind::Record,
+                meter.record(handle)?.fields.len(),
+            ),
+            Value::Schema(handle) => (
+                handle,
+                RenderKind::Schema,
+                meter.schema(handle)?.fields.len(),
+            ),
             _ => return Err(Error::internal("container render value is invalid")),
         };
         frames.push(SequenceFrame {
@@ -568,8 +587,10 @@ impl SequencePrintJob {
             frames,
             receipt: Some(receipt),
             punctuation: Some((kind.open(), 0)),
+            name_output: None,
             pending: None,
             next_value: None,
+            next_contract: None,
             trailing_newline,
             newline_done: false,
             finished: false,
@@ -603,6 +624,16 @@ impl SequencePrintJob {
                 meter.sequence(handle)?.elements.len(),
             )),
             Value::Dict(handle) => Some((handle, RenderKind::Dict, meter.dict(handle)?.len())),
+            Value::Record(handle) => Some((
+                handle,
+                RenderKind::Record,
+                meter.record(handle)?.fields.len(),
+            )),
+            Value::Schema(handle) => Some((
+                handle,
+                RenderKind::Schema,
+                meter.schema(handle)?.fields.len(),
+            )),
             _ => None,
         };
         if let Some((handle, kind, length)) = container {
@@ -653,6 +684,16 @@ impl SequencePrintJob {
             }
             self.punctuation = None;
         }
+        if let Some((handle, position)) = &mut self.name_output {
+            let bytes = meter.string(*handle)?.as_bytes();
+            if *position < bytes.len() {
+                let byte = bytes[*position];
+                stdout.write(meter, byte)?;
+                *position += 1;
+                return Ok(Progress::Continue);
+            }
+            self.name_output = None;
+        }
         if let Some(job) = &mut self.pending {
             if let Progress::Done(()) = job.step(stdout, meter)? {
                 self.pending = None;
@@ -661,6 +702,13 @@ impl SequencePrintJob {
         }
         if let Some(value) = self.next_value.take() {
             self.start_value(value, meter)?;
+            return Ok(Progress::Continue);
+        }
+        if let Some(contract) = self.next_contract.take() {
+            match contract {
+                Contract::Tag(tag) => self.punctuation = Some((tag.name().as_bytes(), 0)),
+                Contract::Schema(handle) => self.start_value(Value::Schema(handle), meter)?,
+            }
             return Ok(Progress::Continue);
         }
         let Some(frame) = self.frames.last_mut() else {
@@ -699,7 +747,46 @@ impl SequencePrintJob {
             }
             return Ok(Progress::Continue);
         }
-        if frame.kind != RenderKind::Dict && frame.index < frame.length {
+        if matches!(frame.kind, RenderKind::Record | RenderKind::Schema)
+            && frame.index < frame.length
+        {
+            let index = frame.index;
+            let schema = if frame.kind == RenderKind::Record {
+                meter.record(frame.handle)?.schema
+            } else {
+                frame.handle
+            };
+            let field = meter.schema(schema)?.fields[index];
+            match frame.part {
+                0 => {
+                    frame.part = 1;
+                    self.name_output = Some((field.name, 0));
+                    if index != 0 {
+                        self.punctuation = Some((b", ", 0));
+                    }
+                }
+                1 => {
+                    frame.part = 2;
+                    if frame.kind == RenderKind::Record {
+                        self.next_value = Some(meter.record(frame.handle)?.fields[index]);
+                        self.punctuation = Some((b"=", 0));
+                    } else {
+                        self.next_contract = Some(field.contract);
+                        self.punctuation = Some((b": ", 0));
+                    }
+                }
+                _ => {
+                    frame.index += 1;
+                    frame.part = 0;
+                }
+            }
+            return Ok(Progress::Continue);
+        }
+        if !matches!(
+            frame.kind,
+            RenderKind::Dict | RenderKind::Record | RenderKind::Schema
+        ) && frame.index < frame.length
+        {
             let index = frame.index;
             frame.index += 1;
             let value = meter.sequence(frame.handle)?.elements[index];
@@ -802,9 +889,15 @@ impl PrintJob {
                         escape: None,
                     }
                 }
-                Value::List(_) | Value::Tuple(_) | Value::Dict(_) => ValuePrintPhase::Sequence(
-                    Box::new(SequencePrintJob::new(value, meter, trailing_newline)?),
-                ),
+                Value::List(_)
+                | Value::Tuple(_)
+                | Value::Dict(_)
+                | Value::Record(_)
+                | Value::Schema(_) => ValuePrintPhase::Sequence(Box::new(SequencePrintJob::new(
+                    value,
+                    meter,
+                    trailing_newline,
+                )?)),
                 Value::Function(_) | Value::Vm(_) => {
                     meter.work(1)?;
                     ValuePrintPhase::Scalar {
@@ -982,6 +1075,12 @@ impl crate::trace::Trace for SequencePrintJob {
             frame.handle.trace_handles(visitor);
         }
         self.next_value.trace_handles(visitor);
+        if let Some((handle, _)) = self.name_output {
+            handle.trace_handles(visitor);
+        }
+        if let Some(contract) = self.next_contract {
+            contract.trace_handles(visitor);
+        }
         self.pending.trace_handles(visitor);
     }
 }

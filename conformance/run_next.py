@@ -32,6 +32,8 @@ ERROR_KINDS = {
     11: "value_error",
     12: "key_error",
     13: "arity_error",
+    14: "contract_error",
+    15: "attribute_error",
 }
 COMPILE_ERROR_STATUSES = {4, 5}
 COMPILE_WORK = 10_000_000

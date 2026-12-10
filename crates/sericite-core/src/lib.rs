@@ -20,6 +20,7 @@ pub mod iteration;
 pub mod job;
 pub mod native;
 pub mod output;
+pub mod record;
 pub mod sequence;
 pub mod text;
 pub mod trace;

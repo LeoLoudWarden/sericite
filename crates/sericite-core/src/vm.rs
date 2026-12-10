@@ -9,17 +9,21 @@ use crate::deep::{ContainsJob, DeepCompareJob};
 use crate::dict::{DictAccessJob, DictBuildJob};
 use crate::error::Error;
 use crate::float::{NumericJob, NumericOperation, canonicalize, from_bits};
-use crate::function::{Frame, FrameCode, FrameReturnJob, FunctionBuildJob, FunctionCallJob};
+use crate::function::{
+    CallCompletion, Frame, FrameCode, FrameReturnJob, FunctionBuildJob, FunctionCallJob,
+    FunctionOperands,
+};
 use crate::heap::Handle;
 use crate::isa::{CallContinuation, Instruction, VacuumAction};
 use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
 use crate::native::NativeCallJob;
 use crate::output::{PrintJob, VirtualStdout};
+use crate::record::{AttributeJob, ContractCheckJob, SchemaBuildJob, resolve_contract};
 use crate::sequence::{IndexJob, ListAppendJob, SequenceJob, set_index};
 use crate::text::StringConcatJob;
 use crate::trace::Trace;
-use crate::value::{ReturnPayload, Value};
+use crate::value::{Contract, ReturnPayload, Value};
 
 const OWNED_SLOT_BYTES: u64 = 8;
 
@@ -81,6 +85,25 @@ pub(crate) struct PendingFunctionBuild {
 }
 
 #[derive(Debug)]
+pub(crate) struct PendingSchemaBuild {
+    pub(crate) job: SchemaBuildJob,
+    dst: u32,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingAttribute {
+    pub(crate) job: AttributeJob,
+    dst: Option<u32>,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingContract {
+    pub(crate) job: ContractCheckJob,
+    pub(crate) continuation: CallContinuation,
+    pub(crate) value: Value,
+}
+
+#[derive(Debug)]
 pub(crate) struct PendingIndex {
     pub(crate) job: IndexJob,
     dst: u32,
@@ -123,6 +146,9 @@ pub(crate) enum PendingOperation {
     Numeric(PendingNumeric),
     Sequence(PendingSequence),
     FunctionBuild(PendingFunctionBuild),
+    SchemaBuild(PendingSchemaBuild),
+    Attribute(PendingAttribute),
+    Contract(PendingContract),
     Call(Box<FunctionCallJob>),
     FrameReturn(FrameReturnJob),
     ListAppend(ListAppendJob),
@@ -144,6 +170,7 @@ pub struct RegisterVm {
     iterators: Vec<Option<NextJob>>,
     cells: Vec<Handle>,
     continuation: Option<CallContinuation>,
+    return_contract: Option<Contract>,
     frame_receipts: Vec<AllocationReceipt>,
     root_frame: Option<Box<Frame>>,
     callers: Option<Box<Frame>>,
@@ -156,7 +183,7 @@ pub struct RegisterVm {
 
 impl RegisterVm {
     pub fn new(program: &CompiledProgram, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        let mut root = Frame::allocate(FrameCode::Root, &program.code, None, 0, meter)?;
+        let mut root = Frame::allocate(FrameCode::Root, &program.code, None, None, 0, meter)?;
         loop {
             match root.initialize_step(meter) {
                 Ok(true) => break,
@@ -205,6 +232,7 @@ impl RegisterVm {
             iterators: root.iterators,
             cells: root.cells,
             continuation: None,
+            return_contract: None,
             frame_receipts: root.receipts,
             root_frame: None,
             callers: None,
@@ -285,6 +313,7 @@ impl RegisterVm {
             iterator_count,
             receipts: std::mem::take(&mut self.frame_receipts),
             continuation: self.continuation.take(),
+            return_contract: self.return_contract,
             caller: self.callers.take(),
         };
         if self.code == FrameCode::Root {
@@ -300,6 +329,7 @@ impl RegisterVm {
         self.cells = std::mem::take(&mut frame.cells);
         self.frame_receipts = std::mem::take(&mut frame.receipts);
         self.continuation = frame.continuation.take();
+        self.return_contract = frame.return_contract;
         self.frame_depth += 1;
     }
 
@@ -319,6 +349,7 @@ impl RegisterVm {
             iterator_count,
             receipts: std::mem::take(&mut self.frame_receipts),
             continuation: self.continuation.take(),
+            return_contract: self.return_contract,
             caller: None,
         };
         let mut caller = self
@@ -333,6 +364,7 @@ impl RegisterVm {
         self.cells = std::mem::take(&mut caller.cells);
         self.frame_receipts = std::mem::take(&mut caller.receipts);
         self.continuation = caller.continuation.take();
+        self.return_contract = caller.return_contract;
         self.callers = caller.caller.take();
         self.frame_depth -= 1;
         Ok(FrameReturnJob::new(frame, payload))
@@ -452,6 +484,9 @@ impl RegisterVm {
         if let Ok(code) = self.active_code(program) {
             trace_frame(code, &self.registers, self.pc, visitor);
         }
+        if let Some(contract) = self.return_contract {
+            contract.trace_handles(visitor);
+        }
         for handle in &self.cells {
             handle.trace_handles(visitor);
         }
@@ -495,6 +530,12 @@ impl RegisterVm {
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::FunctionBuild(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::SchemaBuild(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Attribute(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Contract(pending) => {
+                    pending.job.trace_handles(visitor);
+                    pending.value.trace_handles(visitor);
+                }
                 PendingOperation::Call(job) => job.trace_handles(visitor),
                 PendingOperation::FrameReturn(job) => job.trace_handles(visitor),
                 PendingOperation::ListAppend(job) => job.trace_handles(visitor),
@@ -508,6 +549,9 @@ impl RegisterVm {
         }
         for job in self.iterators.iter().flatten() {
             job.trace_handles(visitor);
+        }
+        if let Some(contract) = self.return_contract {
+            contract.trace_handles(visitor);
         }
         for handle in &self.cells {
             handle.trace_handles(visitor);
@@ -565,7 +609,7 @@ impl RegisterVm {
                 Ok(!meter.sequence(handle)?.elements.is_empty())
             }
             Value::Dict(handle) => Ok(!meter.dict(handle)?.is_empty()),
-            Value::Function(_) | Value::Vm(_) => Ok(true),
+            Value::Function(_) | Value::Schema(_) | Value::Record(_) | Value::Vm(_) => Ok(true),
         }
     }
 
@@ -793,6 +837,7 @@ impl RegisterVm {
                         &code.native_arguments,
                         &self.cells,
                         &code.cell_operands,
+                        &code.contract_operands,
                         meter,
                     )? {
                         Progress::Continue => return Ok(Progress::Continue),
@@ -808,13 +853,74 @@ impl RegisterVm {
                         }
                     }
                 }
+                PendingOperation::SchemaBuild(pending) => {
+                    match pending
+                        .job
+                        .step_with(&code.field_operands, &self.registers, meter)?
+                    {
+                        Progress::Continue => return Ok(Progress::Continue),
+                        Progress::Done(value) => {
+                            self.registers[pending.dst as usize] = Some(value);
+                            if let Some(handle) = value.as_handle() {
+                                self.owned.push(handle);
+                            }
+                            self.pending = None;
+                            self.pc += 1;
+                            self.instructions_retired += 1;
+                            return Ok(Progress::Continue);
+                        }
+                    }
+                }
+                PendingOperation::Attribute(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(value) => {
+                        if let Some(dst) = pending.dst {
+                            self.registers[dst as usize] = Some(value);
+                        }
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::Contract(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(false) => {
+                        return Err(Error::contract("value does not satisfy its contract"));
+                    }
+                    Progress::Done(true) => {
+                        let continuation = pending.continuation;
+                        let value = pending.value;
+                        self.pending = None;
+                        self.complete_outcome(
+                            code,
+                            ReturnPayload::Value(value),
+                            continuation,
+                            false,
+                        )?;
+                        return Ok(Progress::Continue);
+                    }
+                },
                 PendingOperation::Call(job) => {
                     match job.step_with(code, &self.registers, program, meter)? {
                         Progress::Continue => return Ok(Progress::Continue),
-                        Progress::Done(prepared) => {
+                        Progress::Done(CallCompletion::Frame(prepared)) => {
                             self.pending = None;
                             self.owned.extend(prepared.created);
                             self.push_frame(prepared.frame);
+                            return Ok(Progress::Continue);
+                        }
+                        Progress::Done(CallCompletion::Value { value, created }) => {
+                            let continuation = job.continuation();
+                            self.pending = None;
+                            self.owned.extend(created);
+                            self.instructions_retired += 1;
+                            self.complete_outcome(
+                                code,
+                                ReturnPayload::Value(value),
+                                continuation,
+                                false,
+                            )?;
                             return Ok(Progress::Continue);
                         }
                     }
@@ -920,18 +1026,87 @@ impl RegisterVm {
                 defaults_len,
                 captures_start,
                 captures_len,
+                contracts_start,
+                contracts_len,
             } => {
                 let job = FunctionBuildJob::new(
                     definition,
-                    defaults_start,
-                    defaults_len as usize,
-                    captures_start,
-                    captures_len as usize,
+                    FunctionOperands {
+                        defaults_start,
+                        defaults_len: defaults_len as usize,
+                        captures_start,
+                        captures_len: captures_len as usize,
+                        contracts_start,
+                        contracts_len: contracts_len as usize,
+                    },
                     meter,
                 )?;
                 self.pending = Some(PendingOperation::FunctionBuild(PendingFunctionBuild {
                     job,
                     dst,
+                }));
+            }
+            Instruction::MakeSchema {
+                dst,
+                fields_start,
+                fields_len,
+            } => {
+                let job = SchemaBuildJob::new(fields_start, fields_len as usize, meter)?;
+                self.pending = Some(PendingOperation::SchemaBuild(PendingSchemaBuild {
+                    job,
+                    dst,
+                }));
+            }
+            Instruction::CheckContract {
+                continuation,
+                contract,
+                src,
+            } => {
+                let value = self.operand(src)?;
+                let operand = code
+                    .contract_operands
+                    .get(contract as usize)
+                    .copied()
+                    .ok_or_else(|| Error::internal("contract operand is out of bounds"))?;
+                let contract = resolve_contract(operand, &self.registers)?
+                    .ok_or_else(|| Error::internal("annotated assignment has no contract"))?;
+                self.pending = Some(PendingOperation::Contract(PendingContract {
+                    job: ContractCheckJob::new(value, contract),
+                    continuation,
+                    value,
+                }));
+            }
+            Instruction::GetAttribute {
+                dst,
+                target,
+                attribute,
+            } => {
+                let target = self.operand(target)?;
+                let name = code
+                    .call_keywords
+                    .get(attribute as usize)
+                    .ok_or_else(|| Error::internal("attribute name is out of bounds"))?;
+                let job = AttributeJob::new(target, name, None)?;
+                self.pending = Some(PendingOperation::Attribute(PendingAttribute {
+                    job,
+                    dst: Some(dst),
+                }));
+            }
+            Instruction::SetAttribute {
+                target,
+                attribute,
+                value,
+            } => {
+                let target = self.operand(target)?;
+                let value = self.operand(value)?;
+                let name = code
+                    .call_keywords
+                    .get(attribute as usize)
+                    .ok_or_else(|| Error::internal("attribute name is out of bounds"))?;
+                let job = AttributeJob::new(target, name, Some(value))?;
+                self.pending = Some(PendingOperation::Attribute(PendingAttribute {
+                    job,
+                    dst: None,
                 }));
             }
             Instruction::LoadCell { dst, cell } => {
@@ -1293,8 +1468,21 @@ impl RegisterVm {
                 let left = self.operand(left)?;
                 let right = self.operand(right)?;
                 if op.is_equality()
-                    && (matches!(left, Value::List(_) | Value::Tuple(_) | Value::Dict(_))
-                        || matches!(right, Value::List(_) | Value::Tuple(_) | Value::Dict(_)))
+                    && (matches!(
+                        left,
+                        Value::List(_)
+                            | Value::Tuple(_)
+                            | Value::Dict(_)
+                            | Value::Schema(_)
+                            | Value::Record(_)
+                    ) || matches!(
+                        right,
+                        Value::List(_)
+                            | Value::Tuple(_)
+                            | Value::Dict(_)
+                            | Value::Schema(_)
+                            | Value::Record(_)
+                    ))
                 {
                     meter.work(1)?;
                     self.pending = Some(PendingOperation::Deep(PendingDeep {
@@ -1581,6 +1769,9 @@ impl RegisterVm {
                 PendingOperation::Numeric(_) => {}
                 PendingOperation::Sequence(pending) => pending.job.abort(meter)?,
                 PendingOperation::FunctionBuild(pending) => pending.job.abort(meter)?,
+                PendingOperation::SchemaBuild(pending) => pending.job.abort(meter)?,
+                PendingOperation::Attribute(pending) => pending.job.abort(meter)?,
+                PendingOperation::Contract(pending) => pending.job.abort(meter),
                 PendingOperation::Call(job) => job.abort(meter)?,
                 PendingOperation::FrameReturn(job) => job.abort(meter)?,
                 PendingOperation::ListAppend(job) => job.abort(meter)?,
@@ -1632,6 +1823,9 @@ impl Trace for RegisterVm {
         for value in self.registers.iter().flatten() {
             value.trace_handles(visitor);
         }
+        if let Some(contract) = self.return_contract {
+            contract.trace_handles(visitor);
+        }
         for handle in &self.cells {
             handle.trace_handles(visitor);
         }
@@ -1648,6 +1842,12 @@ impl Trace for RegisterVm {
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::FunctionBuild(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::SchemaBuild(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Attribute(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Contract(pending) => {
+                    pending.job.trace_handles(visitor);
+                    pending.value.trace_handles(visitor);
+                }
                 PendingOperation::Call(job) => job.trace_handles(visitor),
                 PendingOperation::FrameReturn(job) => job.trace_handles(visitor),
                 PendingOperation::ListAppend(job) => job.trace_handles(visitor),

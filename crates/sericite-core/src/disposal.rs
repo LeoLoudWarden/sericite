@@ -310,6 +310,44 @@ impl DisposalJob {
                 ))?;
                 self.queue.take_failure()?;
             }
+            PendingOperation::SchemaBuild(pending) => {
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
+                let queue = &mut self.queue;
+                pending.job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
+            PendingOperation::Attribute(pending) => {
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
+                let queue = &mut self.queue;
+                pending.job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
+            PendingOperation::Contract(pending) => {
+                self.queue.trace_with(|visitor| {
+                    pending.job.trace_handles(visitor);
+                    pending.value.trace_handles(visitor);
+                })?;
+                let queue = &mut self.queue;
+                pending.job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ));
+                self.queue.take_failure()?;
+            }
             PendingOperation::Call(job) => {
                 self.queue
                     .trace_with(|visitor| job.trace_handles(visitor))?;

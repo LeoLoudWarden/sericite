@@ -94,6 +94,20 @@ Sericite 整数是任意精度值，其实际大小受当前 VM 的整数值域�
 
 本步不包含参数/返回契约和 result-else 语法；`range` 仍留待内建阶段。
 
+## record、schema 与契约（阶段 3.20）
+
+当前保留 `class` 表面语法，后续是否改为 `schema` 仍按暂缓事项单独决定。类体只接受字段声明和 `pass`；裸字段契约是 `any`，不支持继承、方法、装饰器、字段默认值和重复字段。每次执行类语句都创建新的 Schema 对象，空 schema 合法。
+
+Schema 可按声明顺序用位置实参或按字段名用关键字实参构造 Record，并复用普通调用的 `*`/`**` 展开。缺字段、多字段、未知字段、重复绑定和字段契约失败均为 `contract_error`，不是 `arity_error`。Record 的字段集合固定，成员读取与写入使用 `record.field`，未知字段为 `attribute_error`；Record 不可迭代、不可下标、不可作为字典键。字段后接调用表示先读取字段再调用该值。
+
+可用契约为 `any`、`int`、`float`、`str`、`bool`、`list`、`dict`、`tuple` 和另一个 schema。`int` 与 `bool` 严格区分。注解在定义环境求值并保存为运行期 Contract；函数参数在调用时检查，返回值在清帧前检查，带注解赋值在写回前检查，字段构造、字段写入和 `wrap` 在构造或写入时检查。`*args` 与 `**kwargs` 的注解分别检查收集后的 tuple 和 dict。显式 `None` 注解和裸注解为 `syntax_error`，非契约值在注解求值时为 `contract_error`。
+
+Schema 契约采用宽度检查：实际 Record 必须包含全部期望字段并满足对应契约，额外字段允许存在；同形 dict 不会自动视为 Record。检查嵌套结构时使用显式任务栈，不使用宿主递归。Schema 结构相等只比较字段名和契约，不看声明顺序；Record 先要求结构契约相等，再按字段名深比较字段值。Record 与 dict 永不相等。
+
+`wrap(schema, dict)` 要求精确字段集合并构造 Record，`unwrap(record)` 按声明顺序构造浅拷贝 dict。record/schema 的输出复用安全显式渲染栈，分别采用 `record(name=value)` 和 `schema(name: contract)`，循环引用有界显示。两类对象及其字段名、契约和字段值全部进入增量 GC。
+
+当前错误文本使用稳定的结构化类别和通用说明，尚未实现旧版跨控制流的类名/注解名诊断标签推断与跨 VM 标签脱敏；这不改变上述契约判断和错误类别。result-else 与 `range` 仍不在本步范围。
+
 ## 暂缓
 
 以下事项不属于阶段 0 决定：

@@ -3,8 +3,9 @@ use crate::error::{Error, ResourceKind};
 use crate::heap::{
     BIGINT_OVERHEAD_BYTES, BigInt, CELL_OVERHEAD_BYTES, CellValue, DICT_ENTRY_BYTES,
     DICT_OVERHEAD_BYTES, DICT_SLOT_BYTES, DictMigration, DictValue, FUNCTION_OVERHEAD_BYTES,
-    FunctionValue, Handle, Heap, Object, SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES,
-    SequenceValue, StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
+    FunctionValue, Handle, Heap, Object, RECORD_OVERHEAD_BYTES, RecordValue, SCHEMA_OVERHEAD_BYTES,
+    SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES, SchemaField, SchemaValue, SequenceValue,
+    StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
 };
 use crate::output::VirtualStdout;
 use crate::value::{SequenceKind, Value};
@@ -935,6 +936,7 @@ impl<'a> Meter<'a> {
         definition: u32,
         default_capacity: usize,
         capture_capacity: usize,
+        contract_capacity: usize,
     ) -> Result<Handle, Error> {
         let payload = (default_capacity as u64)
             .checked_mul(size_of::<Value>() as u64)
@@ -942,6 +944,11 @@ impl<'a> Meter<'a> {
                 (capture_capacity as u64)
                     .checked_mul(size_of::<Handle>() as u64)
                     .and_then(|captures| bytes.checked_add(captures))
+                    .and_then(|bytes| {
+                        (contract_capacity as u64)
+                            .checked_mul(size_of::<Option<crate::value::Contract>>() as u64)
+                            .and_then(|contracts| bytes.checked_add(contracts))
+                    })
             })
             .ok_or_else(|| Error::internal("function payload size overflow"))?;
         let requested_bytes = FUNCTION_OVERHEAD_BYTES
@@ -953,6 +960,8 @@ impl<'a> Meter<'a> {
             definition,
             defaults: Vec::new(),
             captures: Vec::new(),
+            parameter_contracts: Vec::new(),
+            return_contract: None,
         };
         if function
             .defaults
@@ -961,6 +970,10 @@ impl<'a> Meter<'a> {
             || function
                 .captures
                 .try_reserve_exact(capture_capacity)
+                .is_err()
+            || function
+                .parameter_contracts
+                .try_reserve_exact(contract_capacity)
                 .is_err()
         {
             self.ledger.rollback(&self.route, requested);
@@ -972,7 +985,9 @@ impl<'a> Meter<'a> {
         }
         let actual_bytes = FUNCTION_OVERHEAD_BYTES
             + function.defaults.capacity() as u64 * size_of::<Value>() as u64
-            + function.captures.capacity() as u64 * size_of::<Handle>() as u64;
+            + function.captures.capacity() as u64 * size_of::<Handle>() as u64
+            + function.parameter_contracts.capacity() as u64
+                * size_of::<Option<crate::value::Contract>>() as u64;
         if actual_bytes > requested_bytes {
             let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
             if let Err(error) = self.ledger.charge(&self.route, extra) {
@@ -994,6 +1009,88 @@ impl<'a> Meter<'a> {
             objects: 1,
         };
         Ok(self.heap.insert(index, Object::Function(function), receipt))
+    }
+
+    pub fn allocate_schema(&mut self, field_capacity: usize) -> Result<Handle, Error> {
+        let payload = (field_capacity as u64)
+            .checked_mul(size_of::<SchemaField>() as u64)
+            .ok_or_else(|| Error::internal("schema size overflow"))?;
+        let bytes = SCHEMA_OVERHEAD_BYTES + payload;
+        let requested = Charge::allocation(bytes, 1);
+        self.ledger.charge(&self.route, requested)?;
+        let mut schema = SchemaValue { fields: Vec::new() };
+        if schema.fields.try_reserve_exact(field_capacity).is_err() {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::internal("schema field allocation failed"));
+        }
+        let actual_bytes = SCHEMA_OVERHEAD_BYTES
+            + schema.fields.capacity() as u64 * size_of::<SchemaField>() as u64;
+        if actual_bytes > bytes {
+            let extra = Charge::allocation(actual_bytes - bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger
+                    .rollback(&self.route, Charge::allocation(actual_bytes, 1));
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: actual_bytes,
+            objects: 1,
+        };
+        Ok(self.heap.insert(index, Object::Schema(schema), receipt))
+    }
+
+    pub fn allocate_record(
+        &mut self,
+        schema: Handle,
+        field_capacity: usize,
+    ) -> Result<Handle, Error> {
+        self.heap.schema(schema)?;
+        let payload = (field_capacity as u64)
+            .checked_mul(size_of::<Value>() as u64)
+            .ok_or_else(|| Error::internal("record size overflow"))?;
+        let bytes = RECORD_OVERHEAD_BYTES + payload;
+        let requested = Charge::allocation(bytes, 1);
+        self.ledger.charge(&self.route, requested)?;
+        let mut record = RecordValue {
+            schema,
+            fields: Vec::new(),
+        };
+        if record.fields.try_reserve_exact(field_capacity).is_err() {
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::internal("record field allocation failed"));
+        }
+        let actual_bytes =
+            RECORD_OVERHEAD_BYTES + record.fields.capacity() as u64 * size_of::<Value>() as u64;
+        if actual_bytes > bytes {
+            let extra = Charge::allocation(actual_bytes - bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger
+                    .rollback(&self.route, Charge::allocation(actual_bytes, 1));
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: actual_bytes,
+            objects: 1,
+        };
+        Ok(self.heap.insert(index, Object::Record(record), receipt))
     }
 
     pub fn allocate_cell(&mut self, value: Option<Value>) -> Result<Handle, Error> {
@@ -1026,6 +1123,22 @@ impl<'a> Meter<'a> {
 
     pub fn cell_mut(&mut self, handle: Handle) -> Result<&mut CellValue, Error> {
         self.heap.cell_mut(handle)
+    }
+
+    pub fn schema(&self, handle: Handle) -> Result<&SchemaValue, Error> {
+        self.heap.schema(handle)
+    }
+
+    pub fn schema_mut(&mut self, handle: Handle) -> Result<&mut SchemaValue, Error> {
+        self.heap.schema_mut(handle)
+    }
+
+    pub fn record(&self, handle: Handle) -> Result<&RecordValue, Error> {
+        self.heap.record(handle)
+    }
+
+    pub fn record_mut(&mut self, handle: Handle) -> Result<&mut RecordValue, Error> {
+        self.heap.record_mut(handle)
     }
 
     pub fn function(&self, handle: Handle) -> Result<&FunctionValue, Error> {

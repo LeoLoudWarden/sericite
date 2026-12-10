@@ -367,7 +367,9 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         Object::Sequence(_)
                         | Object::Dict(_)
                         | Object::Function(_)
-                        | Object::Cell(_) => {
+                        | Object::Cell(_)
+                        | Object::Schema(_)
+                        | Object::Record(_) => {
                             self.current = Some(ObjectCursor {
                                 handle,
                                 cursor: 0,
@@ -426,6 +428,59 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                     }
                     return Ok(Progress::Continue);
                 }
+                if matches!(kernel.heap.object(current.handle), Ok(Object::Schema(_))) {
+                    let field = kernel
+                        .heap
+                        .schema(current.handle)
+                        .map_err(EngineError::InvalidGraph)?
+                        .fields
+                        .get(current.cursor)
+                        .copied();
+                    if let Some(field) = field {
+                        kernel.engine.work(1)?;
+                        if current.part == 0 {
+                            self.current.as_mut().unwrap().part = 1;
+                            self.mark(kernel, field.name)?;
+                        } else {
+                            self.current.as_mut().unwrap().part = 0;
+                            self.current.as_mut().unwrap().cursor += 1;
+                            if let crate::value::Contract::Schema(contract) = field.contract {
+                                self.mark(kernel, contract)?;
+                            }
+                        }
+                    } else {
+                        self.current = None;
+                    }
+                    return Ok(Progress::Continue);
+                }
+                if matches!(kernel.heap.object(current.handle), Ok(Object::Record(_))) {
+                    if current.part == 0 {
+                        let schema = kernel
+                            .heap
+                            .record(current.handle)
+                            .map_err(EngineError::InvalidGraph)?
+                            .schema;
+                        kernel.engine.work(1)?;
+                        self.current.as_mut().unwrap().part = 1;
+                        self.mark(kernel, schema)?;
+                    } else {
+                        let value = kernel
+                            .heap
+                            .record(current.handle)
+                            .map_err(EngineError::InvalidGraph)?
+                            .fields
+                            .get(current.cursor)
+                            .copied();
+                        if let Some(value) = value {
+                            kernel.engine.work(1)?;
+                            self.current.as_mut().unwrap().cursor += 1;
+                            self.mark_value(kernel, value)?;
+                        } else {
+                            self.current = None;
+                        }
+                    }
+                    return Ok(Progress::Continue);
+                }
                 if matches!(kernel.heap.object(current.handle), Ok(Object::Function(_))) {
                     if current.part == 0 {
                         let value = kernel
@@ -444,19 +499,64 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             self.current.as_mut().unwrap().cursor = 0;
                         }
                     } else {
-                        let capture = kernel
-                            .heap
-                            .function(current.handle)
-                            .map_err(EngineError::InvalidGraph)?
-                            .captures
-                            .get(current.cursor)
-                            .copied();
-                        if let Some(capture) = capture {
-                            kernel.engine.work(1)?;
-                            self.current.as_mut().unwrap().cursor += 1;
-                            self.mark(kernel, capture)?;
-                        } else {
-                            self.current = None;
+                        match current.part {
+                            1 => {
+                                let capture = kernel
+                                    .heap
+                                    .function(current.handle)
+                                    .map_err(EngineError::InvalidGraph)?
+                                    .captures
+                                    .get(current.cursor)
+                                    .copied();
+                                if let Some(capture) = capture {
+                                    kernel.engine.work(1)?;
+                                    self.current.as_mut().unwrap().cursor += 1;
+                                    self.mark(kernel, capture)?;
+                                } else {
+                                    self.current.as_mut().unwrap().part = 2;
+                                    self.current.as_mut().unwrap().cursor = 0;
+                                }
+                            }
+                            2 => {
+                                let contract = kernel
+                                    .heap
+                                    .function(current.handle)
+                                    .map_err(EngineError::InvalidGraph)?
+                                    .parameter_contracts
+                                    .get(current.cursor)
+                                    .copied()
+                                    .flatten();
+                                if let Some(contract) = contract {
+                                    kernel.engine.work(1)?;
+                                    self.current.as_mut().unwrap().cursor += 1;
+                                    if let crate::value::Contract::Schema(handle) = contract {
+                                        self.mark(kernel, handle)?;
+                                    }
+                                } else if current.cursor
+                                    < kernel
+                                        .heap
+                                        .function(current.handle)
+                                        .map_err(EngineError::InvalidGraph)?
+                                        .parameter_contracts
+                                        .len()
+                                {
+                                    self.current.as_mut().unwrap().cursor += 1;
+                                } else {
+                                    self.current.as_mut().unwrap().part = 3;
+                                }
+                            }
+                            _ => {
+                                kernel.engine.work(1)?;
+                                if let Some(crate::value::Contract::Schema(handle)) = kernel
+                                    .heap
+                                    .function(current.handle)
+                                    .map_err(EngineError::InvalidGraph)?
+                                    .return_contract
+                                {
+                                    self.mark(kernel, handle)?;
+                                }
+                                self.current = None;
+                            }
                         }
                     }
                     return Ok(Progress::Continue);

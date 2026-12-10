@@ -2,7 +2,7 @@ use crate::accounting::{AccountId, AccountRoute, AllocationReceipt};
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
 use crate::trace::Trace;
-use crate::value::{SequenceKind, Value};
+use crate::value::{Contract, SequenceKind, Value};
 use crate::vm::RegisterVm;
 
 pub const BIGINT_OVERHEAD_BYTES: u64 = 64;
@@ -12,6 +12,8 @@ pub const SEQUENCE_OVERHEAD_BYTES: u64 = 64;
 pub const DICT_OVERHEAD_BYTES: u64 = 64;
 pub const FUNCTION_OVERHEAD_BYTES: u64 = 64;
 pub const CELL_OVERHEAD_BYTES: u64 = 64;
+pub const SCHEMA_OVERHEAD_BYTES: u64 = 64;
+pub const RECORD_OVERHEAD_BYTES: u64 = 64;
 pub const DICT_ENTRY_BYTES: u64 = size_of::<DictEntry>() as u64;
 pub const DICT_SLOT_BYTES: u64 = size_of::<Option<usize>>() as u64;
 
@@ -229,6 +231,8 @@ pub struct FunctionValue {
     pub(crate) definition: u32,
     pub(crate) defaults: Vec<Value>,
     pub(crate) captures: Vec<Handle>,
+    pub(crate) parameter_contracts: Vec<Option<Contract>>,
+    pub(crate) return_contract: Option<Contract>,
 }
 
 impl FunctionValue {
@@ -250,6 +254,49 @@ pub struct CellValue {
     pub(crate) value: Option<Value>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SchemaField {
+    pub(crate) name: Handle,
+    pub(crate) contract: Contract,
+}
+
+#[derive(Debug)]
+pub struct SchemaValue {
+    pub(crate) fields: Vec<SchemaField>,
+}
+
+impl SchemaValue {
+    pub fn fields(&self) -> &[SchemaField] {
+        &self.fields
+    }
+}
+
+impl SchemaField {
+    pub fn name(&self) -> Handle {
+        self.name
+    }
+
+    pub fn contract(&self) -> Contract {
+        self.contract
+    }
+}
+
+#[derive(Debug)]
+pub struct RecordValue {
+    pub(crate) schema: Handle,
+    pub(crate) fields: Vec<Value>,
+}
+
+impl RecordValue {
+    pub fn schema(&self) -> Handle {
+        self.schema
+    }
+
+    pub fn fields(&self) -> &[Value] {
+        &self.fields
+    }
+}
+
 #[derive(Debug)]
 pub enum Object {
     BigInt(BigInt),
@@ -258,6 +305,8 @@ pub enum Object {
     Dict(DictValue),
     Function(FunctionValue),
     Cell(CellValue),
+    Schema(SchemaValue),
+    Record(RecordValue),
     Vm(VmObject),
 }
 
@@ -296,8 +345,26 @@ impl Trace for Object {
                 for handle in &function.captures {
                     handle.trace_handles(visitor);
                 }
+                for contract in function.parameter_contracts.iter().flatten() {
+                    contract.trace_handles(visitor);
+                }
+                if let Some(contract) = function.return_contract {
+                    contract.trace_handles(visitor);
+                }
             }
             Self::Cell(cell) => cell.value.trace_handles(visitor),
+            Self::Schema(schema) => {
+                for field in &schema.fields {
+                    field.name.trace_handles(visitor);
+                    field.contract.trace_handles(visitor);
+                }
+            }
+            Self::Record(record) => {
+                record.schema.trace_handles(visitor);
+                for value in &record.fields {
+                    value.trace_handles(visitor);
+                }
+            }
             Self::Vm(vm) => vm.trace_handles(visitor),
         }
     }
@@ -551,6 +618,44 @@ impl Heap {
         match &mut object.object {
             Object::Cell(cell) => Ok(cell),
             _ => Err(Error::internal("heap handle is not a cell")),
+        }
+    }
+
+    pub fn schema(&self, handle: Handle) -> Result<&SchemaValue, Error> {
+        match self.object(handle)? {
+            Object::Schema(schema) => Ok(schema),
+            _ => Err(Error::internal("heap handle is not a schema")),
+        }
+    }
+
+    pub fn schema_mut(&mut self, handle: Handle) -> Result<&mut SchemaValue, Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::Schema(schema) => Ok(schema),
+            _ => Err(Error::internal("heap handle is not a schema")),
+        }
+    }
+
+    pub fn record(&self, handle: Handle) -> Result<&RecordValue, Error> {
+        match self.object(handle)? {
+            Object::Record(record) => Ok(record),
+            _ => Err(Error::internal("heap handle is not a record")),
+        }
+    }
+
+    pub fn record_mut(&mut self, handle: Handle) -> Result<&mut RecordValue, Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::Record(record) => Ok(record),
+            _ => Err(Error::internal("heap handle is not a record")),
         }
     }
 

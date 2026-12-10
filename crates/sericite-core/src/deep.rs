@@ -6,7 +6,7 @@ use crate::heap::Handle;
 use crate::isa::CompareOp;
 use crate::job::{Job, Progress};
 use crate::trace::Trace;
-use crate::value::Value;
+use crate::value::{Contract, Value};
 
 const DEEP_STACK_BLOCK: usize = 64;
 
@@ -43,14 +43,45 @@ enum DeepTask {
         index: usize,
         right_value: Value,
     },
+    Schema {
+        left: Handle,
+        right: Handle,
+        index: usize,
+        candidate: usize,
+    },
+    SchemaName {
+        left: Handle,
+        right: Handle,
+        index: usize,
+        candidate: usize,
+        job: CompareJob,
+    },
+    ContractPair {
+        left: Contract,
+        right: Contract,
+    },
+    Record {
+        left: Value,
+        right: Value,
+        index: usize,
+        candidate: usize,
+    },
+    RecordName {
+        left: Value,
+        right: Value,
+        index: usize,
+        candidate: usize,
+        job: CompareJob,
+    },
 }
 
 impl DeepTask {
     fn active_pair(&self) -> Option<(Handle, Handle)> {
         match self {
-            Self::Sequence { left, right, .. } | Self::Dict { left, right, .. } => {
-                Some((left.as_handle()?, right.as_handle()?))
-            }
+            Self::Sequence { left, right, .. }
+            | Self::Dict { left, right, .. }
+            | Self::Record { left, right, .. } => Some((left.as_handle()?, right.as_handle()?)),
+            Self::Schema { left, right, .. } => Some((*left, *right)),
             _ => None,
         }
     }
@@ -67,7 +98,24 @@ impl Trace for DeepTask {
                 right.trace_handles(visitor);
             }
             Self::Scalar(job) => job.trace_handles(visitor),
-            Self::Sequence { left, right, .. } | Self::Dict { left, right, .. } => {
+            Self::Sequence { left, right, .. }
+            | Self::Dict { left, right, .. }
+            | Self::Record { left, right, .. }
+            | Self::RecordName { left, right, .. } => {
+                left.trace_handles(visitor);
+                right.trace_handles(visitor);
+                if let Self::RecordName { job, .. } = self {
+                    job.trace_handles(visitor);
+                }
+            }
+            Self::Schema { left, right, .. } | Self::SchemaName { left, right, .. } => {
+                left.trace_handles(visitor);
+                right.trace_handles(visitor);
+                if let Self::SchemaName { job, .. } = self {
+                    job.trace_handles(visitor);
+                }
+            }
+            Self::ContractPair { left, right } => {
                 left.trace_handles(visitor);
                 right.trace_handles(visitor);
             }
@@ -189,7 +237,14 @@ impl DeepCompareJob {
                 if !same_type && !(left_numeric && right_numeric) {
                     return Ok(self.finish_false(meter));
                 }
-                if matches!(left, Value::List(_) | Value::Tuple(_) | Value::Dict(_)) {
+                if matches!(
+                    left,
+                    Value::List(_)
+                        | Value::Tuple(_)
+                        | Value::Dict(_)
+                        | Value::Schema(_)
+                        | Value::Record(_)
+                ) {
                     self.current = DeepTask::CycleCheck {
                         left,
                         right,
@@ -253,6 +308,37 @@ impl DeepCompareJob {
                         left,
                         right,
                         index: 0,
+                    };
+                } else if let Some(left_handle) = left.as_record() {
+                    let right_handle = right
+                        .as_record()
+                        .ok_or_else(|| Error::internal("right record is missing"))?;
+                    let left_schema = meter.record(left_handle)?.schema;
+                    let right_schema = meter.record(right_handle)?.schema;
+                    self.push(
+                        DeepTask::Record {
+                            left,
+                            right,
+                            index: 0,
+                            candidate: 0,
+                        },
+                        meter,
+                    )?;
+                    self.current = DeepTask::Schema {
+                        left: left_schema,
+                        right: right_schema,
+                        index: 0,
+                        candidate: 0,
+                    };
+                } else if let Some(left_handle) = left.as_schema() {
+                    let right_handle = right
+                        .as_schema()
+                        .ok_or_else(|| Error::internal("right schema is missing"))?;
+                    self.current = DeepTask::Schema {
+                        left: left_handle,
+                        right: right_handle,
+                        index: 0,
+                        candidate: 0,
                     };
                 } else {
                     return Err(Error::internal("deep cycle value is not a container"));
@@ -370,6 +456,164 @@ impl DeepCompareJob {
                 }
                 self.current = DeepTask::Node(left_value, right_value);
             }
+            DeepTask::Schema {
+                left,
+                right,
+                index,
+                candidate,
+            } => {
+                if meter.schema(left)?.fields.len() != meter.schema(right)?.fields.len() {
+                    return Ok(self.finish_false(meter));
+                }
+                if index == meter.schema(left)?.fields.len() {
+                    return Ok(self.complete_true(meter));
+                }
+                if candidate == meter.schema(right)?.fields.len() {
+                    return Ok(self.finish_false(meter));
+                }
+                let left_name = meter.schema(left)?.fields[index].name;
+                let right_name = meter.schema(right)?.fields[candidate].name;
+                self.current = DeepTask::SchemaName {
+                    left,
+                    right,
+                    index,
+                    candidate,
+                    job: CompareJob::new(
+                        Value::String(left_name),
+                        Value::String(right_name),
+                        CompareOp::Equal,
+                        meter,
+                    )?,
+                };
+            }
+            DeepTask::SchemaName {
+                left,
+                right,
+                index,
+                candidate,
+                mut job,
+            } => match job.step(meter)? {
+                Progress::Continue => {
+                    self.current = DeepTask::SchemaName {
+                        left,
+                        right,
+                        index,
+                        candidate,
+                        job,
+                    };
+                }
+                Progress::Done(false) => {
+                    self.current = DeepTask::Schema {
+                        left,
+                        right,
+                        index,
+                        candidate: candidate + 1,
+                    };
+                }
+                Progress::Done(true) => {
+                    let left_contract = meter.schema(left)?.fields[index].contract;
+                    let right_contract = meter.schema(right)?.fields[candidate].contract;
+                    self.push(
+                        DeepTask::Schema {
+                            left,
+                            right,
+                            index: index + 1,
+                            candidate: 0,
+                        },
+                        meter,
+                    )?;
+                    self.current = DeepTask::ContractPair {
+                        left: left_contract,
+                        right: right_contract,
+                    };
+                }
+            },
+            DeepTask::ContractPair { left, right } => match (left, right) {
+                (Contract::Tag(left), Contract::Tag(right)) => {
+                    return Ok(if left == right {
+                        self.complete_true(meter)
+                    } else {
+                        self.finish_false(meter)
+                    });
+                }
+                (Contract::Schema(left), Contract::Schema(right)) => {
+                    self.current = DeepTask::Schema {
+                        left,
+                        right,
+                        index: 0,
+                        candidate: 0,
+                    };
+                }
+                _ => return Ok(self.finish_false(meter)),
+            },
+            DeepTask::Record {
+                left,
+                right,
+                index,
+                candidate,
+            } => {
+                let left_schema = meter.record(left.as_record().unwrap())?.schema;
+                let right_schema = meter.record(right.as_record().unwrap())?.schema;
+                if index == meter.schema(left_schema)?.fields.len() {
+                    return Ok(self.complete_true(meter));
+                }
+                if candidate == meter.schema(right_schema)?.fields.len() {
+                    return Ok(self.finish_false(meter));
+                }
+                let left_name = meter.schema(left_schema)?.fields[index].name;
+                let right_name = meter.schema(right_schema)?.fields[candidate].name;
+                self.current = DeepTask::RecordName {
+                    left,
+                    right,
+                    index,
+                    candidate,
+                    job: CompareJob::new(
+                        Value::String(left_name),
+                        Value::String(right_name),
+                        CompareOp::Equal,
+                        meter,
+                    )?,
+                };
+            }
+            DeepTask::RecordName {
+                left,
+                right,
+                index,
+                candidate,
+                mut job,
+            } => match job.step(meter)? {
+                Progress::Continue => {
+                    self.current = DeepTask::RecordName {
+                        left,
+                        right,
+                        index,
+                        candidate,
+                        job,
+                    };
+                }
+                Progress::Done(false) => {
+                    self.current = DeepTask::Record {
+                        left,
+                        right,
+                        index,
+                        candidate: candidate + 1,
+                    };
+                }
+                Progress::Done(true) => {
+                    let left_value = meter.record(left.as_record().unwrap())?.fields[index];
+                    let right_value = meter.record(right.as_record().unwrap())?.fields[candidate];
+                    self.push(
+                        DeepTask::Record {
+                            left,
+                            right,
+                            index: index + 1,
+                            candidate: 0,
+                        },
+                        meter,
+                    )?;
+                    self.current = DeepTask::Node(left_value, right_value);
+                }
+            },
         }
         Ok(Progress::Continue)
     }

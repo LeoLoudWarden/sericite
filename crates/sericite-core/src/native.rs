@@ -7,6 +7,7 @@ use crate::heap::{Handle, StringValue, VmState};
 use crate::isa::{NativeFunction, NativeMethod};
 use crate::job::Progress;
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
+use crate::record::{UnwrapJob, WrapJob};
 use crate::trace::Trace;
 use crate::value::{ReturnPayload, Value};
 use crate::vm::RegisterVm;
@@ -260,6 +261,8 @@ enum NativePhase {
     Dict(DictBuildJob),
     Render(ValueRenderJob),
     Conversion(Box<ConversionJob>),
+    Wrap(WrapJob),
+    Unwrap(UnwrapJob),
     TerminateVm {
         target: Handle,
     },
@@ -344,6 +347,29 @@ impl NativeCallJob {
                     finished: false,
                 })
             }
+            NativeFunction::Wrap => {
+                if arguments.len() != 2 {
+                    return Err(Error::type_error("wrap requires schema and dict arguments"));
+                }
+                meter.work(2)?;
+                let schema = Self::argument(arguments, registers, 0)?;
+                let data = Self::argument(arguments, registers, 1)?;
+                Ok(Self {
+                    phase: NativePhase::Wrap(WrapJob::new(schema, data, meter)?),
+                    finished: false,
+                })
+            }
+            NativeFunction::Unwrap => {
+                if arguments.len() != 1 {
+                    return Err(Error::type_error("unwrap requires one record argument"));
+                }
+                meter.work(1)?;
+                let record = Self::argument(arguments, registers, 0)?;
+                Ok(Self {
+                    phase: NativePhase::Unwrap(UnwrapJob::new(record, meter)?),
+                    finished: false,
+                })
+            }
             NativeFunction::Int
             | NativeFunction::Float
             | NativeFunction::Bool
@@ -366,7 +392,9 @@ impl NativeCallJob {
                     NativeFunction::Tuple => ConversionKind::Tuple,
                     NativeFunction::Dict => unreachable!(),
                     NativeFunction::Str | NativeFunction::Repr => unreachable!(),
-                    NativeFunction::Vm => unreachable!(),
+                    NativeFunction::Vm | NativeFunction::Wrap | NativeFunction::Unwrap => {
+                        unreachable!()
+                    }
                 };
                 Ok(Self {
                     phase: NativePhase::Conversion(Box::new(ConversionJob::new(
@@ -411,6 +439,7 @@ impl NativeCallJob {
         match &self.phase {
             NativePhase::Conversion(job) => job.created_len(),
             NativePhase::Render(job) => job.job.disposal_hint() + 8,
+            NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
             _ => 0,
         }
     }
@@ -420,6 +449,8 @@ impl NativeCallJob {
     ) -> Option<(Vec<Handle>, Option<crate::accounting::AllocationReceipt>)> {
         match &mut self.phase {
             NativePhase::Conversion(job) => job.take_created(),
+            NativePhase::Wrap(job) => job.take_created().map(|handle| (vec![handle], None)),
+            NativePhase::Unwrap(job) => job.take_created().map(|handle| (vec![handle], None)),
             _ => None,
         }
     }
@@ -435,6 +466,8 @@ impl NativeCallJob {
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
+            NativePhase::Wrap(job) => job.trace_handles(visitor),
+            NativePhase::Unwrap(job) => job.trace_handles(visitor),
             NativePhase::TerminateVm { target } | NativePhase::DisposeVm { target } => {
                 target.trace_handles(visitor);
             }
@@ -451,8 +484,11 @@ impl NativeCallJob {
             NativePhase::Dict(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
             NativePhase::Conversion(job) => job.abort(meter),
+            NativePhase::Wrap(job) => job.abort(meter),
+            NativePhase::Unwrap(job) => job.abort(meter),
             NativePhase::Ready(Value::Vm(handle))
             | NativePhase::Ready(Value::Dict(handle))
+            | NativePhase::Ready(Value::Record(handle))
             | NativePhase::Ready(Value::String(handle))
             | NativePhase::Ready(Value::BigInt(handle)) => meter.release(handle),
             NativePhase::DisposeVm { .. }
@@ -541,6 +577,20 @@ impl NativeCallJob {
                 }
                 Err(error) => Err(error),
             },
+            NativePhase::Wrap(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
+            NativePhase::Unwrap(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
             NativePhase::TerminateVm { target } => {
                 meter.terminate_vm(target)?;
                 self.finished = true;
@@ -584,6 +634,8 @@ impl Trace for NativeCallJob {
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
+            NativePhase::Wrap(job) => job.trace_handles(visitor),
+            NativePhase::Unwrap(job) => job.trace_handles(visitor),
             NativePhase::TerminateVm { target } | NativePhase::DisposeVm { target } => {
                 target.trace_handles(visitor);
             }

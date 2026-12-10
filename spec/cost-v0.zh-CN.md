@@ -351,3 +351,22 @@ dict 推导式复用 `SET_INDEX` 与 DictAccessJob 的哈希、探针、扩容�
 装饰器表达式按源码从上到下各求值一次，函数创建后按逆序产生普通 `CALL`，没有免费或特殊的装饰器调用通道。名字和索引增强赋值复用既有读取、二元运算与写回指令，分别计量；作用域声明决定最终写入根寄存器、当前 Cell 或捕获 Cell。
 
 本阶段继续以逐片 GC、多个挂起点销毁、嵌套递归、装饰器透明转发及精确 `k-1/k` work 测试验证账户与对象图。Cell 全覆盖是现阶段的保守实现，不代表后续不能对未捕获局部变量做寄存器优化。
+
+
+## 实现附录：阶段 3.20 record、schema 与契约
+
+Schema 的逻辑字节为 `64 + size_of::<SchemaField>() * actual_field_capacity`，Record 为 `64 + size_of::<Value>() * actual_field_capacity`；字段名是独立 String Handle，不在 schema 内重复保存文本字节。函数对象另按 `size_of::<Option<Contract>>() * actual_parameter_contract_capacity` 计入契约槽。CodeUnit 的 ContractOperand 与 FieldOperand 按实际容量和元素大小入账。
+
+`MAKE_SCHEMA` 收指令基础成本 1 和 SchemaBuildJob 入口 1，每保存一个字段名/契约对计 work 1。`MAKE_FUNCTION` 每解析一个参数或返回契约槽另计 work 1；内建契约直接编码，schema 契约在定义环境求值并保存 Handle，非契约值产生 `contract_error`。字段名和普通关键字名继续使用既有字符串常量成本。
+
+Schema 调用复用 `CALL` 的参数展开、临时容器、关键字比较和绑定成本，不安装函数帧，也不消耗 `max_frames`。字段缺失、过多、未知或重复绑定使用 `contract_error`。构造 Record 后每字段启动契约检查；普通函数在参数写入 Cell 后逐参数检查，返回帧在拆除前检查返回值。裸返回按 None 检查，但成功时仍保留 Vacuum。
+
+ContractCheckJob 每检查一个值/契约节点计 work 1；schema 字段名查找复用 CompareJob 的入口和逐码点比较成本，每命中一个字段后递归进入对应子契约。任务栈按 64 项增长并按实际容量计入 scratch，完成和 abort 释放。任意深度的嵌套契约不使用宿主递归。
+
+`GET_ATTRIBUTE` 和 `SET_ATTRIBUTE` 各收指令基础成本 1；字段候选按长度检查或实际比较的字节逐项计 work 1。字段写入复用 ContractCheckJob，未知字段为 `attribute_error`。`CHECK_CONTRACT` 复用 CallContinuation，检查通过后才继续带注解赋值的写回。
+
+`wrap` 收原生调用入口和参数绑定成本，先检查 schema/dict 类型及精确字段数，再逐项复用 DictAccessJob 和 ContractCheckJob。`unwrap` 分配 dict 和哈希表，每初始化一个表槽计 work 1，再逐字段复用 DictAccessJob；字段名和值均浅拷贝。完成的新 record/dict 移交 VM 所有权，失败或 abort 释放部分输出。
+
+Schema/Record 深比较复用 DeepCompareJob：每访问结构节点、字段候选和字段值按既有节点与字符串比较规则收费，字段声明顺序不参与 schema 相等。渲染复用固定 64 帧的 SequencePrintJob，字段名、标点、契约名和嵌套值逐字节收取 work/output；record 和 schema 循环分别显示 `record(...)`、`schema(...)`，深度降级规则不变。
+
+新增 pending 的契约现场、schema 字段名、嵌套契约、record schema 与字段值全部进入 Trace、普通 dispose 和增量 DisposalJob。专项测试覆盖逐片 GC、多个中止点、精确 `k-1/k` work，以及每个续跑片最多一个工作单位。

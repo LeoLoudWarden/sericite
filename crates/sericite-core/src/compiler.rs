@@ -6,13 +6,14 @@ use crate::float_parse::FloatParseJob;
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallArgumentKind,
-    CallContinuation, CallOperand, CodeUnit, CompareOp, FunctionDefinition, INSTRUCTION_BYTES,
-    Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES, NativeFunction, NativeMethod,
-    VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
+    CallContinuation, CallOperand, CodeUnit, CompareOp, ContractOperand, FieldOperand,
+    FunctionDefinition, INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES,
+    NativeFunction, NativeMethod, VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES, VacuumAction,
+    ValueRoute,
 };
 use crate::job::Progress;
 use crate::trace::Trace;
-use crate::value::{SequenceKind, Value};
+use crate::value::{ContractTag, SequenceKind, Value};
 
 const TOKEN_BYTES: u64 = 32;
 const AST_NODE_BYTES: u64 = 48;
@@ -261,6 +262,7 @@ enum TokenKind {
     PlusEqual,
     Minus,
     MinusEqual,
+    Arrow,
     Star,
     StarEqual,
     DoubleStar,
@@ -563,6 +565,11 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                         TokenKind::PlusEqual
                     }
                     b'+' => TokenKind::Plus,
+                    b'-' if bytes.get(position) == Some(&b'>') => {
+                        session.work(1)?;
+                        position += 1;
+                        TokenKind::Arrow
+                    }
                     b'-' if bytes.get(position) == Some(&b'=') => {
                         session.work(1)?;
                         position += 1;
@@ -667,14 +674,27 @@ struct ComprehensionClause {
 #[derive(Debug)]
 struct Parameter {
     name: String,
+    annotation: Option<String>,
     default: Option<Expression>,
+}
+
+#[derive(Debug)]
+struct SchemaFieldNode {
+    name: String,
+    annotation: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct VariadicParameter {
+    name: String,
+    annotation: Option<String>,
 }
 
 #[derive(Debug, Default)]
 struct Parameters {
     ordinary: Vec<Parameter>,
-    varargs: Option<String>,
-    kwargs: Option<String>,
+    varargs: Option<VariadicParameter>,
+    kwargs: Option<VariadicParameter>,
 }
 
 #[derive(Debug)]
@@ -718,6 +738,10 @@ enum Expression {
     Index {
         target: Box<Expression>,
         index: Box<Expression>,
+    },
+    GetAttribute {
+        target: Box<Expression>,
+        name: String,
     },
     Slice {
         target: Box<Expression>,
@@ -795,12 +819,28 @@ enum Statement {
         index: Expression,
         value: Expression,
     },
+    AttributeAssignment {
+        target: Expression,
+        name: String,
+        value: Expression,
+    },
+    AnnotatedAssignment {
+        name: String,
+        annotation: String,
+        value: Expression,
+    },
+    Schema {
+        name: String,
+        fields: Vec<SchemaFieldNode>,
+    },
+    Pass,
     Print(Expression),
     Expression(Expression),
     Function {
         name: String,
         parameters: Parameters,
         decorators: Vec<Expression>,
+        return_annotation: Option<String>,
         body: Vec<Statement>,
         nodes: usize,
     },
@@ -990,13 +1030,23 @@ impl Parser<'_, '_, '_, '_> {
                     return Err(Error::syntax("expected a method name after '.'"));
                 }
                 self.advance();
-                let arguments = self.parse_arguments()?;
-                self.allocate_node(method.end - method.start)?;
-                expression = Expression::NativeMethodCall {
-                    target: Box::new(expression),
-                    method: self.text(method).to_owned(),
-                    arguments,
-                };
+                if self.token().kind == TokenKind::LeftParen
+                    && matches!(self.text(method), "run" | "terminate" | "dispose")
+                {
+                    let arguments = self.parse_arguments()?;
+                    self.allocate_node(method.end - method.start)?;
+                    expression = Expression::NativeMethodCall {
+                        target: Box::new(expression),
+                        method: self.text(method).to_owned(),
+                        arguments,
+                    };
+                } else {
+                    self.allocate_node(method.end - method.start)?;
+                    expression = Expression::GetAttribute {
+                        target: Box::new(expression),
+                        name: self.text(method).to_owned(),
+                    };
+                }
                 continue;
             }
             if self.token().kind != TokenKind::LeftBracket {
@@ -1138,7 +1188,16 @@ impl Parser<'_, '_, '_, '_> {
             TokenKind::Name
                 if matches!(
                     self.text(token),
-                    "int" | "float" | "bool" | "str" | "repr" | "list" | "tuple" | "dict"
+                    "int"
+                        | "float"
+                        | "bool"
+                        | "str"
+                        | "repr"
+                        | "list"
+                        | "tuple"
+                        | "dict"
+                        | "wrap"
+                        | "unwrap"
                 ) && self.tokens.get(self.position + 1).map(|token| token.kind)
                     == Some(TokenKind::LeftParen) =>
             {
@@ -1170,7 +1229,7 @@ impl Parser<'_, '_, '_, '_> {
                     "None" => Ok(Expression::None),
                     "True" => Ok(Expression::Bool(true)),
                     "False" => Ok(Expression::Bool(false)),
-                    "not" | "and" | "or" | "in" | "def" | "return" => {
+                    "not" | "and" | "or" | "in" | "def" | "return" | "any" => {
                         Err(Error::syntax("expected an expression"))
                     }
                     _ => Ok(Expression::Name(self.text(token).to_owned())),
@@ -1570,27 +1629,44 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn target_name_allowed(name: &str) -> bool {
-        !matches!(
-            name,
-            "None"
-                | "True"
-                | "False"
-                | "not"
-                | "and"
-                | "or"
-                | "in"
-                | "if"
-                | "elif"
-                | "else"
-                | "while"
-                | "for"
-                | "break"
-                | "continue"
-                | "def"
-                | "return"
-                | "global"
-                | "nonlocal"
-        )
+        !name.starts_with("__")
+            && !matches!(
+                name,
+                "None"
+                    | "True"
+                    | "False"
+                    | "not"
+                    | "and"
+                    | "or"
+                    | "in"
+                    | "if"
+                    | "elif"
+                    | "else"
+                    | "while"
+                    | "for"
+                    | "break"
+                    | "continue"
+                    | "def"
+                    | "return"
+                    | "global"
+                    | "nonlocal"
+                    | "class"
+                    | "pass"
+                    | "any"
+                    | "wrap"
+                    | "unwrap"
+                    | "int"
+                    | "float"
+                    | "bool"
+                    | "str"
+                    | "repr"
+                    | "list"
+                    | "tuple"
+                    | "dict"
+                    | "len"
+                    | "print"
+                    | "VM"
+            )
     }
 
     fn parse_target_primary(&mut self) -> Result<Target, Error> {
@@ -1679,6 +1755,20 @@ impl Parser<'_, '_, '_, '_> {
         Ok(false)
     }
 
+    fn parse_annotation(&mut self) -> Result<String, Error> {
+        let token = self.token();
+        if token.kind != TokenKind::Name && token.kind != TokenKind::Integer {
+            return Err(Error::syntax("expected a contract name"));
+        }
+        if self.text(token) == "None" {
+            return Err(Error::syntax("None is not a contract"));
+        }
+        let name = self.text(token).to_owned();
+        self.advance();
+        self.allocate_node(token.end - token.start)?;
+        Ok(name)
+    }
+
     fn parse_def(&mut self, decorators: Vec<Expression>) -> Result<Statement, Error> {
         let nodes = self.nodes;
         self.advance();
@@ -1729,13 +1819,21 @@ impl Parser<'_, '_, '_, '_> {
                         return Err(Error::syntax("duplicate parameter name"));
                     }
                 }
-                if parameters.varargs.as_deref() == Some(parameter_name.as_str())
-                    || parameters.kwargs.as_deref() == Some(parameter_name.as_str())
+                if parameters.varargs.as_ref().map(|parameter| &parameter.name)
+                    == Some(&parameter_name)
+                    || parameters.kwargs.as_ref().map(|parameter| &parameter.name)
+                        == Some(&parameter_name)
                 {
                     return Err(Error::syntax("duplicate parameter name"));
                 }
                 self.advance();
                 self.allocate_node(parameter.end - parameter.start)?;
+                let annotation = if self.token().kind == TokenKind::Colon {
+                    self.advance();
+                    Some(self.parse_annotation()?)
+                } else {
+                    None
+                };
                 if self.token().kind == TokenKind::Star
                     || self.token().kind == TokenKind::DoubleStar
                 {
@@ -1754,7 +1852,10 @@ impl Parser<'_, '_, '_, '_> {
                     if self.token().kind == TokenKind::Equal {
                         return Err(Error::syntax("*args cannot have a default"));
                     }
-                    parameters.varargs = Some(parameter_name);
+                    parameters.varargs = Some(VariadicParameter {
+                        name: parameter_name,
+                        annotation,
+                    });
                 } else if parameter_kind == 2 {
                     if parameters.kwargs.is_some() {
                         return Err(Error::syntax("duplicate **kwargs parameter"));
@@ -1762,7 +1863,10 @@ impl Parser<'_, '_, '_, '_> {
                     if self.token().kind == TokenKind::Equal {
                         return Err(Error::syntax("**kwargs cannot have a default"));
                     }
-                    parameters.kwargs = Some(parameter_name);
+                    parameters.kwargs = Some(VariadicParameter {
+                        name: parameter_name,
+                        annotation,
+                    });
                 } else if self.token().kind == TokenKind::Equal {
                     self.advance();
                     saw_default = true;
@@ -1773,6 +1877,7 @@ impl Parser<'_, '_, '_, '_> {
                         .map_err(|_| Error::internal("parameter allocation failed"))?;
                     parameters.ordinary.push(Parameter {
                         name: parameter_name,
+                        annotation,
                         default,
                     });
                 } else {
@@ -1785,6 +1890,7 @@ impl Parser<'_, '_, '_, '_> {
                         .map_err(|_| Error::internal("parameter allocation failed"))?;
                     parameters.ordinary.push(Parameter {
                         name: parameter_name,
+                        annotation,
                         default: None,
                     });
                 }
@@ -1802,6 +1908,12 @@ impl Parser<'_, '_, '_, '_> {
         }
         self.advance();
         self.depth -= 1;
+        let return_annotation = if self.token().kind == TokenKind::Arrow {
+            self.advance();
+            Some(self.parse_annotation()?)
+        } else {
+            None
+        };
         let loop_depth = self.loop_depth;
         self.loop_depth = 0;
         self.function_depth += 1;
@@ -1814,6 +1926,7 @@ impl Parser<'_, '_, '_, '_> {
             name,
             parameters,
             decorators,
+            return_annotation,
             body,
             nodes,
         })
@@ -1836,6 +1949,82 @@ impl Parser<'_, '_, '_, '_> {
             ));
         }
         self.parse_def(decorators)
+    }
+
+    fn parse_class(&mut self) -> Result<Statement, Error> {
+        self.advance();
+        self.allocate_node(0)?;
+        let name = self.token();
+        if name.kind != TokenKind::Name || !Self::target_name_allowed(self.text(name)) {
+            return Err(Error::syntax("expected a schema name"));
+        }
+        let name = self.text(name).to_owned();
+        self.advance();
+        self.allocate_node(name.len())?;
+        if self.token().kind == TokenKind::LeftParen {
+            return Err(Error::syntax("schema inheritance is not supported"));
+        }
+        if self.token().kind != TokenKind::Colon {
+            return Err(Error::syntax("expected ':' after a schema name"));
+        }
+        self.advance();
+        if self.token().kind != TokenKind::Newline {
+            return Err(Error::syntax("an indented schema body is required"));
+        }
+        while self.token().kind == TokenKind::Newline {
+            self.advance();
+        }
+        if self.token().kind != TokenKind::Indent {
+            return Err(Error::syntax("an indented schema body is required"));
+        }
+        self.advance();
+        let mut fields: Vec<SchemaFieldNode> = Vec::new();
+        while self.token().kind != TokenKind::Dedent {
+            if self.token().kind == TokenKind::Newline {
+                self.advance();
+                continue;
+            }
+            if self.keyword("pass") {
+                self.advance();
+                self.finish_statement()?;
+                self.allocate_node(0)?;
+                continue;
+            }
+            let field = self.token();
+            if field.kind != TokenKind::Name {
+                return Err(Error::syntax(
+                    "schema bodies only contain field declarations",
+                ));
+            }
+            let field_name = self.text(field).to_owned();
+            if field_name.starts_with("__") {
+                return Err(Error::syntax("dunder field names are not available"));
+            }
+            for existing in &fields {
+                self.session.work(1)?;
+                if existing.name == field_name {
+                    return Err(Error::syntax("duplicate schema field"));
+                }
+            }
+            self.advance();
+            self.allocate_node(field.end - field.start)?;
+            let annotation = if self.token().kind == TokenKind::Colon {
+                self.advance();
+                Some(self.parse_annotation()?)
+            } else {
+                None
+            };
+            if self.token().kind == TokenKind::Equal {
+                return Err(Error::syntax("schema field defaults are not supported"));
+            }
+            self.finish_statement()?;
+            fields.push(SchemaFieldNode {
+                name: field_name,
+                annotation,
+            });
+        }
+        self.advance();
+        Ok(Statement::Schema { name, fields })
     }
 
     fn parse_for(&mut self) -> Result<Statement, Error> {
@@ -1932,6 +2121,15 @@ impl Parser<'_, '_, '_, '_> {
         if self.keyword("def") {
             return self.parse_def(Vec::new());
         }
+        if self.keyword("class") {
+            return self.parse_class();
+        }
+        if self.keyword("pass") {
+            self.advance();
+            self.finish_statement()?;
+            self.allocate_node(0)?;
+            return Ok(Statement::Pass);
+        }
         if self.keyword("global") || self.keyword("nonlocal") {
             let global = self.keyword("global");
             return self.parse_scope(global);
@@ -2007,6 +2205,27 @@ impl Parser<'_, '_, '_, '_> {
             self.allocate_node(0)?;
             return Ok(Statement::Print(value));
         }
+        if self.tokens.get(self.position + 1).map(|token| token.kind) == Some(TokenKind::Colon) {
+            let name = self.text(name).to_owned();
+            if !Self::target_name_allowed(&name) {
+                return Err(Error::syntax("cannot annotate a keyword"));
+            }
+            self.advance();
+            self.advance();
+            let annotation = self.parse_annotation()?;
+            if self.token().kind != TokenKind::Equal {
+                return Err(Error::syntax("annotated assignment requires a value"));
+            }
+            self.advance();
+            let value = self.parse_expression()?;
+            self.finish_statement()?;
+            self.allocate_node(0)?;
+            return Ok(Statement::AnnotatedAssignment {
+                name,
+                annotation,
+                value,
+            });
+        }
         if let Some(operator) = Self::augmented_operator(
             self.tokens
                 .get(self.position + 1)
@@ -2020,24 +2239,42 @@ impl Parser<'_, '_, '_, '_> {
         if self.tokens.get(self.position + 1).map(|token| token.kind) != Some(TokenKind::Equal) {
             let target = self.parse_expression()?;
             if let Some(operator) = Self::augmented_operator(self.token().kind) {
-                if !matches!(target, Expression::Index { .. }) {
-                    return Err(Error::syntax("augmented assignment needs a name or index"));
+                if !matches!(
+                    target,
+                    Expression::Index { .. } | Expression::GetAttribute { .. }
+                ) {
+                    return Err(Error::syntax(
+                        "augmented assignment needs a name, index or field",
+                    ));
                 }
                 return self.parse_augmented(target, operator);
             }
             if self.token().kind == TokenKind::Equal {
-                let Expression::Index { target, index } = target else {
-                    return Err(Error::syntax("assignment target must be a name or index"));
-                };
                 self.advance();
                 let value = self.parse_expression()?;
                 self.finish_statement()?;
                 self.allocate_node(0)?;
-                return Ok(Statement::IndexAssignment {
-                    target: *target,
-                    index: *index,
-                    value,
-                });
+                match target {
+                    Expression::Index { target, index } => {
+                        return Ok(Statement::IndexAssignment {
+                            target: *target,
+                            index: *index,
+                            value,
+                        });
+                    }
+                    Expression::GetAttribute { target, name } => {
+                        return Ok(Statement::AttributeAssignment {
+                            target: *target,
+                            name,
+                            value,
+                        });
+                    }
+                    _ => {
+                        return Err(Error::syntax(
+                            "assignment target must be a name, index or field",
+                        ));
+                    }
+                }
             }
             self.finish_statement()?;
             self.allocate_node(0)?;
@@ -2459,6 +2696,9 @@ impl CodeGenerator<'_, '_> {
                 self.scope_expression(usage, target)?;
                 self.scope_expression(usage, index)?;
             }
+            Expression::GetAttribute { target, .. } => {
+                self.scope_expression(usage, target)?;
+            }
             Expression::Slice {
                 target,
                 start,
@@ -2571,19 +2811,60 @@ impl CodeGenerator<'_, '_> {
                 Statement::Print(value)
                 | Statement::Expression(value)
                 | Statement::Return(Some(value)) => self.scope_expression(usage, value)?,
+                Statement::AttributeAssignment { target, value, .. } => {
+                    self.scope_expression(usage, target)?;
+                    self.scope_expression(usage, value)?;
+                }
+                Statement::AnnotatedAssignment {
+                    name,
+                    annotation,
+                    value,
+                } => {
+                    if usage.globals.contains(name) || usage.nonlocals.contains(name) {
+                        return Err(Error::syntax(
+                            "annotated assignment conflicts with a scope declaration",
+                        ));
+                    }
+                    self.scope_read(usage, annotation)?;
+                    self.scope_expression(usage, value)?;
+                    self.scope_write(usage, name)?;
+                }
+                Statement::Schema { name, fields } => {
+                    for field in fields {
+                        if let Some(annotation) = &field.annotation {
+                            self.scope_read(usage, annotation)?;
+                        }
+                    }
+                    self.scope_write(usage, name)?;
+                }
                 Statement::Function {
                     name,
                     parameters: function_parameters,
                     decorators,
+                    return_annotation,
                     ..
                 } => {
                     for decorator in decorators {
                         self.scope_expression(usage, decorator)?;
                     }
                     for parameter in &function_parameters.ordinary {
+                        if let Some(annotation) = &parameter.annotation {
+                            self.scope_read(usage, annotation)?;
+                        }
                         if let Some(default) = &parameter.default {
                             self.scope_expression(usage, default)?;
                         }
+                    }
+                    for parameter in [&function_parameters.varargs, &function_parameters.kwargs]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(annotation) = &parameter.annotation {
+                            self.scope_read(usage, annotation)?;
+                        }
+                    }
+                    if let Some(annotation) = return_annotation {
+                        self.scope_read(usage, annotation)?;
                     }
                     self.scope_write(usage, name)?;
                 }
@@ -2637,7 +2918,10 @@ impl CodeGenerator<'_, '_> {
                     self.validate_declaration_statements(body, parameters, usage)?;
                     self.validate_declaration_statements(else_body, parameters, usage)?;
                 }
-                Statement::Return(None) | Statement::Break | Statement::Continue => {}
+                Statement::Return(None)
+                | Statement::Break
+                | Statement::Continue
+                | Statement::Pass => {}
             }
         }
         Ok(())
@@ -2733,7 +3017,10 @@ impl CodeGenerator<'_, '_> {
         for statement in statements {
             match statement {
                 Statement::Assignment { target, .. } => self.predeclare_target(target)?,
-                Statement::Function { name, .. } => self.declare_variable(name)?,
+                Statement::Function { name, .. } | Statement::Schema { name, .. } => {
+                    self.declare_variable(name)?;
+                }
+                Statement::AnnotatedAssignment { name, .. } => self.declare_variable(name)?,
                 Statement::If {
                     branches,
                     else_body,
@@ -2764,7 +3051,9 @@ impl CodeGenerator<'_, '_> {
                     ..
                 } => self.declare_variable(name)?,
                 Statement::IndexAssignment { .. }
+                | Statement::AttributeAssignment { .. }
                 | Statement::AugmentedAssignment { .. }
+                | Statement::Pass
                 | Statement::Scope { .. }
                 | Statement::Print(_)
                 | Statement::Expression(_)
@@ -2952,6 +3241,43 @@ impl CodeGenerator<'_, '_> {
             .allocate_persistent(KEYWORD_SLOT_BYTES + name.len() as u64)?;
         self.receipts.push(receipt);
         Ok(index)
+    }
+
+    fn contract_operand(&mut self, annotation: &str) -> Result<ContractOperand, Error> {
+        if annotation
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit)
+        {
+            let register = self.scalar(Value::None)?;
+            return Ok(ContractOperand {
+                tag: None,
+                register,
+            });
+        }
+        if let Some(tag) = ContractTag::from_name(annotation) {
+            return Ok(ContractOperand {
+                tag: Some(tag),
+                register: u32::MAX,
+            });
+        }
+        let register = self.expression(&Expression::Name(annotation.to_owned()))?;
+        Ok(ContractOperand {
+            tag: None,
+            register,
+        })
+    }
+
+    fn omitted_contract() -> ContractOperand {
+        ContractOperand {
+            tag: None,
+            register: u32::MAX,
+        }
+    }
+
+    fn text_operand(&mut self, text: &str) -> Result<u32, Error> {
+        let handle = self.parse_string_constant(&format!("\"{text}\""))?;
+        self.scalar(Value::String(handle))
     }
 
     fn call_arguments(&mut self, arguments: &[Argument]) -> Result<(u32, u32), Error> {
@@ -3230,6 +3556,17 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::GetIndex { dst, target, index })?;
                 Ok(dst)
             }
+            Expression::GetAttribute { target, name } => {
+                let target = self.expression(target)?;
+                let attribute = self.call_keyword(name)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::GetAttribute {
+                    dst,
+                    target,
+                    attribute,
+                })?;
+                Ok(dst)
+            }
             Expression::Slice {
                 target,
                 start,
@@ -3267,6 +3604,8 @@ impl CodeGenerator<'_, '_> {
                     "list" => NativeFunction::List,
                     "tuple" => NativeFunction::Tuple,
                     "dict" => NativeFunction::Dict,
+                    "wrap" => NativeFunction::Wrap,
+                    "unwrap" => NativeFunction::Unwrap,
                     _ => return Err(Error::name("unknown native function")),
                 };
                 let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
@@ -3578,7 +3917,8 @@ impl CodeGenerator<'_, '_> {
                 }
                 generator.define_variable(&parameter.name)?;
             }
-            let varargs = parameters.varargs.as_ref().map(|name| {
+            let varargs = parameters.varargs.as_ref().map(|parameter| {
+                let name = &parameter.name;
                 if generator.declared_global(name) || generator.declared_nonlocal(name) {
                     return Err(Error::syntax(
                         "parameter conflicts with a scope declaration",
@@ -3591,7 +3931,8 @@ impl CodeGenerator<'_, '_> {
                 Some(Err(error)) => return Err(error),
                 None => None,
             };
-            let kwargs = parameters.kwargs.as_ref().map(|name| {
+            let kwargs = parameters.kwargs.as_ref().map(|parameter| {
+                let name = &parameter.name;
                 if generator.declared_global(name) || generator.declared_nonlocal(name) {
                     return Err(Error::syntax(
                         "parameter conflicts with a scope declaration",
@@ -3622,8 +3963,14 @@ impl CodeGenerator<'_, '_> {
                     .iter()
                     .map(|parameter| parameter.name.len() as u64)
                     .sum::<u64>()
-                + parameters.varargs.as_ref().map_or(0, String::len) as u64
-                + parameters.kwargs.as_ref().map_or(0, String::len) as u64;
+                + parameters
+                    .varargs
+                    .as_ref()
+                    .map_or(0, |parameter| parameter.name.len()) as u64
+                + parameters
+                    .kwargs
+                    .as_ref()
+                    .map_or(0, |parameter| parameter.name.len()) as u64;
             let receipt = generator.session.allocate_persistent(metadata_bytes)?;
             generator.receipts.push(receipt);
             let mut names = Vec::new();
@@ -3722,6 +4069,24 @@ impl CodeGenerator<'_, '_> {
                         value: result,
                     })?;
                 }
+                Expression::GetAttribute { target, name } => {
+                    let record = self.expression(target)?;
+                    let attribute = self.call_keyword(name)?;
+                    let left = self.temporary()?;
+                    self.emit(Instruction::GetAttribute {
+                        dst: left,
+                        target: record,
+                        attribute,
+                    })?;
+                    let right = self.expression(value)?;
+                    let result = self.temporary()?;
+                    self.augmented_operation(*operator, result, left, right)?;
+                    self.emit(Instruction::SetAttribute {
+                        target: record,
+                        attribute,
+                        value: result,
+                    })?;
+                }
                 _ => return Err(Error::internal("invalid augmented assignment target")),
             },
             Statement::Scope { .. } => {}
@@ -3739,6 +4104,66 @@ impl CodeGenerator<'_, '_> {
                     value,
                 })?;
             }
+            Statement::Schema { name, fields } => {
+                let fields_start = self.code.field_operands.len() as u32;
+                for field in fields {
+                    let name_register = self.text_operand(&field.name)?;
+                    let contract = match &field.annotation {
+                        Some(annotation) => self.contract_operand(annotation)?,
+                        None => ContractOperand {
+                            tag: Some(ContractTag::Any),
+                            register: u32::MAX,
+                        },
+                    };
+                    self.session
+                        .allocate_temporary(size_of::<FieldOperand>() as u64)?;
+                    self.code.field_operands.push(FieldOperand {
+                        name: name_register,
+                        contract,
+                    });
+                }
+                let fields_len = self.code.field_operands.len() as u32 - fields_start;
+                let dst = self.temporary()?;
+                self.emit(Instruction::MakeSchema {
+                    dst,
+                    fields_start,
+                    fields_len,
+                })?;
+                self.bind_target(&Target::Name(name.clone()), dst)?;
+            }
+            Statement::AnnotatedAssignment {
+                name,
+                annotation,
+                value,
+            } => {
+                let contract = self.contract_operand(annotation)?;
+                let contract_index = self.code.contract_operands.len() as u32;
+                self.code.contract_operands.push(contract);
+                let src = self.expression(value)?;
+                let dst = self.temporary()?;
+                let continuation = self.ordinary_continuation(dst)?;
+                self.emit(Instruction::CheckContract {
+                    continuation,
+                    contract: contract_index,
+                    src,
+                })?;
+                self.store_name(name, dst, false)?;
+            }
+            Statement::AttributeAssignment {
+                target,
+                name,
+                value,
+            } => {
+                let target = self.expression(target)?;
+                let attribute = self.call_keyword(name)?;
+                let value = self.expression(value)?;
+                self.emit(Instruction::SetAttribute {
+                    target,
+                    attribute,
+                    value,
+                })?;
+            }
+            Statement::Pass => {}
             Statement::Print(value) => {
                 let src = self.expression(value)?;
                 self.emit(Instruction::Print { src })?;
@@ -3750,6 +4175,7 @@ impl CodeGenerator<'_, '_> {
                 name,
                 parameters,
                 decorators,
+                return_annotation,
                 body,
                 nodes,
             } => {
@@ -3758,6 +4184,34 @@ impl CodeGenerator<'_, '_> {
                     decorator_registers.push(self.expression(decorator)?);
                     self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
                 }
+                let contracts_start = self.code.contract_operands.len() as u32;
+                for parameter in &parameters.ordinary {
+                    let contract = match &parameter.annotation {
+                        Some(annotation) => self.contract_operand(annotation)?,
+                        None => Self::omitted_contract(),
+                    };
+                    self.session
+                        .allocate_temporary(size_of::<ContractOperand>() as u64)?;
+                    self.code.contract_operands.push(contract);
+                }
+                for parameter in [&parameters.varargs, &parameters.kwargs]
+                    .into_iter()
+                    .flatten()
+                {
+                    let contract = match &parameter.annotation {
+                        Some(annotation) => self.contract_operand(annotation)?,
+                        None => Self::omitted_contract(),
+                    };
+                    self.session
+                        .allocate_temporary(size_of::<ContractOperand>() as u64)?;
+                    self.code.contract_operands.push(contract);
+                }
+                let return_contract = match return_annotation {
+                    Some(annotation) => self.contract_operand(annotation)?,
+                    None => Self::omitted_contract(),
+                };
+                self.code.contract_operands.push(return_contract);
+                let contracts_len = self.code.contract_operands.len() as u32 - contracts_start;
                 let mut defaults = Vec::new();
                 for parameter in &parameters.ordinary {
                     if let Some(default) = &parameter.default {
@@ -3804,6 +4258,8 @@ impl CodeGenerator<'_, '_> {
                     defaults_len: defaults_len as u32,
                     captures_start,
                     captures_len,
+                    contracts_start,
+                    contracts_len,
                 })?;
                 for decorator in decorator_registers.iter().rev().copied() {
                     let arguments_start = self.code.call_operands.len() as u32;
@@ -4163,11 +4619,6 @@ fn for_each_read(
             elements_len,
             ..
         }
-        | Instruction::MakeFunction {
-            defaults_start: elements_start,
-            defaults_len: elements_len,
-            ..
-        }
         | Instruction::NativeCall {
             arguments_start: elements_start,
             arguments_len: elements_len,
@@ -4184,6 +4635,53 @@ fn for_each_read(
                 visit(*operand)?;
             }
         }
+        Instruction::MakeFunction {
+            defaults_start,
+            defaults_len,
+            contracts_start,
+            contracts_len,
+            ..
+        } => {
+            let end = defaults_start + defaults_len;
+            for register in code.native_arguments[*defaults_start as usize..end as usize]
+                .iter()
+                .copied()
+            {
+                visit(register)?;
+            }
+            for contract in code.contract_operands
+                [*contracts_start as usize..(*contracts_start + *contracts_len) as usize]
+                .iter()
+            {
+                if contract.tag.is_none() && contract.register != u32::MAX {
+                    visit(contract.register)?;
+                }
+            }
+        }
+        Instruction::MakeSchema {
+            fields_start,
+            fields_len,
+            ..
+        } => {
+            for field in code.field_operands
+                [*fields_start as usize..(*fields_start + *fields_len) as usize]
+                .iter()
+            {
+                visit(field.name)?;
+                if field.contract.tag.is_none() && field.contract.register != u32::MAX {
+                    visit(field.contract.register)?;
+                }
+            }
+        }
+        Instruction::CheckContract { contract, src, .. } => {
+            visit(*src)?;
+            let contract = code.contract_operands[*contract as usize];
+            if contract.tag.is_none() && contract.register != u32::MAX {
+                visit(contract.register)?;
+            }
+        }
+        Instruction::GetAttribute { target, .. } => visit(*target)?,
+        Instruction::SetAttribute { target, value, .. } => pair(*target, *value, &mut visit)?,
         Instruction::BuildDict {
             entries_start,
             entries_len,
@@ -4267,6 +4765,8 @@ fn for_each_definition(
         | Instruction::BuildSequence { dst, .. }
         | Instruction::BuildDict { dst, .. }
         | Instruction::MakeFunction { dst, .. }
+        | Instruction::MakeSchema { dst, .. }
+        | Instruction::GetAttribute { dst, .. }
         | Instruction::GetIndex { dst, .. }
         | Instruction::Slice { dst, .. }
         | Instruction::Not { dst, .. }
@@ -4274,6 +4774,7 @@ fn for_each_definition(
         | Instruction::Compare { dst, .. }
         | Instruction::Contains { dst, .. } => visit(*dst)?,
         Instruction::NativeCall { continuation, .. }
+        | Instruction::CheckContract { continuation, .. }
         | Instruction::NativeMethodCall { continuation, .. }
         | Instruction::Call { continuation, .. }
         | Instruction::IterNext { continuation, .. } => {
@@ -4296,6 +4797,7 @@ fn for_each_definition(
             }
         }
         Instruction::SetIndex { .. }
+        | Instruction::SetAttribute { .. }
         | Instruction::StoreCell { .. }
         | Instruction::StoreGlobal { .. }
         | Instruction::ListAppend { .. }
@@ -4362,6 +4864,7 @@ fn compute_liveness(
                     add_successor(pc + 1)?;
                 }
                 Instruction::NativeCall { continuation, .. }
+                | Instruction::CheckContract { continuation, .. }
                 | Instruction::NativeMethodCall { continuation, .. }
                 | Instruction::Call { continuation, .. }
                 | Instruction::IterNext { continuation, .. } => {
@@ -4419,7 +4922,8 @@ fn reserve_code(
         + nodes as u64 * (VARIABLE_SLOT_BYTES + VARIABLE_REGISTER_BYTES)
         + nodes as u64 * NATIVE_ARGUMENT_BYTES
         + nodes as u64 * (CALL_OPERAND_BYTES + KEYWORD_SLOT_BYTES)
-        + nodes as u64 * NATIVE_ARGUMENT_BYTES;
+        + nodes as u64 * NATIVE_ARGUMENT_BYTES
+        + nodes as u64 * (size_of::<ContractOperand>() + size_of::<FieldOperand>()) as u64;
     let base = session.allocate_persistent(base_bytes)?;
     let mut code = CodeUnit {
         instructions: Vec::new(),
@@ -4430,6 +4934,8 @@ fn reserve_code(
         call_operands: Vec::new(),
         call_keywords: Vec::new(),
         cell_operands: Vec::new(),
+        contract_operands: Vec::new(),
+        field_operands: Vec::new(),
         live_registers: Vec::new(),
         live_words: 0,
         register_count: 0,
@@ -4446,6 +4952,8 @@ fn reserve_code(
         || code.call_operands.try_reserve_exact(nodes).is_err()
         || code.call_keywords.try_reserve_exact(nodes).is_err()
         || code.cell_operands.try_reserve_exact(nodes).is_err()
+        || code.contract_operands.try_reserve_exact(nodes).is_err()
+        || code.field_operands.try_reserve_exact(nodes).is_err()
     {
         session.meter.release_scratch(base);
         return Err(Error::internal("code buffer allocation failed"));
@@ -4458,7 +4966,9 @@ fn reserve_code(
         + code.native_arguments.capacity() as u64 * NATIVE_ARGUMENT_BYTES
         + code.call_operands.capacity() as u64 * CALL_OPERAND_BYTES
         + code.call_keywords.capacity() as u64 * KEYWORD_SLOT_BYTES
-        + code.cell_operands.capacity() as u64 * NATIVE_ARGUMENT_BYTES;
+        + code.cell_operands.capacity() as u64 * NATIVE_ARGUMENT_BYTES
+        + code.contract_operands.capacity() as u64 * size_of::<ContractOperand>() as u64
+        + code.field_operands.capacity() as u64 * size_of::<FieldOperand>() as u64;
     let mut receipts = vec![base];
     if actual > base_bytes {
         match session.allocate_persistent(actual - base_bytes) {
@@ -4613,6 +5123,8 @@ mod liveness_tests {
             call_operands: Vec::new(),
             call_keywords: Vec::new(),
             cell_operands: Vec::new(),
+            contract_operands: Vec::new(),
+            field_operands: Vec::new(),
             live_registers: Vec::new(),
             live_words: 0,
             register_count,

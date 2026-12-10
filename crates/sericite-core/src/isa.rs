@@ -1,4 +1,4 @@
-use crate::value::{SequenceKind, Value};
+use crate::value::{ContractTag, SequenceKind, Value};
 
 pub const CODE_OVERHEAD_BYTES: u64 = size_of::<CodeUnit>() as u64;
 pub const INSTRUCTION_BYTES: u64 = size_of::<Instruction>() as u64;
@@ -44,6 +44,8 @@ pub enum NativeFunction {
     List,
     Tuple,
     Dict,
+    Wrap,
+    Unwrap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +85,18 @@ pub enum CallArgumentKind {
 pub struct CallOperand {
     pub register: u32,
     pub kind: CallArgumentKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContractOperand {
+    pub tag: Option<ContractTag>,
+    pub register: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldOperand {
+    pub name: u32,
+    pub contract: ContractOperand,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +230,28 @@ pub enum Instruction {
         defaults_len: u32,
         captures_start: u32,
         captures_len: u32,
+        contracts_start: u32,
+        contracts_len: u32,
+    },
+    MakeSchema {
+        dst: u32,
+        fields_start: u32,
+        fields_len: u32,
+    },
+    CheckContract {
+        continuation: CallContinuation,
+        contract: u32,
+        src: u32,
+    },
+    GetAttribute {
+        dst: u32,
+        target: u32,
+        attribute: u32,
+    },
+    SetAttribute {
+        target: u32,
+        attribute: u32,
+        value: u32,
     },
     LoadCell {
         dst: u32,
@@ -275,6 +311,8 @@ pub struct CodeUnit {
     pub call_operands: Vec<CallOperand>,
     pub call_keywords: Vec<String>,
     pub cell_operands: Vec<u32>,
+    pub contract_operands: Vec<ContractOperand>,
+    pub field_operands: Vec<FieldOperand>,
     pub live_registers: Vec<u64>,
     pub live_words: u32,
     pub register_count: u32,

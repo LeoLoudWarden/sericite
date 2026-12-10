@@ -7,6 +7,61 @@ pub enum SequenceKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractTag {
+    Any,
+    Int,
+    Float,
+    Str,
+    Bool,
+    List,
+    Dict,
+    Tuple,
+}
+
+impl ContractTag {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::Str => "str",
+            Self::Bool => "bool",
+            Self::List => "list",
+            Self::Dict => "dict",
+            Self::Tuple => "tuple",
+        }
+    }
+
+    pub const fn from_name(name: &str) -> Option<Self> {
+        match name.as_bytes() {
+            b"any" => Some(Self::Any),
+            b"int" => Some(Self::Int),
+            b"float" => Some(Self::Float),
+            b"str" => Some(Self::Str),
+            b"bool" => Some(Self::Bool),
+            b"list" => Some(Self::List),
+            b"dict" => Some(Self::Dict),
+            b"tuple" => Some(Self::Tuple),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contract {
+    Tag(ContractTag),
+    Schema(Handle),
+}
+
+impl Contract {
+    pub fn trace_handles(self, visitor: &mut dyn FnMut(Handle)) {
+        if let Self::Schema(handle) = self {
+            visitor(handle);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Value {
     None,
     Bool(bool),
@@ -17,6 +72,8 @@ pub enum Value {
     Tuple(Handle),
     Dict(Handle),
     Function(Handle),
+    Schema(Handle),
+    Record(Handle),
     Vm(Handle),
 }
 
@@ -35,6 +92,8 @@ impl Value {
             | Self::Tuple(handle)
             | Self::Dict(handle)
             | Self::Function(handle)
+            | Self::Schema(handle)
+            | Self::Record(handle)
             | Self::Vm(handle) => Some(handle),
             Self::None | Self::Bool(_) | Self::Float(_) => None,
         }
@@ -79,6 +138,20 @@ impl Value {
     pub const fn as_function(self) -> Option<Handle> {
         match self {
             Self::Function(handle) => Some(handle),
+            _ => None,
+        }
+    }
+
+    pub const fn as_schema(self) -> Option<Handle> {
+        match self {
+            Self::Schema(handle) => Some(handle),
+            _ => None,
+        }
+    }
+
+    pub const fn as_record(self) -> Option<Handle> {
+        match self {
+            Self::Record(handle) => Some(handle),
             _ => None,
         }
     }

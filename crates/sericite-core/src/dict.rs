@@ -99,6 +99,8 @@ impl KeyHashJob {
             | Value::Tuple(_)
             | Value::Dict(_)
             | Value::Function(_)
+            | Value::Schema(_)
+            | Value::Record(_)
             | Value::Vm(_) => {
                 return Err(Error::type_error("dict key is not hashable"));
             }

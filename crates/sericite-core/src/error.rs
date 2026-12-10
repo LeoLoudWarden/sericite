@@ -14,6 +14,8 @@ pub enum ErrorKind {
     KeyError,
     ValueError,
     ArityError,
+    ContractError,
+    AttributeError,
     InternalError,
 }
 
@@ -110,6 +112,14 @@ impl Error {
 
     pub const fn arity(message: &'static str) -> Self {
         Self::new(ErrorKind::ArityError, message)
+    }
+
+    pub const fn contract(message: &'static str) -> Self {
+        Self::new(ErrorKind::ContractError, message)
+    }
+
+    pub const fn attribute(message: &'static str) -> Self {
+        Self::new(ErrorKind::AttributeError, message)
     }
 
     pub const fn internal(message: &'static str) -> Self {
