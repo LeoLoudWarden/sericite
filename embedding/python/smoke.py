@@ -254,8 +254,28 @@ def main() -> None:
     assert closed.status == 0, closed
     assert host.close_session().status == 0
 
+    host.open_session(
+        "value = input()\nprint(value)\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+    )
+    waiting = host.resume_session()
+    assert waiting.status == 0, waiting
+    assert waiting.waiting_input and not waiting.done, waiting
+    repeated_wait = host.resume_session()
+    assert repeated_wait.work == waiting.work, repeated_wait
+    fed = host.feed_input("hello\n")
+    assert fed.status == 0 and not fed.done, fed
+    assert fed.work == waiting.work, fed
+    resumed_input = host.resume_session()
+    assert resumed_input.status == 0, resumed_input
+    assert resumed_input.done and not resumed_input.waiting_input, resumed_input
+    assert resumed_input.stdout == "hello\n", resumed_input
+    assert host.close_session().status == 0
+
     print(
-        "PASS: Python Wasmtime executed decimal, compiler, register VM, stdout, and persistent session cases"
+        "PASS: Python Wasmtime executed decimal, compiler, register VM, stdout, persistent session, and input cases"
     )
 
 

@@ -36,6 +36,7 @@ impl CompareOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeFunction {
+    Input,
     Vm,
     Int,
     Float,

@@ -28,6 +28,7 @@ pub struct SessionView {
     pub retired: u64,
     pub frame_depth: u32,
     pub done: bool,
+    pub waiting_input: bool,
     pub failed: bool,
 }
 
@@ -79,6 +80,7 @@ impl HostSession {
             retired: execution.map_or(0, RegisterVm::instructions_retired),
             frame_depth: execution.map_or(0, RegisterVm::frame_depth),
             done: execution.is_some_and(RegisterVm::is_done),
+            waiting_input: execution.is_some_and(RegisterVm::waiting_input),
             failed: self.failed || self.opening_error.is_some(),
         })
     }
@@ -120,7 +122,11 @@ impl HostSession {
 
     pub fn resume(&mut self) -> Result<(), Error> {
         self.take_opening_error()?;
-        while !self.execution.as_ref().is_some_and(RegisterVm::is_done) {
+        while self
+            .execution
+            .as_ref()
+            .is_some_and(|execution| !execution.is_done() && !execution.waiting_input())
+        {
             match self.step()? {
                 Progress::Continue => {}
                 Progress::Done(()) => break,
@@ -149,6 +155,21 @@ impl HostSession {
         };
         let value = self.kernel.bigint(result)?;
         Ok(Some((value.to_hex(), value.bit_length())))
+    }
+
+    pub fn feed_input(&mut self, value: &str) -> Result<(), Error> {
+        if self.failed || self.opening_error.is_some() {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "host session has failed",
+            ));
+        }
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or_else(|| Error::internal("host session execution is missing"))?;
+        execution.feed_input(value);
+        Ok(())
     }
 
     pub fn dispose(mut self) -> Result<SessionView, Error> {

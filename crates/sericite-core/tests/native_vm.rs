@@ -176,7 +176,9 @@ fn native_vm_copy_slices_are_bounded_and_abort_releases_the_handle() {
         let mut steps = 0;
         let output = loop {
             let before = meter.account_work(root).unwrap();
-            let progress = job.step_with(&program, &mut meter).unwrap();
+            let progress = job
+                .step_with(&program, &mut Default::default(), &mut meter)
+                .unwrap();
             steps += 1;
             let charged = meter.account_work(root).unwrap() - before;
             if steps <= 3 {

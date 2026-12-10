@@ -1369,7 +1369,10 @@ impl<'a> Meter<'a> {
 
     pub(crate) fn begin_vm_run(&mut self, handle: Handle) -> Result<VmRunParts, Error> {
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
-        if !matches!(vm.state, VmState::Ready | VmState::Done) {
+        if !matches!(
+            vm.state,
+            VmState::Ready | VmState::WaitingInput | VmState::Done
+        ) {
             return Err(Error::new(
                 crate::error::ErrorKind::RuntimeError,
                 "VM is not runnable",
@@ -1413,7 +1416,7 @@ impl<'a> Meter<'a> {
                 crate::error::ErrorKind::RuntimeError,
                 "VM handle is disposed",
             )),
-            VmState::Ready => {
+            VmState::Ready | VmState::WaitingInput => {
                 vm.state = VmState::Terminated;
                 Ok(())
             }

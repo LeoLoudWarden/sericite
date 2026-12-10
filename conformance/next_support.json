@@ -122,7 +122,13 @@
     "finally_runs_during_return",
     "explicit_raise_can_be_caught",
     "missing_key_and_index_have_distinct_errors",
-    "child_compile_error_can_be_caught_by_parent"
+    "child_compile_error_can_be_caught_by_parent",
+    "input_single_value_strips_lf",
+    "input_strips_crlf",
+    "input_preserves_empty_line",
+    "input_waits_without_available_line",
+    "input_waiting_preserves_prior_stdout",
+    "input_rejects_arguments"
   ],
   "unsupported": {
     "arithmetic_precedence_and_right_associative_power": "missing_multi_argument_print",
@@ -136,7 +142,7 @@
     "string_split_join_and_replace": "missing_strings_containers_and_methods",
     "dict_views_preserve_insertion_order": "missing_dicts_and_dict_views",
     "list_and_tuple_structural_search": "missing_containers_and_methods",
-    "input_returns_lines_without_newline": "missing_input_strings_and_len",
+    "input_returns_lines_without_newline": "missing_general_print",
     "default_argument_is_evaluated_once": "missing_functions_containers_and_general_print",
     "closures_share_cells_within_one_outer_call": "missing_general_print",
     "global_declaration_updates_defining_module": "missing_general_print",

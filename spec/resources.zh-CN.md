@@ -55,7 +55,9 @@
 
 子 Account 只有在 live heap、堆对象数和存活后代都归零后才能注销。构造失败注销空账户；显式 dispose 和父级递归清理先销毁后代，再回退祖先计数，因此释放的槽位可由后续兄弟 VM 复用。Terminated 只是状态，不释放账户、程序或后代槽位。
 
-阶段 3.22a 的 HostSession 持久持有 Kernel、CompiledProgram 和 RegisterVm，支持单片推进、连续恢复与显式关闭。它不改变脚本语法或配额字段：编译 work 仍独立于运行 work，完成后的重复恢复不增加 work，失败现场保留到关闭，销毁仍先清理执行器再清理程序。当前 WASM 实例接受一个活动宿主会话；原有一次性入口严格复用打开、恢复、关闭路径。`waiting_input` 与跨调用喂输入尚未在本步引入。
+阶段 3.22a 的 HostSession 持久持有 Kernel、CompiledProgram 和 RegisterVm，支持单片推进、连续恢复与显式关闭。它不改变脚本语法或配额字段：编译 work 仍独立于运行 work，完成后的重复恢复不增加 work，失败现场保留到关闭，销毁仍先清理执行器再清理程序。当前 WASM 实例接受一个活动宿主会话；原有一次性入口严格复用打开、恢复、关闭路径。
+
+阶段 3.22b 加入每 VM 独立的 VirtualInput 和基础 `input()`。宿主预置与喂入 root 输入走 trusted 通道，不直接产生脚本 work；输入结果按实际字节增量构造，文本上限、分配和逐字节 work 仍沿当前 AccountRoute。无可用行时保留 NativeCall continuation 并进入 `waiting_input`，不退休调用、不重复入口收费，也不触发异常或 finally。重复恢复但尚无输入时 work 不变；喂输入只更新队列和状态，不隐式驱动 VM。等待现场支持 GC 与销毁。子 VM 等待时返回当前 stdout 并保存执行器，不允许父引擎自旋；脚本侧 `feed_input` 和 caller/target 联合计量留待 3.22c。
 
 阶段 3.10 的减法、乘法、整除、取模和非负幂全部使用显式 continuation。乘法和幂可以在分配或迭代前拒绝必然超过 `max_integer_bits` 的结果，但不能以此预付整段 work；每个实际 limb、位扫描和 floor 修正仍逐片收费。运算临时对象沿当前 AccountRoute 分配，嵌套执行同时收紧子账户与祖先的整数位宽和 work，中止后 live 账归零而累计用量保留。
 

@@ -105,7 +105,7 @@ def load_support(cases: list[tuple[Path, dict[str, Any]]]) -> set[str]:
 
 def actual_from_result(result: Any) -> dict[str, Any]:
     if result.status == 0:
-        state = "done"
+        state = "waiting_input" if getattr(result, "waiting_input", False) else "done"
         error_kind = None
         error_message = None
     else:
@@ -130,14 +130,15 @@ def actual_from_result(result: Any) -> dict[str, Any]:
 def execute(case: dict[str, Any], host: Any) -> dict[str, Any]:
     if "source" not in case:
         raise CaseError("supported next cases currently require inline source")
-    if case.get("files") or "inputs" in case:
-        raise CaseError("supported next cases cannot use files or inputs yet")
+    if case.get("files"):
+        raise CaseError("supported next cases cannot use files yet")
     result = host.execute(
         case["source"],
         compile_work=COMPILE_WORK,
         work=RUNTIME_WORK,
         bits=INTEGER_BITS,
         output=OUTPUT_OCTETS,
+        inputs=case.get("inputs"),
     )
     return actual_from_result(result)
 

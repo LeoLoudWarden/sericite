@@ -20,6 +20,7 @@ class Result:
     stdout: str
     output_octets: int
     done: bool
+    waiting_input: bool
     failed: bool
     frame_depth: int
 
@@ -59,6 +60,7 @@ class WasmHost:
             stdout=stdout,
             output_octets=self.exports["sericite_last_output_octets"](self.store),
             done=bool(self.exports["sericite_last_done"](self.store)),
+            waiting_input=bool(self.exports["sericite_last_waiting_input"](self.store)),
             failed=bool(self.exports["sericite_last_failed"](self.store)),
             frame_depth=self.exports["sericite_last_frame_depth"](self.store),
         )
@@ -93,6 +95,7 @@ class WasmHost:
         bits: int,
         output: int = 1024 * 1024,
         debug_result: bool = False,
+        inputs: list[str] | None = None,
     ) -> Result:
         input_length = self._write_input(source)
         status = self.exports["sericite_session_open"](
@@ -104,6 +107,15 @@ class WasmHost:
             output,
             int(debug_result),
         )
+        result = self._result(status)
+        if status == 0:
+            for value in inputs or []:
+                result = self.feed_input(value)
+        return result
+
+    def feed_input(self, value: str) -> Result:
+        input_length = self._write_input(value)
+        status = self.exports["sericite_session_feed_input"](self.store, input_length)
         return self._result(status)
 
     def step_session(self) -> Result:
@@ -137,5 +149,18 @@ class WasmHost:
         work: int,
         bits: int,
         output: int = 1024 * 1024,
+        inputs: list[str] | None = None,
     ) -> Result:
-        return self._run("sericite_run", source, compile_work, work, bits, output)
+        opened = self.open_session(
+            source,
+            compile_work,
+            work,
+            bits,
+            output,
+            inputs=inputs,
+        )
+        if opened.status != 0:
+            return opened
+        resumed = self.resume_session()
+        closed = self.close_session()
+        return resumed if resumed.status != 0 else closed

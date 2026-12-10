@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "input_single_value_strips_lf",
+      "source": "print(input())\n",
+      "inputs": ["abc\n"],
+      "expected": {"state": "done", "stdout": "abc\n"}
+    },
+    {
+      "name": "input_strips_crlf",
+      "source": "print(len(input()))\n",
+      "inputs": ["ab\r\n"],
+      "expected": {"state": "done", "stdout": "2\n"}
+    },
+    {
+      "name": "input_preserves_empty_line",
+      "source": "print(len(input()))\n",
+      "inputs": [""],
+      "expected": {"state": "done", "stdout": "0\n"}
+    },
+    {
+      "name": "input_waits_without_available_line",
+      "source": "value = input()\n",
+      "expected": {"state": "waiting_input", "stdout": ""}
+    },
+    {
+      "name": "input_waiting_preserves_prior_stdout",
+      "source": "print('before')\nvalue = input()\n",
+      "expected": {"state": "waiting_input", "stdout": "before\n"}
+    },
+    {
+      "name": "input_rejects_arguments",
+      "source": "input(1)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    }
+  ]
+}

@@ -16,6 +16,7 @@ use crate::function::{
     FunctionCallSpec, FunctionOperands,
 };
 use crate::heap::Handle;
+use crate::input::VirtualInput;
 use crate::isa::{
     CallContinuation, ExceptionBinding, ExceptionFilter, ExitAction, Instruction, VacuumAction,
 };
@@ -272,6 +273,8 @@ pub struct RegisterVm {
     callers: Option<Box<Frame>>,
     frame_depth: u32,
     trace: Vec<TraceFrame>,
+    input: VirtualInput,
+    waiting_input: bool,
     stdout: VirtualStdout,
     receipts: Vec<AllocationReceipt>,
     instructions_retired: u64,
@@ -361,6 +364,8 @@ impl RegisterVm {
             callers: None,
             frame_depth: 1,
             trace,
+            input: VirtualInput::default(),
+            waiting_input: false,
             stdout: VirtualStdout::default(),
             receipts,
             instructions_retired: 0,
@@ -382,6 +387,15 @@ impl RegisterVm {
 
     pub fn is_done(&self) -> bool {
         self.done
+    }
+
+    pub fn waiting_input(&self) -> bool {
+        self.waiting_input
+    }
+
+    pub fn feed_input(&mut self, value: &str) {
+        self.input.feed(value);
+        self.waiting_input = false;
     }
 
     pub fn stdout(&self) -> &VirtualStdout {
@@ -1128,21 +1142,28 @@ impl RegisterVm {
                         return Ok(Progress::Continue);
                     }
                 },
-                PendingOperation::Native(pending) => match pending.job.step_with(program, meter)? {
-                    Progress::Continue => return Ok(Progress::Continue),
-                    Progress::Done(outcome) => {
-                        let continuation = pending.continuation;
-                        if let Some((created, receipt)) = pending.job.take_created() {
-                            self.owned.extend(created);
-                            if let Some(receipt) = receipt {
-                                self.receipts.push(receipt);
-                            }
-                        }
-                        self.pending = None;
-                        self.complete_outcome(code, outcome, continuation, true)?;
+                PendingOperation::Native(pending) => {
+                    let progress = pending.job.step_with(program, &mut self.input, meter)?;
+                    if pending.job.waiting_input() {
+                        self.waiting_input = true;
                         return Ok(Progress::Continue);
                     }
-                },
+                    match progress {
+                        Progress::Continue => return Ok(Progress::Continue),
+                        Progress::Done(outcome) => {
+                            let continuation = pending.continuation;
+                            if let Some((created, receipt)) = pending.job.take_created() {
+                                self.owned.extend(created);
+                                if let Some(receipt) = receipt {
+                                    self.receipts.push(receipt);
+                                }
+                            }
+                            self.pending = None;
+                            self.complete_outcome(code, outcome, continuation, true)?;
+                            return Ok(Progress::Continue);
+                        }
+                    }
+                }
                 PendingOperation::Iteration(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(outcome) => {
@@ -2200,7 +2221,7 @@ impl RegisterVm {
     }
 
     pub fn run(&mut self, program: &CompiledProgram, meter: &mut Meter<'_>) -> Result<(), Error> {
-        while !self.done {
+        while !self.done && !self.waiting_input {
             match self.step(program, meter)? {
                 Progress::Continue => {}
                 Progress::Done(()) => break,

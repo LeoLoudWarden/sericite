@@ -16,6 +16,7 @@ static mut LAST_RETIRED: u64 = 0;
 static mut LAST_BITS: u32 = 0;
 static mut LAST_OUTPUT_OCTETS: u64 = 0;
 static mut LAST_DONE: u32 = 0;
+static mut LAST_WAITING_INPUT: u32 = 0;
 static mut LAST_FAILED: u32 = 0;
 static mut LAST_FRAME_DEPTH: u32 = 0;
 static mut HOST_SESSION: Option<HostSession> = None;
@@ -76,6 +77,11 @@ pub extern "C" fn sericite_last_done() -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_waiting_input() -> u32 {
+    unsafe { std::ptr::addr_of!(LAST_WAITING_INPUT).read() }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sericite_last_failed() -> u32 {
     unsafe { std::ptr::addr_of!(LAST_FAILED).read() }
 }
@@ -123,6 +129,7 @@ fn record_session(view: &SessionView) -> Result<(), Error> {
         std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(view.output_octets);
         std::ptr::addr_of_mut!(LAST_RETIRED).write(view.retired);
         std::ptr::addr_of_mut!(LAST_DONE).write(view.done as u32);
+        std::ptr::addr_of_mut!(LAST_WAITING_INPUT).write(view.waiting_input as u32);
         std::ptr::addr_of_mut!(LAST_FAILED).write(view.failed as u32);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(view.frame_depth);
     }
@@ -175,6 +182,7 @@ pub extern "C" fn sericite_parse_decimal(
         std::ptr::addr_of_mut!(LAST_BITS).write(0);
         std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(0);
         std::ptr::addr_of_mut!(LAST_DONE).write(0);
+        std::ptr::addr_of_mut!(LAST_WAITING_INPUT).write(0);
         std::ptr::addr_of_mut!(LAST_FAILED).write(0);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(0);
     }
@@ -279,6 +287,7 @@ fn reset_observations() {
         std::ptr::addr_of_mut!(LAST_BITS).write(0);
         std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(0);
         std::ptr::addr_of_mut!(LAST_DONE).write(0);
+        std::ptr::addr_of_mut!(LAST_WAITING_INPUT).write(0);
         std::ptr::addr_of_mut!(LAST_FAILED).write(0);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(0);
     }
@@ -406,6 +415,43 @@ pub extern "C" fn sericite_session_step() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_resume() -> u32 {
     drive_session(false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_feed_input(input_len: u32) -> u32 {
+    if input_len as usize > BUFFER_CAPACITY {
+        return fail(Error::conversion("input exceeds the host buffer"));
+    }
+    let input = unsafe {
+        std::slice::from_raw_parts(sericite_input_ptr().cast_const(), input_len as usize)
+    };
+    let Ok(text) = std::str::from_utf8(input) else {
+        return fail(Error::conversion("input is not valid UTF-8"));
+    };
+    let session = unsafe {
+        (&mut *std::ptr::addr_of_mut!(HOST_SESSION))
+            .as_mut()
+            .map(|session| session as &mut HostSession)
+    };
+    let Some(session) = session else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    if let Err(error) = session.feed_input(text) {
+        if let Ok(view) = session.view() {
+            let _ = record_session(&view);
+        }
+        return fail(error);
+    }
+    match session.view() {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
 }
 
 #[unsafe(no_mangle)]

@@ -122,6 +122,7 @@ pub enum VmState {
     Allocated,
     Ready,
     Running,
+    WaitingInput,
     Done,
     Error,
     ResourceExhausted,

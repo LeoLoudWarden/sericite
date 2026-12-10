@@ -17,6 +17,7 @@ pub mod float_render;
 pub mod function;
 pub mod gc;
 pub mod heap;
+pub mod input;
 pub mod isa;
 pub mod iteration;
 pub mod job;

@@ -1273,7 +1273,8 @@ impl Parser<'_, '_, '_, '_> {
             TokenKind::Name
                 if matches!(
                     self.text(token),
-                    "int"
+                    "input"
+                        | "int"
                         | "float"
                         | "bool"
                         | "str"
@@ -1746,6 +1747,7 @@ impl Parser<'_, '_, '_, '_> {
                     | "any"
                     | "wrap"
                     | "unwrap"
+                    | "input"
                     | "int"
                     | "float"
                     | "bool"
@@ -4058,6 +4060,7 @@ impl CodeGenerator<'_, '_> {
             }
             Expression::NativeCall { name, arguments } => {
                 let function = match name.as_str() {
+                    "input" => NativeFunction::Input,
                     "VM" => NativeFunction::Vm,
                     "int" => NativeFunction::Int,
                     "float" => NativeFunction::Float,
