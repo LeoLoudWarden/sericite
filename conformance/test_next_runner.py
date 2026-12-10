@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from case_format import CaseError
-from run_next import actual_from_result, validate_support
+from run_next import actual_from_result, execute, validate_support
 
 CASES = [
     (Path("one.json"), {"name": "one"}),
@@ -49,6 +49,34 @@ class SupportManifestTests(unittest.TestCase):
         for document in invalid_documents:
             with self.subTest(document=document), self.assertRaises(CaseError):
                 validate_support(document, CASES)
+
+
+class ExecutionRequestTests(unittest.TestCase):
+    def test_entry_file_files_and_inputs_are_forwarded_to_the_host(self) -> None:
+        class RecordingHost:
+            def __init__(self) -> None:
+                self.arguments = None
+
+            def execute(self, *args, **kwargs):
+                self.arguments = (args, kwargs)
+                return SimpleNamespace(status=0, stdout="done\n", text="")
+
+        host = RecordingHost()
+        actual = execute(
+            {
+                "entry_file": "/main.sericite",
+                "files": {"/main.sericite": "print('done')\n"},
+                "inputs": ["input\n"],
+            },
+            host,
+        )
+        self.assertEqual(actual["state"], "done")
+        self.assertEqual(actual["stdout"], "done\n")
+        args, kwargs = host.arguments
+        self.assertEqual(args, (None,))
+        self.assertEqual(kwargs["entry_file"], "/main.sericite")
+        self.assertEqual(kwargs["files"], {"/main.sericite": "print('done')\n"})
+        self.assertEqual(kwargs["inputs"], ["input\n"])
 
 
 class ResultMappingTests(unittest.TestCase):

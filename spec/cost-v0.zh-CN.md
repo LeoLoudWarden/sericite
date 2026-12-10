@@ -456,3 +456,17 @@ VM 句柄到工作区是 Trace 所有权边，工作区不反向强引用 VM。R
 原生 Job 以 `CreatedObjects` 表示创建结果。VM 的每个 `CreatedBatch` 按 `64 + size_of::<Handle>() * actual_handle_capacity` 入账，64 是本批固定逻辑开销。接管时 Job 的 Vec 原样成为 VM 持久存储，不执行 `owned.extend` 或额外整批复制；新批次链接到旧批次之前，保持逆序销毁。`owned.push` 按同一公式增长当前批次，预留及实际容量补账失败遵循统一回滚协议。
 
 接管需要补齐容量或批次固定开销时，如果资源被拒绝，本批全部新 Handle 和收据立即释放，不留下无主的脚本对象。批次中的 Handle 全部弹出后，先释放该批收据，再链接上一批。`receipts` 计量 Vec 的自身容量收据在元素收据全部弹出后继续保留，最后由 `has_receipts`/`pop_receipt` 释放。专项测试检查原创建缓冲直接接管、实际容量可能大于请求、`owned` 扩容、接管失败清理、多批次子账户注销和空 receipt Vec 的最终归零。
+
+
+
+## 实现附录：阶段 3.23.5 宿主文件预置与入口
+
+宿主工作区构造要求 `source` 与 `entry_file` 恰好存在一个。文件按请求顺序逐个执行，不对原始路径建立宿主字典或自行规范化。每个路径和正文先分配普通 String，并通过 `write_render_byte` 逐字节收取 work、维护码点和检查文本限制；随后复用 WorkspaceMutationJob，支付路径规范化、候选扫描、正文复制和提交成本。全部临时 String、路径 scratch 和 PreparedWorkspaceFile 都由 root AccountRoute 持有，失败时中止 Job 并释放本项输入；构造失败不留下可从外部继续驱动的 HostSession。
+
+多个原始路径可以规范化到同一文件，后项按普通 `write_file` 覆盖前项；文件/目录冲突、文件数、单文件和总存储限制不另建宿主专用规则。预置的 work 计入 root 运行账户，root 编译仍使用独立 CompileSession，二者不相抵或退款。
+
+`entry_file` 先分配路径 String，再复用 WorkspaceQueryJob 的规范化、分类和逐字节读取成本。读取得到的入口文本提交给 root 编译器；文件缺失或目录错误发生在编译前，编译配额不消耗，入口语法错误仍返回编译期错误。内联源码与入口文件最终共用同一个 `RegisterVm::with_workspace` 执行路径。
+
+WASM 工作区请求由长度前缀 UTF-8 文本、程序种类和文件数组成。解析器检查所有长度和边界、完整消费输入并限制在 64 KiB 宿主缓冲内；文件数必须在实际请求可容纳的范围内，不能仅凭声明数量进行巨大分配。Python 只编码请求，路径与文件语义全部由 Rust 核心执行。
+
+预置只作用于 root。子 VM 仍创建独立空白工作区，兄弟 VM 不共享文件；已有工作区在输入等待、重复 `run` 和销毁路径中持续遵守既有对象图和收据规则。共享用例同时由参考引擎和 WASM 新引擎执行，覆盖 Unicode、规范化覆盖、入口读取与编译错误、宿主准备冲突、父子/兄弟隔离、输入等待和重复运行。

@@ -16,24 +16,24 @@ from sericite.errors import SericiteError
 
 def execute(case: dict[str, Any]) -> dict[str, Any]:
     engine = SericiteEngine()
-    files = case.get("files", {})
-    fs = engine.create_vfs() if files or "entry_file" in case else None
-    if fs is not None:
-        for path, text in files.items():
-            fs.write_file(path, text)
-    request: dict[str, Any] = {}
-    if "source" in case:
-        request["source"] = case["source"]
-    else:
-        request["entry_file"] = case["entry_file"]
-    if fs is not None:
-        request["fs"] = fs
-    if "inputs" in case:
-        request["inputs"] = case["inputs"]
     handle = None
     error = None
     stdout = ""
     try:
+        files = case.get("files", {})
+        fs = engine.create_vfs() if files or "entry_file" in case else None
+        if fs is not None:
+            for path, text in files.items():
+                fs.write_file(path, text)
+        request: dict[str, Any] = {}
+        if "source" in case:
+            request["source"] = case["source"]
+        else:
+            request["entry_file"] = case["entry_file"]
+        if fs is not None:
+            request["fs"] = fs
+        if "inputs" in case:
+            request["inputs"] = case["inputs"]
         handle = engine.create_root(**request)
         stdout = handle.run()
     except SericiteError as exc:

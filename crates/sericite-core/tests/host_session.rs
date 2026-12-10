@@ -109,3 +109,90 @@ fn runtime_failure_does_not_replay_or_destroy_the_session_before_close() {
     assert_eq!(session.view().unwrap().stdout, failed.stdout);
     assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
+
+#[test]
+fn host_files_use_workspace_paths_and_do_not_leak_into_children() {
+    let mut session = HostSession::new_with_files(
+        Some(
+            "print(read_file('../../config.txt'))\nvm = VM(\"print(path_exists('/config.txt'))\")\nprint(vm.run(), end='')\n",
+        ),
+        None,
+        &[("notes/../config.txt", "绢🙂")],
+        ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    assert!(session.view().unwrap().work > 0);
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, "绢🙂\nFalse\n".as_bytes());
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn entry_file_is_read_from_the_prepared_workspace_before_compilation() {
+    let mut session = HostSession::new_with_files(
+        None,
+        Some("/app/../main.sericite"),
+        &[
+            ("/main.sericite", "print(read_file('/input.txt'))\n"),
+            ("/input.txt", "from workspace"),
+        ],
+        ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, b"from workspace\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn host_preparation_preserves_file_errors_and_work_limits() {
+    let missing = HostSession::new_with_files(
+        None,
+        Some("/missing.sericite"),
+        &[],
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(missing.kind, ErrorKind::FileNotFound);
+
+    let conflict = HostSession::new_with_files(
+        Some(""),
+        None,
+        &[("/parent", "file"), ("/parent/child", "invalid")],
+        ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(conflict.kind, ErrorKind::NotDirectory);
+
+    let denied = HostSession::new_with_files(
+        Some(""),
+        None,
+        &[("/file", "contents")],
+        ResourceLimits {
+            max_work: Some(1),
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(denied.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(denied.resource, Some(ResourceKind::Work));
+}

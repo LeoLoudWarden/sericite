@@ -7,6 +7,7 @@ from wasmtime import Instance, Module, Store
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 WASM = ROOT / "target" / "wasm32-unknown-unknown" / "release" / "sericite_core.wasm"
+BUFFER_CAPACITY = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,34 @@ class WasmHost:
         input_pointer = self.exports["sericite_input_ptr"](self.store)
         self.memory.write(self.store, encoded, input_pointer)
         return len(encoded)
+
+    def _write_workspace_request(
+        self,
+        source: str | None,
+        entry_file: str | None,
+        files: dict[str, str] | None,
+    ) -> tuple[int, int, int]:
+        if (source is None) == (entry_file is None):
+            raise ValueError("exactly one of source and entry_file is required")
+        program = source if source is not None else entry_file
+        assert program is not None
+        items = (files or {}).items()
+        request = bytearray()
+
+        def append_text(text: str) -> None:
+            encoded = text.encode("utf-8")
+            request.extend(len(encoded).to_bytes(4, "little"))
+            request.extend(encoded)
+
+        append_text(program)
+        for path, text in items:
+            append_text(path)
+            append_text(text)
+        if len(request) > BUFFER_CAPACITY:
+            raise ValueError("workspace request exceeds the host buffer")
+        input_pointer = self.exports["sericite_input_ptr"](self.store)
+        self.memory.write(self.store, request, input_pointer)
+        return len(request), int(entry_file is not None), len(files or {})
 
     def _result(self, status: int) -> Result:
         output_pointer = self.exports["sericite_output_ptr"](self.store)
@@ -89,24 +118,44 @@ class WasmHost:
 
     def open_session(
         self,
-        source: str,
+        source: str | None,
         compile_work: int,
         work: int,
         bits: int,
         output: int = 1024 * 1024,
         debug_result: bool = False,
         inputs: list[str] | None = None,
+        entry_file: str | None = None,
+        files: dict[str, str] | None = None,
     ) -> Result:
-        input_length = self._write_input(source)
-        status = self.exports["sericite_session_open"](
-            self.store,
-            input_length,
-            compile_work,
-            work,
-            bits,
-            output,
-            int(debug_result),
-        )
+        if entry_file is not None or files:
+            input_length, program_kind, file_count = self._write_workspace_request(
+                source, entry_file, files
+            )
+            status = self.exports["sericite_session_open_workspace"](
+                self.store,
+                input_length,
+                program_kind,
+                file_count,
+                compile_work,
+                work,
+                bits,
+                output,
+                int(debug_result),
+            )
+        else:
+            if source is None:
+                raise ValueError("source is required without entry_file")
+            input_length = self._write_input(source)
+            status = self.exports["sericite_session_open"](
+                self.store,
+                input_length,
+                compile_work,
+                work,
+                bits,
+                output,
+                int(debug_result),
+            )
         result = self._result(status)
         if status == 0:
             for value in inputs or []:
@@ -132,24 +181,48 @@ class WasmHost:
 
     def run(
         self,
-        source: str,
+        source: str | None,
         compile_work: int,
         work: int,
         bits: int,
         output: int = 1024 * 1024,
+        entry_file: str | None = None,
+        files: dict[str, str] | None = None,
     ) -> Result:
-        return self._run(
-            "sericite_compile_run", source, compile_work, work, bits, output
+        if entry_file is None and not files:
+            if source is None:
+                raise ValueError("source is required without entry_file")
+            return self._run(
+                "sericite_compile_run", source, compile_work, work, bits, output
+            )
+        opened = self.open_session(
+            source,
+            compile_work,
+            work,
+            bits,
+            output,
+            debug_result=True,
+            entry_file=entry_file,
+            files=files,
         )
+        if opened.status != 0:
+            return opened
+        resumed = self.resume_session()
+        closed = self.close_session()
+        if resumed.status != 0:
+            return resumed
+        return resumed if closed.status == 0 else closed
 
     def execute(
         self,
-        source: str,
+        source: str | None,
         compile_work: int,
         work: int,
         bits: int,
         output: int = 1024 * 1024,
         inputs: list[str] | None = None,
+        entry_file: str | None = None,
+        files: dict[str, str] | None = None,
     ) -> Result:
         opened = self.open_session(
             source,
@@ -158,6 +231,8 @@ class WasmHost:
             bits,
             output,
             inputs=inputs,
+            entry_file=entry_file,
+            files=files,
         )
         if opened.status != 0:
             return opened

@@ -128,17 +128,15 @@ def actual_from_result(result: Any) -> dict[str, Any]:
 
 
 def execute(case: dict[str, Any], host: Any) -> dict[str, Any]:
-    if "source" not in case:
-        raise CaseError("supported next cases currently require inline source")
-    if case.get("files"):
-        raise CaseError("supported next cases cannot use files yet")
     result = host.execute(
-        case["source"],
+        case.get("source"),
         compile_work=COMPILE_WORK,
         work=RUNTIME_WORK,
         bits=INTEGER_BITS,
         output=OUTPUT_OCTETS,
         inputs=case.get("inputs"),
+        entry_file=case.get("entry_file"),
+        files=case.get("files"),
     )
     return actual_from_result(result)
 

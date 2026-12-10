@@ -316,6 +316,118 @@ fn resource_limits(max_work: u64, max_integer_bits: u32, max_output_octets: u64)
     }
 }
 
+fn install_session(session: Result<HostSession, Error>) -> u32 {
+    let session = match session {
+        Ok(session) => session,
+        Err(error) => return fail(error),
+    };
+    if let Err(error) = session.view().and_then(|view| record_session(&view)) {
+        let _ = session.dispose();
+        return fail(error);
+    }
+    unsafe {
+        std::ptr::addr_of_mut!(HOST_SESSION).write(Some(session));
+    }
+    0
+}
+
+fn request_bytes<'a>(
+    input: &'a [u8],
+    position: &mut usize,
+    length: usize,
+) -> Result<&'a [u8], Error> {
+    let end = position
+        .checked_add(length)
+        .ok_or_else(|| Error::type_error("workspace request length overflow"))?;
+    if end > input.len() {
+        return Err(Error::type_error("workspace request is truncated"));
+    }
+    let bytes = &input[*position..end];
+    *position = end;
+    Ok(bytes)
+}
+
+fn request_u32(input: &[u8], position: &mut usize) -> Result<u32, Error> {
+    let bytes = request_bytes(input, position, 4)?;
+    Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
+}
+
+fn request_text<'a>(input: &'a [u8], position: &mut usize) -> Result<&'a str, Error> {
+    let length = request_u32(input, position)? as usize;
+    std::str::from_utf8(request_bytes(input, position, length)?)
+        .map_err(|_| Error::type_error("workspace request text is not valid UTF-8"))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_open_workspace(
+    input_len: u32,
+    program_kind: u32,
+    file_count: u32,
+    max_compile_work: u64,
+    max_work: u64,
+    max_integer_bits: u32,
+    max_output_octets: u64,
+    debug_result: u32,
+) -> u32 {
+    reset_observations();
+    let occupied = unsafe { (&*std::ptr::addr_of!(HOST_SESSION)).is_some() };
+    if occupied {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "a host session is already open",
+        ));
+    }
+    if input_len as usize > BUFFER_CAPACITY {
+        return fail(Error::type_error(
+            "workspace request exceeds the host buffer",
+        ));
+    }
+    if file_count as usize > input_len as usize / 8 {
+        return fail(Error::type_error("workspace request file count is invalid"));
+    }
+    let input = unsafe {
+        std::slice::from_raw_parts(sericite_input_ptr().cast_const(), input_len as usize)
+    };
+    let request = (|| {
+        let mut position = 0;
+        let program = request_text(input, &mut position)?;
+        let (source, entry_file) = match program_kind {
+            0 => (Some(program), None),
+            1 => (None, Some(program)),
+            _ => {
+                return Err(Error::type_error(
+                    "workspace request program kind is invalid",
+                ));
+            }
+        };
+        let mut files = Vec::new();
+        files
+            .try_reserve_exact(file_count as usize)
+            .map_err(|_| Error::type_error("workspace request file table allocation failed"))?;
+        for _ in 0..file_count {
+            let path = request_text(input, &mut position)?;
+            let text = request_text(input, &mut position)?;
+            files.push((path, text));
+        }
+        if position != input.len() {
+            return Err(Error::type_error("workspace request has trailing data"));
+        }
+        Ok(HostSession::new_with_files(
+            source,
+            entry_file,
+            &files,
+            resource_limits(max_work, max_integer_bits, max_output_octets),
+            CompileLimits {
+                max_compile_work,
+                max_compile_heap_bytes: (16 * BUFFER_CAPACITY) as u64,
+                ..CompileLimits::default()
+            },
+            debug_result != 0,
+        )?)
+    })();
+    install_session(request)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_open(
     input_len: u32,
@@ -342,7 +454,7 @@ pub extern "C" fn sericite_session_open(
     let Ok(source) = std::str::from_utf8(input) else {
         return fail(Error::syntax("source is not valid UTF-8"));
     };
-    let session = match HostSession::new(
+    install_session(HostSession::new(
         source,
         resource_limits(max_work, max_integer_bits, max_output_octets),
         CompileLimits {
@@ -351,18 +463,7 @@ pub extern "C" fn sericite_session_open(
             ..CompileLimits::default()
         },
         debug_result != 0,
-    ) {
-        Ok(session) => session,
-        Err(error) => return fail(error),
-    };
-    if let Err(error) = session.view().and_then(|view| record_session(&view)) {
-        let _ = session.dispose();
-        return fail(error);
-    }
-    unsafe {
-        std::ptr::addr_of_mut!(HOST_SESSION).write(Some(session));
-    }
-    0
+    ))
 }
 
 fn drive_session(single_slice: bool) -> u32 {

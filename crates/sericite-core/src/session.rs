@@ -1,9 +1,12 @@
 use crate::Kernel;
-use crate::accounting::{AccountId, ResourceLimits};
+use crate::accounting::{AccountId, Meter, ResourceLimits};
 use crate::compiler::{CompileLimits, CompiledProgram};
 use crate::error::{Error, ErrorKind};
+use crate::heap::Handle;
 use crate::job::Progress;
 use crate::value::Value;
+use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
+use crate::vfs::{WorkspaceQueryJob, WorkspaceQueryKind};
 use crate::vm::RegisterVm;
 
 #[derive(Debug)]
@@ -32,6 +35,131 @@ pub struct SessionView {
     pub failed: bool,
 }
 
+fn host_string(text: &str, meter: &mut Meter<'_>) -> Result<Handle, Error> {
+    let output = meter.allocate_string(text.len())?;
+    for &byte in text.as_bytes() {
+        if let Err(error) = meter.write_render_byte(output, byte) {
+            meter.release(output)?;
+            return Err(error);
+        }
+    }
+    Ok(output)
+}
+
+fn seed_file(
+    workspace: Handle,
+    path: &str,
+    text: &str,
+    meter: &mut Meter<'_>,
+) -> Result<(), Error> {
+    let path = host_string(path, meter)?;
+    let text = match host_string(text, meter) {
+        Ok(text) => text,
+        Err(error) => {
+            meter.release(path)?;
+            return Err(error);
+        }
+    };
+    let mut job = match WorkspaceMutationJob::new(
+        WorkspaceMutationKind::WriteFile,
+        path,
+        Some(text),
+        meter,
+    ) {
+        Ok(job) => job,
+        Err(error) => {
+            let path_result = meter.release(path);
+            let text_result = meter.release(text);
+            let _ = path_result.and(text_result);
+            return Err(error);
+        }
+    };
+    let result = (|| {
+        loop {
+            match job.step(workspace, meter)? {
+                Progress::Continue => {}
+                Progress::Done(Value::None) => return Ok(()),
+                Progress::Done(_) => {
+                    return Err(Error::internal("workspace seed returned a value"));
+                }
+            }
+        }
+    })();
+    let aborted = if result.is_err() {
+        job.abort(meter)
+    } else {
+        Ok(())
+    };
+    let path_result = meter.release(path);
+    let text_result = meter.release(text);
+    result.and(aborted).and(path_result).and(text_result)
+}
+
+fn read_entry_file(workspace: Handle, path: &str, meter: &mut Meter<'_>) -> Result<String, Error> {
+    let path = host_string(path, meter)?;
+    let mut job = match WorkspaceQueryJob::new(WorkspaceQueryKind::ReadFile, path, meter) {
+        Ok(job) => job,
+        Err(error) => {
+            meter.release(path)?;
+            return Err(error);
+        }
+    };
+    let result = (|| {
+        loop {
+            match job.step(workspace, meter)? {
+                Progress::Continue => {}
+                Progress::Done(Value::String(output)) => return Ok(output),
+                Progress::Done(_) => {
+                    return Err(Error::internal(
+                        "workspace entry read returned a non-string",
+                    ));
+                }
+            }
+        }
+    })();
+    let aborted = if result.is_err() {
+        job.abort(meter)
+    } else {
+        Ok(())
+    };
+    let path_result = meter.release(path);
+    let output = match result {
+        Ok(output) => match aborted.and(path_result) {
+            Ok(()) => output,
+            Err(error) => {
+                let _ = meter.release(output);
+                return Err(error);
+            }
+        },
+        Err(error) => {
+            let _ = aborted.and(path_result);
+            return Err(error);
+        }
+    };
+    let text = meter.string(output).and_then(|text| {
+        std::str::from_utf8(&text.bytes)
+            .map(str::to_owned)
+            .map_err(|_| Error::internal("workspace entry is not valid UTF-8"))
+    });
+    let released = meter.release(output);
+    match text {
+        Ok(text) => {
+            released?;
+            Ok(text)
+        }
+        Err(error) => {
+            let _ = released;
+            Err(error)
+        }
+    }
+}
+
+fn release_unused_workspace(kernel: &mut Kernel, account: AccountId, workspace: Handle) {
+    if let Ok(route) = kernel.route(&[account]) {
+        let _ = kernel.meter(route).release(workspace);
+    }
+}
+
 impl HostSession {
     pub fn new(
         source: &str,
@@ -49,6 +177,73 @@ impl HostSession {
             Ok(execution) => (Some(execution), None),
             Err(error) => (None, Some(error)),
         };
+        Ok(Self {
+            kernel,
+            account,
+            program: Some(program),
+            execution,
+            compile_work,
+            debug_result,
+            opening_error,
+            failed: false,
+        })
+    }
+
+    pub fn new_with_files(
+        source: Option<&str>,
+        entry_file: Option<&str>,
+        files: &[(&str, &str)],
+        limits: ResourceLimits,
+        compile_limits: CompileLimits,
+        debug_result: bool,
+    ) -> Result<Self, Error> {
+        if source.is_some() == entry_file.is_some() {
+            return Err(Error::type_error(
+                "exactly one of source and entry_file is required",
+            ));
+        }
+        let mut kernel = Kernel::new(limits);
+        let account = kernel.root();
+        let workspace = {
+            let route = kernel.route(&[account])?;
+            kernel.meter(route).allocate_workspace(account)?
+        };
+        let prepared = {
+            let route = kernel.route(&[account])?;
+            let mut meter = kernel.meter(route);
+            let prepared = (|| {
+                for &(path, text) in files {
+                    seed_file(workspace, path, text, &mut meter)?;
+                }
+                match entry_file {
+                    Some(path) => read_entry_file(workspace, path, &mut meter),
+                    None => Ok(source.expect("source presence was checked").to_owned()),
+                }
+            })();
+            if prepared.is_err() {
+                let _ = meter.release(workspace);
+            }
+            prepared
+        };
+        let source = prepared?;
+        let program = match kernel.compile_root(account, &source, compile_limits) {
+            Ok(program) => program,
+            Err(error) => {
+                release_unused_workspace(&mut kernel, account, workspace);
+                return Err(error);
+            }
+        };
+        let compile_work = program.compile_work();
+        let route = kernel.route(&[account])?;
+        let mut meter = kernel.meter(route);
+        let (execution, opening_error) =
+            match RegisterVm::with_workspace(&program, workspace, &mut meter) {
+                Ok(execution) => (Some(execution), None),
+                Err(error) => {
+                    meter.release(workspace)?;
+                    (None, Some(error))
+                }
+            };
         Ok(Self {
             kernel,
             account,

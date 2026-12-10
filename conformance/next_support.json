@@ -165,7 +165,15 @@
     "vfs_rename_and_copy_file_preserve_expected_sources",
     "vfs_directory_and_transfer_errors_do_not_overwrite",
     "vfs_recursive_copy_rename_delete_and_empty_directories",
-    "vfs_recursive_path_errors_preserve_source_trees"
+    "vfs_recursive_path_errors_preserve_source_trees",
+    "host_files_are_normalized_and_isolated_from_children",
+    "entry_file_uses_the_prepared_workspace_and_virtual_input",
+    "normalized_host_paths_overwrite_in_request_order",
+    "missing_entry_file_is_a_file_error",
+    "entry_file_syntax_error_remains_a_compile_error",
+    "host_file_conflicts_use_workspace_errors",
+    "sibling_vms_keep_independent_workspaces",
+    "child_workspace_survives_input_wait_and_repeated_run"
   ],
   "unsupported": {
     "comprehension_scope_does_not_replace_outer_name": "missing_ranges",

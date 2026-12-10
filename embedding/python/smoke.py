@@ -274,8 +274,54 @@ def main() -> None:
     assert resumed_input.stdout == "hello\n", resumed_input
     assert host.close_session().status == 0
 
+    prepared = host.execute(
+        None,
+        compile_work=10000,
+        work=100000,
+        bits=4096,
+        entry_file="app/../main.sericite",
+        files={
+            "/main.sericite": "print(read_file('/input.txt'))\n",
+            "/input.txt": "绢🙂",
+        },
+    )
+    assert prepared.status == 0, prepared
+    assert prepared.stdout == "绢🙂\n", prepared
+    assert prepared.work > 0, prepared
+
+    isolated = host.execute(
+        "print(read_file('/config.txt'))\nvm = VM(\"print(path_exists('/config.txt'))\")\nprint(vm.run(), end='')\n",
+        compile_work=10000,
+        work=100000,
+        bits=4096,
+        files={"temporary/../config.txt": "root"},
+    )
+    assert isolated.status == 0, isolated
+    assert isolated.stdout == "root\nFalse\n", isolated
+
+    entry_result = host.run(
+        None,
+        compile_work=10000,
+        work=100000,
+        bits=4096,
+        entry_file="/main.sericite",
+        files={"/main.sericite": "result = 40 + 2\n"},
+    )
+    assert entry_result.status == 0, entry_result
+    assert entry_result.text == "2a", entry_result
+
+    missing_entry = host.execute(
+        None,
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+        entry_file="/missing.sericite",
+        files={},
+    )
+    assert missing_entry.status == 19, missing_entry
+
     print(
-        "PASS: Python Wasmtime executed decimal, compiler, register VM, stdout, persistent session, and input cases"
+        "PASS: Python Wasmtime executed decimal, compiler, register VM, stdout, persistent session, input, and workspace cases"
     )
 
 

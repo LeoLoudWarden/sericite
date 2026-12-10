@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "host_files_are_normalized_and_isolated_from_children",
+      "source": "print(read_file('../../config.txt'))\nprint(path_exists('/notes'))\nvm = VM(\"print(path_exists('/config.txt'))\\nwrite_file('/child.txt', 'child')\")\nprint(vm.run(), end='')\nprint(path_exists('/child.txt'))\nprint(read_file('/parent.txt'))\n",
+      "files": {
+        "notes/../config.txt": "绢🙂",
+        "/parent.txt": "parent"
+      },
+      "expected": {"state": "done", "stdout": "绢🙂\nFalse\nFalse\nFalse\nparent\n"}
+    },
+    {
+      "name": "entry_file_uses_the_prepared_workspace_and_virtual_input",
+      "entry_file": "app/../main.sericite",
+      "files": {
+        "/main.sericite": "value = input()\nprint(value)\nprint(read_file('/input.txt'))\n",
+        "/input.txt": "from workspace"
+      },
+      "inputs": ["hello\n"],
+      "expected": {"state": "done", "stdout": "hello\nfrom workspace\n"}
+    },
+    {
+      "name": "normalized_host_paths_overwrite_in_request_order",
+      "source": "print(read_file('/a.txt'))\n",
+      "files": {
+        "/a.txt": "first",
+        "temporary/../a.txt": "second"
+      },
+      "expected": {"state": "done", "stdout": "second\n"}
+    },
+    {
+      "name": "missing_entry_file_is_a_file_error",
+      "entry_file": "/missing.sericite",
+      "files": {"/other.sericite": "print('not executed')\n"},
+      "expected": {"stdout": "", "error_kind": "file_not_found"}
+    },
+    {
+      "name": "entry_file_syntax_error_remains_a_compile_error",
+      "entry_file": "/main.sericite",
+      "files": {"/main.sericite": "print(\n"},
+      "expected": {"stdout": "", "error_kind": "syntax_error"}
+    },
+    {
+      "name": "host_file_conflicts_use_workspace_errors",
+      "source": "print('not executed')\n",
+      "files": {
+        "/parent": "file",
+        "/parent/child": "invalid"
+      },
+      "expected": {"stdout": "", "error_kind": "not_directory"}
+    },
+    {
+      "name": "sibling_vms_keep_independent_workspaces",
+      "source": "first = VM(\"write_file('/value.txt', 'first')\\nprint(read_file('/value.txt'))\")\nsecond = VM(\"print(path_exists('/value.txt'))\\nwrite_file('/value.txt', 'second')\\nprint(read_file('/value.txt'))\")\nprint(first.run(), end='')\nprint(second.run(), end='')\nprint(first.run(), end='')\nprint(path_exists('/value.txt'))\n",
+      "expected": {"state": "done", "stdout": "first\nFalse\nsecond\nfirst\nFalse\n"}
+    },
+    {
+      "name": "child_workspace_survives_input_wait_and_repeated_run",
+      "source": "vm = VM(\"print(path_exists('/state.txt'))\\nvalue = input()\\nwrite_file('/state.txt', value)\\nprint(read_file('/state.txt'))\")\nprint(vm.run(), end='')\nvm.feed_input('saved')\nprint(vm.run(), end='')\nprint(vm.run(), end='')\nprint(path_exists('/state.txt'))\n",
+      "expected": {"state": "done", "stdout": "False\nFalse\nsaved\nFalse\nsaved\nFalse\n"}
+    }
+  ]
+}
