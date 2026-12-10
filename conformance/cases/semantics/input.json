@@ -33,6 +33,36 @@
       "name": "input_rejects_arguments",
       "source": "input(1)\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "nested_vm_feed_input_resumes_waiting",
+      "source": "vm = VM('value = input()\\nprint(value)')\nprint(vm.run())\nvm.feed_input('绢🙂\\r\\n')\nprint(vm.run())\n",
+      "expected": {"state": "done", "stdout": "\n绢🙂\n\n"}
+    },
+    {
+      "name": "nested_vm_feed_input_before_run",
+      "source": "vm = VM('a = input()\\nb = input()\\nprint(a)\\nprint(b)')\nvm.feed_input('one')\nvm.feed_input('\\r\\n')\nprint(vm.run())\n",
+      "expected": {"state": "done", "stdout": "one\n\n\n"}
+    },
+    {
+      "name": "nested_vm_feed_input_routes_through_grandchild",
+      "source": "vm = VM(\"inner = VM('print(input())')\\nprint(inner.run())\\ninner.feed_input('deep')\\nprint(inner.run())\")\nprint(vm.run())\n",
+      "expected": {"state": "done", "stdout": "\ndeep\n\n\n"}
+    },
+    {
+      "name": "nested_vm_feed_input_rejects_non_string",
+      "source": "vm = VM('')\nvm.feed_input(1)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "runtime_error"}
+    },
+    {
+      "name": "nested_vm_feed_input_arity_is_type_error",
+      "source": "vm = VM('')\nvm.feed_input()\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "nested_vm_disposed_feed_input_is_runtime_error",
+      "source": "vm = VM('')\nvm.dispose()\nvm.feed_input('x')\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "runtime_error"}
     }
   ]
 }

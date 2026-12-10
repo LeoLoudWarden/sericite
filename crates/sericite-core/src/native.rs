@@ -4,7 +4,7 @@ use crate::conversion::{ConversionJob, ConversionKind};
 use crate::dict::DictBuildJob;
 use crate::error::{Error, ErrorKind};
 use crate::heap::{Handle, StringValue, VmState};
-use crate::input::{InputJob, VirtualInput};
+use crate::input::{FeedInputJob, InputJob, VirtualInput};
 use crate::isa::{NativeFunction, NativeMethod};
 use crate::job::Progress;
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
@@ -29,21 +29,29 @@ impl VmRunJob {
         let parts = meter.begin_vm_run(target)?;
         let program = parts.program;
         let execution = parts.execution;
+        let input = parts.input;
         let mut route = parts.route;
         let execution = match execution {
-            Some(execution) => Some(execution),
+            Some(mut execution) => {
+                execution.restore_input(input);
+                Some(execution)
+            }
             None => {
                 meter.swap_route(&mut route);
                 let created = RegisterVm::new(&program, meter);
                 meter.swap_route(&mut route);
                 match created {
-                    Ok(execution) => Some(Box::new(execution)),
+                    Ok(mut execution) => {
+                        execution.restore_input(input);
+                        Some(Box::new(execution))
+                    }
                     Err(error) => {
                         let state = if error.kind == ErrorKind::ResourceExhausted {
                             VmState::ResourceExhausted
                         } else {
                             VmState::Error
                         };
+                        meter.restore_vm_input(target, input)?;
                         meter.finish_vm_run(target, program, None, state)?;
                         return Err(error);
                     }
@@ -280,6 +288,7 @@ enum NativePhase {
         output: Handle,
     },
     RunVm(VmRunJob),
+    FeedVmInput(FeedInputJob),
     Dict(DictBuildJob),
     Render(ValueRenderJob),
     Conversion(Box<ConversionJob>),
@@ -451,9 +460,25 @@ impl NativeCallJob {
         method: NativeMethod,
         target: Value,
         arguments: &[u32],
-        _registers: &[Option<Value>],
+        registers: &[Option<Value>],
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
+        if method == NativeMethod::VmFeedInput {
+            if arguments.len() != 1 {
+                return Err(Error::type_error("feed_input requires one string argument"));
+            }
+            let target = target
+                .as_vm()
+                .ok_or_else(|| Error::type_error("native method requires a VM handle"))?;
+            let source = Self::argument(arguments, registers, 0)?
+                .as_string()
+                .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM input must be a string"))?;
+            return Ok(Self {
+                phase: NativePhase::FeedVmInput(FeedInputJob::new(target, source, meter)?),
+                finished: false,
+                waiting_input: false,
+            });
+        }
         meter.work(1)?;
         if !arguments.is_empty() {
             return Err(Error::type_error("native method takes no arguments"));
@@ -467,6 +492,7 @@ impl NativeCallJob {
                 NativePhase::Ready(Value::String(output))
             }
             NativeMethod::VmRun => NativePhase::RunVm(VmRunJob::new(target, meter)?),
+            NativeMethod::VmFeedInput => unreachable!(),
             NativeMethod::VmTerminate => NativePhase::TerminateVm { target },
             NativeMethod::VmDispose => NativePhase::DisposeVm { target },
         };
@@ -512,6 +538,7 @@ impl NativeCallJob {
             }
             NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
             NativePhase::RunVm(job) => job.target.trace_handles(visitor),
+            NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
@@ -531,6 +558,7 @@ impl NativeCallJob {
                 meter.release(output)
             }
             NativePhase::RunVm(job) => job.abort(meter),
+            NativePhase::FeedVmInput(job) => job.abort(meter),
             NativePhase::Dict(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
             NativePhase::Conversion(job) => job.abort(meter),
@@ -622,6 +650,13 @@ impl NativeCallJob {
                     Err(error)
                 }
             },
+            NativePhase::FeedVmInput(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
             NativePhase::Dict(ref mut job) => match job.step_with(&[], &[], meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
@@ -699,6 +734,7 @@ impl Trace for NativeCallJob {
             }
             NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
             NativePhase::RunVm(job) => job.trace_handles(visitor),
+            NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),

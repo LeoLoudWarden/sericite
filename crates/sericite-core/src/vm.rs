@@ -398,6 +398,18 @@ impl RegisterVm {
         self.waiting_input = false;
     }
 
+    pub(crate) fn restore_input(&mut self, input: VirtualInput) {
+        debug_assert!(!self.input.has_storage());
+        if input.has_lines() {
+            self.waiting_input = false;
+        }
+        self.input = input;
+    }
+
+    pub(crate) fn take_input(&mut self) -> VirtualInput {
+        std::mem::take(&mut self.input)
+    }
+
     pub fn stdout(&self) -> &VirtualStdout {
         &self.stdout
     }
@@ -2298,10 +2310,16 @@ impl RegisterVm {
         {
             return Some(receipt);
         }
-        self.receipts.pop()
+        if let Some(receipt) = self.receipts.pop() {
+            return Some(receipt);
+        }
+        self.input.pop_storage_receipt()
     }
 
     pub(crate) fn has_receipts(&self) -> bool {
+        if self.input.has_storage() {
+            return true;
+        }
         if !self.receipts.is_empty() || !self.frame_receipts.is_empty() {
             return true;
         }
@@ -2315,10 +2333,6 @@ impl RegisterVm {
         self.root_frame
             .as_deref()
             .is_some_and(|frame| !frame.receipts.is_empty())
-    }
-
-    pub(crate) fn has_callers(&self) -> bool {
-        self.callers.is_some() || self.root_frame.is_some()
     }
 
     pub(crate) fn detach_caller(&mut self) -> Option<Frame> {
@@ -2370,6 +2384,7 @@ impl RegisterVm {
         for receipt in self.receipts.drain(..) {
             meter.release_scratch(receipt);
         }
+        self.input.release(meter);
         Ok(())
     }
 }

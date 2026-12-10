@@ -1116,7 +1116,10 @@ impl Parser<'_, '_, '_, '_> {
                 }
                 self.advance();
                 if self.token().kind == TokenKind::LeftParen
-                    && matches!(self.text(method), "run" | "terminate" | "dispose")
+                    && matches!(
+                        self.text(method),
+                        "run" | "feed_input" | "terminate" | "dispose"
+                    )
                 {
                     let arguments = self.parse_arguments()?;
                     self.allocate_node(method.end - method.start)?;
@@ -4118,6 +4121,7 @@ impl CodeGenerator<'_, '_> {
                 let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
                 let method = match method.as_str() {
                     "run" => NativeMethod::VmRun,
+                    "feed_input" => NativeMethod::VmFeedInput,
                     "terminate" => NativeMethod::VmTerminate,
                     "dispose" => NativeMethod::VmDispose,
                     _ => return Err(Error::name("unknown native method")),

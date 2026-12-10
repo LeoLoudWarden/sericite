@@ -1,6 +1,7 @@
 use crate::accounting::{AccountId, AccountRoute, AllocationReceipt};
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
+use crate::input::VirtualInput;
 use crate::trace::Trace;
 use crate::value::{Contract, SequenceKind, Value};
 use crate::vm::RegisterVm;
@@ -137,6 +138,7 @@ pub struct VmObject {
     pub(crate) child_account: Option<AccountId>,
     pub(crate) program: Option<Box<CompiledProgram>>,
     pub(crate) execution: Option<Box<RegisterVm>>,
+    pub(crate) input: VirtualInput,
 }
 
 impl VmObject {

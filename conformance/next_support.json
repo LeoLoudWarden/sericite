@@ -128,7 +128,13 @@
     "input_preserves_empty_line",
     "input_waits_without_available_line",
     "input_waiting_preserves_prior_stdout",
-    "input_rejects_arguments"
+    "input_rejects_arguments",
+    "nested_vm_feed_input_resumes_waiting",
+    "nested_vm_feed_input_before_run",
+    "nested_vm_feed_input_routes_through_grandchild",
+    "nested_vm_feed_input_rejects_non_string",
+    "nested_vm_feed_input_arity_is_type_error",
+    "nested_vm_disposed_feed_input_is_runtime_error"
   ],
   "unsupported": {
     "arithmetic_precedence_and_right_associative_power": "missing_multi_argument_print",

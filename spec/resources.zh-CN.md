@@ -59,6 +59,8 @@
 
 阶段 3.22b 加入每 VM 独立的 VirtualInput 和基础 `input()`。宿主预置与喂入 root 输入走 trusted 通道，不直接产生脚本 work；输入结果按实际字节增量构造，文本上限、分配和逐字节 work 仍沿当前 AccountRoute。无可用行时保留 NativeCall continuation 并进入 `waiting_input`，不退休调用、不重复入口收费，也不触发异常或 finally。重复恢复但尚无输入时 work 不变；喂输入只更新队列和状态，不隐式驱动 VM。等待现场支持 GC 与销毁。子 VM 等待时返回当前 stdout 并保存执行器，不允许父引擎自旋；脚本侧 `feed_input` 和 caller/target 联合计量留待 3.22c。
 
+阶段 3.22c 接入脚本 `vm.feed_input(value)`，要求一个字符串参数并返回 `None`。子 VM 输入不继承父 VM；构造后首次运行前和等待恢复前都可喂入，喂入只排队并把 `waiting_input` 目标恢复为可运行状态，不隐式执行目标。每个输入行拥有独立缓冲区收据，队列扩容另持收据；复制按单字节收费，入口、复制、文本检查和存储分配同时约束 caller、target 及共同祖先。输入行被完整消费后释放其 live 字节，累计分配不退款；队列容量和未消费行在 terminate 后的 dispose、显式销毁或 GC 时增量释放。恢复是否可运行只取决于实际待消费行，长期保留的队列容量不得清除等待状态。
+
 阶段 3.10 的减法、乘法、整除、取模和非负幂全部使用显式 continuation。乘法和幂可以在分配或迭代前拒绝必然超过 `max_integer_bits` 的结果，但不能以此预付整段 work；每个实际 limb、位扫描和 floor 修正仍逐片收费。运算临时对象沿当前 AccountRoute 分配，嵌套执行同时收紧子账户与祖先的整数位宽和 work，中止后 live 账归零而累计用量保留。
 
 阶段 3.11 的浮点值本身不占堆，但十进制解析和最短渲染使用的大整数、shift、商余及文本 continuation 仍进入当前 AccountRoute。解析使用的临时 BigInt 同样受 `max_integer_bits` 与内存配额约束，因此超长十进制输入可以因自有资源策略被拒绝，而不是触发宿主整数字符串阈值。所有长操作逐片收费并可清理；Float 的立即值表示不会成为绕过内存账的临时大对象通道。

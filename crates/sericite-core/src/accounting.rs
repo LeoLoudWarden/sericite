@@ -509,12 +509,14 @@ impl Ledger {
 pub(crate) struct VmRunParts {
     pub(crate) program: Box<crate::compiler::CompiledProgram>,
     pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
+    pub(crate) input: crate::input::VirtualInput,
     pub(crate) route: AccountRoute,
 }
 
 pub(crate) struct VmDisposalParts {
     pub(crate) program: Option<Box<crate::compiler::CompiledProgram>>,
     pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
+    pub(crate) input: crate::input::VirtualInput,
     pub(crate) child_account: Option<AccountId>,
     pub(crate) released_bytes: u64,
 }
@@ -1295,6 +1297,7 @@ impl<'a> Meter<'a> {
             child_account: None,
             program: None,
             execution: None,
+            input: crate::input::VirtualInput::default(),
         };
         if vm.source.bytes.try_reserve_exact(source_capacity).is_err() {
             self.ledger.rollback(&self.route, requested);
@@ -1367,6 +1370,50 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    pub(crate) fn vm_input_route(&self, handle: Handle) -> Result<AccountRoute, Error> {
+        let child = self
+            .heap
+            .vm(handle)?
+            .child_account
+            .ok_or_else(|| Error::internal("VM child account is missing"))?;
+        let mut seeds = self.route.accounts.clone();
+        seeds.push(child);
+        self.ledger.route(&seeds)
+    }
+
+    pub(crate) fn feed_vm_input(
+        &mut self,
+        handle: Handle,
+        line: &mut crate::input::InputLine,
+    ) -> Result<(), Error> {
+        let mut input = {
+            let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+            if matches!(vm.state, VmState::Running | VmState::Disposed) {
+                return Err(Error::new(
+                    crate::error::ErrorKind::RuntimeError,
+                    "VM cannot accept input in its current state",
+                ));
+            }
+            std::mem::take(&mut vm.input)
+        };
+        let result = input.feed_metered(line, self);
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        vm.input = input;
+        if result.is_ok() && vm.state == VmState::WaitingInput {
+            vm.state = VmState::Ready;
+        }
+        result
+    }
+
+    pub(crate) fn restore_vm_input(
+        &mut self,
+        handle: Handle,
+        input: crate::input::VirtualInput,
+    ) -> Result<(), Error> {
+        self.heap.vm_with_receipt_mut(handle)?.0.input = input;
+        Ok(())
+    }
+
     pub(crate) fn begin_vm_run(&mut self, handle: Handle) -> Result<VmRunParts, Error> {
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         if !matches!(
@@ -1386,11 +1433,13 @@ impl<'a> Meter<'a> {
             .take()
             .ok_or_else(|| Error::internal("VM program is missing"))?;
         let execution = vm.execution.take();
+        let input = std::mem::take(&mut vm.input);
         vm.state = VmState::Running;
         let route = self.ledger.route(&[child])?;
         Ok(VmRunParts {
             program,
             execution,
+            input,
             route,
         })
     }
@@ -1399,11 +1448,14 @@ impl<'a> Meter<'a> {
         &mut self,
         handle: Handle,
         program: Box<crate::compiler::CompiledProgram>,
-        execution: Option<Box<crate::vm::RegisterVm>>,
+        mut execution: Option<Box<crate::vm::RegisterVm>>,
         state: VmState,
     ) -> Result<(), Error> {
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         vm.program = Some(program);
+        if let Some(execution) = execution.as_mut() {
+            vm.input = execution.take_input();
+        }
         vm.execution = execution;
         vm.state = state;
         Ok(())
@@ -1444,6 +1496,7 @@ impl<'a> Meter<'a> {
         Ok(VmDisposalParts {
             program: vm.program.take(),
             execution: vm.execution.take(),
+            input: std::mem::take(&mut vm.input),
             child_account: vm.child_account.take(),
             released_bytes,
         })
@@ -1488,6 +1541,21 @@ impl<'a> Meter<'a> {
             bytes,
             objects: 0,
         })
+    }
+
+    pub(crate) fn grow_scratch(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        additional: u64,
+    ) -> Result<(), Error> {
+        let bytes = receipt
+            .bytes
+            .checked_add(additional)
+            .ok_or_else(|| Error::internal("scratch allocation size overflow"))?;
+        self.ledger
+            .charge(&receipt.route, Charge::allocation(additional, 0))?;
+        receipt.bytes = bytes;
+        Ok(())
     }
 
     pub fn release_scratch(&mut self, receipt: AllocationReceipt) {

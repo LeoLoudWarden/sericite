@@ -6,6 +6,7 @@ use crate::compiler::CompiledProgram;
 use crate::engine::{EngineError, EngineScratch, EngineScratchReceipt};
 use crate::error::Error;
 use crate::heap::{Handle, VmState};
+use crate::input::VirtualInput;
 use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::trace::Trace;
@@ -24,6 +25,7 @@ enum DisposalPart {
     Object(Handle),
     Program(Box<CompiledProgram>),
     Execution(Box<RegisterVm>),
+    Input(VirtualInput),
     Scratch(AllocationReceipt),
     Retire(AccountId),
 }
@@ -110,6 +112,10 @@ impl DisposalQueue {
         self.push_part(DisposalPart::Execution(execution))
     }
 
+    fn input(&mut self, input: VirtualInput) -> Result<(), EngineError> {
+        self.push_part(DisposalPart::Input(input))
+    }
+
     fn retire(&mut self, account: AccountId) -> Result<(), EngineError> {
         self.push_part(DisposalPart::Retire(account))
     }
@@ -164,6 +170,7 @@ impl DisposalJob {
                 if let Some(execution) = parts.execution {
                     self.queue.execution(execution)?;
                 }
+                self.queue.input(parts.input)?;
             }
             if !self.retain_tombstone {
                 self.report.bytes += meter.remove_detached(handle)?;
@@ -489,11 +496,11 @@ impl DisposalJob {
                 } else if let Some(handle) = execution.pop_owned() {
                     self.queue.execution(execution)?;
                     self.queue.object(handle)?;
-                } else if let Some(receipt) = execution.pop_receipt() {
-                    self.release_receipt(receipt, meter);
-                    if execution.has_receipts() || execution.has_callers() {
-                        self.queue.execution(execution)?;
+                } else if execution.has_receipts() {
+                    if let Some(receipt) = execution.pop_receipt() {
+                        self.release_receipt(receipt, meter);
                     }
+                    self.queue.execution(execution)?;
                 } else if let Some(frame) = execution.detach_caller() {
                     self.queue.execution(execution)?;
                     let queue = &mut self.queue;
@@ -504,6 +511,14 @@ impl DisposalJob {
                         queue,
                     ))?;
                     self.queue.take_failure()?;
+                }
+            }
+            DisposalPart::Input(mut input) => {
+                if let Some(receipt) = input.pop_storage_receipt() {
+                    self.release_receipt(receipt, meter);
+                }
+                if input.has_storage() {
+                    self.queue.input(input)?;
                 }
             }
             DisposalPart::Scratch(receipt) => self.release_receipt(receipt, meter),
@@ -520,7 +535,8 @@ impl DisposalJob {
             Some(DisposalPart::Object(_)) => 4,
             Some(DisposalPart::Program(_)) => 2,
             Some(DisposalPart::Execution(execution)) => 64 + execution.disposal_created_hint(),
-            Some(DisposalPart::Scratch(_) | DisposalPart::Retire(_)) | None => 0,
+            Some(DisposalPart::Input(_) | DisposalPart::Scratch(_) | DisposalPart::Retire(_))
+            | None => 0,
         }
     }
 

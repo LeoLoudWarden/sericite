@@ -181,3 +181,149 @@ fn collecting_and_disposing_at_input_wait_preserve_the_session_contract() {
     assert!(waiting.view().unwrap().waiting_input);
     assert_eq!(waiting.dispose().unwrap().live_heap_bytes, 0);
 }
+
+#[test]
+fn script_feed_resumes_a_waiting_child_without_replaying_input() {
+    let mut session = session(
+        "vm = VM('value = input()\\nprint(value)')\nprint(vm.run())\nvm.feed_input('绢🙂\\r\\n')\nprint(vm.run())\n",
+        None,
+    );
+    session.resume().unwrap();
+    let view = session.view().unwrap();
+    assert!(view.done);
+    assert_eq!(view.stdout, "\n绢🙂\n\n".as_bytes());
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn script_feed_queues_input_before_the_first_run() {
+    let mut session = session(
+        "vm = VM('a = input()\\nb = input()\\nprint(a)\\nprint(b)')\nvm.feed_input('one')\nvm.feed_input('\\r\\n')\nprint(vm.run())\n",
+        None,
+    );
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, b"one\n\n\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn script_feed_routes_through_multiple_vm_layers() {
+    let middle = "inner = VM('print(input())')\nprint(inner.run())\ninner.feed_input('deep')\nprint(inner.run())";
+    let source = format!("vm = VM({middle:?})\nprint(vm.run())\n");
+    let mut session = session(&source, None);
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, b"\ndeep\n\n\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn feed_input_validates_arguments_and_handle_state() {
+    for (call, kind) in [
+        ("vm.feed_input()", ErrorKind::TypeError),
+        ("vm.feed_input(1)", ErrorKind::RuntimeError),
+        ("vm.feed_input('a', 'b')", ErrorKind::TypeError),
+    ] {
+        let source = format!("vm = VM('')\n{call}\n");
+        let mut session = session(&source, None);
+        assert_eq!(session.resume().unwrap_err().kind, kind);
+        assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+    }
+
+    let mut disposed = session("vm = VM('')\nvm.dispose()\nvm.feed_input('x')\n", None);
+    assert_eq!(disposed.resume().unwrap_err().kind, ErrorKind::RuntimeError);
+    assert_eq!(disposed.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn feed_input_has_an_exact_joint_work_boundary() {
+    fn work_and_child_work(source: &str) -> (u64, u64) {
+        let mut kernel = Kernel::new(ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        });
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        vm.run(&program, &mut meter).unwrap();
+        let child = vm.register(&program, "vm").and_then(Value::as_vm).unwrap();
+        let child_account = meter.vm(child).unwrap().child_account().unwrap();
+        let work = meter.account_work(root).unwrap();
+        let child_work = meter.account_work(child_account).unwrap();
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+        (work, child_work)
+    }
+
+    let waiting = "vm = VM('input()')\nvm.run()\n";
+    let fed = "vm = VM('input()')\nvm.run()\nvm.feed_input('abcdef')\n";
+    let (waiting_work, waiting_child_work) = work_and_child_work(waiting);
+    let (required, fed_child_work) = work_and_child_work(fed);
+    assert_eq!(required - waiting_work, 11);
+    assert_eq!(fed_child_work - waiting_child_work, 7);
+
+    let mut denied = session(fed, Some(required - 1));
+    let error = denied.resume().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    assert_eq!(denied.dispose().unwrap().live_heap_bytes, 0);
+
+    let mut accepted = session(fed, Some(required));
+    accepted.resume().unwrap();
+    assert_eq!(accepted.view().unwrap().work, required);
+    assert_eq!(accepted.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn queued_input_is_released_by_terminate_dispose_and_collection() {
+    let mut terminated = session(
+        "vm = VM('input()')\nvm.run()\nvm.feed_input('unused')\nvm.terminate()\nvm.dispose()\n",
+        None,
+    );
+    terminated.resume().unwrap();
+    assert_eq!(terminated.dispose().unwrap().live_heap_bytes, 0);
+
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_work: None,
+        ..ResourceLimits::default()
+    });
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            "vm = VM('input()')\nvm.feed_input('unused')\nvm = None\n",
+            CompileLimits::default(),
+        )
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+    drop(meter);
+    let mut roots = EngineRoots::default();
+    roots.add_session(&program, &vm);
+    kernel.run_collection(&roots).unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn retained_queue_capacity_does_not_mask_a_second_input_wait() {
+    let mut session = session(
+        "vm = VM('a = input()\\nprint(a)\\nb = input()\\nprint(b)')\nvm.feed_input('one')\nprint(vm.run())\nprint(vm.run())\nvm.feed_input('two')\nprint(vm.run())\n",
+        None,
+    );
+    session.resume().unwrap();
+    assert_eq!(
+        session.view().unwrap().stdout,
+        b"one\n\none\n\none\ntwo\n\n"
+    );
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
