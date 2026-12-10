@@ -35,6 +35,16 @@
       "name": "schema_contract_uses_width_check_single_print",
       "source": "class Point:\n    x: int\n    y: int\nclass Extended:\n    x: int\n    y: int\n    z: int\ndef read(value: Point):\n    return (value.x, value.y)\nprint(read(Extended(1, 2, 3)))\n",
       "expected": {"state": "done", "stdout": "(1, 2)\n"}
+    },
+    {
+      "name": "record_constructor_diagnostic_label",
+      "source": "class Point:\n    x: int\nPoint()\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "contract_error", "error_message": "Point() missing field(s): x"}
+    },
+    {
+      "name": "record_attribute_label_merges_to_structure",
+      "source": "class P:\n    x: int\nclass Q:\n    x: int\np = P(1)\nif True:\n    p = Q(2)\nprint(p.z)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "attribute_error", "error_message": "record {x: int} has no field 'z'"}
     }
   ]
 }

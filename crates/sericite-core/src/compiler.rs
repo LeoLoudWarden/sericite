@@ -47,6 +47,8 @@ pub struct CompileSession<'a> {
     emitted_instructions: u64,
     temporary: Vec<AllocationReceipt>,
     functions: Vec<FunctionDefinition>,
+    diagnostic_names: Vec<DiagnosticLabel>,
+    diagnostic_receipts: Vec<AllocationReceipt>,
     persistent_route: Option<AccountRoute>,
     charge_runtime: bool,
 }
@@ -72,6 +74,8 @@ impl<'a> CompileSession<'a> {
             emitted_instructions: 0,
             temporary: Vec::new(),
             functions: Vec::new(),
+            diagnostic_names: Vec::new(),
+            diagnostic_receipts: Vec::new(),
             persistent_route: None,
             charge_runtime: false,
         })
@@ -92,6 +96,52 @@ impl<'a> CompileSession<'a> {
 
     pub fn work_used(&self) -> u64 {
         self.work_used
+    }
+
+    fn intern_diagnostic_label(&mut self, name: &str) -> Result<u32, Error> {
+        for index in 0..self.diagnostic_names.len() {
+            let matches = self.diagnostic_names[index].text == name
+                && self.diagnostic_names[index].fields.is_empty();
+            self.work(1)?;
+            if matches {
+                return Ok(index as u32);
+            }
+        }
+        let index = self.diagnostic_names.len() as u32;
+        self.diagnostic_names.push(DiagnosticLabel {
+            text: name.to_owned(),
+            fields: Vec::new(),
+        });
+        let receipt = self.allocate_persistent(4 + name.len() as u64)?;
+        self.diagnostic_receipts.push(receipt);
+        Ok(index)
+    }
+
+    fn intern_schema_label(
+        &mut self,
+        name: &str,
+        fields: Vec<(String, u32)>,
+    ) -> Result<u32, Error> {
+        for index in 0..self.diagnostic_names.len() {
+            let matches = self.diagnostic_names[index].text == name
+                && self.diagnostic_names[index].fields == fields;
+            self.work(1)?;
+            if matches {
+                return Ok(index as u32);
+            }
+        }
+        let index = self.diagnostic_names.len() as u32;
+        let field_bytes = fields
+            .iter()
+            .map(|(name, _)| name.len() as u64 + 8)
+            .sum::<u64>();
+        self.diagnostic_names.push(DiagnosticLabel {
+            text: name.to_owned(),
+            fields,
+        });
+        let receipt = self.allocate_persistent(4 + name.len() as u64 + field_bytes)?;
+        self.diagnostic_receipts.push(receipt);
+        Ok(index)
     }
 
     fn check_heap(&self) -> Result<(), Error> {
@@ -2329,6 +2379,7 @@ struct LoopContext {
 #[derive(Clone)]
 struct OuterScope {
     locals: Vec<String>,
+    labels: Vec<Option<u32>>,
     globals: Vec<String>,
 }
 
@@ -2371,11 +2422,13 @@ struct CodeGenerator<'a, 'b> {
     receipts: Vec<AllocationReceipt>,
     loops: Vec<LoopContext>,
     comprehension_scopes: Vec<ComprehensionScope>,
-    globals: Option<Vec<(String, u32)>>,
+    globals: Option<Vec<(String, u32, Option<u32>)>>,
     outer_scopes: Vec<OuterScope>,
     global_declarations: Vec<String>,
     nonlocal_declarations: Vec<String>,
     captures: Vec<String>,
+    labels: Vec<Option<u32>>,
+    capture_labels: Vec<Option<u32>>,
     in_function: bool,
 }
 
@@ -2561,7 +2614,9 @@ impl CodeGenerator<'_, '_> {
             }
         }
         let index = self.code.variables.len() + self.captures.len();
+        let label = self.label_for_name(name)?;
         self.captures.push(name.to_owned());
+        self.capture_labels.push(label);
         let receipt = self
             .session
             .allocate_persistent(VARIABLE_SLOT_BYTES + NATIVE_ARGUMENT_BYTES + name.len() as u64)?;
@@ -2586,13 +2641,133 @@ impl CodeGenerator<'_, '_> {
         let Some(globals) = &self.globals else {
             return Ok(None);
         };
-        for (candidate, register) in globals {
+        for (candidate, register, _) in globals {
             self.session.work(1)?;
             if candidate == name {
                 return Ok(Some(*register));
             }
         }
         Ok(None)
+    }
+
+    fn label_for_name(&mut self, name: &str) -> Result<Option<u32>, Error> {
+        if let Some(register) = self.code_variable(name)? {
+            return Ok(self.labels.get(register as usize).copied().flatten());
+        }
+        for (index, candidate) in self.captures.iter().enumerate() {
+            self.session.work(1)?;
+            if candidate == name {
+                return Ok(self.capture_labels.get(index).copied().flatten());
+            }
+        }
+        for scope in &self.outer_scopes {
+            for (index, candidate) in scope.locals.iter().enumerate() {
+                self.session.work(1)?;
+                if candidate == name {
+                    return Ok(scope.labels.get(index).copied().flatten());
+                }
+            }
+        }
+        if let Some(globals) = &self.globals {
+            for (candidate, _, label) in globals {
+                self.session.work(1)?;
+                if candidate == name {
+                    return Ok(*label);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn expression_label(&mut self, expression: &Expression) -> Result<Option<u32>, Error> {
+        match expression {
+            Expression::Name(name) => self.label_for_name(name),
+            Expression::Call { target, .. } => self.expression_label(target),
+            _ => Ok(None),
+        }
+    }
+
+    fn join_labels(environments: &[Vec<Option<u32>>]) -> Vec<Option<u32>> {
+        let mut result = environments.first().cloned().unwrap_or_default();
+        for environment in &environments[1..] {
+            for (index, label) in result.iter_mut().enumerate() {
+                if environment.get(index).copied().flatten() != *label {
+                    *label = None;
+                }
+            }
+        }
+        result
+    }
+
+    fn clear_target_labels(&mut self, target: &Target) -> Result<(), Error> {
+        match target {
+            Target::Name(name) => self.set_label(name, None),
+            Target::Tuple(targets) => {
+                for target in targets {
+                    self.clear_target_labels(target)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn clear_assigned_labels(&mut self, statements: &[Statement]) -> Result<(), Error> {
+        for statement in statements {
+            match statement {
+                Statement::Assignment { target, .. } => {
+                    self.clear_target_labels(target)?;
+                }
+                Statement::AugmentedAssignment {
+                    target: Expression::Name(name),
+                    ..
+                }
+                | Statement::AnnotatedAssignment { name, .. }
+                | Statement::Function { name, .. }
+                | Statement::Schema { name, .. } => self.set_label(name, None)?,
+                Statement::If {
+                    branches,
+                    else_body,
+                } => {
+                    for (_, body) in branches {
+                        self.clear_assigned_labels(body)?;
+                    }
+                    self.clear_assigned_labels(else_body)?;
+                }
+                Statement::While {
+                    body, else_body, ..
+                } => {
+                    self.clear_assigned_labels(body)?;
+                    self.clear_assigned_labels(else_body)?;
+                }
+                Statement::For {
+                    target,
+                    body,
+                    else_body,
+                    ..
+                } => {
+                    self.clear_target_labels(target)?;
+                    self.clear_assigned_labels(body)?;
+                    self.clear_assigned_labels(else_body)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn set_label(&mut self, name: &str, label: Option<u32>) -> Result<(), Error> {
+        if let Some(register) = self.code_variable(name)? {
+            self.labels[register as usize] = label;
+            return Ok(());
+        }
+        for (index, candidate) in self.captures.iter().enumerate() {
+            self.session.work(1)?;
+            if candidate == name {
+                self.capture_labels[index] = label;
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn define_variable(&mut self, name: &str) -> Result<u32, Error> {
@@ -2604,6 +2779,7 @@ impl CodeGenerator<'_, '_> {
             .ok_or_else(|| Error::internal("register index overflow"))?;
         self.code.variables.push(name.to_owned());
         self.code.variable_registers.push(index);
+        self.labels.push(None);
         let receipt = self.session.allocate_persistent(
             VARIABLE_SLOT_BYTES + VARIABLE_REGISTER_BYTES + name.len() as u64,
         )?;
@@ -3253,18 +3429,22 @@ impl CodeGenerator<'_, '_> {
             return Ok(ContractOperand {
                 tag: None,
                 register,
+                label: None,
             });
         }
         if let Some(tag) = ContractTag::from_name(annotation) {
             return Ok(ContractOperand {
                 tag: Some(tag),
                 register: u32::MAX,
+                label: None,
             });
         }
+        let label = self.session.intern_diagnostic_label(annotation)?;
         let register = self.expression(&Expression::Name(annotation.to_owned()))?;
         Ok(ContractOperand {
             tag: None,
             register,
+            label: Some(label),
         })
     }
 
@@ -3272,6 +3452,7 @@ impl CodeGenerator<'_, '_> {
         ContractOperand {
             tag: None,
             register: u32::MAX,
+            label: None,
         }
     }
 
@@ -3557,6 +3738,7 @@ impl CodeGenerator<'_, '_> {
                 Ok(dst)
             }
             Expression::GetAttribute { target, name } => {
+                let diagnostic_label = self.expression_label(target)?;
                 let target = self.expression(target)?;
                 let attribute = self.call_keyword(name)?;
                 let dst = self.temporary()?;
@@ -3564,6 +3746,7 @@ impl CodeGenerator<'_, '_> {
                     dst,
                     target,
                     attribute,
+                    diagnostic_label,
                 })?;
                 Ok(dst)
             }
@@ -3608,6 +3791,14 @@ impl CodeGenerator<'_, '_> {
                     "unwrap" => NativeFunction::Unwrap,
                     _ => return Err(Error::name("unknown native function")),
                 };
+                let diagnostic_label = if function == NativeFunction::Wrap {
+                    match arguments.first() {
+                        Some(schema) => self.expression_label(schema)?,
+                        None => None,
+                    }
+                } else {
+                    None
+                };
                 let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
                 let dst = self.temporary()?;
                 let continuation = self.ordinary_continuation(dst)?;
@@ -3616,10 +3807,12 @@ impl CodeGenerator<'_, '_> {
                     function,
                     arguments_start,
                     arguments_len,
+                    diagnostic_label,
                 })?;
                 Ok(dst)
             }
             Expression::Call { target, arguments } => {
+                let diagnostic_label = self.expression_label(target)?;
                 let target = self.expression(target)?;
                 let (arguments_start, arguments_len) = self.call_arguments(arguments)?;
                 let dst = self.temporary()?;
@@ -3629,6 +3822,7 @@ impl CodeGenerator<'_, '_> {
                     target,
                     arguments_start,
                     arguments_len,
+                    diagnostic_label,
                 })?;
                 Ok(dst)
             }
@@ -3791,6 +3985,9 @@ impl CodeGenerator<'_, '_> {
         source: u32,
         comprehension_local: bool,
     ) -> Result<(), Error> {
+        if !comprehension_local {
+            self.set_label(name, None)?;
+        }
         if !comprehension_local && self.in_function {
             if self.declared_global(name) {
                 let target = self
@@ -3869,24 +4066,46 @@ impl CodeGenerator<'_, '_> {
         body: &[Statement],
         nodes: usize,
     ) -> Result<FunctionDefinition, Error> {
+        let mut parameter_labels = Vec::new();
+        for parameter in &parameters.ordinary {
+            let label = parameter
+                .annotation
+                .as_ref()
+                .map(|annotation| self.session.intern_diagnostic_label(annotation))
+                .transpose()?;
+            parameter_labels.push(label);
+        }
+        for parameter in [&parameters.varargs, &parameters.kwargs]
+            .into_iter()
+            .flatten()
+        {
+            let label = parameter
+                .annotation
+                .as_ref()
+                .map(|annotation| self.session.intern_diagnostic_label(annotation))
+                .transpose()?;
+            parameter_labels.push(label);
+        }
         let mut globals = Vec::new();
-        for (name, register) in self
+        for (index, (name, register)) in self
             .code
             .variables
             .iter()
             .zip(self.code.variable_registers.iter().copied())
+            .enumerate()
         {
             self.session
                 .allocate_temporary(size_of::<(String, u32)>() as u64 + name.len() as u64)?;
             globals
                 .try_reserve(1)
                 .map_err(|_| Error::internal("global binding allocation failed"))?;
-            globals.push((name.clone(), register));
+            globals.push((name.clone(), register, self.labels[index]));
         }
         let mut outer_scopes = Vec::new();
         if self.in_function {
             outer_scopes.push(OuterScope {
                 locals: self.code.variables.clone(),
+                labels: self.labels.clone(),
                 globals: self.global_declarations.clone(),
             });
             outer_scopes.extend(self.outer_scopes.clone());
@@ -3903,6 +4122,8 @@ impl CodeGenerator<'_, '_> {
             global_declarations: Vec::new(),
             nonlocal_declarations: Vec::new(),
             captures: Vec::new(),
+            labels: Vec::new(),
+            capture_labels: Vec::new(),
             in_function: true,
         };
         let generated = (|| {
@@ -3945,6 +4166,9 @@ impl CodeGenerator<'_, '_> {
                 Some(Err(error)) => return Err(error),
                 None => None,
             };
+            for (index, label) in parameter_labels.iter().copied().enumerate() {
+                generator.labels[index] = label;
+            }
             let parameter_names = generator.code.variables.clone();
             generator.validate_declaration_order(body, &parameter_names)?;
             generator.predeclare_statements(body)?;
@@ -3990,8 +4214,17 @@ impl CodeGenerator<'_, '_> {
                 parameters: names,
                 required,
                 varargs,
+                varargs_name: parameters
+                    .varargs
+                    .as_ref()
+                    .map(|parameter| parameter.name.clone()),
                 kwargs,
+                kwargs_name: parameters
+                    .kwargs
+                    .as_ref()
+                    .map(|parameter| parameter.name.clone()),
                 captures: std::mem::take(&mut generator.captures),
+                return_label: None,
                 code: std::mem::take(&mut generator.code),
             })
         })();
@@ -4036,8 +4269,12 @@ impl CodeGenerator<'_, '_> {
     fn statement(&mut self, statement: &Statement) -> Result<(), Error> {
         match statement {
             Statement::Assignment { target, value } => {
+                let label = self.expression_label(value)?;
                 let value = self.expression(value)?;
                 self.bind_target(target, value)?;
+                if let Target::Name(name) = target {
+                    self.set_label(name, label)?;
+                }
             }
             Statement::AugmentedAssignment {
                 target,
@@ -4070,6 +4307,7 @@ impl CodeGenerator<'_, '_> {
                     })?;
                 }
                 Expression::GetAttribute { target, name } => {
+                    let diagnostic_label = self.expression_label(target)?;
                     let record = self.expression(target)?;
                     let attribute = self.call_keyword(name)?;
                     let left = self.temporary()?;
@@ -4077,6 +4315,7 @@ impl CodeGenerator<'_, '_> {
                         dst: left,
                         target: record,
                         attribute,
+                        diagnostic_label,
                     })?;
                     let right = self.expression(value)?;
                     let result = self.temporary()?;
@@ -4085,6 +4324,7 @@ impl CodeGenerator<'_, '_> {
                         target: record,
                         attribute,
                         value: result,
+                        diagnostic_label,
                     })?;
                 }
                 _ => return Err(Error::internal("invalid augmented assignment target")),
@@ -4106,6 +4346,7 @@ impl CodeGenerator<'_, '_> {
             }
             Statement::Schema { name, fields } => {
                 let fields_start = self.code.field_operands.len() as u32;
+                let mut label_fields = Vec::new();
                 for field in fields {
                     let name_register = self.text_operand(&field.name)?;
                     let contract = match &field.annotation {
@@ -4113,10 +4354,14 @@ impl CodeGenerator<'_, '_> {
                         None => ContractOperand {
                             tag: Some(ContractTag::Any),
                             register: u32::MAX,
+                            label: None,
                         },
                     };
                     self.session
                         .allocate_temporary(size_of::<FieldOperand>() as u64)?;
+                    if let Some(label) = contract.label {
+                        label_fields.push((field.name.clone(), label));
+                    }
                     self.code.field_operands.push(FieldOperand {
                         name: name_register,
                         contract,
@@ -4130,6 +4375,8 @@ impl CodeGenerator<'_, '_> {
                     fields_len,
                 })?;
                 self.bind_target(&Target::Name(name.clone()), dst)?;
+                let label = self.session.intern_schema_label(name, label_fields)?;
+                self.set_label(name, Some(label))?;
             }
             Statement::AnnotatedAssignment {
                 name,
@@ -4148,12 +4395,15 @@ impl CodeGenerator<'_, '_> {
                     src,
                 })?;
                 self.store_name(name, dst, false)?;
+                let label = self.session.intern_diagnostic_label(annotation)?;
+                self.set_label(name, Some(label))?;
             }
             Statement::AttributeAssignment {
                 target,
                 name,
                 value,
             } => {
+                let diagnostic_label = self.expression_label(target)?;
                 let target = self.expression(target)?;
                 let attribute = self.call_keyword(name)?;
                 let value = self.expression(value)?;
@@ -4161,6 +4411,7 @@ impl CodeGenerator<'_, '_> {
                     target,
                     attribute,
                     value,
+                    diagnostic_label,
                 })?;
             }
             Statement::Pass => {}
@@ -4235,11 +4486,14 @@ impl CodeGenerator<'_, '_> {
                     parameters: Vec::new(),
                     required: 0,
                     varargs: None,
+                    varargs_name: None,
                     kwargs: None,
+                    kwargs_name: None,
                     captures: Vec::new(),
+                    return_label: None,
                     code: CodeUnit::default(),
                 });
-                let function = self.compile_function(name, parameters, body, *nodes)?;
+                let mut function = self.compile_function(name, parameters, body, *nodes)?;
                 let captures_start = self.code.cell_operands.len() as u32;
                 for capture in &function.captures {
                     let cell = self
@@ -4249,6 +4503,7 @@ impl CodeGenerator<'_, '_> {
                     self.code.cell_operands.push(cell);
                 }
                 let captures_len = function.captures.len() as u32;
+                function.return_label = return_contract.label;
                 self.session.functions[definition as usize] = function;
                 let mut value = self.temporary()?;
                 self.emit(Instruction::MakeFunction {
@@ -4274,6 +4529,7 @@ impl CodeGenerator<'_, '_> {
                         target: decorator,
                         arguments_start,
                         arguments_len: 1,
+                        diagnostic_label: None,
                     })?;
                     value = dst;
                 }
@@ -4293,11 +4549,15 @@ impl CodeGenerator<'_, '_> {
                 branches,
                 else_body,
             } => {
+                let entry_labels = self.labels.clone();
+                let mut outcomes = Vec::new();
                 let mut exits = Vec::new();
                 for (index, (test, body)) in branches.iter().enumerate() {
+                    self.labels = entry_labels.clone();
                     let src = self.expression(test)?;
                     let next_branch = self.emit(Instruction::JumpIfFalse { src, target: 0 })?;
                     self.statements(body)?;
+                    outcomes.push(self.labels.clone());
                     if index + 1 < branches.len() || !else_body.is_empty() {
                         self.session.allocate_temporary(4)?;
                         exits.push(self.emit(Instruction::Jump { target: 0 })?);
@@ -4305,7 +4565,10 @@ impl CodeGenerator<'_, '_> {
                     let target = self.current_target()?;
                     self.patch_jump(next_branch, target)?;
                 }
+                self.labels = entry_labels;
                 self.statements(else_body)?;
+                outcomes.push(self.labels.clone());
+                self.labels = Self::join_labels(&outcomes);
                 let target = self.current_target()?;
                 for jump in exits {
                     self.patch_jump(jump, target)?;
@@ -4316,6 +4579,9 @@ impl CodeGenerator<'_, '_> {
                 body,
                 else_body,
             } => {
+                let entry_labels = self.labels.clone();
+                self.clear_assigned_labels(body)?;
+                let head_labels = self.labels.clone();
                 let start = self.current_target()?;
                 let src = self.expression(test)?;
                 let exit = self.emit(Instruction::JumpIfFalse { src, target: 0 })?;
@@ -4332,7 +4598,10 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::Jump { target: start })?;
                 let normal_exit = self.current_target()?;
                 self.patch_jump(exit, normal_exit)?;
+                self.labels = head_labels;
                 self.statements(else_body)?;
+                self.labels = entry_labels;
+                self.clear_assigned_labels(std::slice::from_ref(statement))?;
                 let end = self.current_target()?;
                 for jump in context.break_jumps {
                     self.patch_jump(jump, end)?;
@@ -4344,6 +4613,10 @@ impl CodeGenerator<'_, '_> {
                 body,
                 else_body,
             } => {
+                let entry_labels = self.labels.clone();
+                self.clear_target_labels(target)?;
+                self.clear_assigned_labels(body)?;
+                let head_labels = self.labels.clone();
                 let source = self.expression(iterable)?;
                 let iterator = self.code.iterator_count;
                 self.code.iterator_count = self
@@ -4389,7 +4662,10 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::Jump { target: start })?;
                 let normal_exit = self.current_target()?;
                 self.patch_iter_no_value(next, normal_exit)?;
+                self.labels = head_labels;
                 self.statements(else_body)?;
+                self.labels = entry_labels;
+                self.clear_assigned_labels(std::slice::from_ref(statement))?;
                 let drop = self.current_target()?;
                 self.emit(Instruction::IterDrop { iterator })?;
                 let end = self.current_target()?;
@@ -4429,10 +4705,17 @@ impl CodeGenerator<'_, '_> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticLabel {
+    text: String,
+    fields: Vec<(String, u32)>,
+}
+
 #[derive(Debug)]
 pub struct CompiledProgram {
     pub code: CodeUnit,
     pub functions: Vec<FunctionDefinition>,
+    diagnostic_names: Vec<DiagnosticLabel>,
     receipts: Vec<AllocationReceipt>,
     compile_work: u64,
     constant_unit: usize,
@@ -4454,6 +4737,21 @@ impl Trace for CompiledProgram {
 impl CompiledProgram {
     pub fn compile_work(&self) -> u64 {
         self.compile_work
+    }
+
+    pub fn diagnostic_name(&self, index: Option<u32>) -> Option<&str> {
+        self.diagnostic_names
+            .get(index? as usize)
+            .map(|label| label.text.as_str())
+    }
+
+    pub fn diagnostic_field_label(&self, index: Option<u32>, field: &str) -> Option<u32> {
+        self.diagnostic_names
+            .get(index? as usize)?
+            .fields
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, label)| *label)
     }
 
     pub(crate) fn code_unit(&self, function: Option<u32>) -> Result<&CodeUnit, Error> {
@@ -5009,6 +5307,8 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         global_declarations: Vec::new(),
         nonlocal_declarations: Vec::new(),
         captures: Vec::new(),
+        labels: Vec::new(),
+        capture_labels: Vec::new(),
         in_function: false,
     };
     let generated = (|| {
@@ -5034,13 +5334,20 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         for receipt in generator.receipts.drain(..) {
             generator.session.meter.release_scratch(receipt);
         }
+        for receipt in generator.session.diagnostic_receipts.drain(..) {
+            generator.session.meter.release_scratch(receipt);
+        }
         generator.session.release_temporary();
         return Err(error);
     }
     generator.session.release_temporary();
+    generator
+        .receipts
+        .append(&mut generator.session.diagnostic_receipts);
     Ok(CompiledProgram {
         code: generator.code,
         functions: std::mem::take(&mut generator.session.functions),
+        diagnostic_names: std::mem::take(&mut generator.session.diagnostic_names),
         receipts: generator.receipts,
         compile_work: generator.session.work_used,
         constant_unit: 0,

@@ -232,7 +232,9 @@ pub struct FunctionValue {
     pub(crate) defaults: Vec<Value>,
     pub(crate) captures: Vec<Handle>,
     pub(crate) parameter_contracts: Vec<Option<Contract>>,
+    pub(crate) parameter_contract_labels: Vec<Option<u32>>,
     pub(crate) return_contract: Option<Contract>,
+    pub(crate) return_contract_label: Option<u32>,
 }
 
 impl FunctionValue {

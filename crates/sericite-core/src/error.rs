@@ -39,9 +39,25 @@ pub enum ResourceKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticData {
+    text: String,
+}
+
+impl DiagnosticData {
+    pub fn new(text: String) -> Self {
+        Self { text }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub kind: ErrorKind,
     pub message: &'static str,
+    pub diagnostic: Option<DiagnosticData>,
     pub account: Option<AccountId>,
     pub resource: Option<ResourceKind>,
 }
@@ -51,6 +67,7 @@ impl Error {
         Self {
             kind,
             message,
+            diagnostic: None,
             account: None,
             resource: None,
         }
@@ -64,6 +81,7 @@ impl Error {
         Self {
             kind: ErrorKind::ResourceExhausted,
             message,
+            diagnostic: None,
             account: Some(account),
             resource: Some(resource),
         }
@@ -77,6 +95,7 @@ impl Error {
         Self {
             kind: ErrorKind::CompileResourceExhausted,
             message,
+            diagnostic: None,
             account: None,
             resource: Some(resource),
         }
@@ -120,6 +139,25 @@ impl Error {
 
     pub const fn attribute(message: &'static str) -> Self {
         Self::new(ErrorKind::AttributeError, message)
+    }
+
+    pub fn text(&self) -> &str {
+        self.diagnostic
+            .as_ref()
+            .map_or(self.message, DiagnosticData::text)
+    }
+
+    pub fn contract_diagnostic(text: String) -> Self {
+        Self::new(ErrorKind::ContractError, "contract requirement failed").with_diagnostic(text)
+    }
+
+    pub fn attribute_diagnostic(text: String) -> Self {
+        Self::new(ErrorKind::AttributeError, "attribute access failed").with_diagnostic(text)
+    }
+
+    pub fn with_diagnostic(mut self, text: String) -> Self {
+        self.diagnostic = Some(DiagnosticData::new(text));
+        self
     }
 
     pub const fn internal(message: &'static str) -> Self {

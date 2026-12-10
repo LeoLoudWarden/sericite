@@ -295,6 +295,7 @@ impl NativeCallJob {
 
     pub fn call(
         function: NativeFunction,
+        diagnostic_label: Option<u32>,
         arguments: &[u32],
         registers: &[Option<Value>],
         meter: &mut Meter<'_>,
@@ -355,7 +356,7 @@ impl NativeCallJob {
                 let schema = Self::argument(arguments, registers, 0)?;
                 let data = Self::argument(arguments, registers, 1)?;
                 Ok(Self {
-                    phase: NativePhase::Wrap(WrapJob::new(schema, data, meter)?),
+                    phase: NativePhase::Wrap(WrapJob::new(schema, data, diagnostic_label, meter)?),
                     finished: false,
                 })
             }
@@ -497,7 +498,11 @@ impl NativeCallJob {
         }
     }
 
-    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<ReturnPayload>, Error> {
+    pub fn step_with(
+        &mut self,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<ReturnPayload>, Error> {
         if self.finished {
             return Err(Error::internal("native call job has already finished"));
         }
@@ -577,7 +582,7 @@ impl NativeCallJob {
                 }
                 Err(error) => Err(error),
             },
-            NativePhase::Wrap(ref mut job) => match job.step(meter)? {
+            NativePhase::Wrap(ref mut job) => match job.step_with(program, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;

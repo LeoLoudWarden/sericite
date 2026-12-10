@@ -115,7 +115,9 @@
     "schema_equality_ignores_declaration_order",
     "wrap_requires_exact_field_set",
     "record_construction_and_unwrap_single_print",
-    "schema_contract_uses_width_check_single_print"
+    "schema_contract_uses_width_check_single_print",
+    "record_constructor_diagnostic_label",
+    "record_attribute_label_merges_to_structure"
   ],
   "unsupported": {
     "arithmetic_precedence_and_right_associative_power": "missing_multi_argument_print",

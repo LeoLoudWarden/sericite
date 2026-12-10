@@ -370,3 +370,14 @@ ContractCheckJob 每检查一个值/契约节点计 work 1；schema 字段名查
 Schema/Record 深比较复用 DeepCompareJob：每访问结构节点、字段候选和字段值按既有节点与字符串比较规则收费，字段声明顺序不参与 schema 相等。渲染复用固定 64 帧的 SequencePrintJob，字段名、标点、契约名和嵌套值逐字节收取 work/output；record 和 schema 循环分别显示 `record(...)`、`schema(...)`，深度降级规则不变。
 
 新增 pending 的契约现场、schema 字段名、嵌套契约、record schema 与字段值全部进入 Trace、普通 dispose 和增量 DisposalJob。专项测试覆盖逐片 GC、多个中止点、精确 `k-1/k` work，以及每个续跑片最多一个工作单位。
+
+
+## 实现附录：阶段 3.20a 诊断标签与自有诊断数据
+
+CompiledProgram 保存独立的诊断标签表。普通注解标签只含文本；`class` 结构标签另含字段名到注解标签 ID 的映射。每个新标签和字段文本按实际字节计入持久编译产物，查找已有标签按实际候选项计 compile work。标签 ID 保存在 ContractOperand、Call、NativeCall(wrap)、GetAttribute、SetAttribute 和函数定义中，不进入 Value、对象相等或活性寄存器集合。
+
+标签环境的名字查找、捕获、赋值和分支合流按实际处理的名字计 compile work。`if` 仅合并完全相同 ID；`while/for` 的头部和出口清除按实际赋值目标计量。循环与分支不新增运行期指令，因此不改变既有执行 work。
+
+DiagnosticData 自有动态错误文本，静态错误仍使用 `&'static str`，无需为普通错误分配诊断对象。结构诊断复用 SequencePrintJob 和 TextRenderSink，schema/record 形状、字段名和实际类型按既有节点及文本字节收费；复制到自有文本时每字节另计 work 1。临时 String Handle 在复制后立即释放，失败时同时中止 PrintJob 和 sink。动态文本不再引用 VM 堆，因此错误返回和程序销毁顺序不会使其失效。
+
+构造错误按 schema 调用标签显示 `P()`，字段错误按表达式标签的字段映射显示注解标签；没有可靠映射时使用结构文本。参数、返回值、带注解赋值、成员字段和 `wrap` 均复用同一诊断渲染路径，不建立第二套未计量格式化器。跨 VM 标签脱敏不属于本阶段，后续必须与 addon 的名称可见性一起设计。

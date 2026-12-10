@@ -91,6 +91,7 @@ pub struct CallOperand {
 pub struct ContractOperand {
     pub tag: Option<ContractTag>,
     pub register: u32,
+    pub label: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,12 +217,14 @@ pub enum Instruction {
         function: NativeFunction,
         arguments_start: u32,
         arguments_len: u32,
+        diagnostic_label: Option<u32>,
     },
     Call {
         continuation: CallContinuation,
         target: u32,
         arguments_start: u32,
         arguments_len: u32,
+        diagnostic_label: Option<u32>,
     },
     MakeFunction {
         dst: u32,
@@ -247,11 +250,13 @@ pub enum Instruction {
         dst: u32,
         target: u32,
         attribute: u32,
+        diagnostic_label: Option<u32>,
     },
     SetAttribute {
         target: u32,
         attribute: u32,
         value: u32,
+        diagnostic_label: Option<u32>,
     },
     LoadCell {
         dst: u32,
@@ -325,7 +330,10 @@ pub struct FunctionDefinition {
     pub parameters: Vec<String>,
     pub required: usize,
     pub varargs: Option<usize>,
+    pub varargs_name: Option<String>,
     pub kwargs: Option<usize>,
+    pub kwargs_name: Option<String>,
     pub captures: Vec<String>,
+    pub return_label: Option<u32>,
     pub code: CodeUnit,
 }

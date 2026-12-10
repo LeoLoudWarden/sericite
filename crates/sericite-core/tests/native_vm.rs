@@ -171,11 +171,12 @@ fn native_vm_copy_slices_are_bounded_and_abort_releases_the_handle() {
         let registers = [Some(Value::String(source))];
         let arguments = [0_u32];
         let mut job =
-            NativeCallJob::call(NativeFunction::Vm, &arguments, &registers, &mut meter).unwrap();
+            NativeCallJob::call(NativeFunction::Vm, None, &arguments, &registers, &mut meter)
+                .unwrap();
         let mut steps = 0;
         let output = loop {
             let before = meter.account_work(root).unwrap();
-            let progress = job.step(&mut meter).unwrap();
+            let progress = job.step_with(&program, &mut meter).unwrap();
             steps += 1;
             let charged = meter.account_work(root).unwrap() - before;
             if steps <= 3 {

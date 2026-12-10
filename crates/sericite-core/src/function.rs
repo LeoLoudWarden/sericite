@@ -1,5 +1,6 @@
 use crate::accounting::{AllocationReceipt, Meter};
 use crate::compiler::CompiledProgram;
+use crate::diagnostic::{contract_violation, string_text};
 use crate::dict::DictAccessJob;
 use crate::error::Error;
 use crate::heap::Handle;
@@ -240,11 +241,16 @@ impl FunctionBuildJob {
             meter.work(1)?;
             if contract_index + 1 == self.contracts_len {
                 meter.function_mut(self.output)?.return_contract = contract;
+                meter.function_mut(self.output)?.return_contract_label = operand.label;
             } else {
                 meter
                     .function_mut(self.output)?
                     .parameter_contracts
                     .push(contract);
+                meter
+                    .function_mut(self.output)?
+                    .parameter_contract_labels
+                    .push(operand.label);
             }
             self.position += 1;
             return Ok(Progress::Continue);
@@ -297,11 +303,21 @@ pub(crate) enum CallCompletion {
     Value { value: Value, created: Vec<Handle> },
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FunctionCallSpec {
+    pub(crate) continuation: CallContinuation,
+    pub(crate) diagnostic_label: Option<u32>,
+    pub(crate) operands_start: u32,
+    pub(crate) operands_len: usize,
+    pub(crate) depth: u32,
+}
+
 #[derive(Debug)]
 pub(crate) struct FunctionCallJob {
     target: Handle,
     definition: u32,
     schema: Option<Handle>,
+    diagnostic_label: Option<u32>,
     record: Option<Handle>,
     contract_check: Option<ContractCheckJob>,
     contract_value: Option<Value>,
@@ -339,13 +355,17 @@ pub(crate) struct FunctionCallJob {
 impl FunctionCallJob {
     pub(crate) fn new(
         target: Value,
-        continuation: CallContinuation,
-        operands_start: u32,
-        operands_len: usize,
-        depth: u32,
+        spec: FunctionCallSpec,
         program: &CompiledProgram,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
+        let FunctionCallSpec {
+            continuation,
+            diagnostic_label,
+            operands_start,
+            operands_len,
+            depth,
+        } = spec;
         meter.work(1)?;
         let schema = match target {
             Value::Schema(handle) => Some(handle),
@@ -450,6 +470,7 @@ impl FunctionCallJob {
             target,
             definition: definition_index,
             schema,
+            diagnostic_label,
             record: None,
             contract_check: None,
             contract_value: None,
@@ -497,6 +518,31 @@ impl FunctionCallJob {
         }
     }
 
+    fn schema_call_name(&self, program: &CompiledProgram) -> String {
+        format!(
+            "{}()",
+            program
+                .diagnostic_name(self.diagnostic_label)
+                .unwrap_or("schema")
+        )
+    }
+
+    fn schema_field_error(
+        &self,
+        action: &str,
+        field: Handle,
+        quoted: bool,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<Error, Error> {
+        let field = string_text(field, meter)?;
+        let suffix = if quoted { "'" } else { "" };
+        Ok(Error::contract_diagnostic(format!(
+            "{} {action}{field}{suffix}",
+            self.schema_call_name(program)
+        )))
+    }
+
     fn operand(
         unit: &CodeUnit,
         registers: &[Option<Value>],
@@ -532,14 +578,28 @@ impl FunctionCallJob {
         Ok(())
     }
 
-    fn finish_write(&mut self) -> Result<bool, Error> {
+    fn finish_write(
+        &mut self,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, Error> {
         let matched = self
             .write
             .as_ref()
             .and_then(DictAccessJob::matched)
             .unwrap_or(false);
+        let key = self.write.as_ref().map(|job| job.key());
         self.write = None;
         if self.reject_duplicate_write && matched {
+            if self.schema.is_some() {
+                return Err(self.schema_field_error(
+                    "got multiple values for field '",
+                    key.unwrap().as_string().unwrap(),
+                    true,
+                    program,
+                    meter,
+                )?);
+            }
             return Err(self.argument_error("keyword argument was provided more than once"));
         }
         Ok(matched)
@@ -569,7 +629,40 @@ impl FunctionCallJob {
             match job.step(meter)? {
                 Progress::Continue => return Ok(Progress::Continue),
                 Progress::Done(false) => {
-                    return Err(Error::contract("value does not satisfy its contract"));
+                    if self.phase == CallPhase::CheckRecordFields {
+                        let field =
+                            meter.schema(self.schema.unwrap())?.fields[self.positional_index];
+                        let name = string_text(field.name, meter)?;
+                        return Err(contract_violation(
+                            &format!("field {name}"),
+                            field.contract,
+                            program.diagnostic_name(
+                                program.diagnostic_field_label(self.diagnostic_label, &name),
+                            ),
+                            self.contract_value.unwrap(),
+                            meter,
+                        )?);
+                    }
+                    let definition = definition.unwrap();
+                    let contract = meter.function(self.target)?.parameter_contracts
+                        [self.parameter_index]
+                        .unwrap();
+                    let label = meter.function(self.target)?.parameter_contract_labels
+                        [self.parameter_index];
+                    let parameter_name = if self.parameter_index < definition.parameters.len() {
+                        &definition.parameters[self.parameter_index]
+                    } else if definition.varargs == Some(self.parameter_index) {
+                        definition.varargs_name.as_ref().unwrap()
+                    } else {
+                        definition.kwargs_name.as_ref().unwrap()
+                    };
+                    return Err(contract_violation(
+                        &format!("argument {} of {}", parameter_name, definition.name),
+                        contract,
+                        program.diagnostic_name(label),
+                        self.contract_value.unwrap(),
+                        meter,
+                    )?);
                 }
                 Progress::Done(true) => {
                     self.contract_check = None;
@@ -596,7 +689,7 @@ impl FunctionCallJob {
         }
         if let Some(job) = &mut self.write {
             if job.step(meter)? == Progress::Done(Value::None) {
-                self.finish_write()?;
+                self.finish_write(program, meter)?;
                 if self.phase == CallPhase::Collect
                     && self.expansion.is_none()
                     && self.mapping_index == 0
@@ -712,6 +805,14 @@ impl FunctionCallJob {
                 if self.positional_index < parameter_count {
                     self.bindings[self.positional_index] = Some(value);
                 } else if definition.is_none_or(|definition| definition.varargs.is_none()) {
+                    if self.schema.is_some() {
+                        return Err(Error::contract_diagnostic(format!(
+                            "{} takes {} positional argument(s), got {}",
+                            self.schema_call_name(program),
+                            parameter_count,
+                            length
+                        )));
+                    }
                     return Err(self.argument_error("too many positional arguments"));
                 }
                 self.positional_index += 1;
@@ -728,6 +829,16 @@ impl FunctionCallJob {
                 };
                 if self.keyword_candidate == parameter_count {
                     if definition.is_none_or(|definition| definition.kwargs.is_none()) {
+                        if self.schema.is_some() {
+                            let key = meter.dict(self.keywords)?.entries[self.keyword_index].key;
+                            return Err(self.schema_field_error(
+                                "got unexpected field '",
+                                key.as_string().unwrap(),
+                                true,
+                                program,
+                                meter,
+                            )?);
+                        }
                         return Err(self.argument_error("unexpected keyword argument"));
                     }
                     let key = meter.dict(self.keywords)?.entries[self.keyword_index].key;
@@ -770,6 +881,15 @@ impl FunctionCallJob {
                 }
                 meter.work(1)?;
                 if self.bindings[self.keyword_candidate].is_some() {
+                    if self.schema.is_some() {
+                        return Err(self.schema_field_error(
+                            "got multiple values for field '",
+                            key_handle,
+                            true,
+                            program,
+                            meter,
+                        )?);
+                    }
                     return Err(self.argument_error("argument was bound more than once"));
                 }
                 self.bindings[self.keyword_candidate] = Some(value);
@@ -790,8 +910,15 @@ impl FunctionCallJob {
                 }
                 meter.work(1)?;
                 if self.bindings[self.default_index].is_none() {
-                    if self.schema.is_some() {
-                        return Err(Error::contract("missing record field"));
+                    if let Some(schema) = self.schema {
+                        let field = meter.schema(schema)?.fields[self.default_index].name;
+                        return Err(self.schema_field_error(
+                            "missing field(s): ",
+                            field,
+                            false,
+                            program,
+                            meter,
+                        )?);
                     }
                     let definition = definition.unwrap();
                     if self.default_index < definition.required {
@@ -1022,14 +1149,34 @@ impl FrameReturnJob {
             .expect("function frame continuation is missing")
     }
 
-    pub(crate) fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<ReturnPayload>, Error> {
+    pub(crate) fn step_with(
+        &mut self,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<ReturnPayload>, Error> {
         if let Some(job) = &mut self.contract_check {
             match job.step(meter)? {
                 Progress::Continue => return Ok(Progress::Continue),
                 Progress::Done(false) => {
-                    return Err(Error::contract(
-                        "return value does not satisfy its contract",
-                    ));
+                    let FrameCode::Function(definition) = self.frame.code else {
+                        return Err(Error::internal(
+                            "return contract is attached to a root frame",
+                        ));
+                    };
+                    let definition = program.function_definition(definition)?;
+                    let contract = self.frame.return_contract.unwrap();
+                    let label = definition.return_label;
+                    let value = match self.payload {
+                        ReturnPayload::Value(value) => value,
+                        ReturnPayload::Vacuum => Value::None,
+                    };
+                    return Err(contract_violation(
+                        &format!("return value of {}", definition.name),
+                        contract,
+                        program.diagnostic_name(label),
+                        value,
+                        meter,
+                    )?);
                 }
                 Progress::Done(true) => {
                     self.contract_check = None;

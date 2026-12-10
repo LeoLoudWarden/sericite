@@ -6,12 +6,13 @@ use crate::arithmetic::{
 use crate::compare::CompareJob;
 use crate::compiler::CompiledProgram;
 use crate::deep::{ContainsJob, DeepCompareJob};
+use crate::diagnostic::contract_violation;
 use crate::dict::{DictAccessJob, DictBuildJob};
 use crate::error::Error;
 use crate::float::{NumericJob, NumericOperation, canonicalize, from_bits};
 use crate::function::{
     CallCompletion, Frame, FrameCode, FrameReturnJob, FunctionBuildJob, FunctionCallJob,
-    FunctionOperands,
+    FunctionCallSpec, FunctionOperands,
 };
 use crate::heap::Handle;
 use crate::isa::{CallContinuation, Instruction, VacuumAction};
@@ -101,6 +102,8 @@ pub(crate) struct PendingContract {
     pub(crate) job: ContractCheckJob,
     pub(crate) continuation: CallContinuation,
     pub(crate) value: Value,
+    pub(crate) contract: Contract,
+    pub(crate) label: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -718,7 +721,7 @@ impl RegisterVm {
                         return Ok(Progress::Continue);
                     }
                 },
-                PendingOperation::Native(pending) => match pending.job.step(meter)? {
+                PendingOperation::Native(pending) => match pending.job.step_with(program, meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(outcome) => {
                         let continuation = pending.continuation;
@@ -871,22 +874,30 @@ impl RegisterVm {
                         }
                     }
                 }
-                PendingOperation::Attribute(pending) => match pending.job.step(meter)? {
-                    Progress::Continue => return Ok(Progress::Continue),
-                    Progress::Done(value) => {
-                        if let Some(dst) = pending.dst {
-                            self.registers[dst as usize] = Some(value);
+                PendingOperation::Attribute(pending) => {
+                    match pending.job.step_with(program, meter)? {
+                        Progress::Continue => return Ok(Progress::Continue),
+                        Progress::Done(value) => {
+                            if let Some(dst) = pending.dst {
+                                self.registers[dst as usize] = Some(value);
+                            }
+                            self.pending = None;
+                            self.pc += 1;
+                            self.instructions_retired += 1;
+                            return Ok(Progress::Continue);
                         }
-                        self.pending = None;
-                        self.pc += 1;
-                        self.instructions_retired += 1;
-                        return Ok(Progress::Continue);
                     }
-                },
+                }
                 PendingOperation::Contract(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(false) => {
-                        return Err(Error::contract("value does not satisfy its contract"));
+                        return Err(contract_violation(
+                            "annotated assignment",
+                            pending.contract,
+                            program.diagnostic_name(pending.label),
+                            pending.value,
+                            meter,
+                        )?);
                     }
                     Progress::Done(true) => {
                         let continuation = pending.continuation;
@@ -925,7 +936,7 @@ impl RegisterVm {
                         }
                     }
                 }
-                PendingOperation::FrameReturn(job) => match job.step(meter)? {
+                PendingOperation::FrameReturn(job) => match job.step_with(program, meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(payload) => {
                         let continuation = job.continuation();
@@ -1074,19 +1085,22 @@ impl RegisterVm {
                     job: ContractCheckJob::new(value, contract),
                     continuation,
                     value,
+                    contract,
+                    label: operand.label,
                 }));
             }
             Instruction::GetAttribute {
                 dst,
                 target,
                 attribute,
+                diagnostic_label,
             } => {
                 let target = self.operand(target)?;
                 let name = code
                     .call_keywords
                     .get(attribute as usize)
                     .ok_or_else(|| Error::internal("attribute name is out of bounds"))?;
-                let job = AttributeJob::new(target, name, None)?;
+                let job = AttributeJob::new(target, name, None, diagnostic_label)?;
                 self.pending = Some(PendingOperation::Attribute(PendingAttribute {
                     job,
                     dst: Some(dst),
@@ -1096,6 +1110,7 @@ impl RegisterVm {
                 target,
                 attribute,
                 value,
+                diagnostic_label,
             } => {
                 let target = self.operand(target)?;
                 let value = self.operand(value)?;
@@ -1103,7 +1118,7 @@ impl RegisterVm {
                     .call_keywords
                     .get(attribute as usize)
                     .ok_or_else(|| Error::internal("attribute name is out of bounds"))?;
-                let job = AttributeJob::new(target, name, Some(value))?;
+                let job = AttributeJob::new(target, name, Some(value), diagnostic_label)?;
                 self.pending = Some(PendingOperation::Attribute(PendingAttribute {
                     job,
                     dst: None,
@@ -1543,9 +1558,16 @@ impl RegisterVm {
                 function,
                 arguments_start,
                 arguments_len,
+                diagnostic_label,
             } => {
                 let arguments = Self::native_arguments(code, arguments_start, arguments_len)?;
-                let job = NativeCallJob::call(function, arguments, &self.registers, meter)?;
+                let job = NativeCallJob::call(
+                    function,
+                    diagnostic_label,
+                    arguments,
+                    &self.registers,
+                    meter,
+                )?;
                 self.pending = Some(PendingOperation::Native(PendingNative {
                     job,
                     continuation,
@@ -1556,14 +1578,18 @@ impl RegisterVm {
                 target,
                 arguments_start,
                 arguments_len,
+                diagnostic_label,
             } => {
                 let target = self.operand(target)?;
                 let job = FunctionCallJob::new(
                     target,
-                    continuation,
-                    arguments_start,
-                    arguments_len as usize,
-                    self.frame_depth + 1,
+                    FunctionCallSpec {
+                        continuation,
+                        diagnostic_label,
+                        operands_start: arguments_start,
+                        operands_len: arguments_len as usize,
+                        depth: self.frame_depth + 1,
+                    },
                     program,
                     meter,
                 )?;

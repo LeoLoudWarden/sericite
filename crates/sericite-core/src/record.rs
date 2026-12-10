@@ -1,5 +1,7 @@
 use crate::accounting::{AllocationReceipt, Meter};
 use crate::compare::CompareJob;
+use crate::compiler::CompiledProgram;
+use crate::diagnostic::{contract_violation, missing_attribute};
 use crate::dict::DictAccessJob;
 use crate::error::Error;
 use crate::heap::{Handle, SchemaField};
@@ -306,32 +308,48 @@ enum AttributePhase {
 pub(crate) struct AttributeJob {
     target: Handle,
     name: String,
+    label: Option<u32>,
     value: Option<Value>,
     candidate: usize,
     phase: AttributePhase,
 }
 
 impl AttributeJob {
-    pub(crate) fn new(target: Value, name: &str, value: Option<Value>) -> Result<Self, Error> {
+    pub(crate) fn new(
+        target: Value,
+        name: &str,
+        value: Option<Value>,
+        label: Option<u32>,
+    ) -> Result<Self, Error> {
         let target = target
             .as_record()
             .ok_or_else(|| Error::attribute("value has no record fields"))?;
         Ok(Self {
             target,
             name: name.to_owned(),
+            label,
             value,
             candidate: 0,
             phase: AttributePhase::Find,
         })
     }
 
-    pub(crate) fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+    pub(crate) fn step_with(
+        &mut self,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
         let phase = std::mem::replace(&mut self.phase, AttributePhase::Done);
         match phase {
             AttributePhase::Find => {
                 let schema = meter.record(self.target)?.schema;
                 if self.candidate == meter.schema(schema)?.fields.len() {
-                    return Err(Error::attribute("record field does not exist"));
+                    return Err(missing_attribute(
+                        self.target,
+                        program.diagnostic_name(self.label),
+                        &self.name,
+                        meter,
+                    )?);
                 }
                 self.phase = AttributePhase::Compare {
                     candidate: self.candidate,
@@ -380,7 +398,17 @@ impl AttributeJob {
             AttributePhase::Check { candidate, mut job } => match job.step(meter)? {
                 Progress::Continue => self.phase = AttributePhase::Check { candidate, job },
                 Progress::Done(false) => {
-                    return Err(Error::contract("field value does not satisfy its contract"));
+                    let schema = meter.record(self.target)?.schema;
+                    let field = meter.schema(schema)?.fields[candidate];
+                    return Err(contract_violation(
+                        &format!("field {}", self.name),
+                        field.contract,
+                        program.diagnostic_name(
+                            program.diagnostic_field_label(self.label, &self.name),
+                        ),
+                        self.value.unwrap(),
+                        meter,
+                    )?);
                 }
                 Progress::Done(true) => {
                     meter.record_mut(self.target)?.fields[candidate] = self.value.unwrap();
@@ -492,6 +520,7 @@ enum WrapPhase {
 #[derive(Debug)]
 pub(crate) struct WrapJob {
     schema: Handle,
+    diagnostic_label: Option<u32>,
     data: Handle,
     output: Handle,
     created: Option<Handle>,
@@ -500,7 +529,12 @@ pub(crate) struct WrapJob {
 }
 
 impl WrapJob {
-    pub(crate) fn new(schema: Value, data: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
+    pub(crate) fn new(
+        schema: Value,
+        data: Value,
+        diagnostic_label: Option<u32>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
         meter.work(1)?;
         let schema = schema
             .as_schema()
@@ -514,6 +548,7 @@ impl WrapJob {
         }
         Ok(Self {
             schema,
+            diagnostic_label,
             data,
             output: meter.allocate_record(schema, count)?,
             created: None,
@@ -522,7 +557,11 @@ impl WrapJob {
         })
     }
 
-    pub(crate) fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+    pub(crate) fn step_with(
+        &mut self,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
         let phase = std::mem::replace(&mut self.phase, WrapPhase::Done);
         match phase {
             WrapPhase::Find { index, mut job } => match job.step(meter)? {
@@ -546,7 +585,17 @@ impl WrapJob {
             } => match job.step(meter)? {
                 Progress::Continue => self.phase = WrapPhase::Check { index, value, job },
                 Progress::Done(false) => {
-                    return Err(Error::contract("wrap field does not satisfy its contract"));
+                    let field = meter.schema(self.schema)?.fields[index];
+                    let name = crate::diagnostic::string_text(field.name, meter)?;
+                    return Err(contract_violation(
+                        &format!("field {name}"),
+                        field.contract,
+                        program.diagnostic_name(
+                            program.diagnostic_field_label(self.diagnostic_label, &name),
+                        ),
+                        value,
+                        meter,
+                    )?);
                 }
                 Progress::Done(true) => {
                     meter.record_mut(self.output)?.fields.push(value);

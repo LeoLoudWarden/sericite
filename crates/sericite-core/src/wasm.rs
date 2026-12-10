@@ -117,7 +117,7 @@ fn record_vm(
 }
 
 fn fail(error: Error) -> u32 {
-    let _ = set_output(error.message);
+    let _ = set_output(error.text());
     match error.kind {
         ErrorKind::ResourceExhausted => 1,
         ErrorKind::ConversionError => 2,

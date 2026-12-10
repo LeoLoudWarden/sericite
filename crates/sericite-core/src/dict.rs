@@ -263,6 +263,10 @@ impl DictAccessJob {
         })
     }
 
+    pub fn key(&self) -> Value {
+        self.key
+    }
+
     pub fn matched(&self) -> Option<bool> {
         self.matched
     }
