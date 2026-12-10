@@ -9,6 +9,7 @@ pub(crate) mod directory;
 pub(crate) mod mutation;
 pub(crate) mod path;
 pub(crate) mod transfer;
+pub(crate) mod tree;
 
 pub const WORKSPACE_OVERHEAD_BYTES: u64 = 64;
 pub const WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES: u64 = 64;
@@ -67,6 +68,14 @@ pub(crate) struct WorkspaceDirectoryBatch {
 #[derive(Debug)]
 pub(crate) struct PreparedWorkspaceDirectoryBatch {
     pub(crate) batch: WorkspaceDirectoryBatch,
+    pub(crate) receipt: AllocationReceipt,
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedWorkspaceTree {
+    pub(crate) files: Vec<WorkspaceFile>,
+    pub(crate) directory_batches: Vec<WorkspaceDirectoryBatch>,
+    pub(crate) storage_octets: u64,
     pub(crate) receipt: AllocationReceipt,
 }
 

@@ -14,6 +14,7 @@ use crate::value::{ReturnPayload, Value};
 use crate::vfs::directory::{ListDirJob, MakeDirJob};
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
 use crate::vfs::transfer::{FileTransferJob, FileTransferKind};
+use crate::vfs::tree::{TreeOperationJob, TreeOperationKind};
 use crate::vfs::{WorkspaceQueryJob, WorkspaceQueryKind};
 use crate::vm::RegisterVm;
 
@@ -306,6 +307,7 @@ enum NativePhase {
     MakeDir(MakeDirJob),
     ListDir(ListDirJob),
     FileTransfer(FileTransferJob),
+    TreeOperation(Box<TreeOperationJob>),
     FeedVmInput(FeedInputJob),
     Dict(DictBuildJob),
     Render(ValueRenderJob),
@@ -381,6 +383,54 @@ impl NativeCallJob {
                         output,
                         position: 0,
                     },
+                    finished: false,
+                    waiting_input: false,
+                })
+            }
+            NativeFunction::DeleteDir => {
+                if arguments.len() != 1 {
+                    return Err(Error::type_error("delete_dir requires one path argument"));
+                }
+                meter.work(1)?;
+                let path = Self::argument(arguments, registers, 0)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("path must be a string"))?;
+                Ok(Self {
+                    phase: NativePhase::TreeOperation(Box::new(TreeOperationJob::new(
+                        TreeOperationKind::Delete,
+                        path,
+                        None,
+                        meter,
+                    )?)),
+                    finished: false,
+                    waiting_input: false,
+                })
+            }
+            NativeFunction::RenameDir | NativeFunction::CopyDir => {
+                if arguments.len() != 2 {
+                    return Err(Error::type_error(
+                        "rename_dir/copy_dir requires source and destination arguments",
+                    ));
+                }
+                meter.work(2)?;
+                let old_path = Self::argument(arguments, registers, 0)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("path must be a string"))?;
+                let new_path = Self::argument(arguments, registers, 1)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("path must be a string"))?;
+                let kind = if function == NativeFunction::RenameDir {
+                    TreeOperationKind::Rename
+                } else {
+                    TreeOperationKind::Copy
+                };
+                Ok(Self {
+                    phase: NativePhase::TreeOperation(Box::new(TreeOperationJob::new(
+                        kind,
+                        old_path,
+                        Some(new_path),
+                        meter,
+                    )?)),
                     finished: false,
                     waiting_input: false,
                 })
@@ -581,6 +631,9 @@ impl NativeCallJob {
                     | NativeFunction::ListDir
                     | NativeFunction::RenameFile
                     | NativeFunction::CopyFile
+                    | NativeFunction::DeleteDir
+                    | NativeFunction::RenameDir
+                    | NativeFunction::CopyDir
                     | NativeFunction::Wrap
                     | NativeFunction::Unwrap => unreachable!(),
                 };
@@ -688,6 +741,7 @@ impl NativeCallJob {
             NativePhase::MakeDir(job) => job.trace_handles(visitor),
             NativePhase::ListDir(job) => job.trace_handles(visitor),
             NativePhase::FileTransfer(job) => job.trace_handles(visitor),
+            NativePhase::TreeOperation(job) => job.trace_handles(visitor),
             NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
@@ -713,6 +767,7 @@ impl NativeCallJob {
             NativePhase::MakeDir(job) => job.abort(meter),
             NativePhase::ListDir(job) => job.abort(meter),
             NativePhase::FileTransfer(job) => job.abort(meter),
+            NativePhase::TreeOperation(job) => job.abort(meter),
             NativePhase::FeedVmInput(job) => job.abort(meter),
             NativePhase::Dict(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
@@ -841,6 +896,13 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
+            NativePhase::TreeOperation(ref mut job) => match job.step(workspace, meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
             NativePhase::FeedVmInput(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
@@ -930,6 +992,7 @@ impl Trace for NativeCallJob {
             NativePhase::MakeDir(job) => job.trace_handles(visitor),
             NativePhase::ListDir(job) => job.trace_handles(visitor),
             NativePhase::FileTransfer(job) => job.trace_handles(visitor),
+            NativePhase::TreeOperation(job) => job.trace_handles(visitor),
             NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),

@@ -163,7 +163,9 @@
     "child_vm_does_not_inherit_parent_files",
     "vfs_explicit_directories_and_sorted_unique_listing",
     "vfs_rename_and_copy_file_preserve_expected_sources",
-    "vfs_directory_and_transfer_errors_do_not_overwrite"
+    "vfs_directory_and_transfer_errors_do_not_overwrite",
+    "vfs_recursive_copy_rename_delete_and_empty_directories",
+    "vfs_recursive_path_errors_preserve_source_trees"
   ],
   "unsupported": {
     "comprehension_scope_does_not_replace_outer_name": "missing_ranges",

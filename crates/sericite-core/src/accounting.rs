@@ -12,9 +12,9 @@ use crate::value::{SequenceKind, Value};
 #[cfg(test)]
 use crate::vfs::WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES;
 use crate::vfs::{
-    NormalizedPath, PreparedWorkspaceDirectoryBatch, PreparedWorkspaceFile, VirtualFileSystem,
-    WORKSPACE_OVERHEAD_BYTES, WorkspaceAttachment, WorkspaceDirectoryBatch, WorkspaceFile,
-    WorkspaceOwner,
+    NormalizedPath, PreparedWorkspaceDirectoryBatch, PreparedWorkspaceFile, PreparedWorkspaceTree,
+    VirtualFileSystem, WORKSPACE_OVERHEAD_BYTES, WorkspaceAttachment, WorkspaceDirectoryBatch,
+    WorkspaceFile, WorkspaceOwner,
 };
 
 pub type AccountId = usize;
@@ -1624,6 +1624,44 @@ impl<'a> Meter<'a> {
             .expect("prepared workspace directories were checked above");
         workspace.directory_batches.push(prepared.batch);
         workspace.storage_octets = storage_octets;
+        Ok(())
+    }
+
+    pub(crate) fn commit_workspace_tree(
+        &mut self,
+        handle: Handle,
+        prepared: &mut Option<PreparedWorkspaceTree>,
+    ) -> Result<(), Error> {
+        self.workspace(handle)?;
+        let prepared_ref = prepared
+            .as_ref()
+            .ok_or_else(|| Error::internal("prepared workspace tree is missing"))?;
+        let (route, old_bytes) = {
+            let (workspace, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
+            if receipt.route != prepared_ref.receipt.route {
+                return Err(Error::internal(
+                    "workspace tree allocation route changed before commit",
+                ));
+            }
+            let old_bytes = receipt
+                .bytes
+                .checked_sub(WORKSPACE_OVERHEAD_BYTES)
+                .ok_or_else(|| Error::internal("workspace tree receipt is too small"))?;
+            receipt.bytes = WORKSPACE_OVERHEAD_BYTES
+                .checked_add(prepared_ref.receipt.bytes)
+                .ok_or_else(|| Error::internal("workspace tree receipt overflow"))?;
+            let mut prepared = prepared
+                .take()
+                .expect("prepared workspace tree was checked above");
+            std::mem::swap(&mut workspace.files, &mut prepared.files);
+            std::mem::swap(
+                &mut workspace.directory_batches,
+                &mut prepared.directory_batches,
+            );
+            workspace.storage_octets = prepared.storage_octets;
+            (receipt.route.clone(), old_bytes)
+        };
+        self.ledger.release_bytes(&route, old_bytes);
         Ok(())
     }
 

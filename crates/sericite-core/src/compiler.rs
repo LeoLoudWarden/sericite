@@ -1298,6 +1298,9 @@ impl Parser<'_, '_, '_, '_> {
                         | "list_dir"
                         | "rename_file"
                         | "copy_file"
+                        | "delete_dir"
+                        | "rename_dir"
+                        | "copy_dir"
                         | "int"
                         | "float"
                         | "bool"
@@ -1780,6 +1783,9 @@ impl Parser<'_, '_, '_, '_> {
                     | "list_dir"
                     | "rename_file"
                     | "copy_file"
+                    | "delete_dir"
+                    | "rename_dir"
+                    | "copy_dir"
                     | "int"
                     | "float"
                     | "bool"
@@ -4110,6 +4116,9 @@ impl CodeGenerator<'_, '_> {
                     "list_dir" => NativeFunction::ListDir,
                     "rename_file" => NativeFunction::RenameFile,
                     "copy_file" => NativeFunction::CopyFile,
+                    "delete_dir" => NativeFunction::DeleteDir,
+                    "rename_dir" => NativeFunction::RenameDir,
+                    "copy_dir" => NativeFunction::CopyDir,
                     "int" => NativeFunction::Int,
                     "float" => NativeFunction::Float,
                     "bool" => NativeFunction::Bool,

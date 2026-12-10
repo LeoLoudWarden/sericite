@@ -276,3 +276,68 @@ fn directory_operations_validate_arity_and_path_types() {
         assert_eq!(execute(source).unwrap_err().kind, ErrorKind::TypeError);
     }
 }
+
+#[test]
+fn recursive_copy_rename_and_delete_preserve_empty_directories_and_siblings() {
+    let stdout = execute(
+        "make_dir('/tree/empty/nested')\nwrite_file('/tree/a.txt', 'a')\nwrite_file('/tree/nested/b.txt', 'bb')\nwrite_file('/other/keep.txt', 'keep')\ncopy_dir('/tree', '/copy')\nprint(read_file('/tree/nested/b.txt'))\nprint(read_file('/copy/nested/b.txt'))\nprint(path_exists('/copy/empty/nested'))\nrename_dir('/copy', '/moved')\nprint(path_exists('/copy'))\nprint(list_dir('/moved/empty'))\ndelete_dir('/moved/empty/nested')\nprint(list_dir('/moved/empty'))\ndelete_dir('/moved')\nprint(path_exists('/moved'))\nprint(read_file('/other/keep.txt'))\ndelete_dir('/tree')\nprint(path_exists('/tree'))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "bb\nbb\nTrue\nFalse\n['nested']\n[]\nFalse\nkeep\nFalse\n"
+    );
+}
+
+#[test]
+fn recursive_operations_reject_invalid_paths_without_mutating_sources() {
+    let stdout = execute(
+        "write_file('/tree/file.txt', 'source')\nwrite_file('/plain.txt', 'plain')\nwrite_file('/existing/file.txt', 'existing')\nwrite_file('/parent', 'file')\ntry:\n    delete_dir('/missing')\nexcept file_not_found:\n    print('missing')\ntry:\n    delete_dir('/plain.txt')\nexcept not_directory:\n    print('delete file')\ntry:\n    rename_dir('/plain.txt', '/new')\nexcept not_directory:\n    print('rename file')\ntry:\n    copy_dir('/plain.txt', '/new')\nexcept not_directory:\n    print('copy file')\ntry:\n    rename_dir('/tree', '/existing')\nexcept file_exists:\n    print('existing')\ntry:\n    copy_dir('/tree', '/plain.txt')\nexcept file_exists:\n    print('dest file')\ntry:\n    rename_dir('/tree', '/tree/new')\nexcept runtime_error:\n    print('inside rename')\ntry:\n    copy_dir('/tree', '/tree/new')\nexcept runtime_error:\n    print('inside copy')\ntry:\n    delete_dir('/')\nexcept runtime_error:\n    print('delete root')\ntry:\n    rename_dir('/tree', '/')\nexcept runtime_error:\n    print('dest root')\ntry:\n    copy_dir('/', '/new')\nexcept runtime_error:\n    print('source root')\ntry:\n    copy_dir('/tree', '/parent/child')\nexcept not_directory:\n    print('parent')\nprint(read_file('/tree/file.txt'))\nprint(read_file('/plain.txt'))\nprint(read_file('/existing/file.txt'))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "missing\ndelete file\nrename file\ncopy file\nexisting\ndest file\ninside rename\ninside copy\ndelete root\ndest root\nsource root\nparent\nsource\nplain\nexisting\n"
+    );
+}
+
+#[test]
+fn recursive_copy_enforces_file_limits_and_rename_allows_non_growth() {
+    let stdout = execute_with_limits(
+        "write_file('/tree/a', 'a')\ntry:\n    copy_dir('/tree', '/copy')\nexcept file_limit_error:\n    print('count')\nprint(path_exists('/copy'))\nprint(read_file('/tree/a'))\n",
+        ResourceLimits {
+            max_workspace_files: 1,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "count\nFalse\na\n");
+
+    let source = "write_file('/aa/a', 'x')\nrename_dir('/aa', '/bb')\nprint(read_file('/bb/a'))\ntry:\n    rename_dir('/bb', '/longer')\nexcept file_limit_error:\n    print('limited')\nprint(read_file('/bb/a'))\ndelete_dir('/bb')\nprint(path_exists('/bb'))\n";
+    let stdout = execute_with_limits(
+        source,
+        ResourceLimits {
+            max_workspace_octets: 70,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "x\nlimited\nx\nFalse\n");
+}
+
+#[test]
+fn recursive_operations_validate_arity_and_path_types() {
+    for source in [
+        "delete_dir()\n",
+        "delete_dir('/a', '/b')\n",
+        "delete_dir(1)\n",
+        "rename_dir('/a')\n",
+        "rename_dir('/a', '/b', '/c')\n",
+        "rename_dir(1, '/b')\n",
+        "copy_dir('/a')\n",
+        "copy_dir('/a', '/b', '/c')\n",
+        "copy_dir('/a', None)\n",
+    ] {
+        assert_eq!(execute(source).unwrap_err().kind, ErrorKind::TypeError);
+    }
+}
