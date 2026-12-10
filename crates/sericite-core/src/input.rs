@@ -357,9 +357,10 @@ mod allocation_tests {
     fn step(
         job: &mut NativeCallJob,
         program: &CompiledProgram,
+        workspace: crate::heap::Handle,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<crate::value::ReturnPayload>, Error> {
-        job.step_with(program, &mut VirtualInput::default(), meter)
+        job.step_with(program, &mut VirtualInput::default(), workspace, meter)
     }
 
     #[test]
@@ -405,7 +406,7 @@ mod allocation_tests {
         let error = loop {
             let root_before = meter.account_work(root).unwrap();
             let child_before = meter.account_work(child).unwrap();
-            match step(&mut job, &program, &mut meter) {
+            match step(&mut job, &program, vm.workspace(), &mut meter) {
                 Ok(Progress::Continue) => {
                     assert!(meter.account_work(root).unwrap() - root_before <= 1);
                     assert!(meter.account_work(child).unwrap() - child_before <= 1);

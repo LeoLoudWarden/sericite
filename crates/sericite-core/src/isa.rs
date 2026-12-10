@@ -38,6 +38,8 @@ impl CompareOp {
 pub enum NativeFunction {
     Input,
     Vm,
+    ReadFile,
+    PathExists,
     Int,
     Float,
     Bool,

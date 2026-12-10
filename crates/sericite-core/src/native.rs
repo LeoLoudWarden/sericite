@@ -11,6 +11,7 @@ use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::record::{UnwrapJob, WrapJob};
 use crate::trace::Trace;
 use crate::value::{ReturnPayload, Value};
+use crate::vfs::{WorkspaceQueryJob, WorkspaceQueryKind};
 use crate::vm::RegisterVm;
 
 #[derive(Debug)]
@@ -19,6 +20,7 @@ struct VmRunJob {
     route: AccountRoute,
     program: Option<Box<CompiledProgram>>,
     execution: Option<Box<RegisterVm>>,
+    workspace: Handle,
     reader: Option<StdoutReader>,
     output: Option<Handle>,
     settle_state: VmState,
@@ -30,6 +32,7 @@ impl VmRunJob {
         let program = parts.program;
         let execution = parts.execution;
         let input = parts.input;
+        let workspace = parts.workspace;
         let mut route = parts.route;
         let execution = match execution {
             Some(mut execution) => {
@@ -38,7 +41,7 @@ impl VmRunJob {
             }
             None => {
                 meter.swap_route(&mut route);
-                let created = RegisterVm::new(&program, meter);
+                let created = RegisterVm::with_workspace(&program, workspace, meter);
                 meter.swap_route(&mut route);
                 match created {
                     Ok(mut execution) => {
@@ -52,7 +55,7 @@ impl VmRunJob {
                             VmState::Error
                         };
                         meter.restore_vm_input(target, input)?;
-                        meter.finish_vm_run(target, program, None, state)?;
+                        meter.finish_vm_run(target, program, None, workspace, state)?;
                         return Err(error);
                     }
                 }
@@ -63,6 +66,7 @@ impl VmRunJob {
             route,
             program: Some(program),
             execution,
+            workspace,
             reader: None,
             output: None,
             settle_state: VmState::Done,
@@ -80,7 +84,13 @@ impl VmRunJob {
             .program
             .take()
             .ok_or_else(|| Error::internal("VM run program is missing"))?;
-        meter.finish_vm_run(self.target, program, self.execution.take(), state)
+        meter.finish_vm_run(
+            self.target,
+            program,
+            self.execution.take(),
+            self.workspace,
+            state,
+        )
     }
 
     fn begin_output(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -288,6 +298,7 @@ enum NativePhase {
         output: Handle,
     },
     RunVm(VmRunJob),
+    WorkspaceQuery(WorkspaceQueryJob),
     FeedVmInput(FeedInputJob),
     Dict(DictBuildJob),
     Render(ValueRenderJob),
@@ -367,6 +378,29 @@ impl NativeCallJob {
                     waiting_input: false,
                 })
             }
+            NativeFunction::ReadFile | NativeFunction::PathExists => {
+                if arguments.len() != 1 {
+                    return Err(Error::type_error(
+                        "read_file/path_exists requires one path argument",
+                    ));
+                }
+                meter.work(1)?;
+                let source = Self::argument(arguments, registers, 0)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("path must be a string"))?;
+                let kind = if function == NativeFunction::ReadFile {
+                    WorkspaceQueryKind::ReadFile
+                } else {
+                    WorkspaceQueryKind::PathExists
+                };
+                Ok(Self {
+                    phase: NativePhase::WorkspaceQuery(WorkspaceQueryJob::new(
+                        kind, source, meter,
+                    )?),
+                    finished: false,
+                    waiting_input: false,
+                })
+            }
             NativeFunction::Str | NativeFunction::Repr => {
                 if arguments.len() != 1 {
                     return Err(Error::type_error("str/repr requires one argument"));
@@ -442,6 +476,8 @@ impl NativeCallJob {
                     NativeFunction::Str | NativeFunction::Repr => unreachable!(),
                     NativeFunction::Input
                     | NativeFunction::Vm
+                    | NativeFunction::ReadFile
+                    | NativeFunction::PathExists
                     | NativeFunction::Wrap
                     | NativeFunction::Unwrap => unreachable!(),
                 };
@@ -512,6 +548,7 @@ impl NativeCallJob {
             NativePhase::Input(job) => job.created_len(),
             NativePhase::Conversion(job) => job.created_len(),
             NativePhase::Render(job) => job.job.disposal_hint() + 8,
+            NativePhase::WorkspaceQuery(job) => job.created_len(),
             NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
             _ => 0,
         }
@@ -525,6 +562,9 @@ impl NativeCallJob {
             NativePhase::Conversion(job) => job.take_created(),
             NativePhase::Wrap(job) => job.take_created().map(|handle| (vec![handle], None)),
             NativePhase::Unwrap(job) => job.take_created().map(|handle| (vec![handle], None)),
+            NativePhase::WorkspaceQuery(job) => {
+                job.take_created().map(|handle| (vec![handle], None))
+            }
             _ => None,
         }
     }
@@ -537,7 +577,8 @@ impl NativeCallJob {
                 output.trace_handles(visitor);
             }
             NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
-            NativePhase::RunVm(job) => job.target.trace_handles(visitor),
+            NativePhase::RunVm(job) => job.trace_handles(visitor),
+            NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
@@ -558,6 +599,7 @@ impl NativeCallJob {
                 meter.release(output)
             }
             NativePhase::RunVm(job) => job.abort(meter),
+            NativePhase::WorkspaceQuery(job) => job.abort(meter),
             NativePhase::FeedVmInput(job) => job.abort(meter),
             NativePhase::Dict(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
@@ -579,6 +621,7 @@ impl NativeCallJob {
         &mut self,
         program: &CompiledProgram,
         input: &mut VirtualInput,
+        workspace: Handle,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<ReturnPayload>, Error> {
         if self.finished {
@@ -648,6 +691,13 @@ impl NativeCallJob {
                 Err(error) => {
                     self.phase = NativePhase::Ready(Value::None);
                     Err(error)
+                }
+            },
+            NativePhase::WorkspaceQuery(ref mut job) => match job.step(workspace, meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
             NativePhase::FeedVmInput(ref mut job) => match job.step(meter)? {
@@ -734,6 +784,7 @@ impl Trace for NativeCallJob {
             }
             NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
             NativePhase::RunVm(job) => job.trace_handles(visitor),
+            NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),

@@ -29,6 +29,7 @@ pub mod session;
 pub mod text;
 pub mod trace;
 pub mod value;
+pub mod vfs;
 pub mod vm;
 
 #[cfg(target_arch = "wasm32")]

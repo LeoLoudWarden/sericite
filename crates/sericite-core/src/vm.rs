@@ -281,6 +281,7 @@ pub struct RegisterVm {
     trace: Vec<TraceFrame>,
     input: VirtualInput,
     waiting_input: bool,
+    workspace: Option<Handle>,
     stdout: VirtualStdout,
     receipts: Vec<AllocationReceipt>,
     instructions_retired: u64,
@@ -289,6 +290,22 @@ pub struct RegisterVm {
 
 impl RegisterVm {
     pub fn new(program: &CompiledProgram, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        let workspace = meter.allocate_workspace(meter.current_account())?;
+        match Self::with_workspace(program, workspace, meter) {
+            Ok(vm) => Ok(vm),
+            Err(error) => {
+                meter.release(workspace)?;
+                Err(error)
+            }
+        }
+    }
+
+    pub fn with_workspace(
+        program: &CompiledProgram,
+        workspace: Handle,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        meter.workspace(workspace)?;
         let mut root = Frame::allocate(FrameCode::Root, &program.code, None, None, 0, meter)?;
         loop {
             match root.initialize_step(meter) {
@@ -372,6 +389,7 @@ impl RegisterVm {
             trace,
             input: VirtualInput::default(),
             waiting_input: false,
+            workspace: Some(workspace),
             stdout: VirtualStdout::default(),
             receipts,
             instructions_retired: 0,
@@ -418,6 +436,15 @@ impl RegisterVm {
 
     pub fn stdout(&self) -> &VirtualStdout {
         &self.stdout
+    }
+
+    pub fn workspace(&self) -> Handle {
+        self.workspace
+            .expect("live register VM always has a workspace")
+    }
+
+    pub(crate) fn take_workspace(&mut self) -> Option<Handle> {
+        self.workspace.take()
     }
 
     pub(crate) fn take_stdout(&mut self) -> VirtualStdout {
@@ -715,6 +742,7 @@ impl RegisterVm {
     }
 
     pub(crate) fn trace_gc_pending(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.workspace.trace_handles(visitor);
         if let Some(pending) = &self.pending {
             match pending {
                 PendingOperation::Arithmetic(pending) => pending.job.trace_handles(visitor),
@@ -1103,6 +1131,9 @@ impl RegisterVm {
             return Ok(Progress::Done(()));
         }
         let code = self.active_code(program)?;
+        let workspace = self
+            .workspace
+            .ok_or_else(|| Error::internal("VM workspace is missing"))?;
         if let Some(pending) = &mut self.pending {
             match pending {
                 PendingOperation::Arithmetic(pending) => match pending.job.step(meter)? {
@@ -1161,7 +1192,10 @@ impl RegisterVm {
                     }
                 },
                 PendingOperation::Native(pending) => {
-                    let progress = pending.job.step_with(program, &mut self.input, meter)?;
+                    let progress =
+                        pending
+                            .job
+                            .step_with(program, &mut self.input, workspace, meter)?;
                     if pending.job.waiting_input() {
                         self.waiting_input = true;
                         return Ok(Progress::Continue);
@@ -2400,6 +2434,11 @@ impl RegisterVm {
                 meter.release(handle)?;
             }
         }
+        if let Some(workspace) = self.workspace.take()
+            && meter.is_live(workspace)
+        {
+            meter.release(workspace)?;
+        }
         for receipt in self.receipts.drain(..) {
             meter.release_scratch(receipt);
         }
@@ -2410,6 +2449,7 @@ impl RegisterVm {
 
 impl Trace for RegisterVm {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.workspace.trace_handles(visitor);
         for value in self.registers.iter().flatten() {
             value.trace_handles(visitor);
         }

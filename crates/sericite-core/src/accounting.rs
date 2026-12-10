@@ -1,5 +1,5 @@
 use crate::disposal::{DisposalJob, DisposalQueue};
-use crate::error::{Error, ResourceKind};
+use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::heap::{
     BIGINT_OVERHEAD_BYTES, BigInt, CELL_OVERHEAD_BYTES, CellValue, DICT_ENTRY_BYTES,
     DICT_OVERHEAD_BYTES, DICT_SLOT_BYTES, DictMigration, DictValue, FUNCTION_OVERHEAD_BYTES,
@@ -9,6 +9,11 @@ use crate::heap::{
 };
 use crate::output::VirtualStdout;
 use crate::value::{SequenceKind, Value};
+use crate::vfs::{
+    VirtualFileSystem, WORKSPACE_OVERHEAD_BYTES, WorkspaceAttachment, WorkspaceOwner,
+};
+#[cfg(test)]
+use crate::vfs::{WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES, WorkspaceFile};
 
 pub type AccountId = usize;
 
@@ -39,6 +44,9 @@ pub struct ResourceLimits {
     pub max_nesting_depth: u32,
     pub max_live_descendants: u64,
     pub max_frames: u32,
+    pub max_workspace_files: u64,
+    pub max_workspace_file_octets: u64,
+    pub max_workspace_octets: u64,
 }
 
 impl Default for ResourceLimits {
@@ -56,6 +64,9 @@ impl Default for ResourceLimits {
             max_nesting_depth: 64,
             max_live_descendants: 1024,
             max_frames: 100,
+            max_workspace_files: 1000,
+            max_workspace_file_octets: 1024 * 1024,
+            max_workspace_octets: 64 * 1024 * 1024,
         }
     }
 }
@@ -510,6 +521,7 @@ pub(crate) struct VmRunParts {
     pub(crate) program: Box<crate::compiler::CompiledProgram>,
     pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
     pub(crate) input: crate::input::VirtualInput,
+    pub(crate) workspace: Handle,
     pub(crate) route: AccountRoute,
 }
 
@@ -517,6 +529,7 @@ pub(crate) struct VmDisposalParts {
     pub(crate) program: Option<Box<crate::compiler::CompiledProgram>>,
     pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
     pub(crate) input: crate::input::VirtualInput,
+    pub(crate) workspace: Option<Handle>,
     pub(crate) child_account: Option<AccountId>,
     pub(crate) released_bytes: u64,
 }
@@ -1283,6 +1296,148 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    pub fn allocate_workspace(&mut self, owner: AccountId) -> Result<Handle, Error> {
+        if owner != self.current_account() {
+            return Err(Error::internal(
+                "workspace owner must be the current account",
+            ));
+        }
+        let requested = Charge::allocation(WORKSPACE_OVERHEAD_BYTES, 1);
+        self.ledger.charge(&self.route, requested)?;
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: WORKSPACE_OVERHEAD_BYTES,
+            objects: 1,
+        };
+        let workspace = VirtualFileSystem {
+            attachment: WorkspaceAttachment::Attached(WorkspaceOwner(owner)),
+            ..VirtualFileSystem::default()
+        };
+        Ok(self.heap.insert(index, Object::Vfs(workspace), receipt))
+    }
+
+    pub fn workspace(&self, handle: Handle) -> Result<&VirtualFileSystem, Error> {
+        let workspace = self.heap.vfs(handle)?;
+        if workspace.attachment()
+            != (WorkspaceAttachment::Attached(WorkspaceOwner(self.current_account())))
+        {
+            return Err(Error::internal(
+                "workspace is not attached to the current VM",
+            ));
+        }
+        Ok(workspace)
+    }
+
+    pub fn check_workspace_mutation(
+        &self,
+        files: u64,
+        file_octets: u64,
+        storage_octets: u64,
+    ) -> Result<(), Error> {
+        for &id in &self.route.accounts {
+            let limits = self.ledger.account(id)?.limits;
+            let message = if files > limits.max_workspace_files {
+                "workspace file count limit exceeded"
+            } else if file_octets > limits.max_workspace_file_octets {
+                "workspace file size limit exceeded"
+            } else if storage_octets > limits.max_workspace_octets {
+                "workspace storage limit exceeded"
+            } else {
+                continue;
+            };
+            return Err(Error::new(ErrorKind::FileLimitError, message));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_workspace_file(
+        &mut self,
+        handle: Handle,
+        path: &str,
+        text: &str,
+    ) -> Result<(), Error> {
+        let (files, storage) = {
+            let workspace = self.workspace(handle)?;
+            if workspace
+                .files
+                .iter()
+                .any(|file| file.path == path.as_bytes())
+            {
+                return Err(Error::internal("test workspace file already exists"));
+            }
+            let storage = workspace
+                .storage_octets
+                .checked_add(WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES)
+                .and_then(|value| value.checked_add(path.len() as u64))
+                .and_then(|value| value.checked_add(text.len() as u64))
+                .ok_or_else(|| Error::internal("test workspace storage overflow"))?;
+            (workspace.files.len() as u64 + 1, storage)
+        };
+        self.check_workspace_mutation(files, text.len() as u64, storage)?;
+        let requested_bytes =
+            size_of::<WorkspaceFile>() as u64 + path.len() as u64 + text.len() as u64;
+        let requested = Charge::allocation(requested_bytes, 0);
+        self.ledger.charge(&self.route, requested)?;
+        let old_capacity = {
+            let (workspace, _) = self.heap.vfs_with_receipt_mut(handle)?;
+            workspace.files.capacity()
+        };
+        let mut path_bytes = Vec::new();
+        let mut text_bytes = Vec::new();
+        let reserved = {
+            let (workspace, _) = self.heap.vfs_with_receipt_mut(handle)?;
+            workspace.files.try_reserve_exact(1)
+        };
+        if reserved.is_err()
+            || path_bytes.try_reserve_exact(path.len()).is_err()
+            || text_bytes.try_reserve_exact(text.len()).is_err()
+        {
+            let (workspace, _) = self.heap.vfs_with_receipt_mut(handle)?;
+            workspace.files.shrink_to(old_capacity);
+            self.ledger.rollback(&self.route, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.current_account(),
+                "test workspace file allocation failed",
+            ));
+        }
+        path_bytes.extend_from_slice(path.as_bytes());
+        text_bytes.extend_from_slice(text.as_bytes());
+        let actual_bytes = {
+            let (workspace, _) = self.heap.vfs_with_receipt_mut(handle)?;
+            (workspace.files.capacity() - old_capacity) as u64 * size_of::<WorkspaceFile>() as u64
+        } + path_bytes.capacity() as u64
+            + text_bytes.capacity() as u64;
+        if actual_bytes > requested_bytes {
+            let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
+            if let Err(error) = self.ledger.charge(&self.route, extra) {
+                let (workspace, _) = self.heap.vfs_with_receipt_mut(handle)?;
+                workspace.files.shrink_to(old_capacity);
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        }
+        let (workspace, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
+        receipt.bytes += actual_bytes;
+        workspace.storage_octets = storage;
+        workspace.files.push(WorkspaceFile {
+            path: path_bytes,
+            text: StringValue {
+                bytes: text_bytes,
+                codepoints: text.chars().count() as u64,
+            },
+        });
+        Ok(())
+    }
+
     pub fn allocate_vm(&mut self, source_capacity: usize) -> Result<Handle, Error> {
         let capacity = u64::try_from(source_capacity)
             .map_err(|_| Error::internal("VM source capacity overflow"))?;
@@ -1298,6 +1453,7 @@ impl<'a> Meter<'a> {
             program: None,
             execution: None,
             input: crate::input::VirtualInput::default(),
+            workspace: None,
         };
         if vm.source.bytes.try_reserve_exact(source_capacity).is_err() {
             self.ledger.rollback(&self.route, requested);
@@ -1362,10 +1518,26 @@ impl<'a> Meter<'a> {
         child: AccountId,
         program: Box<crate::compiler::CompiledProgram>,
     ) -> Result<(), Error> {
+        let mut route = self.ledger.route(&[child])?;
+        self.swap_route(&mut route);
+        let workspace = self.allocate_workspace(child);
+        self.swap_route(&mut route);
+        let workspace = match workspace {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                self.swap_route(&mut route);
+                let disposed = program.dispose(self);
+                self.swap_route(&mut route);
+                disposed?;
+                self.retire_nested_target(child)?;
+                return Err(error);
+            }
+        };
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         vm.source = source;
         vm.child_account = Some(child);
         vm.program = Some(program);
+        vm.workspace = Some(workspace);
         vm.state = VmState::Ready;
         Ok(())
     }
@@ -1434,12 +1606,17 @@ impl<'a> Meter<'a> {
             .ok_or_else(|| Error::internal("VM program is missing"))?;
         let execution = vm.execution.take();
         let input = std::mem::take(&mut vm.input);
+        let workspace = vm
+            .workspace
+            .take()
+            .ok_or_else(|| Error::internal("VM workspace is missing"))?;
         vm.state = VmState::Running;
         let route = self.ledger.route(&[child])?;
         Ok(VmRunParts {
             program,
             execution,
             input,
+            workspace,
             route,
         })
     }
@@ -1449,6 +1626,7 @@ impl<'a> Meter<'a> {
         handle: Handle,
         program: Box<crate::compiler::CompiledProgram>,
         mut execution: Option<Box<crate::vm::RegisterVm>>,
+        workspace: Handle,
         state: VmState,
     ) -> Result<(), Error> {
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
@@ -1457,6 +1635,7 @@ impl<'a> Meter<'a> {
             vm.input = execution.take_input();
         }
         vm.execution = execution;
+        vm.workspace = Some(workspace);
         vm.state = state;
         Ok(())
     }
@@ -1497,6 +1676,7 @@ impl<'a> Meter<'a> {
             program: vm.program.take(),
             execution: vm.execution.take(),
             input: std::mem::take(&mut vm.input),
+            workspace: vm.workspace.take(),
             child_account: vm.child_account.take(),
             released_bytes,
         })

@@ -153,7 +153,10 @@
     "general_print_expanded_duplicate_is_arity_error",
     "general_print_mapping_keys_must_be_strings",
     "general_print_duplicate_keyword_is_syntax_error",
-    "general_print_positional_after_keyword_is_syntax_error"
+    "general_print_positional_after_keyword_is_syntax_error",
+    "vfs_blank_root_and_normalized_missing_paths",
+    "vfs_read_missing_and_directory_errors",
+    "vfs_path_arguments_must_be_strings"
   ],
   "unsupported": {
     "comprehension_scope_does_not_replace_outer_name": "missing_ranges",

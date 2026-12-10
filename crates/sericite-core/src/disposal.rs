@@ -171,6 +171,9 @@ impl DisposalJob {
                     self.queue.execution(execution)?;
                 }
                 self.queue.input(parts.input)?;
+                if let Some(workspace) = parts.workspace {
+                    self.queue.object(workspace)?;
+                }
             }
             if !self.retain_tombstone {
                 self.report.bytes += meter.remove_detached(handle)?;
@@ -511,6 +514,9 @@ impl DisposalJob {
                         queue,
                     ))?;
                     self.queue.take_failure()?;
+                } else if let Some(workspace) = execution.take_workspace() {
+                    self.queue.execution(execution)?;
+                    self.queue.object(workspace)?;
                 }
             }
             DisposalPart::Input(mut input) => {

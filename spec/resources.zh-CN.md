@@ -39,7 +39,7 @@
 
 这组字段取代旧版 `max_instructions`、`max_total_bytes`、`max_string_bytes` 等混合或近似口径。实现不得以兼容为由把旧字段逐个复制到新核心。
 
-当前纵切面实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects`、`max_integer_bits`、`max_text_codepoints`、`max_sequence_length`、`max_mapping_entries`、`max_output_octets`、`max_nesting_depth`、`max_live_descendants` 和 `max_frames`。其他字段仍是后续模块必须遵守的目标契约，不表示当前核心已经具备对应语言功能。
+当前纵切面实现 `max_work`、`max_live_heap_bytes`、`max_allocation_bytes`、`max_heap_objects`、`max_integer_bits`、`max_text_codepoints`、`max_sequence_length`、`max_mapping_entries`、`max_output_octets`、`max_nesting_depth`、`max_live_descendants`、`max_frames`、`max_workspace_files`、`max_workspace_file_octets` 和 `max_workspace_octets`。工作区字段已进入核心配置；当前只有读取接口，变更配额检查已建立，写接口仍属后续步骤。
 
 阶段 2 已加入 root `CompileSession` 的五项局部限制和独立 work 账；编译产物使用目标账户的内存账，root 编译不消耗运行 work。脚本 `VM()` 的最小 caller→child 编译路由已接入；`exec`、import 和完整 caller/home/target 规则尚未接入。
 
@@ -49,7 +49,7 @@
 
 阶段 3.7 的 VM 句柄和源码缓冲进入父 VM 的堆对象与 live 账；显式 dispose 释放载荷并保留固定 tombstone，累计资源不退款。阶段 3.8 已创建子 Account：嵌套编译 work 计入父及祖先，持久编译产物使用子 AccountRoute，新子初始 runtime work 为 0。子执行和输出沿祖先路由累计，销毁先释放子执行器再释放程序。
 
-当前子限额直接继承父账户配置，尚不支持脚本自定义限额选项。阶段 3.9 已实现 `max_nesting_depth` 和 `max_live_descendants`；caller/home/target 的最小 caller→child 编译与执行路径已建立，更完整的 home/target、`exec`、VFS 和 addon 路由仍属后续阶段。
+当前子限额直接继承父账户配置，尚不支持脚本自定义限额选项。阶段 3.9 已实现 `max_nesting_depth` 和 `max_live_descendants`；caller/home/target 的最小 caller→child 编译与执行路径已建立，更完整的 home/target、`exec` 和 addon 路由仍属后续阶段。
 
 `max_nesting_depth` 为有限 `u32`，默认 64；每个 Account 保存绝对 nesting level，候选子节点按其对每个祖先的相对深度检查。`max_live_descendants` 为有限 `u64`，默认 1024；每个 Account 的 `live_descendants` 统计整棵当前存活后代，不含自身。创建先检查全部祖先再统一提交，拒绝不产生部分计数。
 
@@ -62,6 +62,12 @@
 阶段 3.22c 接入脚本 `vm.feed_input(value)`，要求一个字符串参数并返回 `None`。子 VM 输入不继承父 VM；构造后首次运行前和等待恢复前都可喂入，喂入只排队并把 `waiting_input` 目标恢复为可运行状态，不隐式执行目标。每个输入行拥有独立缓冲区收据，队列扩容另持收据；复制按单字节收费，入口、复制、文本检查和存储分配同时约束 caller、target 及共同祖先。输入行被完整消费后释放其 live 字节，累计分配不退款；队列容量和未消费行在 terminate 后的 dispose、显式销毁或 GC 时增量释放。恢复是否可运行只取决于实际待消费行，长期保留的队列容量不得清除等待状态。
 
 阶段 3.22d 将语句和表达式位置的 `print` 统一为带 continuation 的通用调用，完成后返回 `None`。支持零个或多个位置参数、`sep`/`end`、`*` 序列展开和 `**` 映射展开；直接重复关键字是编译期语法错误，展开造成的重复绑定是 `arity_error`，未知关键字及非字符串分隔符、结束符或映射键按参考语义报错。调用先增量收集并校验全部实参，再开始写 stdout，因此后续非法实参不会留下半个输出。参数列表、迭代快照和展开产生的字符串均归当前 AccountRoute 所有并可中止清理；渲染、分隔符和结束符逐字节输出，work 与 output octets 在实际推进时收取，临时对象在正常完成时也逐个释放。output writer 不属于本阶段。
+
+阶段 3.23.1 为 root 和每个脚本子 VM 分配独立的空白 `Object::Vfs`。工作区对象按所属 VM 的 AccountRoute 持有固定及文件存储收据；VM/执行现场只保存可追踪 Handle，attachment 仅保存无 GC 边的所有者标识。运行子 VM 时工作区随 program、execution 和 input 一起取出并恢复，文件调用只接收当前执行上下文的工作区，不能回退到 root 或父级。解除依附与销毁是不同操作；本步尚未公开可移交的 VFS Value 或 `take_fs`。
+
+`max_workspace_files` 默认 1000，`max_workspace_file_octets` 默认 1 MiB，`max_workspace_octets` 默认 64 MiB。文件数是当前文件项数，单文件量是正文 UTF-8 字节数；总存储量按每个文件 `64 + 规范化路径 UTF-8 字节 + 正文 UTF-8 字节` 累计。三项限制只拒绝超过限制的增长，错误为 `file_limit_error`，不伪造成账户 work 或 heap 耗尽，也不影响已存在文件的读取。堆收据另按实际 `WorkspaceFile`、路径及正文缓冲容量计费，不与工作区存储口径混用。
+
+本步目录仅由文件路径前缀隐式存在，根目录始终存在；公开 `path_exists` 和 `read_file`，路径类型及 `file_not_found`/`is_directory` 错误继承参考语义。文件写入、显式目录、目录列举、宿主文件预置和嵌套一致性共享用例的启用分别留待后续小步。
 
 阶段 3.10 的减法、乘法、整除、取模和非负幂全部使用显式 continuation。乘法和幂可以在分配或迭代前拒绝必然超过 `max_integer_bits` 的结果，但不能以此预付整段 work；每个实际 limb、位扫描和 floor 修正仍逐片收费。运算临时对象沿当前 AccountRoute 分配，嵌套执行同时收紧子账户与祖先的整数位宽和 work，中止后 live 账归零而累计用量保留。
 

@@ -363,7 +363,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         .object(handle)
                         .map_err(EngineError::InvalidGraph)?
                     {
-                        Object::BigInt(_) | Object::String(_) => {}
+                        Object::BigInt(_) | Object::String(_) | Object::Vfs(_) => {}
                         Object::Sequence(_)
                         | Object::Dict(_)
                         | Object::Function(_)
@@ -632,6 +632,13 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             .as_deref();
                         self.step_pending(heap, &mut kernel.engine, execution)?;
                         self.current.as_mut().unwrap().part = 4;
+                    }
+                    4 => {
+                        kernel.engine.work(1)?;
+                        if let Some(workspace) = vm.workspace {
+                            self.mark(kernel, workspace)?;
+                        }
+                        self.current = None;
                     }
                     _ => self.current = None,
                 }

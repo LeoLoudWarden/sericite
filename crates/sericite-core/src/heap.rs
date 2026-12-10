@@ -4,6 +4,7 @@ use crate::error::Error;
 use crate::input::VirtualInput;
 use crate::trace::Trace;
 use crate::value::{Contract, SequenceKind, Value};
+use crate::vfs::VirtualFileSystem;
 use crate::vm::RegisterVm;
 
 pub const BIGINT_OVERHEAD_BYTES: u64 = 64;
@@ -139,6 +140,7 @@ pub struct VmObject {
     pub(crate) program: Option<Box<CompiledProgram>>,
     pub(crate) execution: Option<Box<RegisterVm>>,
     pub(crate) input: VirtualInput,
+    pub(crate) workspace: Option<Handle>,
 }
 
 impl VmObject {
@@ -152,6 +154,10 @@ impl VmObject {
 
     pub fn child_account(&self) -> Option<AccountId> {
         self.child_account
+    }
+
+    pub fn workspace(&self) -> Option<Handle> {
+        self.workspace
     }
 }
 
@@ -313,11 +319,13 @@ pub enum Object {
     Schema(SchemaValue),
     Record(RecordValue),
     Vm(VmObject),
+    Vfs(VirtualFileSystem),
 }
 
 impl Trace for VmObject {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.program.trace_handles(visitor);
+        self.workspace.trace_handles(visitor);
         if let Some(program) = &self.program
             && let Some(execution) = &self.execution
         {
@@ -331,7 +339,7 @@ impl Trace for VmObject {
 impl Trace for Object {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         match self {
-            Self::BigInt(_) | Self::String(_) => {}
+            Self::BigInt(_) | Self::String(_) | Self::Vfs(_) => {}
             Self::Sequence(sequence) => {
                 for value in &sequence.elements {
                     value.trace_handles(visitor);
@@ -661,6 +669,29 @@ impl Heap {
         match &mut object.object {
             Object::Record(record) => Ok(record),
             _ => Err(Error::internal("heap handle is not a record")),
+        }
+    }
+
+    pub fn vfs(&self, handle: Handle) -> Result<&VirtualFileSystem, Error> {
+        match self.object(handle)? {
+            Object::Vfs(vfs) => Ok(vfs),
+            _ => Err(Error::internal("heap handle is not a VFS")),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn vfs_with_receipt_mut(
+        &mut self,
+        handle: Handle,
+    ) -> Result<(&mut VirtualFileSystem, &mut AllocationReceipt), Error> {
+        let slot = self.slot_mut(handle)?;
+        let object = slot
+            .object
+            .as_mut()
+            .ok_or_else(|| Error::internal("heap handle is not live"))?;
+        match &mut object.object {
+            Object::Vfs(vfs) => Ok((vfs, &mut object.receipt)),
+            _ => Err(Error::internal("heap handle is not a VFS")),
         }
     }
 

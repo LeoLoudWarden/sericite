@@ -1290,6 +1290,8 @@ impl Parser<'_, '_, '_, '_> {
                 if matches!(
                     self.text(token),
                     "input"
+                        | "read_file"
+                        | "path_exists"
                         | "int"
                         | "float"
                         | "bool"
@@ -1764,6 +1766,8 @@ impl Parser<'_, '_, '_, '_> {
                     | "wrap"
                     | "unwrap"
                     | "input"
+                    | "read_file"
+                    | "path_exists"
                     | "int"
                     | "float"
                     | "bool"
@@ -4086,6 +4090,8 @@ impl CodeGenerator<'_, '_> {
                 let function = match name.as_str() {
                     "input" => NativeFunction::Input,
                     "VM" => NativeFunction::Vm,
+                    "read_file" => NativeFunction::ReadFile,
+                    "path_exists" => NativeFunction::PathExists,
                     "int" => NativeFunction::Int,
                     "float" => NativeFunction::Float,
                     "bool" => NativeFunction::Bool,

@@ -208,6 +208,9 @@ pub extern "C" fn sericite_parse_decimal(
         max_nesting_depth: 64,
         max_live_descendants: 1024,
         max_frames: 100,
+        max_workspace_files: 1000,
+        max_workspace_file_octets: 1024 * 1024,
+        max_workspace_octets: 64 * 1024 * 1024,
     });
     let root = kernel.root();
     match kernel.parse_decimal(root, input) {
@@ -307,6 +310,9 @@ fn resource_limits(max_work: u64, max_integer_bits: u32, max_output_octets: u64)
         max_nesting_depth: 64,
         max_live_descendants: 1024,
         max_frames: 100,
+        max_workspace_files: 1000,
+        max_workspace_file_octets: 1024 * 1024,
+        max_workspace_octets: 64 * 1024 * 1024,
     }
 }
 

@@ -396,3 +396,15 @@ CodeUnit 新增静态 ExceptionHandler 表、裸 raise 的词法异常作用域�
 只有带异常绑定的命中处理器构造脚本 Record。ExceptionRecordJob 复用普通 Schema、Record、String、List 和 BigInt 分配；每个固定字段名、kind、消息和函数名按实际 UTF-8 字节各计 work 1，每保存一个 schema 字段、帧字段、帧列表元素或异常字段计 1。行号整数复用 BigInt 账。所有部分对象进入 Trace、abort、普通 dispose 和增量 DisposalJob；失败产生的新资源错误不被当前 VM 捕获。
 
 异常 record 是安全副本，其后续修改不改变内部错误。子 VM 错误跨入父级时重新捕获父层调用栈，并脱敏子层契约/属性标签；这一重建按父层实际帧和文本构造计费。专项测试覆盖逐片 GC、捕获/展开/record/finally 中途销毁、精确 `k-1/k` work，以及每个续跑片最多一个工作单位。
+
+
+
+## 实现附录：阶段 3.23.1 工作区数据模型与路径协议
+
+空工作区对象的固定逻辑字节为 64。新增文件的堆分配按 `size_of::<WorkspaceFile>() * actual_file_capacity + actual_path_byte_capacity + actual_text_byte_capacity` 增加同一 VFS receipt；工作区存储配额则独立按每文件 `64 + normalized_path_utf8_octets + text_utf8_octets` 计算，不能把这两个口径合并。文件正文读取不返回内部缓冲，而是沿当前 AccountRoute 分配普通 String 并逐字节复制。
+
+`read_file` 和 `path_exists` 各收逻辑指令基础成本 1、原生入口 1 和参数绑定 1。PathNormalizeJob 入口另计 1，每个实际读取的源路径 UTF-8 字节计 1。规范化只追加 `/`、忽略空段和 `.`、弹出 `..` 的前一段，并在根处钳制；相对和绝对路径都从工作区根开始。路径输出和分量栈按实际容量持有 scratch 收据，完成查询或 abort 时释放。
+
+当前文件项使用可增量扫描的扁平模型，不在单次宿主调用中哈希或比较整条长路径。查询每个实际比较的路径字节计 work 1，每个完成检查的候选文件项计 1。精确文件匹配表示文件存在；严格路径前缀后接 `/` 表示隐式目录存在。`path_exists` 对根直接返回 true；`read_file` 对根或隐式目录报 `is_directory`，扫描结束没有匹配则报 `file_not_found`。读取正文每字节复用 `write_render_byte`，同时计 work、维护码点数并检查文本上限，不写 stdout。
+
+VM 句柄到工作区是 Trace 所有权边，工作区不反向强引用 VM。RootSession、嵌套 VmRunJob、pending 路径/读取任务和增量 VM 遍历都覆盖该边。路径 scratch、部分输出 String 和工作区对象分别进入 abort、普通 dispose 与 DisposalJob；文件归属子账户时，其收据先于子 Account 注销释放。专项测试覆盖 Unicode 与根钳制、父子隔离、成功读取、三项文件限制、逐片 GC、预算中止和最终 live heap 归零。
