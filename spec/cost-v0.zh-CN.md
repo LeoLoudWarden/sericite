@@ -408,3 +408,15 @@ CodeUnit 新增静态 ExceptionHandler 表、裸 raise 的词法异常作用域�
 当前文件项使用可增量扫描的扁平模型，不在单次宿主调用中哈希或比较整条长路径。查询每个实际比较的路径字节计 work 1，每个完成检查的候选文件项计 1。精确文件匹配表示文件存在；严格路径前缀后接 `/` 表示隐式目录存在。`path_exists` 对根直接返回 true；`read_file` 对根或隐式目录报 `is_directory`，扫描结束没有匹配则报 `file_not_found`。读取正文每字节复用 `write_render_byte`，同时计 work、维护码点数并检查文本上限，不写 stdout。
 
 VM 句柄到工作区是 Trace 所有权边，工作区不反向强引用 VM。RootSession、嵌套 VmRunJob、pending 路径/读取任务和增量 VM 遍历都覆盖该边。路径 scratch、部分输出 String 和工作区对象分别进入 abort、普通 dispose 与 DisposalJob；文件归属子账户时，其收据先于子 Account 注销释放。专项测试覆盖 Unicode 与根钳制、父子隔离、成功读取、三项文件限制、逐片 GC、预算中止和最终 live heap 归零。
+
+
+
+## 实现附录：阶段 3.23.2 基本文件变更
+
+`write_file` 收逻辑指令基础成本 1、原生入口 1 和两个实参绑定各 1；`delete_file` 对应一个实参绑定。路径规范化沿用阶段 3.23.1 的入口和逐源字节成本，候选文件按每个实际比较字节及每个完成检查项各计 work 1。写入正文每实际复制一个 UTF-8 字节计 1，并增量维护码点元数据；正文来自已经合法的 Sericite String，不调用宿主整段编码器。写入和删除的实际提交各计 work 1，候选命中与删除提交不在同一片重复合并收费。
+
+写入先以 NormalizedPath 的收据持有路径缓冲，再把 `size_of::<WorkspaceFile>()`、正文实际容量和新文件所需的文件表容量增量计入同一临时 AllocationReceipt。内存预留在对应片执行前完成，不预付后续复制 work。提交时临时收据字节并入 VFS receipt；覆盖项的旧 `size_of::<WorkspaceFile>() + old_path_capacity + old_text_capacity` 同时从 live 账释放，累计分配不退款。提交前失败或 abort 释放临时收据；已扩容但尚未提交的文件表收缩到旧容量。提交后不再执行可能失败的路径、配额或分配步骤。
+
+总存储投影按覆盖前后每文件 `64 + path_utf8_octets + text_utf8_octets` 计算。文件数、单文件和总存储只在投影超过限额且超过对应当前量时拒绝，允许已有超限工作区收缩。`file_limit_error` 与 work/live heap 耗尽保持不同错误类别。
+
+`delete_file` 使用 `swap_remove` 常数时间移除文件项，按旧文件实际路径、正文和结构容量回退 live 字节；文件表容量保留在 VFS receipt 中，后续文件可复用。隐式目录没有独立对象或元数据，最后一个引用其前缀的文件删除后自然消失。文件系统变更期间，RootSession、嵌套执行现场和 pending mutation 都追踪源字符串及工作区；销毁严格先拆除执行器，再释放工作区。专项测试覆盖逐片 GC、每片最多一个 work、覆盖时 work/heap 失败、文件槽预留后失败、嵌套逐点中止、配额拒绝后的旧内容以及删除后的精确 live 回退。

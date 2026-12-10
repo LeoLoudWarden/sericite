@@ -156,7 +156,11 @@
     "general_print_positional_after_keyword_is_syntax_error",
     "vfs_blank_root_and_normalized_missing_paths",
     "vfs_read_missing_and_directory_errors",
-    "vfs_path_arguments_must_be_strings"
+    "vfs_path_arguments_must_be_strings",
+    "vfs_write_overwrite_delete_and_prune",
+    "vfs_mutation_conflicts_preserve_files",
+    "vfs_mutation_arguments_must_match_the_closed_interface",
+    "child_vm_does_not_inherit_parent_files"
   ],
   "unsupported": {
     "comprehension_scope_does_not_replace_outer_name": "missing_ranges",
@@ -171,7 +175,6 @@
     "package_relative_import_uses_definition_module": "missing_modules_and_vfs",
     "package_and_file_with_same_name_are_rejected": "missing_modules_and_vfs",
     "unwrap_is_a_shallow_copy": "missing_list_methods",
-    "child_vm_does_not_inherit_parent_files": "missing_nested_vm_vfs_and_strings",
     "granted_function_retains_definition_environment": "missing_nested_vm_addons_functions_and_strings",
     "exec_reuses_module_bindings": "missing_nested_vm_exec_and_general_print",
     "detached_vfs_moves_into_child_and_returns": "missing_nested_vm_vfs_and_strings"

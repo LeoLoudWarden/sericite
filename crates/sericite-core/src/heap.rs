@@ -679,7 +679,6 @@ impl Heap {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn vfs_with_receipt_mut(
         &mut self,
         handle: Handle,

@@ -40,6 +40,8 @@ pub enum NativeFunction {
     Vm,
     ReadFile,
     PathExists,
+    WriteFile,
+    DeleteFile,
     Int,
     Float,
     Bool,

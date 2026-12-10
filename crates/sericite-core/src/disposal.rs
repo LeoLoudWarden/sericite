@@ -167,12 +167,12 @@ impl DisposalJob {
                 if let Some(program) = parts.program {
                     self.queue.program(program)?;
                 }
-                if let Some(execution) = parts.execution {
-                    self.queue.execution(execution)?;
-                }
                 self.queue.input(parts.input)?;
                 if let Some(workspace) = parts.workspace {
                     self.queue.object(workspace)?;
+                }
+                if let Some(execution) = parts.execution {
+                    self.queue.execution(execution)?;
                 }
             }
             if !self.retain_tombstone {

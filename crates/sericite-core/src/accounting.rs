@@ -9,11 +9,12 @@ use crate::heap::{
 };
 use crate::output::VirtualStdout;
 use crate::value::{SequenceKind, Value};
-use crate::vfs::{
-    VirtualFileSystem, WORKSPACE_OVERHEAD_BYTES, WorkspaceAttachment, WorkspaceOwner,
-};
 #[cfg(test)]
-use crate::vfs::{WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES, WorkspaceFile};
+use crate::vfs::WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES;
+use crate::vfs::{
+    PreparedWorkspaceFile, VirtualFileSystem, WORKSPACE_OVERHEAD_BYTES, WorkspaceAttachment,
+    WorkspaceFile, WorkspaceOwner,
+};
 
 pub type AccountId = usize;
 
@@ -1335,25 +1336,168 @@ impl<'a> Meter<'a> {
         Ok(workspace)
     }
 
-    pub fn check_workspace_mutation(
+    pub fn check_workspace_growth(
         &self,
-        files: u64,
+        current_files: u64,
+        projected_files: u64,
+        previous_file_octets: u64,
         file_octets: u64,
-        storage_octets: u64,
+        current_storage: u64,
+        projected_storage: u64,
     ) -> Result<(), Error> {
         for &id in &self.route.accounts {
             let limits = self.ledger.account(id)?.limits;
-            let message = if files > limits.max_workspace_files {
+            let message = if projected_files > limits.max_workspace_files
+                && projected_files > current_files
+            {
                 "workspace file count limit exceeded"
-            } else if file_octets > limits.max_workspace_file_octets {
+            } else if file_octets > limits.max_workspace_file_octets
+                && file_octets > previous_file_octets
+            {
                 "workspace file size limit exceeded"
-            } else if storage_octets > limits.max_workspace_octets {
+            } else if projected_storage > limits.max_workspace_octets
+                && projected_storage > current_storage
+            {
                 "workspace storage limit exceeded"
             } else {
                 continue;
             };
             return Err(Error::new(ErrorKind::FileLimitError, message));
         }
+        Ok(())
+    }
+
+    pub(crate) fn reserve_workspace_file_slot(
+        &mut self,
+        handle: Handle,
+        receipt: &mut AllocationReceipt,
+    ) -> Result<usize, Error> {
+        self.workspace(handle)?;
+        let old_capacity = self.heap.vfs(handle)?.files.capacity();
+        let requested = size_of::<WorkspaceFile>() as u64;
+        self.grow_scratch(receipt, requested)?;
+        let reserved = self
+            .heap
+            .vfs_with_receipt_mut(handle)?
+            .0
+            .files
+            .try_reserve_exact(1);
+        if reserved.is_err() {
+            self.release_scratch_bytes(receipt, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.current_account(),
+                "workspace file table allocation failed",
+            ));
+        }
+        let new_capacity = self.heap.vfs(handle)?.files.capacity();
+        let actual = (new_capacity - old_capacity) as u64 * requested;
+        if actual > requested
+            && let Err(error) = self.grow_scratch(receipt, actual - requested)
+        {
+            self.heap
+                .vfs_with_receipt_mut(handle)?
+                .0
+                .files
+                .shrink_to(old_capacity);
+            self.release_scratch_bytes(receipt, requested);
+            return Err(error);
+        }
+        Ok(old_capacity)
+    }
+
+    pub(crate) fn shrink_workspace_files(
+        &mut self,
+        handle: Handle,
+        capacity: usize,
+    ) -> Result<(), Error> {
+        self.heap
+            .vfs_with_receipt_mut(handle)?
+            .0
+            .files
+            .shrink_to(capacity);
+        Ok(())
+    }
+
+    pub(crate) fn commit_workspace_file(
+        &mut self,
+        handle: Handle,
+        index: Option<usize>,
+        prepared: &mut Option<PreparedWorkspaceFile>,
+        storage_octets: u64,
+    ) -> Result<(), Error> {
+        self.workspace(handle)?;
+        let prepared_ref = prepared
+            .as_ref()
+            .ok_or_else(|| Error::internal("prepared workspace file is missing"))?;
+        let (old, receipt_route, old_bytes) = {
+            let (workspace, target_receipt) = self.heap.vfs_with_receipt_mut(handle)?;
+            if target_receipt.route != prepared_ref.receipt.route {
+                return Err(Error::internal(
+                    "workspace file allocation route changed before commit",
+                ));
+            }
+            let old_bytes = index
+                .map(|index| {
+                    workspace
+                        .files
+                        .get(index)
+                        .map(WorkspaceFile::heap_bytes)
+                        .ok_or_else(|| Error::internal("workspace overwrite index is invalid"))
+                })
+                .transpose()?
+                .unwrap_or(0);
+            target_receipt.bytes = target_receipt
+                .bytes
+                .checked_add(prepared_ref.receipt.bytes)
+                .and_then(|bytes| bytes.checked_sub(old_bytes))
+                .ok_or_else(|| Error::internal("workspace file receipt overflow"))?;
+            let PreparedWorkspaceFile { file, .. } = prepared
+                .take()
+                .expect("prepared workspace file was checked above");
+            let old = match index {
+                Some(index) => Some(std::mem::replace(&mut workspace.files[index], file)),
+                None => {
+                    workspace.files.push(file);
+                    None
+                }
+            };
+            workspace.storage_octets = storage_octets;
+            (old, target_receipt.route.clone(), old_bytes)
+        };
+        if old_bytes != 0 {
+            self.ledger.release_bytes(&receipt_route, old_bytes);
+        }
+        drop(old);
+        Ok(())
+    }
+
+    pub(crate) fn delete_workspace_file(
+        &mut self,
+        handle: Handle,
+        index: usize,
+    ) -> Result<(), Error> {
+        self.workspace(handle)?;
+        let (route, bytes) = {
+            let (workspace, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
+            let file = workspace
+                .files
+                .get(index)
+                .ok_or_else(|| Error::internal("workspace delete index is invalid"))?;
+            let bytes = file.heap_bytes();
+            let storage = file.storage_octets();
+            receipt.bytes = receipt
+                .bytes
+                .checked_sub(bytes)
+                .ok_or_else(|| Error::internal("workspace receipt is too small"))?;
+            workspace.storage_octets = workspace
+                .storage_octets
+                .checked_sub(storage)
+                .ok_or_else(|| Error::internal("workspace storage is inconsistent"))?;
+            workspace.files.swap_remove(index);
+            (receipt.route.clone(), bytes)
+        };
+        self.ledger.release_bytes(&route, bytes);
         Ok(())
     }
 
@@ -1381,7 +1525,14 @@ impl<'a> Meter<'a> {
                 .ok_or_else(|| Error::internal("test workspace storage overflow"))?;
             (workspace.files.len() as u64 + 1, storage)
         };
-        self.check_workspace_mutation(files, text.len() as u64, storage)?;
+        self.check_workspace_growth(
+            files - 1,
+            files,
+            0,
+            text.len() as u64,
+            storage - WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES - path.len() as u64 - text.len() as u64,
+            storage,
+        )?;
         let requested_bytes =
             size_of::<WorkspaceFile>() as u64 + path.len() as u64 + text.len() as u64;
         let requested = Charge::allocation(requested_bytes, 0);
@@ -1736,6 +1887,15 @@ impl<'a> Meter<'a> {
             .charge(&receipt.route, Charge::allocation(additional, 0))?;
         receipt.bytes = bytes;
         Ok(())
+    }
+
+    pub(crate) fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64) {
+        debug_assert!(self.deferred.is_none());
+        receipt.bytes = receipt
+            .bytes
+            .checked_sub(bytes)
+            .expect("scratch receipt is smaller than the released allocation");
+        self.ledger.release_bytes(&receipt.route, bytes);
     }
 
     pub fn release_scratch(&mut self, receipt: AllocationReceipt) {

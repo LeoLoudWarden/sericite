@@ -11,6 +11,7 @@ use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::record::{UnwrapJob, WrapJob};
 use crate::trace::Trace;
 use crate::value::{ReturnPayload, Value};
+use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
 use crate::vfs::{WorkspaceQueryJob, WorkspaceQueryKind};
 use crate::vm::RegisterVm;
 
@@ -299,6 +300,7 @@ enum NativePhase {
     },
     RunVm(VmRunJob),
     WorkspaceQuery(WorkspaceQueryJob),
+    WorkspaceMutation(WorkspaceMutationJob),
     FeedVmInput(FeedInputJob),
     Dict(DictBuildJob),
     Render(ValueRenderJob),
@@ -374,6 +376,49 @@ impl NativeCallJob {
                         output,
                         position: 0,
                     },
+                    finished: false,
+                    waiting_input: false,
+                })
+            }
+            NativeFunction::WriteFile => {
+                if arguments.len() != 2 {
+                    return Err(Error::type_error(
+                        "write_file requires path and text arguments",
+                    ));
+                }
+                meter.work(2)?;
+                let path = Self::argument(arguments, registers, 0)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("path must be a string"))?;
+                let text = Self::argument(arguments, registers, 1)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("file content must be a string"))?;
+                Ok(Self {
+                    phase: NativePhase::WorkspaceMutation(WorkspaceMutationJob::new(
+                        WorkspaceMutationKind::WriteFile,
+                        path,
+                        Some(text),
+                        meter,
+                    )?),
+                    finished: false,
+                    waiting_input: false,
+                })
+            }
+            NativeFunction::DeleteFile => {
+                if arguments.len() != 1 {
+                    return Err(Error::type_error("delete_file requires one path argument"));
+                }
+                meter.work(1)?;
+                let path = Self::argument(arguments, registers, 0)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("path must be a string"))?;
+                Ok(Self {
+                    phase: NativePhase::WorkspaceMutation(WorkspaceMutationJob::new(
+                        WorkspaceMutationKind::DeleteFile,
+                        path,
+                        None,
+                        meter,
+                    )?),
                     finished: false,
                     waiting_input: false,
                 })
@@ -478,6 +523,8 @@ impl NativeCallJob {
                     | NativeFunction::Vm
                     | NativeFunction::ReadFile
                     | NativeFunction::PathExists
+                    | NativeFunction::WriteFile
+                    | NativeFunction::DeleteFile
                     | NativeFunction::Wrap
                     | NativeFunction::Unwrap => unreachable!(),
                 };
@@ -577,8 +624,9 @@ impl NativeCallJob {
                 output.trace_handles(visitor);
             }
             NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
-            NativePhase::RunVm(job) => job.trace_handles(visitor),
+            NativePhase::RunVm(job) => job.target.trace_handles(visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
+            NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),
             NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
@@ -600,6 +648,7 @@ impl NativeCallJob {
             }
             NativePhase::RunVm(job) => job.abort(meter),
             NativePhase::WorkspaceQuery(job) => job.abort(meter),
+            NativePhase::WorkspaceMutation(job) => job.abort(meter),
             NativePhase::FeedVmInput(job) => job.abort(meter),
             NativePhase::Dict(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
@@ -700,6 +749,13 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
+            NativePhase::WorkspaceMutation(ref mut job) => match job.step(workspace, meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
             NativePhase::FeedVmInput(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
@@ -785,6 +841,7 @@ impl Trace for NativeCallJob {
             NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
             NativePhase::RunVm(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
+            NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),
             NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),

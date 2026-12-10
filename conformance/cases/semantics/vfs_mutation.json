@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "vfs_write_overwrite_delete_and_prune",
+      "source": "write_file('notes/./draft.txt', 'first')\nprint(read_file('../../notes/draft.txt'))\nprint(path_exists('/notes'))\nwrite_file('/notes/draft.txt', '绢🙂')\nprint(read_file('/notes/draft.txt'))\nprint(write_file('/other/a.txt', 'x'))\ndelete_file('/notes/./draft.txt')\nprint(path_exists('/notes/draft.txt'))\nprint(path_exists('/notes'))\nprint(path_exists('/'))\ntry:\n    delete_file('/notes/draft.txt')\nexcept file_not_found:\n    print('already deleted')\nprint(read_file('/other/a.txt'))\n",
+      "expected": {"state": "done", "stdout": "first\nTrue\n绢🙂\nNone\nFalse\nFalse\nTrue\nalready deleted\nx\n"}
+    },
+    {
+      "name": "vfs_mutation_conflicts_preserve_files",
+      "source": "write_file('/a', 'file')\nwrite_file('/dir/child', 'child')\ntry:\n    write_file('/a/b', 'invalid')\nexcept not_directory:\n    print('parent')\ntry:\n    write_file('/dir', 'invalid')\nexcept is_directory:\n    print('write dir')\ntry:\n    write_file('/', 'invalid')\nexcept is_directory:\n    print('write root')\ntry:\n    delete_file('/dir')\nexcept is_directory:\n    print('delete dir')\ntry:\n    delete_file('/missing')\nexcept file_not_found:\n    print('missing')\nprint(read_file('/a'))\nprint(read_file('/dir/child'))\n",
+      "expected": {"state": "done", "stdout": "parent\nwrite dir\nwrite root\ndelete dir\nmissing\nfile\nchild\n"}
+    },
+    {
+      "name": "vfs_mutation_arguments_must_match_the_closed_interface",
+      "source": "try:\n    write_file(1, 'x')\nexcept type_error:\n    print('path')\ntry:\n    write_file('/a', 1)\nexcept type_error:\n    print('text')\ntry:\n    delete_file(None)\nexcept type_error:\n    print('delete')\n",
+      "expected": {"state": "done", "stdout": "path\ntext\ndelete\n"}
+    }
+  ]
+}

@@ -5,6 +5,8 @@ use crate::job::Progress;
 use crate::trace::Trace;
 use crate::value::Value;
 
+pub(crate) mod mutation;
+
 pub const WORKSPACE_OVERHEAD_BYTES: u64 = 64;
 pub const WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES: u64 = 64;
 
@@ -22,6 +24,24 @@ pub enum WorkspaceAttachment {
 pub(crate) struct WorkspaceFile {
     pub(crate) path: Vec<u8>,
     pub(crate) text: StringValue,
+}
+
+impl WorkspaceFile {
+    pub(crate) fn heap_bytes(&self) -> u64 {
+        size_of::<Self>() as u64 + self.path.capacity() as u64 + self.text.bytes.capacity() as u64
+    }
+
+    pub(crate) fn storage_octets(&self) -> u64 {
+        WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES
+            + self.path.len() as u64
+            + self.text.bytes.len() as u64
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedWorkspaceFile {
+    pub(crate) file: WorkspaceFile,
+    pub(crate) receipt: AllocationReceipt,
 }
 
 #[derive(Debug, Default)]
@@ -52,7 +72,6 @@ impl VirtualFileSystem {
 #[derive(Debug)]
 pub(crate) struct NormalizedPath {
     bytes: Vec<u8>,
-    _components: Vec<usize>,
     receipt: Option<AllocationReceipt>,
 }
 
@@ -171,13 +190,15 @@ impl PathNormalizeJob {
         if self.bytes.is_empty() {
             self.bytes.push(b'/');
         }
-        let receipt = self
+        let mut receipt = self
             .receipt
             .take()
             .ok_or_else(|| Error::internal("workspace path receipt is missing"))?;
+        let component_bytes = self.components.capacity() as u64 * size_of::<usize>() as u64;
+        meter.release_scratch_bytes(&mut receipt, component_bytes);
+        self.components = Vec::new();
         Ok(Progress::Done(NormalizedPath {
             bytes: std::mem::take(&mut self.bytes),
-            _components: std::mem::take(&mut self.components),
             receipt: Some(receipt),
         }))
     }

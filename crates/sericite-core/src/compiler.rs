@@ -1292,6 +1292,8 @@ impl Parser<'_, '_, '_, '_> {
                     "input"
                         | "read_file"
                         | "path_exists"
+                        | "write_file"
+                        | "delete_file"
                         | "int"
                         | "float"
                         | "bool"
@@ -1768,6 +1770,8 @@ impl Parser<'_, '_, '_, '_> {
                     | "input"
                     | "read_file"
                     | "path_exists"
+                    | "write_file"
+                    | "delete_file"
                     | "int"
                     | "float"
                     | "bool"
@@ -4092,6 +4096,8 @@ impl CodeGenerator<'_, '_> {
                     "VM" => NativeFunction::Vm,
                     "read_file" => NativeFunction::ReadFile,
                     "path_exists" => NativeFunction::PathExists,
+                    "write_file" => NativeFunction::WriteFile,
+                    "delete_file" => NativeFunction::DeleteFile,
                     "int" => NativeFunction::Int,
                     "float" => NativeFunction::Float,
                     "bool" => NativeFunction::Bool,
