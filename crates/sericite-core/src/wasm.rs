@@ -134,6 +134,16 @@ fn fail(error: Error) -> u32 {
         ErrorKind::ArityError => 13,
         ErrorKind::ContractError => 14,
         ErrorKind::AttributeError => 15,
+        ErrorKind::RaiseError => 16,
+        ErrorKind::InputError => 17,
+        ErrorKind::ImportError => 18,
+        ErrorKind::FileNotFound => 19,
+        ErrorKind::FileExists => 20,
+        ErrorKind::IsDirectory => 21,
+        ErrorKind::NotDirectory => 22,
+        ErrorKind::FileLimitError => 23,
+        ErrorKind::AddonError => 24,
+        ErrorKind::HostError => 25,
     }
 }
 

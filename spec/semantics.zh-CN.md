@@ -110,7 +110,17 @@ Schema 契约采用宽度检查：实际 Record 必须包含全部期望字段�
 
 `if` 合流只保留所有路径完全一致的标签；`while/for` 在循环头先清除循环体赋值的标签，循环退出按整个循环保守清除，因此不会误用第一轮或某一热路径的标签。嵌套函数通过捕获环境保留可确定的定义处标签。字段诊断从表达式标签的字段映射取提示，不从堆中的 schema 对象反推标签；没有可靠标签时退回 `{field: contract}` 或 `record {field: contract}` 结构文本。
 
-错误对象可以拥有独立 `DiagnosticData`，由 Sericite 自己构造和持有动态文本，不借用堆字符串 Handle，也不暴露宿主异常。构造、参数、返回、带注解赋值、字段写入、缺失字段和 `wrap` 的诊断覆盖各自责任位置；静态错误继续使用零分配的静态文本。跨 VM 的标签脱敏仍待 addon/跨层函数能力实现后处理，当前不虚构跨层名称可见性。result-else、`try/except` 与 `range` 仍不在本步范围。
+错误对象可以拥有独立 `DiagnosticData`，由 Sericite 自己构造和持有动态文本，不借用堆字符串 Handle，也不暴露宿主异常。构造、参数、返回、带注解赋值、字段写入、缺失字段和 `wrap` 的诊断覆盖各自责任位置；静态错误继续使用零分配的静态文本。addon/跨层函数能力的标签可见性仍待对应阶段处理，当前不虚构跨层名称可见性。result-else 与 `range` 仍不在本步范围。
+
+## 异常展开与清理（阶段 3.21）
+
+当前支持 `try/except/else/finally`、带字符串消息的 `raise` 和词法异常作用域内的裸 `raise`。`except` 过滤器必须是直接写出的 kind、非空括号列表、`...` 或裸形式；支持旧版 `file_error`、`lookup_error` 组。新实现另允许直接过滤 `compile_resource_exhausted`，以对应独立的局部编译预算错误。动态过滤器、空列表、未知名字及 `host_error`/`internal_error` 均为 `syntax_error`。`else` 只在 try 体正常完成后执行；同一源码不能捕获自己的编译错误。
+
+`except ... as error` 绑定普通 Record 安全副本，字段为 `kind`、`message`、`frames`。每个帧 Record 包含 `function` 和 `line`，根函数名为 `<module>`，调用者指向实际调用指令，错误点指向失败指令。修改异常 record、其字段或帧列表不改变内部错误。裸 `raise` 重抛词法上当前或最近外层异常并保留原栈；没有活动异常时产生 `raise_error`。带值 `raise` 只接受字符串，其他值为 `type_error`。
+
+`finally` 只编译一份。运行时用显式退出原因保存正常完成、异常、返回值、`break` 或 `continue`，清理结束后恢复原原因；清理中的新错误或新提前退出替换旧原因，并越过当前保护块进入外层，不会重复执行当前 `finally`。异常可以穿过任意函数帧，帧拆除复用增量清理任务。
+
+当前 VM 或其祖先的 `resource_exhausted` 不可由该 VM 捕获；`host_error` 和 `internal_error` 不可捕获。已终止子 VM 的普通错误和资源错误可由父级处理。子 VM 错误传入父级时不保留子层调用栈，而是捕获父层实际 `run()` 调用现场；子层契约/属性诊断中的标签退回通用安全文本，主动 raise 的公开消息保留。异常捕获、record 构造和清理均计费并可中止；GC 和宿主强制 dispose 不执行脚本 `finally`。
 
 ## 暂缓
 

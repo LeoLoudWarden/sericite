@@ -13,8 +13,8 @@
     },
     {
       "name": "explicit_raise_can_be_caught",
-      "source": "try:\n    raise 'problem'\nexcept raise_error as error:\n    print(error.kind, error.message)\n",
-      "expected": {"state": "done", "stdout": "raise_error problem\n"}
+      "source": "try:\n    raise 'problem'\nexcept raise_error as error:\n    print(error.kind)\n    print(error.message)\n",
+      "expected": {"state": "done", "stdout": "raise_error\nproblem\n"}
     },
     {
       "name": "missing_key_and_index_have_distinct_errors",

@@ -34,6 +34,16 @@ ERROR_KINDS = {
     13: "arity_error",
     14: "contract_error",
     15: "attribute_error",
+    16: "raise_error",
+    17: "input_error",
+    18: "import_error",
+    19: "file_not_found",
+    20: "file_exists",
+    21: "is_directory",
+    22: "not_directory",
+    23: "file_limit_error",
+    24: "addon_error",
+    25: "host_error",
 }
 COMPILE_ERROR_STATUSES = {4, 5}
 COMPILE_WORK = 10_000_000

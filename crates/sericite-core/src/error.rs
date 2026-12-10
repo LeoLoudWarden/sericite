@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::accounting::AccountId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +18,82 @@ pub enum ErrorKind {
     ArityError,
     ContractError,
     AttributeError,
+    RaiseError,
+    InputError,
+    ImportError,
+    FileNotFound,
+    FileExists,
+    IsDirectory,
+    NotDirectory,
+    FileLimitError,
+    AddonError,
+    HostError,
     InternalError,
+}
+
+impl ErrorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ResourceExhausted => "resource_exhausted",
+            Self::CompileResourceExhausted => "compile_resource_exhausted",
+            Self::ConversionError => "conversion_error",
+            Self::SyntaxError => "syntax_error",
+            Self::NameError => "name_error",
+            Self::TypeError => "type_error",
+            Self::RuntimeError => "runtime_error",
+            Self::ZeroDivision => "zero_division",
+            Self::IndexError => "index_error",
+            Self::KeyError => "key_error",
+            Self::ValueError => "value_error",
+            Self::ArityError => "arity_error",
+            Self::ContractError => "contract_error",
+            Self::AttributeError => "attribute_error",
+            Self::RaiseError => "raise_error",
+            Self::InputError => "input_error",
+            Self::ImportError => "import_error",
+            Self::FileNotFound => "file_not_found",
+            Self::FileExists => "file_exists",
+            Self::IsDirectory => "is_directory",
+            Self::NotDirectory => "not_directory",
+            Self::FileLimitError => "file_limit_error",
+            Self::AddonError => "addon_error",
+            Self::HostError => "host_error",
+            Self::InternalError => "internal_error",
+        }
+    }
+
+    pub fn from_filter(name: &str) -> Option<Self> {
+        Some(match name.as_bytes() {
+            b"resource_exhausted" => Self::ResourceExhausted,
+            b"compile_resource_exhausted" => Self::CompileResourceExhausted,
+            b"conversion_error" => Self::ConversionError,
+            b"syntax_error" => Self::SyntaxError,
+            b"name_error" => Self::NameError,
+            b"type_error" => Self::TypeError,
+            b"runtime_error" => Self::RuntimeError,
+            b"zero_division" => Self::ZeroDivision,
+            b"index_error" => Self::IndexError,
+            b"key_error" => Self::KeyError,
+            b"value_error" => Self::ValueError,
+            b"arity_error" => Self::ArityError,
+            b"contract_error" => Self::ContractError,
+            b"attribute_error" => Self::AttributeError,
+            b"raise_error" => Self::RaiseError,
+            b"input_error" => Self::InputError,
+            b"import_error" => Self::ImportError,
+            b"file_not_found" => Self::FileNotFound,
+            b"file_exists" => Self::FileExists,
+            b"is_directory" => Self::IsDirectory,
+            b"not_directory" => Self::NotDirectory,
+            b"file_limit_error" => Self::FileLimitError,
+            b"addon_error" => Self::AddonError,
+            _ => return None,
+        })
+    }
+
+    pub fn is_catchable(self) -> bool {
+        !matches!(self, Self::HostError | Self::InternalError)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,17 +117,25 @@ pub enum ResourceKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticData {
-    text: String,
+    text: Rc<str>,
 }
 
 impl DiagnosticData {
     pub fn new(text: String) -> Self {
-        Self { text }
+        Self {
+            text: Rc::from(text),
+        }
     }
 
     pub fn text(&self) -> &str {
         &self.text
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorFrame {
+    pub function: String,
+    pub line: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,84 +145,88 @@ pub struct Error {
     pub diagnostic: Option<DiagnosticData>,
     pub account: Option<AccountId>,
     pub resource: Option<ResourceKind>,
+    pub frames: Rc<Vec<ErrorFrame>>,
+    pub(crate) trace_captured: bool,
 }
 
 impl Error {
-    pub const fn new(kind: ErrorKind, message: &'static str) -> Self {
+    pub fn new(kind: ErrorKind, message: &'static str) -> Self {
         Self {
             kind,
             message,
             diagnostic: None,
             account: None,
             resource: None,
+            frames: Rc::new(Vec::new()),
+            trace_captured: false,
         }
     }
 
-    pub const fn resource(
-        resource: ResourceKind,
-        account: AccountId,
-        message: &'static str,
-    ) -> Self {
+    pub fn resource(resource: ResourceKind, account: AccountId, message: &'static str) -> Self {
         Self {
             kind: ErrorKind::ResourceExhausted,
             message,
             diagnostic: None,
             account: Some(account),
             resource: Some(resource),
+            frames: Rc::new(Vec::new()),
+            trace_captured: false,
         }
     }
 
-    pub const fn conversion(message: &'static str) -> Self {
+    pub fn conversion(message: &'static str) -> Self {
         Self::new(ErrorKind::ConversionError, message)
     }
 
-    pub const fn compile_resource(resource: ResourceKind, message: &'static str) -> Self {
+    pub fn compile_resource(resource: ResourceKind, message: &'static str) -> Self {
         Self {
             kind: ErrorKind::CompileResourceExhausted,
             message,
             diagnostic: None,
             account: None,
             resource: Some(resource),
+            frames: Rc::new(Vec::new()),
+            trace_captured: false,
         }
     }
 
-    pub const fn syntax(message: &'static str) -> Self {
+    pub fn syntax(message: &'static str) -> Self {
         Self::new(ErrorKind::SyntaxError, message)
     }
 
-    pub const fn name(message: &'static str) -> Self {
+    pub fn name(message: &'static str) -> Self {
         Self::new(ErrorKind::NameError, message)
     }
 
-    pub const fn type_error(message: &'static str) -> Self {
+    pub fn type_error(message: &'static str) -> Self {
         Self::new(ErrorKind::TypeError, message)
     }
 
-    pub const fn zero_division(message: &'static str) -> Self {
+    pub fn zero_division(message: &'static str) -> Self {
         Self::new(ErrorKind::ZeroDivision, message)
     }
 
-    pub const fn index(message: &'static str) -> Self {
+    pub fn index(message: &'static str) -> Self {
         Self::new(ErrorKind::IndexError, message)
     }
 
-    pub const fn key(message: &'static str) -> Self {
+    pub fn key(message: &'static str) -> Self {
         Self::new(ErrorKind::KeyError, message)
     }
 
-    pub const fn value(message: &'static str) -> Self {
+    pub fn value(message: &'static str) -> Self {
         Self::new(ErrorKind::ValueError, message)
     }
 
-    pub const fn arity(message: &'static str) -> Self {
+    pub fn arity(message: &'static str) -> Self {
         Self::new(ErrorKind::ArityError, message)
     }
 
-    pub const fn contract(message: &'static str) -> Self {
+    pub fn contract(message: &'static str) -> Self {
         Self::new(ErrorKind::ContractError, message)
     }
 
-    pub const fn attribute(message: &'static str) -> Self {
+    pub fn attribute(message: &'static str) -> Self {
         Self::new(ErrorKind::AttributeError, message)
     }
 
@@ -160,7 +249,7 @@ impl Error {
         self
     }
 
-    pub const fn internal(message: &'static str) -> Self {
+    pub fn internal(message: &'static str) -> Self {
         Self::new(ErrorKind::InternalError, message)
     }
 }

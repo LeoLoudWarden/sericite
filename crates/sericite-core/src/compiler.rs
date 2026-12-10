@@ -6,10 +6,10 @@ use crate::float_parse::FloatParseJob;
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallArgumentKind,
-    CallContinuation, CallOperand, CodeUnit, CompareOp, ContractOperand, FieldOperand,
-    FunctionDefinition, INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES,
-    NativeFunction, NativeMethod, VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES, VacuumAction,
-    ValueRoute,
+    CallContinuation, CallOperand, CodeUnit, CompareOp, ContractOperand, ExceptionBinding,
+    ExceptionFilter, ExceptionHandler, ExitAction, FieldOperand, FunctionDefinition,
+    INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES, NativeFunction,
+    NativeMethod, VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
 };
 use crate::job::Progress;
 use crate::trace::Trace;
@@ -344,6 +344,7 @@ struct Token {
     kind: TokenKind,
     start: usize,
     end: usize,
+    line: u32,
 }
 
 fn push_token(
@@ -415,16 +416,17 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
     let mut position = 0;
+    let mut line: u32 = 1;
     let mut line_start = true;
     let mut indents = vec![0];
     while position < bytes.len() {
         if line_start {
-            let line = position;
+            let line_offset = position;
             while bytes.get(position) == Some(&b' ') {
                 session.work(1)?;
                 position += 1;
             }
-            let indentation = position - line;
+            let indentation = position - line_offset;
             match bytes.get(position) {
                 Some(b'\t') => return Err(Error::syntax("tabs cannot indent a block")),
                 Some(b'\n' | b'\r' | b'#') | None => {
@@ -439,8 +441,9 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                         push_token(
                             &mut tokens,
                             Token {
+                                line,
                                 kind: TokenKind::Indent,
-                                start: line,
+                                start: line_offset,
                                 end: position,
                             },
                             session,
@@ -451,8 +454,9 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                             push_token(
                                 &mut tokens,
                                 Token {
+                                    line,
                                     kind: TokenKind::Dedent,
-                                    start: line,
+                                    start: line_offset,
                                     end: position,
                                 },
                                 session,
@@ -487,12 +491,16 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 push_token(
                     &mut tokens,
                     Token {
+                        line,
                         kind: TokenKind::Newline,
                         start,
                         end: position,
                     },
                     session,
                 )?;
+                line = line
+                    .checked_add(1)
+                    .ok_or_else(|| Error::syntax("source line count overflow"))?;
             }
             quote @ (b'\'' | b'"') => {
                 session.work(1)?;
@@ -530,6 +538,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 push_token(
                     &mut tokens,
                     Token {
+                        line,
                         kind: TokenKind::String,
                         start,
                         end: position,
@@ -549,6 +558,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 push_token(
                     &mut tokens,
                     Token {
+                        line,
                         kind: TokenKind::Name,
                         start,
                         end: position,
@@ -561,6 +571,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 push_token(
                     &mut tokens,
                     Token {
+                        line,
                         kind,
                         start,
                         end: position,
@@ -573,6 +584,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 push_token(
                     &mut tokens,
                     Token {
+                        line,
                         kind,
                         start,
                         end: position,
@@ -680,6 +692,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 push_token(
                     &mut tokens,
                     Token {
+                        line,
                         kind,
                         start,
                         end: position,
@@ -695,6 +708,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
         push_token(
             &mut tokens,
             Token {
+                line,
                 kind: TokenKind::Dedent,
                 start: source.len(),
                 end: source.len(),
@@ -705,6 +719,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
     push_token(
         &mut tokens,
         Token {
+            line,
             kind: TokenKind::End,
             start: source.len(),
             end: source.len(),
@@ -850,7 +865,20 @@ enum AugmentedOperator {
 }
 
 #[derive(Debug)]
-enum Statement {
+struct Statement {
+    kind: StatementKind,
+    line: u32,
+}
+
+#[derive(Debug)]
+struct ExceptClause {
+    filters: Option<Vec<ErrorKind>>,
+    binding: Option<String>,
+    body: Vec<Statement>,
+}
+
+#[derive(Debug)]
+enum StatementKind {
     Assignment {
         target: Target,
         value: Expression,
@@ -910,6 +938,13 @@ enum Statement {
         body: Vec<Statement>,
         else_body: Vec<Statement>,
     },
+    Try {
+        body: Vec<Statement>,
+        handlers: Vec<ExceptClause>,
+        else_body: Vec<Statement>,
+        finally_body: Vec<Statement>,
+    },
+    Raise(Option<Expression>),
     Break,
     Continue,
 }
@@ -1279,7 +1314,8 @@ impl Parser<'_, '_, '_, '_> {
                     "None" => Ok(Expression::None),
                     "True" => Ok(Expression::Bool(true)),
                     "False" => Ok(Expression::Bool(false)),
-                    "not" | "and" | "or" | "in" | "def" | "return" | "any" => {
+                    "not" | "and" | "or" | "in" | "def" | "return" | "try" | "except"
+                    | "finally" | "raise" | "as" | "any" => {
                         Err(Error::syntax("expected an expression"))
                     }
                     _ => Ok(Expression::Name(self.text(token).to_owned())),
@@ -1632,7 +1668,7 @@ impl Parser<'_, '_, '_, '_> {
         Ok(statements)
     }
 
-    fn parse_if(&mut self) -> Result<Statement, Error> {
+    fn parse_if(&mut self) -> Result<StatementKind, Error> {
         self.advance();
         self.allocate_node(0)?;
         let mut branches = Vec::new();
@@ -1651,13 +1687,13 @@ impl Parser<'_, '_, '_, '_> {
         } else {
             Vec::new()
         };
-        Ok(Statement::If {
+        Ok(StatementKind::If {
             branches,
             else_body,
         })
     }
 
-    fn parse_while(&mut self) -> Result<Statement, Error> {
+    fn parse_while(&mut self) -> Result<StatementKind, Error> {
         self.advance();
         self.allocate_node(0)?;
         let test = self.parse_expression()?;
@@ -1671,7 +1707,7 @@ impl Parser<'_, '_, '_, '_> {
         } else {
             Vec::new()
         };
-        Ok(Statement::While {
+        Ok(StatementKind::While {
             test,
             body,
             else_body,
@@ -1702,6 +1738,11 @@ impl Parser<'_, '_, '_, '_> {
                     | "nonlocal"
                     | "class"
                     | "pass"
+                    | "try"
+                    | "except"
+                    | "finally"
+                    | "raise"
+                    | "as"
                     | "any"
                     | "wrap"
                     | "unwrap"
@@ -1772,7 +1813,7 @@ impl Parser<'_, '_, '_, '_> {
         Ok(Target::Tuple(targets))
     }
 
-    fn parse_assignment_with_target(&mut self, target: Target) -> Result<Statement, Error> {
+    fn parse_assignment_with_target(&mut self, target: Target) -> Result<StatementKind, Error> {
         if self.token().kind != TokenKind::Equal {
             return Err(Error::syntax("expected '=' after an unpack target"));
         }
@@ -1780,7 +1821,7 @@ impl Parser<'_, '_, '_, '_> {
         let value = self.parse_expression()?;
         self.finish_statement()?;
         self.allocate_node(0)?;
-        Ok(Statement::Assignment { target, value })
+        Ok(StatementKind::Assignment { target, value })
     }
 
     fn parenthesized_assignment(&mut self) -> Result<bool, Error> {
@@ -1819,7 +1860,7 @@ impl Parser<'_, '_, '_, '_> {
         Ok(name)
     }
 
-    fn parse_def(&mut self, decorators: Vec<Expression>) -> Result<Statement, Error> {
+    fn parse_def(&mut self, decorators: Vec<Expression>) -> Result<StatementKind, Error> {
         let nodes = self.nodes;
         self.advance();
         self.allocate_node(0)?;
@@ -1972,7 +2013,7 @@ impl Parser<'_, '_, '_, '_> {
         self.loop_depth = loop_depth;
         let body = body?;
         let nodes = self.nodes - nodes;
-        Ok(Statement::Function {
+        Ok(StatementKind::Function {
             name,
             parameters,
             decorators,
@@ -1982,7 +2023,7 @@ impl Parser<'_, '_, '_, '_> {
         })
     }
 
-    fn parse_decorated(&mut self) -> Result<Statement, Error> {
+    fn parse_decorated(&mut self) -> Result<StatementKind, Error> {
         let mut decorators = Vec::new();
         while self.token().kind == TokenKind::At {
             self.advance();
@@ -2001,7 +2042,7 @@ impl Parser<'_, '_, '_, '_> {
         self.parse_def(decorators)
     }
 
-    fn parse_class(&mut self) -> Result<Statement, Error> {
+    fn parse_class(&mut self) -> Result<StatementKind, Error> {
         self.advance();
         self.allocate_node(0)?;
         let name = self.token();
@@ -2074,10 +2115,135 @@ impl Parser<'_, '_, '_, '_> {
             });
         }
         self.advance();
-        Ok(Statement::Schema { name, fields })
+        Ok(StatementKind::Schema { name, fields })
     }
 
-    fn parse_for(&mut self) -> Result<Statement, Error> {
+    fn append_filter(filters: &mut Vec<ErrorKind>, name: &str) -> Result<(), Error> {
+        match name {
+            "file_error" => filters.extend([
+                ErrorKind::FileNotFound,
+                ErrorKind::FileExists,
+                ErrorKind::IsDirectory,
+                ErrorKind::NotDirectory,
+                ErrorKind::FileLimitError,
+            ]),
+            "lookup_error" => filters.extend([ErrorKind::IndexError, ErrorKind::KeyError]),
+            _ => filters.push(
+                ErrorKind::from_filter(name)
+                    .ok_or_else(|| Error::syntax("unknown or uncatchable exception filter"))?,
+            ),
+        }
+        Ok(())
+    }
+
+    fn parse_except(&mut self) -> Result<ExceptClause, Error> {
+        self.advance();
+        self.allocate_node(0)?;
+        let mut filters = Some(Vec::new());
+        if self.token().kind == TokenKind::Colon {
+            filters = None;
+        } else if self.token().kind == TokenKind::Dot
+            && self.tokens.get(self.position + 1).map(|token| token.kind) == Some(TokenKind::Dot)
+            && self.tokens.get(self.position + 2).map(|token| token.kind) == Some(TokenKind::Dot)
+        {
+            self.advance();
+            self.advance();
+            self.advance();
+            self.allocate_node(0)?;
+            filters = None;
+        } else if self.token().kind == TokenKind::LeftParen {
+            self.advance();
+            if self.token().kind == TokenKind::RightParen {
+                return Err(Error::syntax("exception filter list cannot be empty"));
+            }
+            loop {
+                let name = self.token();
+                if name.kind != TokenKind::Name {
+                    return Err(Error::syntax("exception filters must be static names"));
+                }
+                Self::append_filter(filters.as_mut().unwrap(), self.text(name))?;
+                self.advance();
+                self.allocate_node(name.end - name.start)?;
+                if self.token().kind != TokenKind::Comma {
+                    break;
+                }
+                self.advance();
+                if self.token().kind == TokenKind::RightParen {
+                    break;
+                }
+            }
+            if self.token().kind != TokenKind::RightParen {
+                return Err(Error::syntax("expected ')' after exception filters"));
+            }
+            self.advance();
+        } else {
+            let name = self.token();
+            if name.kind != TokenKind::Name {
+                return Err(Error::syntax("exception filters must be static names"));
+            }
+            Self::append_filter(filters.as_mut().unwrap(), self.text(name))?;
+            self.advance();
+            self.allocate_node(name.end - name.start)?;
+        }
+        let binding = if self.keyword("as") {
+            if filters.is_none() && self.tokens[self.position - 1].kind == TokenKind::Colon {
+                return Err(Error::syntax("bare except cannot bind an error"));
+            }
+            self.advance();
+            let name = self.token();
+            if name.kind != TokenKind::Name || !Self::target_name_allowed(self.text(name)) {
+                return Err(Error::syntax("expected an exception binding name"));
+            }
+            let name = self.text(name).to_owned();
+            self.advance();
+            self.allocate_node(name.len())?;
+            Some(name)
+        } else {
+            None
+        };
+        let body = self.parse_block()?;
+        Ok(ExceptClause {
+            filters,
+            binding,
+            body,
+        })
+    }
+
+    fn parse_try(&mut self) -> Result<StatementKind, Error> {
+        self.advance();
+        self.allocate_node(0)?;
+        let body = self.parse_block()?;
+        let mut handlers = Vec::new();
+        while self.keyword("except") {
+            handlers.push(self.parse_except()?);
+        }
+        let else_body = if self.keyword("else") {
+            if handlers.is_empty() {
+                return Err(Error::syntax("try else requires an except clause"));
+            }
+            self.advance();
+            self.parse_block()?
+        } else {
+            Vec::new()
+        };
+        let finally_body = if self.keyword("finally") {
+            self.advance();
+            self.parse_block()?
+        } else {
+            Vec::new()
+        };
+        if handlers.is_empty() && finally_body.is_empty() {
+            return Err(Error::syntax("try requires except or finally"));
+        }
+        Ok(StatementKind::Try {
+            body,
+            handlers,
+            else_body,
+            finally_body,
+        })
+    }
+
+    fn parse_for(&mut self) -> Result<StatementKind, Error> {
         self.advance();
         self.allocate_node(0)?;
         let target = self.parse_target_list()?;
@@ -2096,7 +2262,7 @@ impl Parser<'_, '_, '_, '_> {
         } else {
             Vec::new()
         };
-        Ok(Statement::For {
+        Ok(StatementKind::For {
             target,
             iterable,
             body,
@@ -2121,19 +2287,19 @@ impl Parser<'_, '_, '_, '_> {
         &mut self,
         target: Expression,
         operator: AugmentedOperator,
-    ) -> Result<Statement, Error> {
+    ) -> Result<StatementKind, Error> {
         self.advance();
         let value = self.parse_expression()?;
         self.finish_statement()?;
         self.allocate_node(0)?;
-        Ok(Statement::AugmentedAssignment {
+        Ok(StatementKind::AugmentedAssignment {
             target,
             operator,
             value,
         })
     }
 
-    fn parse_scope(&mut self, global: bool) -> Result<Statement, Error> {
+    fn parse_scope(&mut self, global: bool) -> Result<StatementKind, Error> {
         self.advance();
         let mut names = Vec::new();
         loop {
@@ -2150,10 +2316,16 @@ impl Parser<'_, '_, '_, '_> {
             self.advance();
         }
         self.finish_statement()?;
-        Ok(Statement::Scope { global, names })
+        Ok(StatementKind::Scope { global, names })
     }
 
     fn parse_statement(&mut self) -> Result<Statement, Error> {
+        let line = self.token().line;
+        let kind = self.parse_statement_kind()?;
+        Ok(Statement { kind, line })
+    }
+
+    fn parse_statement_kind(&mut self) -> Result<StatementKind, Error> {
         let name = self.token();
         if name.kind == TokenKind::At {
             return self.parse_decorated();
@@ -2178,7 +2350,7 @@ impl Parser<'_, '_, '_, '_> {
             self.advance();
             self.finish_statement()?;
             self.allocate_node(0)?;
-            return Ok(Statement::Pass);
+            return Ok(StatementKind::Pass);
         }
         if self.keyword("global") || self.keyword("nonlocal") {
             let global = self.keyword("global");
@@ -2199,7 +2371,24 @@ impl Parser<'_, '_, '_, '_> {
             };
             self.finish_statement()?;
             self.allocate_node(0)?;
-            return Ok(Statement::Return(value));
+            return Ok(StatementKind::Return(value));
+        }
+        if self.keyword("try") {
+            return self.parse_try();
+        }
+        if self.keyword("raise") {
+            self.advance();
+            let value = if matches!(
+                self.token().kind,
+                TokenKind::Newline | TokenKind::Dedent | TokenKind::End
+            ) {
+                None
+            } else {
+                Some(self.parse_expression()?)
+            };
+            self.finish_statement()?;
+            self.allocate_node(0)?;
+            return Ok(StatementKind::Raise(value));
         }
         if self.keyword("if") {
             return self.parse_if();
@@ -2219,9 +2408,9 @@ impl Parser<'_, '_, '_, '_> {
             self.finish_statement()?;
             self.allocate_node(0)?;
             return Ok(if is_break {
-                Statement::Break
+                StatementKind::Break
             } else {
-                Statement::Continue
+                StatementKind::Continue
             });
         }
         if self
@@ -2253,7 +2442,7 @@ impl Parser<'_, '_, '_, '_> {
             self.depth -= 1;
             self.finish_statement()?;
             self.allocate_node(0)?;
-            return Ok(Statement::Print(value));
+            return Ok(StatementKind::Print(value));
         }
         if self.tokens.get(self.position + 1).map(|token| token.kind) == Some(TokenKind::Colon) {
             let name = self.text(name).to_owned();
@@ -2270,7 +2459,7 @@ impl Parser<'_, '_, '_, '_> {
             let value = self.parse_expression()?;
             self.finish_statement()?;
             self.allocate_node(0)?;
-            return Ok(Statement::AnnotatedAssignment {
+            return Ok(StatementKind::AnnotatedAssignment {
                 name,
                 annotation,
                 value,
@@ -2306,14 +2495,14 @@ impl Parser<'_, '_, '_, '_> {
                 self.allocate_node(0)?;
                 match target {
                     Expression::Index { target, index } => {
-                        return Ok(Statement::IndexAssignment {
+                        return Ok(StatementKind::IndexAssignment {
                             target: *target,
                             index: *index,
                             value,
                         });
                     }
                     Expression::GetAttribute { target, name } => {
-                        return Ok(Statement::AttributeAssignment {
+                        return Ok(StatementKind::AttributeAssignment {
                             target: *target,
                             name,
                             value,
@@ -2328,7 +2517,7 @@ impl Parser<'_, '_, '_, '_> {
             }
             self.finish_statement()?;
             self.allocate_node(0)?;
-            return Ok(Statement::Expression(target));
+            return Ok(StatementKind::Expression(target));
         }
         if !Self::target_name_allowed(self.text(name)) {
             return Err(Error::syntax("cannot assign to a keyword"));
@@ -2341,7 +2530,7 @@ impl Parser<'_, '_, '_, '_> {
         let value = self.parse_expression()?;
         self.finish_statement()?;
         self.allocate_node(name.end - name.start)?;
-        Ok(Statement::Assignment {
+        Ok(StatementKind::Assignment {
             target: Target::Name(self.text(name).to_owned()),
             value,
         })
@@ -2430,6 +2619,8 @@ struct CodeGenerator<'a, 'b> {
     labels: Vec<Option<u32>>,
     capture_labels: Vec<Option<u32>>,
     in_function: bool,
+    current_line: u32,
+    error_scopes: Vec<u32>,
 }
 
 impl CodeGenerator<'_, '_> {
@@ -2444,6 +2635,7 @@ impl CodeGenerator<'_, '_> {
         self.session.emitted_instructions += 1;
         let index = self.code.instructions.len();
         self.code.instructions.push(instruction);
+        self.code.source_lines.push(self.current_line);
         Ok(index)
     }
 
@@ -2470,6 +2662,17 @@ impl CodeGenerator<'_, '_> {
             | Instruction::JumpIfTrue {
                 target: destination,
                 ..
+            }
+            | Instruction::EnterFinally {
+                target: destination,
+                ..
+            } => *destination = target,
+            Instruction::FinishFinally { next } => *next = target,
+            Instruction::Unwind {
+                action:
+                    ExitAction::Break {
+                        target: destination,
+                    },
             } => *destination = target,
             _ => return Err(Error::internal("attempted to patch a non-jump instruction")),
         }
@@ -2713,18 +2916,18 @@ impl CodeGenerator<'_, '_> {
 
     fn clear_assigned_labels(&mut self, statements: &[Statement]) -> Result<(), Error> {
         for statement in statements {
-            match statement {
-                Statement::Assignment { target, .. } => {
+            match &statement.kind {
+                StatementKind::Assignment { target, .. } => {
                     self.clear_target_labels(target)?;
                 }
-                Statement::AugmentedAssignment {
+                StatementKind::AugmentedAssignment {
                     target: Expression::Name(name),
                     ..
                 }
-                | Statement::AnnotatedAssignment { name, .. }
-                | Statement::Function { name, .. }
-                | Statement::Schema { name, .. } => self.set_label(name, None)?,
-                Statement::If {
+                | StatementKind::AnnotatedAssignment { name, .. }
+                | StatementKind::Function { name, .. }
+                | StatementKind::Schema { name, .. } => self.set_label(name, None)?,
+                StatementKind::If {
                     branches,
                     else_body,
                 } => {
@@ -2733,13 +2936,13 @@ impl CodeGenerator<'_, '_> {
                     }
                     self.clear_assigned_labels(else_body)?;
                 }
-                Statement::While {
+                StatementKind::While {
                     body, else_body, ..
                 } => {
                     self.clear_assigned_labels(body)?;
                     self.clear_assigned_labels(else_body)?;
                 }
-                Statement::For {
+                StatementKind::For {
                     target,
                     body,
                     else_body,
@@ -2748,6 +2951,22 @@ impl CodeGenerator<'_, '_> {
                     self.clear_target_labels(target)?;
                     self.clear_assigned_labels(body)?;
                     self.clear_assigned_labels(else_body)?;
+                }
+                StatementKind::Try {
+                    body,
+                    handlers,
+                    else_body,
+                    finally_body,
+                } => {
+                    self.clear_assigned_labels(body)?;
+                    for handler in handlers {
+                        if let Some(name) = &handler.binding {
+                            self.set_label(name, None)?;
+                        }
+                        self.clear_assigned_labels(&handler.body)?;
+                    }
+                    self.clear_assigned_labels(else_body)?;
+                    self.clear_assigned_labels(finally_body)?;
                 }
                 _ => {}
             }
@@ -2962,12 +3181,12 @@ impl CodeGenerator<'_, '_> {
         usage: &mut ScopeUse,
     ) -> Result<(), Error> {
         for statement in statements {
-            match statement {
-                Statement::Assignment { target, value } => {
+            match &statement.kind {
+                StatementKind::Assignment { target, value } => {
                     self.scope_expression(usage, value)?;
                     self.scope_target(usage, target)?;
                 }
-                Statement::AugmentedAssignment { target, value, .. } => {
+                StatementKind::AugmentedAssignment { target, value, .. } => {
                     if let Expression::Name(name) = target {
                         self.scope_write(usage, name)?;
                     } else {
@@ -2975,7 +3194,7 @@ impl CodeGenerator<'_, '_> {
                     }
                     self.scope_expression(usage, value)?;
                 }
-                Statement::IndexAssignment {
+                StatementKind::IndexAssignment {
                     target,
                     index,
                     value,
@@ -2984,14 +3203,15 @@ impl CodeGenerator<'_, '_> {
                     self.scope_expression(usage, index)?;
                     self.scope_expression(usage, value)?;
                 }
-                Statement::Print(value)
-                | Statement::Expression(value)
-                | Statement::Return(Some(value)) => self.scope_expression(usage, value)?,
-                Statement::AttributeAssignment { target, value, .. } => {
+                StatementKind::Print(value)
+                | StatementKind::Expression(value)
+                | StatementKind::Return(Some(value))
+                | StatementKind::Raise(Some(value)) => self.scope_expression(usage, value)?,
+                StatementKind::AttributeAssignment { target, value, .. } => {
                     self.scope_expression(usage, target)?;
                     self.scope_expression(usage, value)?;
                 }
-                Statement::AnnotatedAssignment {
+                StatementKind::AnnotatedAssignment {
                     name,
                     annotation,
                     value,
@@ -3005,7 +3225,7 @@ impl CodeGenerator<'_, '_> {
                     self.scope_expression(usage, value)?;
                     self.scope_write(usage, name)?;
                 }
-                Statement::Schema { name, fields } => {
+                StatementKind::Schema { name, fields } => {
                     for field in fields {
                         if let Some(annotation) = &field.annotation {
                             self.scope_read(usage, annotation)?;
@@ -3013,7 +3233,7 @@ impl CodeGenerator<'_, '_> {
                     }
                     self.scope_write(usage, name)?;
                 }
-                Statement::Function {
+                StatementKind::Function {
                     name,
                     parameters: function_parameters,
                     decorators,
@@ -3044,7 +3264,7 @@ impl CodeGenerator<'_, '_> {
                     }
                     self.scope_write(usage, name)?;
                 }
-                Statement::Scope { global, names } => {
+                StatementKind::Scope { global, names } => {
                     for name in names {
                         if parameters.contains(name)
                             || usage.assigned.contains(name)
@@ -3064,7 +3284,7 @@ impl CodeGenerator<'_, '_> {
                         }
                     }
                 }
-                Statement::If {
+                StatementKind::If {
                     branches,
                     else_body,
                 } => {
@@ -3074,7 +3294,7 @@ impl CodeGenerator<'_, '_> {
                     }
                     self.validate_declaration_statements(else_body, parameters, usage)?;
                 }
-                Statement::While {
+                StatementKind::While {
                     test,
                     body,
                     else_body,
@@ -3083,7 +3303,7 @@ impl CodeGenerator<'_, '_> {
                     self.validate_declaration_statements(body, parameters, usage)?;
                     self.validate_declaration_statements(else_body, parameters, usage)?;
                 }
-                Statement::For {
+                StatementKind::For {
                     target,
                     iterable,
                     body,
@@ -3094,10 +3314,27 @@ impl CodeGenerator<'_, '_> {
                     self.validate_declaration_statements(body, parameters, usage)?;
                     self.validate_declaration_statements(else_body, parameters, usage)?;
                 }
-                Statement::Return(None)
-                | Statement::Break
-                | Statement::Continue
-                | Statement::Pass => {}
+                StatementKind::Try {
+                    body,
+                    handlers,
+                    else_body,
+                    finally_body,
+                } => {
+                    self.validate_declaration_statements(body, parameters, usage)?;
+                    for handler in handlers {
+                        if let Some(name) = &handler.binding {
+                            self.scope_write(usage, name)?;
+                        }
+                        self.validate_declaration_statements(&handler.body, parameters, usage)?;
+                    }
+                    self.validate_declaration_statements(else_body, parameters, usage)?;
+                    self.validate_declaration_statements(finally_body, parameters, usage)?;
+                }
+                StatementKind::Return(None)
+                | StatementKind::Raise(None)
+                | StatementKind::Break
+                | StatementKind::Continue
+                | StatementKind::Pass => {}
             }
         }
         Ok(())
@@ -3105,8 +3342,8 @@ impl CodeGenerator<'_, '_> {
 
     fn predeclare_declarations(&mut self, statements: &[Statement]) -> Result<(), Error> {
         for statement in statements {
-            match statement {
-                Statement::Scope { global, names } => {
+            match &statement.kind {
+                StatementKind::Scope { global, names } => {
                     for name in names {
                         if !self.in_function && !global {
                             return Err(Error::syntax("nonlocal used outside a function"));
@@ -3129,7 +3366,7 @@ impl CodeGenerator<'_, '_> {
                         }
                     }
                 }
-                Statement::If {
+                StatementKind::If {
                     branches,
                     else_body,
                 } => {
@@ -3138,14 +3375,27 @@ impl CodeGenerator<'_, '_> {
                     }
                     self.predeclare_declarations(else_body)?;
                 }
-                Statement::While {
+                StatementKind::While {
                     body, else_body, ..
                 }
-                | Statement::For {
+                | StatementKind::For {
                     body, else_body, ..
                 } => {
                     self.predeclare_declarations(body)?;
                     self.predeclare_declarations(else_body)?;
+                }
+                StatementKind::Try {
+                    body,
+                    handlers,
+                    else_body,
+                    finally_body,
+                } => {
+                    self.predeclare_declarations(body)?;
+                    for handler in handlers {
+                        self.predeclare_declarations(&handler.body)?;
+                    }
+                    self.predeclare_declarations(else_body)?;
+                    self.predeclare_declarations(finally_body)?;
                 }
                 _ => {}
             }
@@ -3155,8 +3405,8 @@ impl CodeGenerator<'_, '_> {
 
     fn predeclare_root_globals(&mut self, statements: &[Statement]) -> Result<(), Error> {
         for statement in statements {
-            match statement {
-                Statement::Scope {
+            match &statement.kind {
+                StatementKind::Scope {
                     global: true,
                     names,
                 } => {
@@ -3164,8 +3414,8 @@ impl CodeGenerator<'_, '_> {
                         self.declare_variable(name)?;
                     }
                 }
-                Statement::Function { body, .. } => self.predeclare_root_globals(body)?,
-                Statement::If {
+                StatementKind::Function { body, .. } => self.predeclare_root_globals(body)?,
+                StatementKind::If {
                     branches,
                     else_body,
                 } => {
@@ -3174,14 +3424,27 @@ impl CodeGenerator<'_, '_> {
                     }
                     self.predeclare_root_globals(else_body)?;
                 }
-                Statement::While {
+                StatementKind::While {
                     body, else_body, ..
                 }
-                | Statement::For {
+                | StatementKind::For {
                     body, else_body, ..
                 } => {
                     self.predeclare_root_globals(body)?;
                     self.predeclare_root_globals(else_body)?;
+                }
+                StatementKind::Try {
+                    body,
+                    handlers,
+                    else_body,
+                    finally_body,
+                } => {
+                    self.predeclare_root_globals(body)?;
+                    for handler in handlers {
+                        self.predeclare_root_globals(&handler.body)?;
+                    }
+                    self.predeclare_root_globals(else_body)?;
+                    self.predeclare_root_globals(finally_body)?;
                 }
                 _ => {}
             }
@@ -3191,13 +3454,13 @@ impl CodeGenerator<'_, '_> {
 
     fn predeclare_statements(&mut self, statements: &[Statement]) -> Result<(), Error> {
         for statement in statements {
-            match statement {
-                Statement::Assignment { target, .. } => self.predeclare_target(target)?,
-                Statement::Function { name, .. } | Statement::Schema { name, .. } => {
+            match &statement.kind {
+                StatementKind::Assignment { target, .. } => self.predeclare_target(target)?,
+                StatementKind::Function { name, .. } | StatementKind::Schema { name, .. } => {
                     self.declare_variable(name)?;
                 }
-                Statement::AnnotatedAssignment { name, .. } => self.declare_variable(name)?,
-                Statement::If {
+                StatementKind::AnnotatedAssignment { name, .. } => self.declare_variable(name)?,
+                StatementKind::If {
                     branches,
                     else_body,
                 } => {
@@ -3206,13 +3469,13 @@ impl CodeGenerator<'_, '_> {
                     }
                     self.predeclare_statements(else_body)?;
                 }
-                Statement::While {
+                StatementKind::While {
                     body, else_body, ..
                 } => {
                     self.predeclare_statements(body)?;
                     self.predeclare_statements(else_body)?;
                 }
-                Statement::For {
+                StatementKind::For {
                     target,
                     body,
                     else_body,
@@ -3222,20 +3485,37 @@ impl CodeGenerator<'_, '_> {
                     self.predeclare_statements(body)?;
                     self.predeclare_statements(else_body)?;
                 }
-                Statement::AugmentedAssignment {
+                StatementKind::Try {
+                    body,
+                    handlers,
+                    else_body,
+                    finally_body,
+                } => {
+                    self.predeclare_statements(body)?;
+                    for handler in handlers {
+                        if let Some(name) = &handler.binding {
+                            self.declare_variable(name)?;
+                        }
+                        self.predeclare_statements(&handler.body)?;
+                    }
+                    self.predeclare_statements(else_body)?;
+                    self.predeclare_statements(finally_body)?;
+                }
+                StatementKind::AugmentedAssignment {
                     target: Expression::Name(name),
                     ..
                 } => self.declare_variable(name)?,
-                Statement::IndexAssignment { .. }
-                | Statement::AttributeAssignment { .. }
-                | Statement::AugmentedAssignment { .. }
-                | Statement::Pass
-                | Statement::Scope { .. }
-                | Statement::Print(_)
-                | Statement::Expression(_)
-                | Statement::Return(_)
-                | Statement::Break
-                | Statement::Continue => {}
+                StatementKind::IndexAssignment { .. }
+                | StatementKind::AttributeAssignment { .. }
+                | StatementKind::AugmentedAssignment { .. }
+                | StatementKind::Pass
+                | StatementKind::Scope { .. }
+                | StatementKind::Print(_)
+                | StatementKind::Expression(_)
+                | StatementKind::Return(_)
+                | StatementKind::Raise(_)
+                | StatementKind::Break
+                | StatementKind::Continue => {}
             }
         }
         Ok(())
@@ -4125,6 +4405,8 @@ impl CodeGenerator<'_, '_> {
             labels: Vec::new(),
             capture_labels: Vec::new(),
             in_function: true,
+            current_line: 0,
+            error_scopes: Vec::new(),
         };
         let generated = (|| {
             generator.predeclare_declarations(body)?;
@@ -4266,9 +4548,196 @@ impl CodeGenerator<'_, '_> {
         Ok(())
     }
 
+    fn exception_binding(&mut self, name: &str) -> Result<ExceptionBinding, Error> {
+        if self.in_function {
+            if self.declared_global(name) {
+                let target = self
+                    .global_variable(name)?
+                    .ok_or_else(|| Error::internal("exception global target is missing"))?;
+                return Ok(ExceptionBinding::Global(target));
+            }
+            let cell = self
+                .local_or_captured_cell(name)?
+                .ok_or_else(|| Error::internal("exception cell target is missing"))?;
+            return Ok(ExceptionBinding::Cell(cell));
+        }
+        let register = self
+            .variable(name)?
+            .ok_or_else(|| Error::internal("exception register target is missing"))?;
+        Ok(ExceptionBinding::Register(register))
+    }
+
+    fn add_exception_handler(
+        &mut self,
+        start: u32,
+        end: u32,
+        target: u32,
+        error_slot: u32,
+        filter: ExceptionFilter,
+        finally: bool,
+    ) -> Result<(), Error> {
+        self.session.work(1)?;
+        self.code.handlers.push(ExceptionHandler {
+            start,
+            end,
+            target,
+            error_slot,
+            filter,
+            finally,
+        });
+        Ok(())
+    }
+
+    fn compile_try(
+        &mut self,
+        body: &[Statement],
+        handlers: &[ExceptClause],
+        else_body: &[Statement],
+        finally_body: &[Statement],
+    ) -> Result<(), Error> {
+        let entry_labels = self.labels.clone();
+        let error_slot = self.code.error_count;
+        self.code.error_count = self
+            .code
+            .error_count
+            .checked_add(1)
+            .ok_or_else(|| Error::internal("exception slot index overflow"))?;
+        let body_start = self.current_target()?;
+        self.statements(body)?;
+        let body_labels = self.labels.clone();
+        let body_end = self.current_target()?;
+        let has_finally = !finally_body.is_empty();
+        let body_exit = if has_finally && else_body.is_empty() {
+            self.emit(Instruction::EnterFinally {
+                target: 0,
+                error_slot,
+            })?
+        } else {
+            self.emit(Instruction::Jump { target: 0 })?
+        };
+        let mut handler_exits = Vec::new();
+        for handler in handlers {
+            self.labels = entry_labels.clone();
+            self.clear_assigned_labels(body)?;
+            if let Some(name) = &handler.binding {
+                self.set_label(name, None)?;
+            }
+            let target = self.current_target()?;
+            if let Some(name) = &handler.binding {
+                let binding = self.exception_binding(name)?;
+                self.emit(Instruction::BindException {
+                    error_slot,
+                    binding,
+                })?;
+            }
+            self.error_scopes.push(error_slot);
+            let generated = self.statements(&handler.body);
+            self.error_scopes.pop();
+            generated?;
+            match &handler.filters {
+                Some(filters) => {
+                    for kind in filters {
+                        self.add_exception_handler(
+                            body_start,
+                            body_end,
+                            target,
+                            error_slot,
+                            ExceptionFilter::Kind(*kind),
+                            false,
+                        )?;
+                    }
+                }
+                None => self.add_exception_handler(
+                    body_start,
+                    body_end,
+                    target,
+                    error_slot,
+                    ExceptionFilter::Any,
+                    false,
+                )?,
+            }
+            handler_exits.push(if has_finally {
+                self.emit(Instruction::EnterFinally {
+                    target: 0,
+                    error_slot,
+                })?
+            } else {
+                self.emit(Instruction::Jump { target: 0 })?
+            });
+            self.labels = entry_labels.clone();
+            self.clear_assigned_labels(&handler.body)?;
+        }
+        let else_target = self.current_target()?;
+        self.patch_jump(body_exit, else_target)?;
+        self.labels = body_labels;
+        self.statements(else_body)?;
+        let after_else = self.current_target()?;
+        let else_exit = if has_finally && !else_body.is_empty() {
+            Some(self.emit(Instruction::EnterFinally {
+                target: 0,
+                error_slot,
+            })?)
+        } else {
+            None
+        };
+        if has_finally {
+            let finally_target = self.current_target()?;
+            if else_body.is_empty() {
+                self.patch_jump(body_exit, finally_target)?;
+            }
+            if let Some(exit) = else_exit {
+                self.patch_jump(exit, finally_target)?;
+            }
+            for exit in handler_exits {
+                self.patch_jump(exit, finally_target)?;
+            }
+            self.labels = entry_labels.clone();
+            self.clear_assigned_labels(body)?;
+            for handler in handlers {
+                self.clear_assigned_labels(&handler.body)?;
+            }
+            self.clear_assigned_labels(else_body)?;
+            self.error_scopes.push(error_slot);
+            let generated = self.statements(finally_body);
+            self.error_scopes.pop();
+            generated?;
+            let finish = self.emit(Instruction::FinishFinally { next: 0 })?;
+            let end = self.current_target()?;
+            self.patch_jump(finish, end)?;
+            self.add_exception_handler(
+                body_start,
+                after_else,
+                finally_target,
+                error_slot,
+                ExceptionFilter::Any,
+                true,
+            )?;
+        } else {
+            let end = self.current_target()?;
+            for exit in handler_exits {
+                self.patch_jump(exit, end)?;
+            }
+            if else_body.is_empty() {
+                self.patch_jump(body_exit, end)?;
+            }
+        }
+        self.labels = entry_labels;
+        self.clear_assigned_labels(body)?;
+        for handler in handlers {
+            if let Some(name) = &handler.binding {
+                self.set_label(name, None)?;
+            }
+            self.clear_assigned_labels(&handler.body)?;
+        }
+        self.clear_assigned_labels(else_body)?;
+        self.clear_assigned_labels(finally_body)?;
+        Ok(())
+    }
+
     fn statement(&mut self, statement: &Statement) -> Result<(), Error> {
-        match statement {
-            Statement::Assignment { target, value } => {
+        self.current_line = statement.line;
+        match &statement.kind {
+            StatementKind::Assignment { target, value } => {
                 let label = self.expression_label(value)?;
                 let value = self.expression(value)?;
                 self.bind_target(target, value)?;
@@ -4276,7 +4745,7 @@ impl CodeGenerator<'_, '_> {
                     self.set_label(name, label)?;
                 }
             }
-            Statement::AugmentedAssignment {
+            StatementKind::AugmentedAssignment {
                 target,
                 operator,
                 value,
@@ -4329,8 +4798,8 @@ impl CodeGenerator<'_, '_> {
                 }
                 _ => return Err(Error::internal("invalid augmented assignment target")),
             },
-            Statement::Scope { .. } => {}
-            Statement::IndexAssignment {
+            StatementKind::Scope { .. } => {}
+            StatementKind::IndexAssignment {
                 target,
                 index,
                 value,
@@ -4344,7 +4813,7 @@ impl CodeGenerator<'_, '_> {
                     value,
                 })?;
             }
-            Statement::Schema { name, fields } => {
+            StatementKind::Schema { name, fields } => {
                 let fields_start = self.code.field_operands.len() as u32;
                 let mut label_fields = Vec::new();
                 for field in fields {
@@ -4378,7 +4847,7 @@ impl CodeGenerator<'_, '_> {
                 let label = self.session.intern_schema_label(name, label_fields)?;
                 self.set_label(name, Some(label))?;
             }
-            Statement::AnnotatedAssignment {
+            StatementKind::AnnotatedAssignment {
                 name,
                 annotation,
                 value,
@@ -4398,7 +4867,7 @@ impl CodeGenerator<'_, '_> {
                 let label = self.session.intern_diagnostic_label(annotation)?;
                 self.set_label(name, Some(label))?;
             }
-            Statement::AttributeAssignment {
+            StatementKind::AttributeAssignment {
                 target,
                 name,
                 value,
@@ -4414,15 +4883,15 @@ impl CodeGenerator<'_, '_> {
                     diagnostic_label,
                 })?;
             }
-            Statement::Pass => {}
-            Statement::Print(value) => {
+            StatementKind::Pass => {}
+            StatementKind::Print(value) => {
                 let src = self.expression(value)?;
                 self.emit(Instruction::Print { src })?;
             }
-            Statement::Expression(value) => {
+            StatementKind::Expression(value) => {
                 self.expression(value)?;
             }
-            Statement::Function {
+            StatementKind::Function {
                 name,
                 parameters,
                 decorators,
@@ -4535,7 +5004,7 @@ impl CodeGenerator<'_, '_> {
                 }
                 self.bind_target(&Target::Name(name.clone()), value)?;
             }
-            Statement::Return(value) => {
+            StatementKind::Return(value) => {
                 if !self.in_function {
                     return Err(Error::internal("return generator used outside a function"));
                 }
@@ -4543,9 +5012,36 @@ impl CodeGenerator<'_, '_> {
                     Some(value) => Some(self.expression(value)?),
                     None => None,
                 };
-                self.emit(Instruction::Return { source })?;
+                self.emit(Instruction::Unwind {
+                    action: ExitAction::Return { source },
+                })?;
             }
-            Statement::If {
+            StatementKind::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => self.compile_try(body, handlers, else_body, finally_body)?,
+            StatementKind::Raise(value) => {
+                let source = match value {
+                    Some(value) => Some(self.expression(value)?),
+                    None => None,
+                };
+                let scopes_start = self.code.error_scope_operands.len() as u32;
+                if source.is_none() {
+                    for slot in self.error_scopes.iter().copied() {
+                        self.session.work(1)?;
+                        self.code.error_scope_operands.push(slot);
+                    }
+                }
+                let scopes_len = self.code.error_scope_operands.len() as u32 - scopes_start;
+                self.emit(Instruction::Raise {
+                    source,
+                    scopes_start,
+                    scopes_len,
+                })?;
+            }
+            StatementKind::If {
                 branches,
                 else_body,
             } => {
@@ -4574,7 +5070,7 @@ impl CodeGenerator<'_, '_> {
                     self.patch_jump(jump, target)?;
                 }
             }
-            Statement::While {
+            StatementKind::While {
                 test,
                 body,
                 else_body,
@@ -4607,7 +5103,7 @@ impl CodeGenerator<'_, '_> {
                     self.patch_jump(jump, end)?;
                 }
             }
-            Statement::For {
+            StatementKind::For {
                 target,
                 iterable,
                 body,
@@ -4676,22 +5172,26 @@ impl CodeGenerator<'_, '_> {
                     return Err(Error::internal("iterator drop target is inconsistent"));
                 }
             }
-            Statement::Break => {
+            StatementKind::Break => {
                 self.session.allocate_temporary(4)?;
-                let jump = self.emit(Instruction::Jump { target: 0 })?;
+                let jump = self.emit(Instruction::Unwind {
+                    action: ExitAction::Break { target: 0 },
+                })?;
                 self.loops
                     .last_mut()
                     .ok_or_else(|| Error::internal("break outside a loop"))?
                     .break_jumps
                     .push(jump);
             }
-            Statement::Continue => {
+            StatementKind::Continue => {
                 let target = self
                     .loops
                     .last()
                     .ok_or_else(|| Error::internal("continue outside a loop"))?
                     .continue_target;
-                self.emit(Instruction::Jump { target })?;
+                self.emit(Instruction::Unwind {
+                    action: ExitAction::Continue { target },
+                })?;
             }
         }
         Ok(())
@@ -4860,9 +5360,20 @@ fn for_each_read(
         | Instruction::Jump { .. }
         | Instruction::IterReset { .. }
         | Instruction::IterDrop { .. }
+        | Instruction::BindException { .. }
+        | Instruction::EnterFinally { .. }
+        | Instruction::FinishFinally { .. }
         | Instruction::Stop => {}
-        Instruction::Return { source } => {
+        Instruction::Return { source } | Instruction::Raise { source, .. } => {
             if let Some(source) = source {
+                visit(*source)?;
+            }
+        }
+        Instruction::Unwind { action } => {
+            if let ExitAction::Return {
+                source: Some(source),
+            } = action
+            {
                 visit(*source)?;
             }
         }
@@ -5094,6 +5605,10 @@ fn for_each_definition(
                 visit(*destination)?;
             }
         }
+        Instruction::BindException {
+            binding: ExceptionBinding::Register(dst),
+            ..
+        } => visit(*dst)?,
         Instruction::SetIndex { .. }
         | Instruction::SetAttribute { .. }
         | Instruction::StoreCell { .. }
@@ -5105,6 +5620,11 @@ fn for_each_definition(
         | Instruction::IterReset { .. }
         | Instruction::IterDrop { .. }
         | Instruction::Print { .. }
+        | Instruction::Raise { .. }
+        | Instruction::BindException { .. }
+        | Instruction::EnterFinally { .. }
+        | Instruction::FinishFinally { .. }
+        | Instruction::Unwind { .. }
         | Instruction::Return { .. }
         | Instruction::Stop => {}
     }
@@ -5155,7 +5675,9 @@ fn compute_liveness(
                 Ok(())
             };
             match instruction {
-                Instruction::Jump { target } => add_successor(*target as usize)?,
+                Instruction::Jump { target }
+                | Instruction::EnterFinally { target, .. }
+                | Instruction::FinishFinally { next: target } => add_successor(*target as usize)?,
                 Instruction::JumpIfFalse { target, .. }
                 | Instruction::JumpIfTrue { target, .. } => {
                     add_successor(*target as usize)?;
@@ -5171,7 +5693,10 @@ fn compute_liveness(
                         add_successor(next as usize)?;
                     }
                 }
-                Instruction::Return { .. } | Instruction::Stop => {}
+                Instruction::Return { .. }
+                | Instruction::Raise { .. }
+                | Instruction::Unwind { .. }
+                | Instruction::Stop => {}
                 _ => add_successor(pc + 1)?,
             }
             for_each_definition(code, instruction, |dst| {
@@ -5221,7 +5746,10 @@ fn reserve_code(
         + nodes as u64 * NATIVE_ARGUMENT_BYTES
         + nodes as u64 * (CALL_OPERAND_BYTES + KEYWORD_SLOT_BYTES)
         + nodes as u64 * NATIVE_ARGUMENT_BYTES
-        + nodes as u64 * (size_of::<ContractOperand>() + size_of::<FieldOperand>()) as u64;
+        + nodes as u64 * (size_of::<ContractOperand>() + size_of::<FieldOperand>()) as u64
+        + instruction_capacity as u64 * 4
+        + nodes as u64 * size_of::<ExceptionHandler>() as u64
+        + nodes as u64 * NATIVE_ARGUMENT_BYTES;
     let base = session.allocate_persistent(base_bytes)?;
     let mut code = CodeUnit {
         instructions: Vec::new(),
@@ -5234,10 +5762,14 @@ fn reserve_code(
         cell_operands: Vec::new(),
         contract_operands: Vec::new(),
         field_operands: Vec::new(),
+        handlers: Vec::new(),
+        error_scope_operands: Vec::new(),
+        source_lines: Vec::new(),
         live_registers: Vec::new(),
         live_words: 0,
         register_count: 0,
         iterator_count: 0,
+        error_count: 0,
     };
     if code
         .instructions
@@ -5252,6 +5784,12 @@ fn reserve_code(
         || code.cell_operands.try_reserve_exact(nodes).is_err()
         || code.contract_operands.try_reserve_exact(nodes).is_err()
         || code.field_operands.try_reserve_exact(nodes).is_err()
+        || code.handlers.try_reserve_exact(nodes).is_err()
+        || code.error_scope_operands.try_reserve_exact(nodes).is_err()
+        || code
+            .source_lines
+            .try_reserve_exact(instruction_capacity)
+            .is_err()
     {
         session.meter.release_scratch(base);
         return Err(Error::internal("code buffer allocation failed"));
@@ -5266,7 +5804,10 @@ fn reserve_code(
         + code.call_keywords.capacity() as u64 * KEYWORD_SLOT_BYTES
         + code.cell_operands.capacity() as u64 * NATIVE_ARGUMENT_BYTES
         + code.contract_operands.capacity() as u64 * size_of::<ContractOperand>() as u64
-        + code.field_operands.capacity() as u64 * size_of::<FieldOperand>() as u64;
+        + code.field_operands.capacity() as u64 * size_of::<FieldOperand>() as u64
+        + code.handlers.capacity() as u64 * size_of::<ExceptionHandler>() as u64
+        + code.error_scope_operands.capacity() as u64 * NATIVE_ARGUMENT_BYTES
+        + code.source_lines.capacity() as u64 * 4;
     let mut receipts = vec![base];
     if actual > base_bytes {
         match session.allocate_persistent(actual - base_bytes) {
@@ -5310,6 +5851,8 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         labels: Vec::new(),
         capture_labels: Vec::new(),
         in_function: false,
+        current_line: 0,
+        error_scopes: Vec::new(),
     };
     let generated = (|| {
         generator.predeclare_declarations(&statements)?;
@@ -5432,10 +5975,14 @@ mod liveness_tests {
             cell_operands: Vec::new(),
             contract_operands: Vec::new(),
             field_operands: Vec::new(),
+            handlers: Vec::new(),
+            error_scope_operands: Vec::new(),
+            source_lines: vec![0; 3],
             live_registers: Vec::new(),
             live_words: 0,
             register_count,
             iterator_count: 0,
+            error_count: 0,
         };
         let receipt = compute_liveness(&mut code, &mut session).unwrap();
         let work = session.work_used();

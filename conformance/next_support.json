@@ -117,7 +117,12 @@
     "record_construction_and_unwrap_single_print",
     "schema_contract_uses_width_check_single_print",
     "record_constructor_diagnostic_label",
-    "record_attribute_label_merges_to_structure"
+    "record_attribute_label_merges_to_structure",
+    "catchable_conversion_error_exposes_kind",
+    "finally_runs_during_return",
+    "explicit_raise_can_be_caught",
+    "missing_key_and_index_have_distinct_errors",
+    "child_compile_error_can_be_caught_by_parent"
   ],
   "unsupported": {
     "arithmetic_precedence_and_right_associative_power": "missing_multi_argument_print",
@@ -127,10 +132,6 @@
     "comprehension_scope_does_not_replace_outer_name": "missing_ranges_and_general_print",
     "dict_comprehension_keeps_last_duplicate_value": "missing_ranges",
     "conditional_expression_only_evaluates_selected_branch": "missing_functions_and_conditional_expressions",
-    "catchable_conversion_error_exposes_kind": "missing_exceptions_strings_and_int_builtin",
-    "finally_runs_during_return": "missing_functions_exceptions_and_strings",
-    "explicit_raise_can_be_caught": "missing_exceptions_raise_and_strings",
-    "missing_key_and_index_have_distinct_errors": "missing_exceptions_containers_and_strings",
     "constructors_and_range_follow_closed_interfaces": "missing_constructors_ranges_strings_and_containers",
     "string_split_join_and_replace": "missing_strings_containers_and_methods",
     "dict_views_preserve_insertion_order": "missing_dicts_and_dict_views",
@@ -148,7 +149,6 @@
     "child_vm_does_not_inherit_parent_files": "missing_nested_vm_vfs_and_strings",
     "granted_function_retains_definition_environment": "missing_nested_vm_addons_functions_and_strings",
     "exec_reuses_module_bindings": "missing_nested_vm_exec_and_general_print",
-    "detached_vfs_moves_into_child_and_returns": "missing_nested_vm_vfs_and_strings",
-    "child_compile_error_can_be_caught_by_parent": "missing_nested_vm_exceptions_and_strings"
+    "detached_vfs_moves_into_child_and_returns": "missing_nested_vm_vfs_and_strings"
   }
 }

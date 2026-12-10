@@ -8,14 +8,17 @@ use crate::compiler::CompiledProgram;
 use crate::deep::{ContainsJob, DeepCompareJob};
 use crate::diagnostic::contract_violation;
 use crate::dict::{DictAccessJob, DictBuildJob};
-use crate::error::Error;
+use crate::error::{Error, ErrorFrame, ErrorKind};
+use crate::exception::{BareRaiseJob, ExceptionRecordJob, RaiseJob};
 use crate::float::{NumericJob, NumericOperation, canonicalize, from_bits};
 use crate::function::{
     CallCompletion, Frame, FrameCode, FrameReturnJob, FunctionBuildJob, FunctionCallJob,
     FunctionCallSpec, FunctionOperands,
 };
 use crate::heap::Handle;
-use crate::isa::{CallContinuation, Instruction, VacuumAction};
+use crate::isa::{
+    CallContinuation, ExceptionBinding, ExceptionFilter, ExitAction, Instruction, VacuumAction,
+};
 use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
 use crate::native::NativeCallJob;
@@ -139,6 +142,76 @@ pub(crate) struct PendingContains {
 }
 
 #[derive(Debug)]
+pub(crate) struct PendingExceptionRecord {
+    pub(crate) job: ExceptionRecordJob,
+    binding: ExceptionBinding,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ExitReason {
+    Return(ReturnPayload),
+    Break(u32),
+    Continue(u32),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum FinallyExit {
+    Normal,
+    Error(Error),
+    Exit(ExitReason),
+}
+
+#[derive(Debug)]
+pub(crate) enum UnwindReason {
+    Error(Error),
+    Exit(ExitReason),
+}
+
+#[derive(Debug)]
+pub(crate) struct UnwindJob {
+    reason: UnwindReason,
+    next_handler: usize,
+    best: Option<usize>,
+    discard: Option<FrameReturnJob>,
+}
+
+impl UnwindJob {
+    fn new(reason: UnwindReason) -> Self {
+        Self {
+            reason,
+            next_handler: 0,
+            best: None,
+            discard: None,
+        }
+    }
+}
+
+impl Trace for ExitReason {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        if let Self::Return(payload) = self {
+            payload.trace_handles(visitor);
+        }
+    }
+}
+
+impl Trace for FinallyExit {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        if let Self::Exit(reason) = self {
+            reason.trace_handles(visitor);
+        }
+    }
+}
+
+impl Trace for UnwindJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        if let UnwindReason::Exit(reason) = &self.reason {
+            reason.trace_handles(visitor);
+        }
+        self.discard.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug)]
 pub(crate) enum PendingOperation {
     Arithmetic(PendingArithmetic),
     Concat(PendingConcat),
@@ -161,6 +234,23 @@ pub(crate) enum PendingOperation {
     Iteration(PendingIteration),
     Unpack(PendingUnpack),
     Print(PrintJob),
+    Raise(RaiseJob),
+    BareRaise(BareRaiseJob),
+    Capture(PendingCapture),
+    ExceptionRecord(PendingExceptionRecord),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TraceFrame {
+    code: FrameCode,
+    pc: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingCapture {
+    error: Error,
+    index: usize,
+    return_frame: Option<TraceFrame>,
 }
 
 #[derive(Debug)]
@@ -172,12 +262,16 @@ pub struct RegisterVm {
     pending: Option<PendingOperation>,
     iterators: Vec<Option<NextJob>>,
     cells: Vec<Handle>,
+    errors: Vec<Option<Error>>,
+    finally_exit: Option<FinallyExit>,
+    unwinding: Option<UnwindJob>,
     continuation: Option<CallContinuation>,
     return_contract: Option<Contract>,
     frame_receipts: Vec<AllocationReceipt>,
     root_frame: Option<Box<Frame>>,
     callers: Option<Box<Frame>>,
     frame_depth: u32,
+    trace: Vec<TraceFrame>,
     stdout: VirtualStdout,
     receipts: Vec<AllocationReceipt>,
     instructions_retired: u64,
@@ -226,6 +320,29 @@ impl RegisterVm {
                 }
             }
         }
+        let mut trace = Vec::new();
+        if trace.try_reserve_exact(1).is_err() {
+            for receipt in receipts {
+                meter.release_scratch(receipt);
+            }
+            root.abort(meter)?;
+            return Err(Error::internal("call trace buffer allocation failed"));
+        }
+        let trace_bytes = (trace.capacity() * size_of::<TraceFrame>()) as u64;
+        match meter.allocate_scratch(trace_bytes) {
+            Ok(receipt) => receipts.push(receipt),
+            Err(error) => {
+                for receipt in receipts {
+                    meter.release_scratch(receipt);
+                }
+                root.abort(meter)?;
+                return Err(error);
+            }
+        }
+        trace.push(TraceFrame {
+            code: FrameCode::Root,
+            pc: 0,
+        });
         Ok(Self {
             code: FrameCode::Root,
             registers: root.registers,
@@ -234,12 +351,16 @@ impl RegisterVm {
             pending: None,
             iterators: root.iterators,
             cells: root.cells,
+            errors: root.errors,
+            finally_exit: None,
+            unwinding: None,
             continuation: None,
             return_contract: None,
             frame_receipts: root.receipts,
             root_frame: None,
             callers: None,
             frame_depth: 1,
+            trace,
             stdout: VirtualStdout::default(),
             receipts,
             instructions_retired: 0,
@@ -256,7 +377,7 @@ impl RegisterVm {
     }
 
     pub fn has_pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.unwinding.is_some()
     }
 
     pub fn stdout(&self) -> &VirtualStdout {
@@ -303,7 +424,22 @@ impl RegisterVm {
         }
     }
 
-    fn push_frame(&mut self, mut frame: Frame) {
+    fn push_frame(&mut self, mut frame: Frame, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let old_capacity = self.trace.capacity();
+        if self.trace.try_reserve_exact(1).is_err() {
+            return Err(Error::internal("call trace allocation failed"));
+        }
+        let additional =
+            (self.trace.capacity() - old_capacity) as u64 * size_of::<TraceFrame>() as u64;
+        if additional != 0 {
+            match meter.allocate_scratch(additional) {
+                Ok(receipt) => self.receipts.push(receipt),
+                Err(error) => {
+                    self.trace.shrink_to(old_capacity);
+                    return Err(error);
+                }
+            }
+        }
         let register_count = self.registers.len();
         let iterator_count = self.iterators.len();
         let mut caller = Frame {
@@ -312,6 +448,8 @@ impl RegisterVm {
             pc: self.pc,
             iterators: std::mem::take(&mut self.iterators),
             cells: std::mem::take(&mut self.cells),
+            errors: std::mem::take(&mut self.errors),
+            finally_exit: self.finally_exit.take(),
             register_count,
             iterator_count,
             receipts: std::mem::take(&mut self.frame_receipts),
@@ -330,16 +468,20 @@ impl RegisterVm {
         self.pc = frame.pc;
         self.iterators = std::mem::take(&mut frame.iterators);
         self.cells = std::mem::take(&mut frame.cells);
+        self.errors = std::mem::take(&mut frame.errors);
+        self.finally_exit = frame.finally_exit.take();
         self.frame_receipts = std::mem::take(&mut frame.receipts);
         self.continuation = frame.continuation.take();
         self.return_contract = frame.return_contract;
         self.frame_depth += 1;
+        self.trace.push(TraceFrame {
+            code: self.code,
+            pc: self.pc,
+        });
+        Ok(())
     }
 
-    fn begin_return(&mut self, payload: ReturnPayload) -> Result<FrameReturnJob, Error> {
-        if self.continuation.is_none() {
-            return Err(Error::internal("return used in the root frame"));
-        }
+    fn detach_active_frame(&mut self) -> Result<Frame, Error> {
         let register_count = self.registers.len();
         let iterator_count = self.iterators.len();
         let frame = Frame {
@@ -348,6 +490,8 @@ impl RegisterVm {
             pc: self.pc,
             iterators: std::mem::take(&mut self.iterators),
             cells: std::mem::take(&mut self.cells),
+            errors: std::mem::take(&mut self.errors),
+            finally_exit: self.finally_exit.take(),
             register_count,
             iterator_count,
             receipts: std::mem::take(&mut self.frame_receipts),
@@ -365,11 +509,22 @@ impl RegisterVm {
         self.pc = caller.pc;
         self.iterators = std::mem::take(&mut caller.iterators);
         self.cells = std::mem::take(&mut caller.cells);
+        self.errors = std::mem::take(&mut caller.errors);
+        self.finally_exit = caller.finally_exit.take();
         self.frame_receipts = std::mem::take(&mut caller.receipts);
         self.continuation = caller.continuation.take();
         self.return_contract = caller.return_contract;
         self.callers = caller.caller.take();
         self.frame_depth -= 1;
+        self.trace.pop();
+        Ok(frame)
+    }
+
+    fn begin_return(&mut self, payload: ReturnPayload) -> Result<FrameReturnJob, Error> {
+        if self.continuation.is_none() {
+            return Err(Error::internal("return used in the root frame"));
+        }
+        let frame = self.detach_active_frame()?;
         Ok(FrameReturnJob::new(frame, payload))
     }
 
@@ -518,6 +673,8 @@ impl RegisterVm {
                 job.trace_handles(visitor);
             }
         }
+        self.finally_exit.trace_handles(visitor);
+        self.unwinding.trace_handles(visitor);
         self.trace_gc_pending(visitor);
     }
 
@@ -548,6 +705,9 @@ impl RegisterVm {
                 PendingOperation::Iteration(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Unpack(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Print(job) => job.trace_handles(visitor),
+                PendingOperation::Raise(job) => job.trace_handles(visitor),
+                PendingOperation::BareRaise(_) | PendingOperation::Capture(_) => {}
+                PendingOperation::ExceptionRecord(pending) => pending.job.trace_handles(visitor),
             }
         }
         for job in self.iterators.iter().flatten() {
@@ -616,6 +776,222 @@ impl RegisterVm {
         }
     }
 
+    fn capture_frame(
+        error: &mut Error,
+        code: FrameCode,
+        pc: usize,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        meter.work(1)?;
+        let unit = match code {
+            FrameCode::Root => program.code_unit(None)?,
+            FrameCode::Function(index) => program.code_unit(Some(index))?,
+        };
+        let function = match code {
+            FrameCode::Root => "<module>".to_owned(),
+            FrameCode::Function(index) => program.function_definition(index)?.name.clone(),
+        };
+        let line = unit
+            .source_lines
+            .get(pc)
+            .copied()
+            .and_then(|line| (line != 0).then_some(line));
+        std::rc::Rc::make_mut(&mut error.frames).push(ErrorFrame { function, line });
+        Ok(())
+    }
+
+    fn advance_capture(
+        &mut self,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let Some(PendingOperation::Capture(capture)) = &mut self.pending else {
+            return Err(Error::internal("error capture state is missing"));
+        };
+        if let Some(frame) = self.trace.get(capture.index).copied() {
+            Self::capture_frame(&mut capture.error, frame.code, frame.pc, program, meter)?;
+            capture.index += 1;
+            return Ok(());
+        }
+        if let Some(frame) = capture.return_frame.take() {
+            Self::capture_frame(&mut capture.error, frame.code, frame.pc, program, meter)?;
+            return Ok(());
+        }
+        let Some(PendingOperation::Capture(capture)) = self.pending.take() else {
+            return Err(Error::internal("error capture state is corrupted"));
+        };
+        let mut error = capture.error;
+        error.trace_captured = true;
+        self.unwinding = Some(UnwindJob::new(UnwindReason::Error(error)));
+        Ok(())
+    }
+
+    fn abort_pending(pending: PendingOperation, meter: &mut Meter<'_>) -> Result<(), Error> {
+        match pending {
+            PendingOperation::Arithmetic(pending) => pending.job.abort(meter)?,
+            PendingOperation::Concat(pending) => pending.job.abort(meter)?,
+            PendingOperation::Compare(_) => {}
+            PendingOperation::Deep(pending) => pending.job.abort(meter)?,
+            PendingOperation::Contains(pending) => pending.job.abort(meter)?,
+            PendingOperation::Native(pending) => pending.job.abort(meter)?,
+            PendingOperation::Numeric(_) => {}
+            PendingOperation::Sequence(pending) => pending.job.abort(meter)?,
+            PendingOperation::FunctionBuild(pending) => pending.job.abort(meter)?,
+            PendingOperation::SchemaBuild(pending) => pending.job.abort(meter)?,
+            PendingOperation::Attribute(pending) => pending.job.abort(meter)?,
+            PendingOperation::Contract(pending) => pending.job.abort(meter),
+            PendingOperation::Call(job) => job.abort(meter)?,
+            PendingOperation::FrameReturn(job) => job.abort(meter)?,
+            PendingOperation::ListAppend(job) => job.abort(meter)?,
+            PendingOperation::Index(_) => {}
+            PendingOperation::DictAccess(pending) => pending.job.abort(meter)?,
+            PendingOperation::DictBuild(pending) => pending.job.abort(meter)?,
+            PendingOperation::Iteration(pending) => pending.job.abort(meter)?,
+            PendingOperation::Unpack(pending) => pending.job.abort(meter)?,
+            PendingOperation::Print(job) => job.abort(meter)?,
+            PendingOperation::Raise(_)
+            | PendingOperation::BareRaise(_)
+            | PendingOperation::Capture(_) => {}
+            PendingOperation::ExceptionRecord(pending) => pending.job.abort(meter)?,
+        }
+        Ok(())
+    }
+
+    fn handle_runtime_error(
+        &mut self,
+        error: Error,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        let own_resource = error.kind == ErrorKind::ResourceExhausted
+            && error
+                .account
+                .is_none_or(|account| meter.route.accounts.contains(&account));
+        if !error.kind.is_catchable() || own_resource {
+            return Err(error);
+        }
+        let return_frame = match &self.pending {
+            Some(PendingOperation::FrameReturn(job)) => {
+                let frame = job.frame();
+                Some(TraceFrame {
+                    code: frame.code,
+                    pc: frame.pc,
+                })
+            }
+            _ => None,
+        };
+        if let Some(pending) = self.pending.take() {
+            Self::abort_pending(pending, meter)?;
+        }
+        if error.trace_captured {
+            self.unwinding = Some(UnwindJob::new(UnwindReason::Error(error)));
+        } else {
+            self.pending = Some(PendingOperation::Capture(PendingCapture {
+                error,
+                index: 0,
+                return_frame,
+            }));
+        }
+        Ok(Progress::Continue)
+    }
+
+    fn advance_unwind(
+        &mut self,
+        mut job: UnwindJob,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Error>, Error> {
+        if let Some(discard) = &mut job.discard {
+            let progress = discard.step_with(program, meter);
+            match progress {
+                Ok(Progress::Done(ReturnPayload::Vacuum)) => {
+                    job.discard = None;
+                    job.next_handler = 0;
+                    job.best = None;
+                }
+                Ok(Progress::Continue) => {}
+                Ok(Progress::Done(ReturnPayload::Value(_))) => {
+                    self.unwinding = Some(job);
+                    return Err(Error::internal("frame discard returned a value"));
+                }
+                Err(error) => {
+                    self.unwinding = Some(job);
+                    return Err(error);
+                }
+            }
+            self.unwinding = Some(job);
+            return Ok(None);
+        }
+        let code = self.active_code(program)?;
+        if let Some(handler) = code.handlers.get(job.next_handler).copied() {
+            meter.work(1)?;
+            job.next_handler += 1;
+            let applies = handler.start as usize <= self.pc
+                && self.pc < handler.end as usize
+                && match &job.reason {
+                    UnwindReason::Error(error) => match handler.filter {
+                        ExceptionFilter::Any => true,
+                        ExceptionFilter::Kind(kind) => kind == error.kind,
+                    },
+                    UnwindReason::Exit(_) => handler.finally,
+                };
+            if applies {
+                let width = handler.end - handler.start;
+                let replace = job.best.is_none_or(|best| {
+                    let current = code.handlers[best];
+                    width < current.end - current.start
+                });
+                if replace {
+                    job.best = Some(job.next_handler - 1);
+                }
+            }
+            self.unwinding = Some(job);
+            return Ok(None);
+        }
+        if let Some(best) = job.best {
+            let handler = code.handlers[best];
+            self.pc = handler.target as usize;
+            match job.reason {
+                UnwindReason::Error(error) => {
+                    let slot = self
+                        .errors
+                        .get_mut(handler.error_slot as usize)
+                        .ok_or_else(|| Error::internal("exception slot is out of bounds"))?;
+                    *slot = Some(error.clone());
+                    if handler.finally {
+                        self.finally_exit = Some(FinallyExit::Error(error));
+                    }
+                }
+                UnwindReason::Exit(reason) => {
+                    self.finally_exit = Some(FinallyExit::Exit(reason));
+                }
+            }
+            return Ok(None);
+        }
+        match job.reason {
+            UnwindReason::Error(error) => {
+                if self.code == FrameCode::Root {
+                    return Ok(Some(error));
+                }
+                let frame = self.detach_active_frame()?;
+                job.reason = UnwindReason::Error(error);
+                job.discard = Some(FrameReturnJob::discard(frame));
+                job.next_handler = 0;
+                job.best = None;
+                self.unwinding = Some(job);
+            }
+            UnwindReason::Exit(ExitReason::Return(payload)) => {
+                let pending = self.begin_return(payload)?;
+                self.pending = Some(PendingOperation::FrameReturn(pending));
+            }
+            UnwindReason::Exit(ExitReason::Break(target))
+            | UnwindReason::Exit(ExitReason::Continue(target)) => {
+                self.pc = target as usize;
+            }
+        }
+        Ok(None)
+    }
+
     fn complete_outcome(
         &mut self,
         code: &crate::isa::CodeUnit,
@@ -656,6 +1032,33 @@ impl RegisterVm {
     }
 
     pub fn step(
+        &mut self,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        if self.done {
+            return Ok(Progress::Done(()));
+        }
+        if let Some(frame) = self.trace.last_mut() {
+            *frame = TraceFrame {
+                code: self.code,
+                pc: self.pc,
+            };
+        }
+        if let Some(job) = self.unwinding.take() {
+            return match self.advance_unwind(job, program, meter) {
+                Ok(Some(error)) => Err(error),
+                Ok(None) => Ok(Progress::Continue),
+                Err(error) => self.handle_runtime_error(error, meter),
+            };
+        }
+        match self.step_instruction(program, meter) {
+            Err(error) => self.handle_runtime_error(error, meter),
+            result => result,
+        }
+    }
+
+    fn step_instruction(
         &mut self,
         program: &CompiledProgram,
         meter: &mut Meter<'_>,
@@ -918,7 +1321,7 @@ impl RegisterVm {
                         Progress::Done(CallCompletion::Frame(prepared)) => {
                             self.pending = None;
                             self.owned.extend(prepared.created);
-                            self.push_frame(prepared.frame);
+                            self.push_frame(*prepared.frame, meter)?;
                             return Ok(Progress::Continue);
                         }
                         Progress::Done(CallCompletion::Value { value, created }) => {
@@ -1000,6 +1403,54 @@ impl RegisterVm {
                         }
                     }
                 }
+                PendingOperation::Raise(job) => match job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(error) => {
+                        self.pending = None;
+                        return Err(error);
+                    }
+                },
+                PendingOperation::BareRaise(job) => {
+                    match job.step(&self.errors, &code.error_scope_operands, meter)? {
+                        Progress::Continue => return Ok(Progress::Continue),
+                        Progress::Done(error) => {
+                            self.pending = None;
+                            return Err(error);
+                        }
+                    }
+                }
+                PendingOperation::Capture(_) => {
+                    self.advance_capture(program, meter)?;
+                    return Ok(Progress::Continue);
+                }
+                PendingOperation::ExceptionRecord(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(record) => {
+                        let binding = pending.binding;
+                        let created = pending.job.take_created();
+                        self.pending = None;
+                        self.owned.extend(created);
+                        let value = Value::Record(record);
+                        match binding {
+                            ExceptionBinding::Register(register) => {
+                                self.registers[register as usize] = Some(value);
+                            }
+                            ExceptionBinding::Cell(cell) => {
+                                let cell =
+                                    self.cells.get(cell as usize).copied().ok_or_else(|| {
+                                        Error::internal("exception cell index is out of bounds")
+                                    })?;
+                                meter.cell_mut(cell)?.value = Some(value);
+                            }
+                            ExceptionBinding::Global(register) => {
+                                self.root_registers_mut()[register as usize] = Some(value);
+                            }
+                        }
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
                 PendingOperation::Print(job) => match job.step(&mut self.stdout, meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(()) => {
@@ -1661,6 +2112,72 @@ impl RegisterVm {
                 let job = PrintJob::new(value, meter)?;
                 self.pending = Some(PendingOperation::Print(job));
             }
+            Instruction::Raise {
+                source,
+                scopes_start,
+                scopes_len,
+            } => {
+                if let Some(source) = source {
+                    let job = RaiseJob::new(self.operand(source)?, meter)?;
+                    self.pending = Some(PendingOperation::Raise(job));
+                } else {
+                    let job = BareRaiseJob::new(scopes_start, scopes_len, meter)?;
+                    self.pending = Some(PendingOperation::BareRaise(job));
+                }
+            }
+            Instruction::BindException {
+                error_slot,
+                binding,
+            } => {
+                let error = self
+                    .errors
+                    .get(error_slot as usize)
+                    .and_then(Option::as_ref)
+                    .cloned()
+                    .ok_or_else(|| Error::internal("exception handler has no active error"))?;
+                self.pending = Some(PendingOperation::ExceptionRecord(PendingExceptionRecord {
+                    job: ExceptionRecordJob::new(error),
+                    binding,
+                }));
+            }
+            Instruction::EnterFinally { target, error_slot } => {
+                let slot = self
+                    .errors
+                    .get_mut(error_slot as usize)
+                    .ok_or_else(|| Error::internal("exception slot is out of bounds"))?;
+                *slot = None;
+                self.finally_exit = Some(FinallyExit::Normal);
+                self.pc = target as usize;
+                self.instructions_retired += 1;
+            }
+            Instruction::FinishFinally { next } => {
+                let exit = self
+                    .finally_exit
+                    .take()
+                    .ok_or_else(|| Error::internal("finally exit state is missing"))?;
+                match exit {
+                    FinallyExit::Normal => self.pc = next as usize,
+                    FinallyExit::Error(error) => {
+                        self.unwinding = Some(UnwindJob::new(UnwindReason::Error(error)));
+                    }
+                    FinallyExit::Exit(reason) => {
+                        self.unwinding = Some(UnwindJob::new(UnwindReason::Exit(reason)));
+                    }
+                }
+                self.instructions_retired += 1;
+            }
+            Instruction::Unwind { action } => {
+                let reason = match action {
+                    ExitAction::Return { source } => ExitReason::Return(match source {
+                        Some(source) => ReturnPayload::Value(self.operand(source)?),
+                        None => ReturnPayload::Vacuum,
+                    }),
+                    ExitAction::Break { target } => ExitReason::Break(target),
+                    ExitAction::Continue { target } => ExitReason::Continue(target),
+                };
+                self.unwinding = Some(UnwindJob::new(UnwindReason::Exit(reason)));
+                self.instructions_retired += 1;
+            }
             Instruction::Return { source } => {
                 let payload = match source {
                     Some(source) => ReturnPayload::Value(self.operand(source)?),
@@ -1696,12 +2213,17 @@ impl RegisterVm {
             Some(PendingOperation::Deep(pending)) => pending.job.disposal_hint(),
             Some(PendingOperation::Contains(pending)) => pending.job.disposal_hint(),
             Some(PendingOperation::Print(job)) => job.disposal_hint(),
+            Some(PendingOperation::ExceptionRecord(pending)) => pending.job.created_len(),
             _ => 0,
         }
     }
 
     pub(crate) fn take_pending(&mut self) -> Option<PendingOperation> {
         self.pending.take()
+    }
+
+    pub(crate) fn take_unwind_discard(&mut self) -> Option<FrameReturnJob> {
+        self.unwinding.as_mut()?.discard.take()
     }
 
     pub(crate) fn pop_iterator(&mut self) -> Option<NextJob> {
@@ -1785,29 +2307,12 @@ impl RegisterVm {
 
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         if let Some(pending) = self.pending.take() {
-            match pending {
-                PendingOperation::Arithmetic(pending) => pending.job.abort(meter)?,
-                PendingOperation::Concat(pending) => pending.job.abort(meter)?,
-                PendingOperation::Compare(_) => {}
-                PendingOperation::Deep(pending) => pending.job.abort(meter)?,
-                PendingOperation::Contains(pending) => pending.job.abort(meter)?,
-                PendingOperation::Native(pending) => pending.job.abort(meter)?,
-                PendingOperation::Numeric(_) => {}
-                PendingOperation::Sequence(pending) => pending.job.abort(meter)?,
-                PendingOperation::FunctionBuild(pending) => pending.job.abort(meter)?,
-                PendingOperation::SchemaBuild(pending) => pending.job.abort(meter)?,
-                PendingOperation::Attribute(pending) => pending.job.abort(meter)?,
-                PendingOperation::Contract(pending) => pending.job.abort(meter),
-                PendingOperation::Call(job) => job.abort(meter)?,
-                PendingOperation::FrameReturn(job) => job.abort(meter)?,
-                PendingOperation::ListAppend(job) => job.abort(meter)?,
-                PendingOperation::Index(_) => {}
-                PendingOperation::DictAccess(pending) => pending.job.abort(meter)?,
-                PendingOperation::DictBuild(pending) => pending.job.abort(meter)?,
-                PendingOperation::Iteration(pending) => pending.job.abort(meter)?,
-                PendingOperation::Unpack(pending) => pending.job.abort(meter)?,
-                PendingOperation::Print(job) => job.abort(meter)?,
-            }
+            Self::abort_pending(pending, meter)?;
+        }
+        if let Some(mut unwinding) = self.unwinding.take()
+            && let Some(job) = unwinding.discard.take()
+        {
+            job.abort(meter)?;
         }
         for job in self.iterators.drain(..).flatten() {
             job.abort(meter)?;
@@ -1883,8 +2388,13 @@ impl Trace for RegisterVm {
                 PendingOperation::Iteration(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Unpack(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Print(job) => job.trace_handles(visitor),
+                PendingOperation::Raise(job) => job.trace_handles(visitor),
+                PendingOperation::BareRaise(_) | PendingOperation::Capture(_) => {}
+                PendingOperation::ExceptionRecord(pending) => pending.job.trace_handles(visitor),
             }
         }
+        self.finally_exit.trace_handles(visitor);
+        self.unwinding.trace_handles(visitor);
         for job in self.iterators.iter().flatten() {
             job.trace_handles(visitor);
         }

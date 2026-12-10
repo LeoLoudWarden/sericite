@@ -430,6 +430,23 @@ impl DisposalJob {
                 ))?;
                 self.queue.take_failure()?;
             }
+            PendingOperation::Raise(job) => {
+                self.queue
+                    .trace_with(|visitor| job.trace_handles(visitor))?;
+            }
+            PendingOperation::BareRaise(_) | PendingOperation::Capture(_) => {}
+            PendingOperation::ExceptionRecord(pending) => {
+                self.queue
+                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
+                let queue = &mut self.queue;
+                pending.job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
         }
         Ok(())
     }
@@ -463,6 +480,9 @@ impl DisposalJob {
                 if let Some(pending) = execution.take_pending() {
                     self.queue.execution(execution)?;
                     self.disassemble_pending(pending, meter)?;
+                } else if let Some(job) = execution.take_unwind_discard() {
+                    self.queue.execution(execution)?;
+                    self.disassemble_pending(PendingOperation::FrameReturn(job), meter)?;
                 } else if let Some(job) = execution.pop_iterator() {
                     self.queue.execution(execution)?;
                     self.disassemble_next(job, meter)?;

@@ -11,11 +11,13 @@ use crate::record::{ContractCheckJob, resolve_contract};
 use crate::sequence::ListAppendJob;
 use crate::trace::Trace;
 use crate::value::{Contract, ReturnPayload, SequenceKind, Value};
+use crate::vm::FinallyExit;
 
 const FRAME_OVERHEAD_BYTES: u64 = 64;
 const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
 const ITERATOR_SLOT_BYTES: u64 = size_of::<Option<NextJob>>() as u64;
 const CELL_SLOT_BYTES: u64 = size_of::<Handle>() as u64;
+const ERROR_SLOT_BYTES: u64 = size_of::<Option<Error>>() as u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameCode {
@@ -30,6 +32,8 @@ pub(crate) struct Frame {
     pub(crate) pc: usize,
     pub(crate) iterators: Vec<Option<NextJob>>,
     pub(crate) cells: Vec<Handle>,
+    pub(crate) errors: Vec<Option<Error>>,
+    pub(crate) finally_exit: Option<FinallyExit>,
     pub(crate) register_count: usize,
     pub(crate) iterator_count: usize,
     pub(crate) receipts: Vec<AllocationReceipt>,
@@ -52,14 +56,17 @@ impl Frame {
         let estimated = FRAME_OVERHEAD_BYTES
             + register_count as u64 * REGISTER_SLOT_BYTES
             + iterator_count as u64 * ITERATOR_SLOT_BYTES
-            + cell_count as u64 * CELL_SLOT_BYTES;
+            + cell_count as u64 * CELL_SLOT_BYTES
+            + unit.error_count as u64 * ERROR_SLOT_BYTES;
         let base = meter.allocate_scratch(estimated)?;
         let mut registers = Vec::new();
         let mut iterators = Vec::new();
         let mut cells = Vec::new();
+        let mut errors = Vec::new();
         if registers.try_reserve_exact(register_count).is_err()
             || iterators.try_reserve_exact(iterator_count).is_err()
             || cells.try_reserve_exact(cell_count).is_err()
+            || errors.try_reserve_exact(unit.error_count as usize).is_err()
         {
             meter.release_scratch(base);
             return Err(Error::internal("frame buffer allocation failed"));
@@ -67,7 +74,8 @@ impl Frame {
         let actual = FRAME_OVERHEAD_BYTES
             + registers.capacity() as u64 * REGISTER_SLOT_BYTES
             + iterators.capacity() as u64 * ITERATOR_SLOT_BYTES
-            + cells.capacity() as u64 * CELL_SLOT_BYTES;
+            + cells.capacity() as u64 * CELL_SLOT_BYTES
+            + errors.capacity() as u64 * ERROR_SLOT_BYTES;
         let mut receipts = vec![base];
         if actual > estimated {
             match meter.allocate_scratch(actual - estimated) {
@@ -86,6 +94,8 @@ impl Frame {
             pc: 0,
             iterators,
             cells,
+            errors,
+            finally_exit: None,
             register_count,
             iterator_count,
             receipts,
@@ -104,6 +114,11 @@ impl Frame {
         if self.iterators.len() < self.iterator_count {
             meter.work(1)?;
             self.iterators.push(None);
+            return Ok(false);
+        }
+        if self.errors.len() < self.errors.capacity() {
+            meter.work(1)?;
+            self.errors.push(None);
             return Ok(false);
         }
         Ok(true)
@@ -134,6 +149,7 @@ impl Trace for Frame {
         if let Some(contract) = self.return_contract {
             contract.trace_handles(visitor);
         }
+        self.finally_exit.trace_handles(visitor);
         if let Some(caller) = &self.caller {
             caller.trace_handles(visitor);
         }
@@ -293,7 +309,7 @@ enum CallPhase {
 
 #[derive(Debug)]
 pub(crate) struct PreparedCall {
-    pub(crate) frame: Frame,
+    pub(crate) frame: Box<Frame>,
     pub(crate) created: Vec<Handle>,
 }
 
@@ -1052,7 +1068,7 @@ impl FunctionCallJob {
                     self.phase = CallPhase::Done;
                     meter.release_scratch(self.bindings_receipt.take().unwrap());
                     return Ok(Progress::Done(CallCompletion::Frame(PreparedCall {
-                        frame: self.frame.take().unwrap(),
+                        frame: Box::new(self.frame.take().unwrap()),
                         created: std::mem::take(&mut self.created),
                     })));
                 }
@@ -1143,6 +1159,19 @@ impl FrameReturnJob {
         }
     }
 
+    pub(crate) fn discard(frame: Frame) -> Self {
+        Self {
+            frame,
+            payload: ReturnPayload::Vacuum,
+            contract_check: None,
+            iterator_index: 0,
+        }
+    }
+
+    pub(crate) fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
     pub(crate) fn continuation(&self) -> CallContinuation {
         self.frame
             .continuation
@@ -1221,5 +1250,6 @@ impl Trace for FrameReturnJob {
         }
         self.payload.trace_handles(visitor);
         self.contract_check.trace_handles(visitor);
+        self.frame.finally_exit.trace_handles(visitor);
     }
 }

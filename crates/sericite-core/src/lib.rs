@@ -10,6 +10,7 @@ pub mod dict;
 pub mod disposal;
 pub mod engine;
 pub mod error;
+pub mod exception;
 pub mod float;
 pub mod float_parse;
 pub mod float_render;

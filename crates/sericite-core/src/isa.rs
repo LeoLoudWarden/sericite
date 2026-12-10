@@ -1,3 +1,4 @@
+use crate::error::ErrorKind;
 use crate::value::{ContractTag, SequenceKind, Value};
 
 pub const CODE_OVERHEAD_BYTES: u64 = size_of::<CodeUnit>() as u64;
@@ -98,6 +99,36 @@ pub struct ContractOperand {
 pub struct FieldOperand {
     pub name: u32,
     pub contract: ContractOperand,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExceptionFilter {
+    Any,
+    Kind(ErrorKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExceptionHandler {
+    pub start: u32,
+    pub end: u32,
+    pub target: u32,
+    pub error_slot: u32,
+    pub filter: ExceptionFilter,
+    pub finally: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExceptionBinding {
+    Register(u32),
+    Cell(u32),
+    Global(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitAction {
+    Return { source: Option<u32> },
+    Break { target: u32 },
+    Continue { target: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +331,25 @@ pub enum Instruction {
     Print {
         src: u32,
     },
+    Raise {
+        source: Option<u32>,
+        scopes_start: u32,
+        scopes_len: u32,
+    },
+    BindException {
+        error_slot: u32,
+        binding: ExceptionBinding,
+    },
+    EnterFinally {
+        target: u32,
+        error_slot: u32,
+    },
+    FinishFinally {
+        next: u32,
+    },
+    Unwind {
+        action: ExitAction,
+    },
     Return {
         source: Option<u32>,
     },
@@ -318,10 +368,14 @@ pub struct CodeUnit {
     pub cell_operands: Vec<u32>,
     pub contract_operands: Vec<ContractOperand>,
     pub field_operands: Vec<FieldOperand>,
+    pub handlers: Vec<ExceptionHandler>,
+    pub error_scope_operands: Vec<u32>,
+    pub source_lines: Vec<u32>,
     pub live_registers: Vec<u64>,
     pub live_words: u32,
     pub register_count: u32,
     pub iterator_count: u32,
+    pub error_count: u32,
 }
 
 #[derive(Debug)]

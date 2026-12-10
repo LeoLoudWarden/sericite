@@ -173,13 +173,21 @@ impl VmRunJob {
                 self.begin_output(meter)?;
                 Ok(Progress::Continue)
             }
-            Err(error) => {
+            Err(mut error) => {
                 let state = if error.kind == ErrorKind::ResourceExhausted {
                     VmState::ResourceExhausted
                 } else {
                     VmState::Error
                 };
                 self.settle(meter, state)?;
+                error.frames = std::rc::Rc::new(Vec::new());
+                error.trace_captured = false;
+                if matches!(
+                    error.kind,
+                    ErrorKind::ContractError | ErrorKind::AttributeError
+                ) {
+                    error.diagnostic = None;
+                }
                 Err(error)
             }
         }

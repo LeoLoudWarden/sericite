@@ -381,3 +381,18 @@ CompiledProgram 保存独立的诊断标签表。普通注解标签只含文本�
 DiagnosticData 自有动态错误文本，静态错误仍使用 `&'static str`，无需为普通错误分配诊断对象。结构诊断复用 SequencePrintJob 和 TextRenderSink，schema/record 形状、字段名和实际类型按既有节点及文本字节收费；复制到自有文本时每字节另计 work 1。临时 String Handle 在复制后立即释放，失败时同时中止 PrintJob 和 sink。动态文本不再引用 VM 堆，因此错误返回和程序销毁顺序不会使其失效。
 
 构造错误按 schema 调用标签显示 `P()`，字段错误按表达式标签的字段映射显示注解标签；没有可靠映射时使用结构文本。参数、返回值、带注解赋值、成员字段和 `wrap` 均复用同一诊断渲染路径，不建立第二套未计量格式化器。跨 VM 标签脱敏不属于本阶段，后续必须与 addon 的名称可见性一起设计。
+
+
+## 实现附录：阶段 3.21 异常展开与清理
+
+CodeUnit 新增静态 ExceptionHandler 表、裸 raise 的词法异常作用域操作数和逐指令源码行号。处理项按实际容量乘 `size_of::<ExceptionHandler>()` 入账，作用域操作数与行号均按实际容量乘 4 字节入账；每个生成处理项或作用域操作数计 compile work 1。异常过滤在编译期展开为单个 kind 或 catch-all，不使用运行期名字查找或动态表达式求值。
+
+每个逻辑帧按实际异常槽容量乘 `size_of::<Option<Error>>()` 入账，每初始化一个异常槽计 work 1。VM 另维护与帧切换同步的诊断栈视图，按实际 `TraceFrame` 容量计入 VM scratch；扩容量在帧变更前收费，容量保留到 VM 销毁。逻辑指令行号只描述安全源码位置，不包含宿主路径或 traceback。
+
+`RAISE` 收指令基础成本 1。带消息时 RaiseJob 入口另计 1，每实际复制一个 UTF-8 字节计 1；裸 raise 入口另计 1，并按词法作用域链从内到外每实际检查一个槽位计 1。类型错误和没有活动异常的检查保留已收成本。诊断文本和已捕获栈在内部共享不可变数据，保存、重抛或进入 finally 不深拷贝长消息或整条栈。错误首次出现时逐帧捕获，每帧计 work 1；恢复捕获 continuation 不重复指令基础成本。
+
+展开器每实际扫描一个静态处理项计 work 1。无匹配函数帧通过 FrameReturnJob 的无契约丢弃路径拆除，每个迭代器槽、寄存器槽和帧 receipt 沿用返回清理成本；该路径不完成调用 continuation。`UNWIND`、`ENTER_FINALLY`、`FINISH_FINALLY` 各收指令基础成本 1。finally 保存正常、异常或提前退出原因，return payload 进入 Trace；清理中的新原因替换旧原因，不重复进入当前保护区间。
+
+只有带异常绑定的命中处理器构造脚本 Record。ExceptionRecordJob 复用普通 Schema、Record、String、List 和 BigInt 分配；每个固定字段名、kind、消息和函数名按实际 UTF-8 字节各计 work 1，每保存一个 schema 字段、帧字段、帧列表元素或异常字段计 1。行号整数复用 BigInt 账。所有部分对象进入 Trace、abort、普通 dispose 和增量 DisposalJob；失败产生的新资源错误不被当前 VM 捕获。
+
+异常 record 是安全副本，其后续修改不改变内部错误。子 VM 错误跨入父级时重新捕获父层调用栈，并脱敏子层契约/属性标签；这一重建按父层实际帧和文本构造计费。专项测试覆盖逐片 GC、捕获/展开/record/finally 中途销毁、精确 `k-1/k` work，以及每个续跑片最多一个工作单位。
