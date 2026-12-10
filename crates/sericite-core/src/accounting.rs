@@ -2099,6 +2099,7 @@ impl<'a> Meter<'a> {
 }
 
 pub trait PrimitiveContext {
+    fn current_account(&self) -> AccountId;
     fn work(&mut self, amount: u64) -> Result<(), Error>;
     fn allocate_bigint(&mut self, capacity: usize) -> Result<Handle, Error>;
     fn bigint(&self, handle: Handle) -> Result<&BigInt, Error>;
@@ -2116,10 +2117,20 @@ pub trait PrimitiveContext {
     fn sequence_mut(&mut self, handle: Handle) -> Result<&mut SequenceValue, Error>;
     fn release(&mut self, handle: Handle) -> Result<(), Error>;
     fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error>;
+    fn grow_scratch(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        additional: u64,
+    ) -> Result<(), Error>;
+    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64);
     fn release_scratch(&mut self, receipt: AllocationReceipt);
 }
 
 impl PrimitiveContext for Meter<'_> {
+    fn current_account(&self) -> AccountId {
+        Meter::current_account(self)
+    }
+
     fn work(&mut self, amount: u64) -> Result<(), Error> {
         Meter::work(self, amount)
     }
@@ -2208,6 +2219,18 @@ impl PrimitiveContext for Meter<'_> {
 
     fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error> {
         Meter::allocate_scratch(self, bytes)
+    }
+
+    fn grow_scratch(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        additional: u64,
+    ) -> Result<(), Error> {
+        Meter::grow_scratch(self, receipt, additional)
+    }
+
+    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64) {
+        Meter::release_scratch_bytes(self, receipt, bytes)
     }
 
     fn release_scratch(&mut self, receipt: AllocationReceipt) {

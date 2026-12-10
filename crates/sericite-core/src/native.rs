@@ -7,6 +7,7 @@ use crate::heap::{Handle, StringValue, VmState};
 use crate::input::{FeedInputJob, InputJob, VirtualInput};
 use crate::isa::{NativeFunction, NativeMethod};
 use crate::job::Progress;
+use crate::metered::CreatedObjects;
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::record::{UnwrapJob, WrapJob};
 use crate::trace::Trace;
@@ -711,17 +712,13 @@ impl NativeCallJob {
         }
     }
 
-    pub fn take_created(
-        &mut self,
-    ) -> Option<(Vec<Handle>, Option<crate::accounting::AllocationReceipt>)> {
+    pub fn take_created(&mut self) -> Option<CreatedObjects> {
         match &mut self.phase {
-            NativePhase::Input(job) => job.take_created().map(|handle| (vec![handle], None)),
+            NativePhase::Input(job) => job.take_created().map(CreatedObjects::single),
             NativePhase::Conversion(job) => job.take_created(),
-            NativePhase::Wrap(job) => job.take_created().map(|handle| (vec![handle], None)),
-            NativePhase::Unwrap(job) => job.take_created().map(|handle| (vec![handle], None)),
-            NativePhase::WorkspaceQuery(job) => {
-                job.take_created().map(|handle| (vec![handle], None))
-            }
+            NativePhase::Wrap(job) => job.take_created().map(CreatedObjects::single),
+            NativePhase::Unwrap(job) => job.take_created().map(CreatedObjects::single),
+            NativePhase::WorkspaceQuery(job) => job.take_created().map(CreatedObjects::single),
             NativePhase::ListDir(job) => job.take_created(),
             _ => None,
         }

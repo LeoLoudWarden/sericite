@@ -265,11 +265,11 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::Native(mut pending) => {
-                if let Some((handles, receipt)) = pending.job.take_created() {
-                    for handle in handles {
+                if let Some(created) = pending.job.take_created() {
+                    for handle in created.handles {
                         self.queue.object(handle)?;
                     }
-                    if let Some(receipt) = receipt {
+                    if let Some(receipt) = created.receipt {
                         self.queue.defer_receipt(receipt);
                     }
                 }
@@ -289,11 +289,11 @@ impl DisposalJob {
                     .trace_with(|visitor| pending.job.trace_handles(visitor))?;
             }
             PendingOperation::Sequence(mut pending) => {
-                if let Some((handles, receipt)) = pending.job.take_created() {
-                    for handle in handles {
+                if let Some(created) = pending.job.take_created() {
+                    for handle in created.handles {
                         self.queue.object(handle)?;
                     }
-                    if let Some(receipt) = receipt {
+                    if let Some(receipt) = created.receipt {
                         self.queue.defer_receipt(receipt);
                     }
                 }

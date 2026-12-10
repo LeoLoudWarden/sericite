@@ -22,6 +22,7 @@ use crate::isa::{
 };
 use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
+use crate::metered::{CreatedBatch, CreatedObjects, MeteredVec};
 use crate::native::NativeCallJob;
 use crate::output::{PrintCallJob, VirtualStdout};
 use crate::record::{AttributeJob, ContractCheckJob, SchemaBuildJob, resolve_contract};
@@ -30,7 +31,58 @@ use crate::text::StringConcatJob;
 use crate::trace::Trace;
 use crate::value::{Contract, ReturnPayload, Value};
 
-const OWNED_SLOT_BYTES: u64 = 8;
+fn release_owned(mut owned: Option<Box<CreatedBatch>>, meter: &mut Meter<'_>) -> Result<(), Error> {
+    let mut result = Ok(());
+    while let Some(batch) = owned {
+        let (handles, receipt, next) = batch.into_parts();
+        for handle in handles {
+            if meter.is_live(handle)
+                && let Err(error) = meter.release(handle)
+            {
+                result = Err(error);
+            }
+        }
+        meter.release_scratch(receipt);
+        owned = next;
+    }
+    result
+}
+
+fn release_receipts(
+    receipts: MeteredVec<AllocationReceipt>,
+    meter: &mut Meter<'_>,
+) -> Result<(), Error> {
+    let (values, receipt) = receipts.into_parts();
+    for value in values {
+        meter.release_scratch(value);
+    }
+    if let Some(receipt) = receipt {
+        meter.release_scratch(receipt);
+    }
+    Ok(())
+}
+
+fn own_handle(
+    owned: &mut Option<Box<CreatedBatch>>,
+    handle: Handle,
+    meter: &mut Meter<'_>,
+) -> Result<(), Error> {
+    if owned.is_none() {
+        *owned = Some(CreatedBatch::with_capacity(0, meter)?);
+    }
+    owned.as_mut().unwrap().push(handle, meter)
+}
+
+fn adopt_created(
+    owned: &mut Option<Box<CreatedBatch>>,
+    objects: CreatedObjects,
+    meter: &mut Meter<'_>,
+) -> Result<(), Error> {
+    let mut batch = CreatedBatch::from_objects(objects, meter)?;
+    batch.next = owned.take();
+    *owned = Some(batch);
+    Ok(())
+}
 
 #[derive(Debug)]
 pub(crate) struct PendingArithmetic {
@@ -264,7 +316,7 @@ pub(crate) struct PendingCapture {
 pub struct RegisterVm {
     code: FrameCode,
     registers: Vec<Option<Value>>,
-    owned: Vec<Handle>,
+    owned: Option<Box<CreatedBatch>>,
     pc: usize,
     pending: Option<PendingOperation>,
     iterators: Vec<Option<NextJob>>,
@@ -283,7 +335,7 @@ pub struct RegisterVm {
     waiting_input: bool,
     workspace: Option<Handle>,
     stdout: VirtualStdout,
-    receipts: Vec<AllocationReceipt>,
+    receipts: MeteredVec<AllocationReceipt>,
     instructions_retired: u64,
     done: bool,
 }
@@ -318,49 +370,32 @@ impl RegisterVm {
             }
         }
         let owned_capacity = program.code.instructions.len();
-        let requested_bytes = owned_capacity as u64 * OWNED_SLOT_BYTES;
-        let base = match meter.allocate_scratch(requested_bytes) {
-            Ok(receipt) => receipt,
+        let owned = match CreatedBatch::with_capacity(owned_capacity, meter) {
+            Ok(owned) => Some(owned),
             Err(error) => {
                 root.abort(meter)?;
                 return Err(error);
             }
         };
-        let mut owned = Vec::new();
-        if owned.try_reserve_exact(owned_capacity).is_err() {
-            meter.release_scratch(base);
-            root.abort(meter)?;
-            return Err(Error::internal("VM owned buffer allocation failed"));
-        }
-        let actual_bytes = owned.capacity() as u64 * OWNED_SLOT_BYTES;
-        let mut receipts = vec![base];
-        if actual_bytes > requested_bytes {
-            match meter.allocate_scratch(actual_bytes - requested_bytes) {
-                Ok(extra) => receipts.push(extra),
-                Err(error) => {
-                    for receipt in receipts {
-                        meter.release_scratch(receipt);
-                    }
-                    root.abort(meter)?;
-                    return Err(error);
-                }
-            }
-        }
+        let mut receipts = MeteredVec::default();
         let mut trace = Vec::new();
         if trace.try_reserve_exact(1).is_err() {
-            for receipt in receipts {
-                meter.release_scratch(receipt);
-            }
+            release_owned(owned, meter)?;
             root.abort(meter)?;
             return Err(Error::internal("call trace buffer allocation failed"));
         }
         let trace_bytes = (trace.capacity() * size_of::<TraceFrame>()) as u64;
         match meter.allocate_scratch(trace_bytes) {
-            Ok(receipt) => receipts.push(receipt),
-            Err(error) => {
-                for receipt in receipts {
-                    meter.release_scratch(receipt);
+            Ok(receipt) => {
+                if let Err(error) = receipts.push(receipt, meter) {
+                    release_owned(owned, meter)?;
+                    release_receipts(receipts, meter)?;
+                    root.abort(meter)?;
+                    return Err(error);
                 }
+            }
+            Err(error) => {
+                release_owned(owned, meter)?;
                 root.abort(meter)?;
                 return Err(error);
             }
@@ -496,7 +531,12 @@ impl RegisterVm {
             (self.trace.capacity() - old_capacity) as u64 * size_of::<TraceFrame>() as u64;
         if additional != 0 {
             match meter.allocate_scratch(additional) {
-                Ok(receipt) => self.receipts.push(receipt),
+                Ok(receipt) => {
+                    if let Err(error) = self.receipts.push(receipt, meter) {
+                        self.trace.shrink_to(old_capacity);
+                        return Err(error);
+                    }
+                }
                 Err(error) => {
                     self.trace.shrink_to(old_capacity);
                     return Err(error);
@@ -1062,6 +1102,7 @@ impl RegisterVm {
         outcome: ReturnPayload,
         continuation: CallContinuation,
         owns_value: bool,
+        meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
         let next = match outcome {
             ReturnPayload::Value(value) => {
@@ -1071,7 +1112,7 @@ impl RegisterVm {
                     .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
                 *slot = Some(value);
                 if owns_value && let Some(handle) = value.as_handle() {
-                    self.owned.push(handle);
+                    own_handle(&mut self.owned, handle, meter)?;
                 }
                 continuation.on_value.next
             }
@@ -1141,7 +1182,7 @@ impl RegisterVm {
                     Progress::Done(handle) => {
                         let dst = pending.dst as usize;
                         self.registers[dst] = Some(Value::BigInt(handle));
-                        self.owned.push(handle);
+                        own_handle(&mut self.owned, handle, meter)?;
                         self.pending = None;
                         self.pc += 1;
                         self.instructions_retired += 1;
@@ -1152,7 +1193,7 @@ impl RegisterVm {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(handle) => {
                         self.registers[pending.dst as usize] = Some(Value::String(handle));
-                        self.owned.push(handle);
+                        own_handle(&mut self.owned, handle, meter)?;
                         self.pending = None;
                         self.pc += 1;
                         self.instructions_retired += 1;
@@ -1204,14 +1245,11 @@ impl RegisterVm {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(outcome) => {
                             let continuation = pending.continuation;
-                            if let Some((created, receipt)) = pending.job.take_created() {
-                                self.owned.extend(created);
-                                if let Some(receipt) = receipt {
-                                    self.receipts.push(receipt);
-                                }
+                            if let Some(created) = pending.job.take_created() {
+                                adopt_created(&mut self.owned, created, meter)?;
                             }
                             self.pending = None;
-                            self.complete_outcome(code, outcome, continuation, true)?;
+                            self.complete_outcome(code, outcome, continuation, true, meter)?;
                             return Ok(Progress::Continue);
                         }
                     }
@@ -1239,7 +1277,13 @@ impl RegisterVm {
                         } else {
                             job.abort(meter)?;
                         }
-                        self.complete_outcome(code, outcome, continuation, created.is_some())?;
+                        self.complete_outcome(
+                            code,
+                            outcome,
+                            continuation,
+                            created.is_some(),
+                            meter,
+                        )?;
                         return Ok(Progress::Continue);
                     }
                 },
@@ -1257,7 +1301,7 @@ impl RegisterVm {
                                 let created = pending.job.take_created();
                                 self.registers[destination as usize] = Some(value);
                                 if let Some(handle) = created {
-                                    self.owned.push(handle);
+                                    own_handle(&mut self.owned, handle, meter)?;
                                 }
                                 pending.position += 1;
                                 return Ok(Progress::Continue);
@@ -1305,7 +1349,7 @@ impl RegisterVm {
                         Progress::Done(value) => {
                             self.registers[pending.dst as usize] = Some(value);
                             if let Some(handle) = value.as_handle() {
-                                self.owned.push(handle);
+                                own_handle(&mut self.owned, handle, meter)?;
                             }
                             self.pending = None;
                             self.pc += 1;
@@ -1327,7 +1371,7 @@ impl RegisterVm {
                         Progress::Done(value) => {
                             self.registers[pending.dst as usize] = Some(value);
                             if let Some(handle) = value.as_handle() {
-                                self.owned.push(handle);
+                                own_handle(&mut self.owned, handle, meter)?;
                             }
                             self.pending = None;
                             self.pc += 1;
@@ -1345,7 +1389,7 @@ impl RegisterVm {
                         Progress::Done(value) => {
                             self.registers[pending.dst as usize] = Some(value);
                             if let Some(handle) = value.as_handle() {
-                                self.owned.push(handle);
+                                own_handle(&mut self.owned, handle, meter)?;
                             }
                             self.pending = None;
                             self.pc += 1;
@@ -1388,6 +1432,7 @@ impl RegisterVm {
                             ReturnPayload::Value(value),
                             continuation,
                             false,
+                            meter,
                         )?;
                         return Ok(Progress::Continue);
                     }
@@ -1397,20 +1442,35 @@ impl RegisterVm {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(CallCompletion::Frame(prepared)) => {
                             self.pending = None;
-                            self.owned.extend(prepared.created);
+                            adopt_created(
+                                &mut self.owned,
+                                CreatedObjects {
+                                    handles: prepared.created,
+                                    receipt: None,
+                                },
+                                meter,
+                            )?;
                             self.push_frame(*prepared.frame, meter)?;
                             return Ok(Progress::Continue);
                         }
                         Progress::Done(CallCompletion::Value { value, created }) => {
                             let continuation = job.continuation();
                             self.pending = None;
-                            self.owned.extend(created);
+                            adopt_created(
+                                &mut self.owned,
+                                CreatedObjects {
+                                    handles: created,
+                                    receipt: None,
+                                },
+                                meter,
+                            )?;
                             self.instructions_retired += 1;
                             self.complete_outcome(
                                 code,
                                 ReturnPayload::Value(value),
                                 continuation,
                                 false,
+                                meter,
                             )?;
                             return Ok(Progress::Continue);
                         }
@@ -1422,7 +1482,7 @@ impl RegisterVm {
                         let continuation = job.continuation();
                         self.pending = None;
                         self.instructions_retired += 1;
-                        self.complete_outcome(code, payload, continuation, false)?;
+                        self.complete_outcome(code, payload, continuation, false, meter)?;
                         return Ok(Progress::Continue);
                     }
                 },
@@ -1442,7 +1502,7 @@ impl RegisterVm {
                         if pending.job.creates_new_handle()
                             && let Some(handle) = value.as_handle()
                         {
-                            self.owned.push(handle);
+                            own_handle(&mut self.owned, handle, meter)?;
                         }
                         self.pending = None;
                         self.pc += 1;
@@ -1471,7 +1531,7 @@ impl RegisterVm {
                         Progress::Done(value) => {
                             self.registers[pending.dst as usize] = Some(value);
                             if let Some(handle) = value.as_handle() {
-                                self.owned.push(handle);
+                                own_handle(&mut self.owned, handle, meter)?;
                             }
                             self.pending = None;
                             self.pc += 1;
@@ -1506,7 +1566,14 @@ impl RegisterVm {
                         let binding = pending.binding;
                         let created = pending.job.take_created();
                         self.pending = None;
-                        self.owned.extend(created);
+                        adopt_created(
+                            &mut self.owned,
+                            CreatedObjects {
+                                handles: created,
+                                receipt: None,
+                            },
+                            meter,
+                        )?;
                         let value = Value::Record(record);
                         match binding {
                             ExceptionBinding::Register(register) => {
@@ -1543,6 +1610,7 @@ impl RegisterVm {
                             ReturnPayload::Value(Value::None),
                             continuation,
                             false,
+                            meter,
                         )?;
                         return Ok(Progress::Continue);
                     }
@@ -2008,7 +2076,7 @@ impl RegisterVm {
                     .get_mut(dst as usize)
                     .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
                 *slot = Some(Value::BigInt(output));
-                self.owned.push(output);
+                own_handle(&mut self.owned, output, meter)?;
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -2342,10 +2410,16 @@ impl RegisterVm {
     }
 
     pub(crate) fn pop_owned(&mut self) -> Option<Handle> {
-        self.owned.pop()
+        self.owned.as_mut()?.pop()
     }
 
     pub(crate) fn pop_receipt(&mut self) -> Option<AllocationReceipt> {
+        if self.owned.as_ref().is_some_and(|batch| batch.is_empty()) {
+            let batch = self.owned.take().unwrap();
+            let (_, receipt, next) = batch.into_parts();
+            self.owned = next;
+            return Some(receipt);
+        }
         if let Some(receipt) = self.frame_receipts.pop() {
             return Some(receipt);
         }
@@ -2363,6 +2437,9 @@ impl RegisterVm {
         {
             return Some(receipt);
         }
+        if self.receipts.is_empty() && self.receipts.has_receipt() {
+            return self.receipts.take_receipt();
+        }
         if let Some(receipt) = self.receipts.pop() {
             return Some(receipt);
         }
@@ -2370,10 +2447,16 @@ impl RegisterVm {
     }
 
     pub(crate) fn has_receipts(&self) -> bool {
+        if self.owned.as_ref().is_some_and(|batch| batch.is_empty()) {
+            return true;
+        }
         if self.input.has_storage() {
             return true;
         }
-        if !self.receipts.is_empty() || !self.frame_receipts.is_empty() {
+        if !self.receipts.is_empty()
+            || self.receipts.has_receipt()
+            || !self.frame_receipts.is_empty()
+        {
             return true;
         }
         let mut caller = self.callers.as_deref();
@@ -2429,19 +2512,13 @@ impl RegisterVm {
                 meter.release_scratch(receipt);
             }
         }
-        for handle in self.owned.drain(..) {
-            if meter.is_live(handle) {
-                meter.release(handle)?;
-            }
-        }
+        release_owned(self.owned.take(), meter)?;
         if let Some(workspace) = self.workspace.take()
             && meter.is_live(workspace)
         {
             meter.release(workspace)?;
         }
-        for receipt in self.receipts.drain(..) {
-            meter.release_scratch(receipt);
-        }
+        release_receipts(std::mem::take(&mut self.receipts), meter)?;
         self.input.release(meter);
         Ok(())
     }
@@ -2497,5 +2574,132 @@ impl Trace for RegisterVm {
         for job in self.iterators.iter().flatten() {
             job.trace_handles(visitor);
         }
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    use crate::Kernel;
+    use crate::accounting::ResourceLimits;
+    use crate::compiler::CompileLimits;
+    use crate::metered::{CREATED_BATCH_OVERHEAD_BYTES, CreatedObjects};
+
+    fn session(source: &str) -> (Kernel, CompiledProgram, RegisterVm) {
+        let mut kernel = Kernel::new(ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        });
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let vm = RegisterVm::new(&program, &mut meter).unwrap();
+        drop(meter);
+        (kernel, program, vm)
+    }
+
+    fn root_meter(kernel: &mut Kernel) -> Meter<'_> {
+        let root = kernel.root();
+        let route = kernel.route(&[root]).unwrap();
+        kernel.meter(route)
+    }
+
+    #[test]
+    fn adopted_sequence_preserves_the_created_buffer_and_receipt() {
+        let (mut kernel, program, mut vm) = session("values = list('abcdef')\n");
+        let root = kernel.root();
+        let mut meter = root_meter(&mut kernel);
+        vm.run(&program, &mut meter).unwrap();
+        let batch = vm.owned.as_ref().unwrap();
+        assert!(batch.capacity() >= 6);
+        assert_eq!(
+            batch.receipt_bytes(),
+            batch.capacity() as u64 * size_of::<Handle>() as u64 + CREATED_BATCH_OVERHEAD_BYTES
+        );
+        assert!(batch.next.is_some());
+        assert!(batch.next.as_ref().unwrap().next.is_none());
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    }
+
+    #[test]
+    fn owned_push_grows_capacity_and_receipt_together() {
+        let (mut kernel, program, mut vm) = session("x = 1\n");
+        let root = kernel.root();
+        let mut meter = root_meter(&mut kernel);
+        let initial = vm.owned.as_ref().unwrap().capacity();
+        for _ in 0..16 {
+            let handle = meter.allocate_bigint(0).unwrap();
+            own_handle(&mut vm.owned, handle, &mut meter).unwrap();
+        }
+        let batch = vm.owned.as_ref().unwrap();
+        assert!(batch.capacity() > initial);
+        assert_eq!(
+            batch.receipt_bytes(),
+            batch.capacity() as u64 * size_of::<Handle>() as u64 + CREATED_BATCH_OVERHEAD_BYTES
+        );
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    }
+
+    #[test]
+    fn rejected_adoption_releases_every_new_object_and_its_receipt() {
+        let (mut kernel, program, vm) = session("x = 1\n");
+        let root = kernel.root();
+        let mut meter = root_meter(&mut kernel);
+        let baseline = meter.live_heap_bytes(root).unwrap();
+        let handles = (0..4)
+            .map(|_| meter.allocate_string(1).unwrap())
+            .collect::<Vec<_>>();
+        for &handle in &handles {
+            meter.string_mut(handle).unwrap().bytes.push(b'x');
+            meter.string_mut(handle).unwrap().codepoints = 1;
+        }
+        let before = meter.live_heap_bytes(root).unwrap();
+        meter.ledger.set_limits_for_test(
+            root,
+            ResourceLimits {
+                max_live_heap_bytes: before,
+                ..ResourceLimits::default()
+            },
+        );
+        let error = CreatedBatch::from_objects(
+            CreatedObjects {
+                handles: handles.clone(),
+                receipt: None,
+            },
+            &mut meter,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), baseline);
+        for handle in handles {
+            assert!(!meter.is_live(handle));
+        }
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    }
+
+    #[test]
+    fn nested_disposal_releases_each_batch_and_empty_receipt_vector() {
+        let (mut kernel, program, mut vm) =
+            session("vm = VM(\"a = list('ab')\\nb = list('cd')\")\nvm.run()\n");
+        let root = kernel.root();
+        let mut meter = root_meter(&mut kernel);
+        vm.run(&program, &mut meter).unwrap();
+        let target = vm.register(&program, "vm").unwrap().as_vm().unwrap();
+        let child = meter.vm(target).unwrap().child_account().unwrap();
+        meter.dispose_vm(target).unwrap();
+        assert_eq!(meter.live_heap_bytes(child).unwrap(), 0);
+        assert_eq!(meter.ledger.account(child).unwrap().heap_objects(), 0);
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
     }
 }

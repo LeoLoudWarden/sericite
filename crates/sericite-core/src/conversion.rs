@@ -5,6 +5,7 @@ use crate::float::{FloatFromIntegerJob, FloatToIntegerJob, is_zero};
 use crate::float_parse::FloatParseJob;
 use crate::heap::Handle;
 use crate::job::{Job, Progress};
+use crate::metered::CreatedObjects;
 use crate::sequence::SequenceJob;
 use crate::value::{SequenceKind, Value};
 
@@ -285,9 +286,7 @@ impl ConversionJob {
         }
     }
 
-    pub fn take_created(
-        &mut self,
-    ) -> Option<(Vec<Handle>, Option<crate::accounting::AllocationReceipt>)> {
+    pub fn take_created(&mut self) -> Option<CreatedObjects> {
         match &mut self.phase {
             ConversionPhase::Sequence(job) => job.take_created(),
             _ => None,

@@ -195,6 +195,10 @@ impl<'a> CompileSession<'a> {
 }
 
 impl PrimitiveContext for CompileSession<'_> {
+    fn current_account(&self) -> AccountId {
+        self.owner
+    }
+
     fn work(&mut self, amount: u64) -> Result<(), Error> {
         let work = self.work_used.checked_add(amount).ok_or_else(|| {
             Error::compile_resource(ResourceKind::Work, "compile work accounting overflow")
@@ -288,6 +292,18 @@ impl PrimitiveContext for CompileSession<'_> {
 
     fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error> {
         self.allocate_persistent(bytes)
+    }
+
+    fn grow_scratch(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        additional: u64,
+    ) -> Result<(), Error> {
+        self.meter.grow_scratch(receipt, additional)
+    }
+
+    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64) {
+        self.meter.release_scratch_bytes(receipt, bytes)
     }
 
     fn release_scratch(&mut self, receipt: AllocationReceipt) {

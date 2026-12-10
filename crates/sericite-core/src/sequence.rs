@@ -2,6 +2,7 @@ use crate::accounting::{AllocationReceipt, Meter, PrimitiveContext};
 use crate::error::Error;
 use crate::heap::Handle;
 use crate::job::{Job, Progress};
+use crate::metered::{CreatedObjects, MeteredVec};
 use crate::value::{SequenceKind, Value};
 
 #[derive(Debug)]
@@ -45,8 +46,7 @@ pub struct SequenceJob {
     position: usize,
     source_position: i128,
     byte_position: usize,
-    created: Vec<Handle>,
-    created_receipt: Option<AllocationReceipt>,
+    created: MeteredVec<Handle>,
     finished: bool,
 }
 
@@ -87,27 +87,17 @@ impl SequenceJob {
             Some(_) => return Err(Error::type_error("value is not sequence-convertible")),
         };
         let output = context.allocate_sequence(kind, length)?;
-        let mut created = Vec::new();
-        let mut receipt = None;
-        if matches!(source, Some(Value::String(_))) {
-            let bytes = length as u64 * size_of::<Handle>() as u64;
-            match context.allocate_scratch(bytes) {
-                Ok(value) => receipt = Some(value),
+        let created = if matches!(source, Some(Value::String(_))) {
+            match MeteredVec::with_capacity(length, context) {
+                Ok(created) => created,
                 Err(error) => {
                     context.release(output)?;
                     return Err(error);
                 }
             }
-            if created.try_reserve_exact(length).is_err() {
-                context.release(output)?;
-                if let Some(receipt) = receipt {
-                    context.release_scratch(receipt);
-                }
-                return Err(Error::internal(
-                    "sequence conversion handle allocation failed",
-                ));
-            }
-        }
+        } else {
+            MeteredVec::default()
+        };
         Ok(Self {
             operation: SequenceOperation::Construct {
                 source,
@@ -121,7 +111,6 @@ impl SequenceJob {
             source_position: 0,
             byte_position: 0,
             created,
-            created_receipt: receipt,
             finished: false,
         })
     }
@@ -140,8 +129,7 @@ impl SequenceJob {
             position: 0,
             source_position: 0,
             byte_position: 0,
-            created: Vec::new(),
-            created_receipt: None,
+            created: MeteredVec::default(),
             finished: false,
         }
     }
@@ -337,24 +325,23 @@ impl SequenceJob {
         self.created.len()
     }
 
-    pub fn take_created(&mut self) -> Option<(Vec<Handle>, Option<AllocationReceipt>)> {
-        if self.created.is_empty() && self.created_receipt.is_none() {
+    pub fn take_created(&mut self) -> Option<CreatedObjects> {
+        if self.created.is_empty() && !self.created.has_receipt() {
             return None;
         }
-        Some((
-            std::mem::take(&mut self.created),
-            self.created_receipt.take(),
-        ))
+        let (handles, receipt) = std::mem::take(&mut self.created).into_parts();
+        Some(CreatedObjects { handles, receipt })
     }
 
     pub fn abort<C: PrimitiveContext>(self, context: &mut C) -> Result<(), Error> {
         let mut result = context.release(self.output);
-        for handle in self.created {
+        let (handles, receipt) = self.created.into_parts();
+        for handle in handles {
             if let Err(error) = context.release(handle) {
                 result = Err(error);
             }
         }
-        if let Some(receipt) = self.created_receipt {
+        if let Some(receipt) = receipt {
             context.release_scratch(receipt);
         }
         result
@@ -449,7 +436,7 @@ impl SequenceJob {
                     .extend_from_slice(&chunk[..width]);
                 context.string_mut(element)?.codepoints = 1;
                 context.check_text_codepoints(1)?;
-                self.created.push(element);
+                self.created.push(element, context)?;
                 context
                     .sequence_mut(self.output)?
                     .elements
@@ -832,7 +819,7 @@ impl crate::trace::Trace for SequenceJob {
             | SequenceOperation::SliceString { source, .. } => source.trace_handles(visitor),
         }
         self.output.trace_handles(visitor);
-        for handle in &self.created {
+        for handle in self.created.iter() {
             handle.trace_handles(visitor);
         }
     }

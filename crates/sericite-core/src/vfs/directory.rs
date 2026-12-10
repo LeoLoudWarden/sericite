@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 
-use crate::accounting::{AllocationReceipt, Meter};
+use crate::accounting::Meter;
 use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::heap::Handle;
 use crate::job::Progress;
+use crate::metered::{CreatedObjects, MeteredVec};
 use crate::trace::Trace;
 use crate::value::{SequenceKind, Value};
 
@@ -425,8 +426,7 @@ pub(crate) struct ListDirJob {
     target_ready: bool,
     entries: DirectoryEntries,
     counting: bool,
-    found: Vec<DirectoryEntry>,
-    found_receipt: Option<AllocationReceipt>,
+    found: MeteredVec<DirectoryEntry>,
     pending_entry: Option<DirectoryEntry>,
     dedup_index: usize,
     dedup_position: usize,
@@ -435,8 +435,7 @@ pub(crate) struct ListDirJob {
     current_name: Option<Handle>,
     current_source: Option<DirectoryEntry>,
     position: usize,
-    created: Vec<Handle>,
-    created_receipt: Option<AllocationReceipt>,
+    created: MeteredVec<Handle>,
     sort_left: usize,
     sort_right: usize,
     comparing: bool,
@@ -455,8 +454,7 @@ impl ListDirJob {
             target_ready: false,
             entries: DirectoryEntries::default(),
             counting: true,
-            found: Vec::new(),
-            found_receipt: None,
+            found: MeteredVec::default(),
             pending_entry: None,
             dedup_index: 0,
             dedup_position: 0,
@@ -465,8 +463,7 @@ impl ListDirJob {
             current_name: None,
             current_source: None,
             position: 0,
-            created: Vec::new(),
-            created_receipt: None,
+            created: MeteredVec::default(),
             sort_left: 1,
             sort_right: 1,
             comparing: false,
@@ -483,50 +480,11 @@ impl ListDirJob {
     }
 
     fn push_created(&mut self, handle: Handle, meter: &mut Meter<'_>) -> Result<(), Error> {
-        if self.created_receipt.is_none() {
-            self.created_receipt = Some(meter.allocate_scratch(0)?);
-        }
-        let requested = size_of::<Handle>() as u64;
-        let receipt = self.created_receipt.as_mut().unwrap();
-        meter.grow_scratch(receipt, requested)?;
-        let old_capacity = self.created.capacity();
-        if self.created.try_reserve_exact(1).is_err() {
-            meter.release_scratch_bytes(receipt, requested);
-            return Err(Error::resource(
-                ResourceKind::LiveHeapBytes,
-                meter.current_account(),
-                "directory result ownership allocation failed",
-            ));
-        }
-        let actual = (self.created.capacity() - old_capacity) as u64 * requested;
-        if actual > requested {
-            meter.grow_scratch(receipt, actual - requested)?;
-        }
-        self.created.push(handle);
-        Ok(())
+        self.created.push(handle, meter)
     }
 
     fn reserve_found(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        if self.found_receipt.is_none() {
-            self.found_receipt = Some(meter.allocate_scratch(0)?);
-        }
-        let requested = size_of::<DirectoryEntry>() as u64;
-        let receipt = self.found_receipt.as_mut().unwrap();
-        meter.grow_scratch(receipt, requested)?;
-        let old_capacity = self.found.capacity();
-        if self.found.try_reserve_exact(1).is_err() {
-            meter.release_scratch_bytes(receipt, requested);
-            return Err(Error::resource(
-                ResourceKind::LiveHeapBytes,
-                meter.current_account(),
-                "directory entry allocation failed",
-            ));
-        }
-        let actual = (self.found.capacity() - old_capacity) as u64 * requested;
-        if actual > requested {
-            meter.grow_scratch(receipt, actual - requested)?;
-        }
-        Ok(())
+        self.found.try_reserve(1, meter)
     }
 
     fn step_dedup(&mut self, workspace: Handle, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -536,7 +494,7 @@ impl ListDirJob {
         if self.dedup_index == self.found.len() {
             meter.work(1)?;
             self.reserve_found(meter)?;
-            self.found.push(pending);
+            self.found.push(pending, meter)?;
             self.pending_entry = None;
             return Ok(());
         }
@@ -570,9 +528,7 @@ impl ListDirJob {
     }
 
     fn release_found(&mut self, meter: &mut Meter<'_>) {
-        if let Some(receipt) = self.found_receipt.take() {
-            meter.release_scratch(receipt);
-        }
+        self.found.release(meter);
     }
 
     fn step_sort(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
@@ -762,13 +718,12 @@ impl ListDirJob {
             + usize::from(self.current_name.is_some())
     }
 
-    pub(crate) fn take_created(&mut self) -> Option<(Vec<Handle>, Option<AllocationReceipt>)> {
-        (!self.created.is_empty()).then(|| {
-            (
-                std::mem::take(&mut self.created),
-                self.created_receipt.take(),
-            )
-        })
+    pub(crate) fn take_created(&mut self) -> Option<CreatedObjects> {
+        if self.created.is_empty() {
+            return None;
+        }
+        let (handles, receipt) = std::mem::take(&mut self.created).into_parts();
+        Some(CreatedObjects { handles, receipt })
     }
 
     pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -785,12 +740,13 @@ impl ListDirJob {
         if let Some(name) = self.current_name.take() {
             meter.release(name)?;
         }
-        for handle in self.created.drain(..) {
+        let (handles, receipt) = std::mem::take(&mut self.created).into_parts();
+        for handle in handles {
             if meter.is_live(handle) {
                 meter.release(handle)?;
             }
         }
-        if let Some(receipt) = self.created_receipt.take() {
+        if let Some(receipt) = receipt {
             meter.release_scratch(receipt);
         }
         Ok(())
@@ -803,7 +759,7 @@ impl Trace for ListDirJob {
         self.normalizer.trace_handles(visitor);
         self.output.trace_handles(visitor);
         self.current_name.trace_handles(visitor);
-        for handle in &self.created {
+        for handle in self.created.iter() {
             handle.trace_handles(visitor);
         }
     }

@@ -21,6 +21,7 @@ pub mod input;
 pub mod isa;
 pub mod iteration;
 pub mod job;
+pub mod metered;
 pub mod native;
 pub mod output;
 pub mod record;
