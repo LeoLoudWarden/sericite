@@ -5,12 +5,11 @@ use crate::job::Progress;
 use crate::trace::Trace;
 use crate::value::Value;
 
+use super::path::{PathClassifier, PathRelation};
 use super::{
     NormalizedPath, PathNormalizeJob, PreparedWorkspaceFile, WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES,
     WorkspaceFile,
 };
-
-type Candidate = (usize, usize, Option<(u8, u8)>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkspaceMutationKind {
@@ -25,8 +24,7 @@ pub(crate) struct WorkspaceMutationJob {
     text: Option<Handle>,
     normalizer: Option<PathNormalizeJob>,
     path: Option<NormalizedPath>,
-    candidate: usize,
-    comparison: usize,
+    classifier: PathClassifier,
     target: Option<usize>,
     projected_storage: u64,
     prepared: Option<PreparedWorkspaceFile>,
@@ -48,8 +46,7 @@ impl WorkspaceMutationJob {
             text,
             normalizer: Some(PathNormalizeJob::new(path, meter)?),
             path: None,
-            candidate: 0,
-            comparison: 0,
+            classifier: PathClassifier::default(),
             target: None,
             projected_storage: 0,
             prepared: None,
@@ -116,6 +113,7 @@ impl WorkspaceMutationJob {
             .path
             .take()
             .ok_or_else(|| Error::internal("normalized workspace path is missing"))?;
+        path.release_components(meter);
         let receipt = path
             .receipt
             .take()
@@ -217,24 +215,6 @@ impl WorkspaceMutationJob {
         Ok(Progress::Done(Value::None))
     }
 
-    fn candidate(&self, meter: &Meter<'_>, workspace: Handle) -> Result<Option<Candidate>, Error> {
-        let path = self
-            .path
-            .as_ref()
-            .ok_or_else(|| Error::internal("normalized workspace path is missing"))?
-            .as_bytes();
-        Ok(meter
-            .workspace(workspace)?
-            .files
-            .get(self.candidate)
-            .map(|file| {
-                let length = path.len().min(file.path.len());
-                let byte = (self.comparison < length)
-                    .then(|| (file.path[self.comparison], path[self.comparison]));
-                (file.path.len(), path.len(), byte)
-            }))
-    }
-
     pub(crate) fn step(
         &mut self,
         workspace: Handle,
@@ -271,72 +251,41 @@ impl WorkspaceMutationJob {
                 "cannot modify a directory as a file",
             ));
         }
-        let Some((file_path_len, path_len, byte)) = self.candidate(meter, workspace)? else {
-            return match self.kind {
-                WorkspaceMutationKind::WriteFile => {
-                    self.step_write(workspace, meter)?;
-                    Ok(Progress::Continue)
-                }
-                WorkspaceMutationKind::DeleteFile => {
-                    Err(Error::new(ErrorKind::FileNotFound, "file does not exist"))
-                }
-            };
-        };
-        if let Some((file_byte, path_byte)) = byte {
-            meter.work(1)?;
-            if file_byte == path_byte {
-                self.comparison += 1;
-            } else {
-                self.candidate += 1;
-                self.comparison = 0;
-            }
+        let relation = self.classifier.step(path, workspace, meter)?;
+        let Progress::Done(relation) = relation else {
             return Ok(Progress::Continue);
-        }
-        meter.work(1)?;
-        let path = self
-            .path
-            .as_ref()
-            .ok_or_else(|| Error::internal("normalized workspace path is missing"))?
-            .as_bytes();
-        let exact = path_len == file_path_len;
-        let target_directory = path_len < file_path_len && {
-            let workspace = meter.workspace(workspace)?;
-            workspace.files[self.candidate].path[path_len] == b'/'
         };
-        let parent_file = file_path_len < path_len && path[file_path_len] == b'/';
-        match self.kind {
-            WorkspaceMutationKind::WriteFile if exact => {
-                self.target = Some(self.candidate);
+        match (self.kind, relation) {
+            (WorkspaceMutationKind::WriteFile, PathRelation::File(index)) => {
+                self.target = Some(index);
                 self.step_write(workspace, meter)?;
                 Ok(Progress::Continue)
             }
-            WorkspaceMutationKind::WriteFile if target_directory => Err(Error::new(
+            (WorkspaceMutationKind::WriteFile, PathRelation::Directory) => Err(Error::new(
                 ErrorKind::IsDirectory,
                 "cannot write a directory as a file",
             )),
-            WorkspaceMutationKind::WriteFile if parent_file => Err(Error::new(
+            (WorkspaceMutationKind::WriteFile, PathRelation::ParentFile) => Err(Error::new(
                 ErrorKind::NotDirectory,
                 "a parent path is not a directory",
             )),
-            WorkspaceMutationKind::WriteFile => {
-                self.candidate += 1;
-                self.comparison = 0;
+            (WorkspaceMutationKind::WriteFile, PathRelation::Missing) => {
+                self.step_write(workspace, meter)?;
                 Ok(Progress::Continue)
             }
-            WorkspaceMutationKind::DeleteFile if exact => {
-                self.target = Some(self.candidate);
+            (WorkspaceMutationKind::DeleteFile, PathRelation::File(index)) => {
+                self.target = Some(index);
                 self.finish_path(meter);
                 Ok(Progress::Continue)
             }
-            WorkspaceMutationKind::DeleteFile if target_directory => Err(Error::new(
+            (WorkspaceMutationKind::DeleteFile, PathRelation::Directory) => Err(Error::new(
                 ErrorKind::IsDirectory,
                 "cannot delete a directory as a file",
             )),
-            WorkspaceMutationKind::DeleteFile => {
-                self.candidate += 1;
-                self.comparison = 0;
-                Ok(Progress::Continue)
-            }
+            (
+                WorkspaceMutationKind::DeleteFile,
+                PathRelation::Missing | PathRelation::ParentFile,
+            ) => Err(Error::new(ErrorKind::FileNotFound, "file does not exist")),
         }
     }
 

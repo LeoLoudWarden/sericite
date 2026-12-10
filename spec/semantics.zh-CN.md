@@ -122,13 +122,17 @@ Schema 契约采用宽度检查：实际 Record 必须包含全部期望字段�
 
 当前 VM 或其祖先的 `resource_exhausted` 不可由该 VM 捕获；`host_error` 和 `internal_error` 不可捕获。已终止子 VM 的普通错误和资源错误可由父级处理。子 VM 错误传入父级时不保留子层调用栈，而是捕获父层实际 `run()` 调用现场；子层契约/属性诊断中的标签退回通用安全文本，主动 raise 的公开消息保留。异常捕获、record 构造和清理均计费并可中止；GC 和宿主强制 dispose 不执行脚本 `finally`。
 
-## 工作区与路径（阶段 3.23.1–3.23.2）
+## 工作区与路径（阶段 3.23.1–3.23.3）
 
 每台 root 和子 VM 创建后即拥有独立空白工作区，重复运行、等待输入、普通文件错误和运行失败不会重置它。路径参数必须是字符串；绝对与相对写法均从工作区根解析，重复 `/`、空段和 `.` 被忽略，`..` 删除前一段且在根处钳制。文件内容仍为 Unicode 文本，本步没有真实磁盘或二进制通道。
 
 当前提供 `path_exists(path)`、`read_file(path)`、`write_file(path, text)` 和 `delete_file(path)`。根目录始终存在；其他目录由文件路径前缀隐式存在。`path_exists` 不区分文件和目录，缺失时返回 False；`read_file` 对缺失路径报 `file_not_found`，对目录报 `is_directory`，成功时返回独立的新字符串。
 
-`write_file` 要求路径和正文均为字符串，创建或完整替换文件并返回 None；目标为目录时报 `is_directory`，中间路径段为文件时报 `not_directory`。`delete_file` 删除已存在文件并返回 None，缺失时报 `file_not_found`，目录报 `is_directory`。最后一个文件删除后，不再被任何文件路径引用的隐式目录自动消失。写入先完成路径、冲突、配额和内存准备再原子提交，覆盖失败保留旧文件；显式目录、目录列举、分离 VFS 句柄和宿主预置尚不在本步范围。
+`write_file` 要求路径和正文均为字符串，创建或完整替换文件并返回 None；目标为目录时报 `is_directory`，中间路径段为文件时报 `not_directory`。`delete_file` 删除已存在文件并返回 None，缺失时报 `file_not_found`，目录报 `is_directory`。最后一个文件删除后，不再被任何文件路径引用的隐式目录自动消失。写入先完成路径、冲突、配额和内存准备再原子提交，覆盖失败保留旧文件。
+
+`make_dir` 显式创建目标及原本不存在的父目录，已有文件或目录报 `file_exists`，根也报 `file_exists`。显式目录即使没有文件也保留。`list_dir` 返回直接子文件和子目录的名称列表，按 Unicode 码点顺序排序，不包含路径前缀；多个文件形成的同名隐式目录只出现一次。目录不存在报 `file_not_found`，目标是文件报 `not_directory`。
+
+`rename_file` 移动文件并保留正文，`copy_file` 创建独立副本；二者都隐式创建目标父目录，源缺失报 `file_not_found`，源为目录报 `is_directory`，目标已存在不覆盖，目标中间段为文件报 `not_directory`。规范化后源与目标相同也拒绝。分离 VFS 句柄、递归目录操作和宿主预置尚不在本步范围。
 
 ## 暂缓
 

@@ -1294,6 +1294,10 @@ impl Parser<'_, '_, '_, '_> {
                         | "path_exists"
                         | "write_file"
                         | "delete_file"
+                        | "make_dir"
+                        | "list_dir"
+                        | "rename_file"
+                        | "copy_file"
                         | "int"
                         | "float"
                         | "bool"
@@ -1772,6 +1776,10 @@ impl Parser<'_, '_, '_, '_> {
                     | "path_exists"
                     | "write_file"
                     | "delete_file"
+                    | "make_dir"
+                    | "list_dir"
+                    | "rename_file"
+                    | "copy_file"
                     | "int"
                     | "float"
                     | "bool"
@@ -4098,6 +4106,10 @@ impl CodeGenerator<'_, '_> {
                     "path_exists" => NativeFunction::PathExists,
                     "write_file" => NativeFunction::WriteFile,
                     "delete_file" => NativeFunction::DeleteFile,
+                    "make_dir" => NativeFunction::MakeDir,
+                    "list_dir" => NativeFunction::ListDir,
+                    "rename_file" => NativeFunction::RenameFile,
+                    "copy_file" => NativeFunction::CopyFile,
                     "int" => NativeFunction::Int,
                     "float" => NativeFunction::Float,
                     "bool" => NativeFunction::Bool,

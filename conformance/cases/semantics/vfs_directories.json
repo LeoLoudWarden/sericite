@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "vfs_explicit_directories_and_sorted_unique_listing",
+      "source": "make_dir('/a/empty/nested')\nprint(list_dir('/a'))\nprint(list_dir('/a/empty'))\nprint(list_dir('/a/empty/nested'))\nwrite_file('/a/b/one.txt', '1')\nwrite_file('/a/b/two.txt', '2')\nwrite_file('/a/a.txt', 'a')\nprint(list_dir('/a'))\nprint(list_dir('/'))\n",
+      "expected": {"state": "done", "stdout": "['empty']\n['nested']\n[]\n['a.txt', 'b', 'empty']\n['a']\n"}
+    },
+    {
+      "name": "vfs_rename_and_copy_file_preserve_expected_sources",
+      "source": "write_file('/old/nested/file.txt', 'payload')\nrename_file('/old/nested/file.txt', '/new/renamed.txt')\nprint(path_exists('/old'))\nprint(read_file('/new/renamed.txt'))\nprint(list_dir('/new'))\ncopy_file('/new/renamed.txt', '/copy/deep/file.txt')\nprint(read_file('/new/renamed.txt'))\nprint(read_file('/copy/deep/file.txt'))\n",
+      "expected": {"state": "done", "stdout": "False\npayload\n['renamed.txt']\npayload\npayload\n"}
+    },
+    {
+      "name": "vfs_directory_and_transfer_errors_do_not_overwrite",
+      "source": "write_file('/source', 'source')\nwrite_file('/destination', 'destination')\nwrite_file('/parent', 'file')\nmake_dir('/dir')\ntry:\n    rename_file('/source', '/source')\nexcept file_exists:\n    print('same')\ntry:\n    copy_file('/source', '/destination')\nexcept file_exists:\n    print('existing')\ntry:\n    rename_file('/source', '/dir')\nexcept is_directory:\n    print('directory')\ntry:\n    copy_file('/dir', '/new')\nexcept is_directory:\n    print('source dir')\ntry:\n    copy_file('/source', '/parent/child')\nexcept not_directory:\n    print('parent')\ntry:\n    list_dir('/source')\nexcept not_directory:\n    print('list file')\ntry:\n    make_dir('/dir')\nexcept file_exists:\n    print('dir exists')\ntry:\n    make_dir('/')\nexcept file_exists:\n    print('root exists')\nprint(read_file('/source'))\nprint(read_file('/destination'))\n",
+      "expected": {"state": "done", "stdout": "same\nexisting\ndirectory\nsource dir\nparent\nlist file\ndir exists\nroot exists\nsource\ndestination\n"}
+    }
+  ]
+}

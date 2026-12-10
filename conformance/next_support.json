@@ -160,7 +160,10 @@
     "vfs_write_overwrite_delete_and_prune",
     "vfs_mutation_conflicts_preserve_files",
     "vfs_mutation_arguments_must_match_the_closed_interface",
-    "child_vm_does_not_inherit_parent_files"
+    "child_vm_does_not_inherit_parent_files",
+    "vfs_explicit_directories_and_sorted_unique_listing",
+    "vfs_rename_and_copy_file_preserve_expected_sources",
+    "vfs_directory_and_transfer_errors_do_not_overwrite"
   ],
   "unsupported": {
     "comprehension_scope_does_not_replace_outer_name": "missing_ranges",

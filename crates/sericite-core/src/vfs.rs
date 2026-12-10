@@ -5,10 +5,14 @@ use crate::job::Progress;
 use crate::trace::Trace;
 use crate::value::Value;
 
+pub(crate) mod directory;
 pub(crate) mod mutation;
+pub(crate) mod path;
+pub(crate) mod transfer;
 
 pub const WORKSPACE_OVERHEAD_BYTES: u64 = 64;
 pub const WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES: u64 = 64;
+pub const WORKSPACE_DIRECTORY_STORAGE_OVERHEAD_BYTES: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkspaceOwner(pub(crate) AccountId);
@@ -44,9 +48,32 @@ pub(crate) struct PreparedWorkspaceFile {
     pub(crate) receipt: AllocationReceipt,
 }
 
+#[derive(Debug)]
+pub(crate) struct WorkspaceDirectory {
+    pub(crate) path: Vec<u8>,
+}
+
+impl WorkspaceDirectory {
+    pub(crate) fn storage_octets(&self) -> u64 {
+        WORKSPACE_DIRECTORY_STORAGE_OVERHEAD_BYTES + self.path.len() as u64
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct WorkspaceDirectoryBatch {
+    pub(crate) directories: Vec<WorkspaceDirectory>,
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedWorkspaceDirectoryBatch {
+    pub(crate) batch: WorkspaceDirectoryBatch,
+    pub(crate) receipt: AllocationReceipt,
+}
+
 #[derive(Debug, Default)]
 pub struct VirtualFileSystem {
     pub(crate) files: Vec<WorkspaceFile>,
+    pub(crate) directory_batches: Vec<WorkspaceDirectoryBatch>,
     pub(crate) storage_octets: u64,
     pub(crate) attachment: WorkspaceAttachment,
 }
@@ -54,6 +81,13 @@ pub struct VirtualFileSystem {
 impl VirtualFileSystem {
     pub fn file_count(&self) -> usize {
         self.files.len()
+    }
+
+    pub fn directory_count(&self) -> usize {
+        self.directory_batches
+            .iter()
+            .map(|batch| batch.directories.len())
+            .sum()
     }
 
     pub fn storage_octets(&self) -> u64 {
@@ -71,13 +105,27 @@ impl VirtualFileSystem {
 
 #[derive(Debug)]
 pub(crate) struct NormalizedPath {
-    bytes: Vec<u8>,
-    receipt: Option<AllocationReceipt>,
+    pub(crate) bytes: Vec<u8>,
+    components: Vec<usize>,
+    pub(crate) receipt: Option<AllocationReceipt>,
 }
 
 impl NormalizedPath {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    fn release_components(&mut self, meter: &mut Meter<'_>) {
+        if self.components.capacity() == 0 {
+            return;
+        }
+        let bytes = self.components.capacity() as u64 * size_of::<usize>() as u64;
+        let receipt = self
+            .receipt
+            .as_mut()
+            .expect("normalized path components require a receipt");
+        meter.release_scratch_bytes(receipt, bytes);
+        self.components = Vec::new();
     }
 
     fn release(&mut self, meter: &mut Meter<'_>) {
@@ -190,15 +238,13 @@ impl PathNormalizeJob {
         if self.bytes.is_empty() {
             self.bytes.push(b'/');
         }
-        let mut receipt = self
+        let receipt = self
             .receipt
             .take()
             .ok_or_else(|| Error::internal("workspace path receipt is missing"))?;
-        let component_bytes = self.components.capacity() as u64 * size_of::<usize>() as u64;
-        meter.release_scratch_bytes(&mut receipt, component_bytes);
-        self.components = Vec::new();
         Ok(Progress::Done(NormalizedPath {
             bytes: std::mem::take(&mut self.bytes),
+            components: std::mem::take(&mut self.components),
             receipt: Some(receipt),
         }))
     }
@@ -228,8 +274,8 @@ pub(crate) struct WorkspaceQueryJob {
     workspace: Option<Handle>,
     normalizer: Option<PathNormalizeJob>,
     path: Option<NormalizedPath>,
+    classifier: path::PathClassifier,
     candidate: usize,
-    comparison: usize,
     output: Option<Handle>,
     created: Option<Handle>,
     position: usize,
@@ -247,8 +293,8 @@ impl WorkspaceQueryJob {
             workspace: None,
             normalizer: Some(PathNormalizeJob::new(source, meter)?),
             path: None,
+            classifier: path::PathClassifier::default(),
             candidate: 0,
-            comparison: 0,
             output: None,
             created: None,
             position: 0,
@@ -300,67 +346,43 @@ impl WorkspaceQueryJob {
                     )),
                 };
             }
-            let file = {
-                let workspace = meter.workspace(workspace)?;
-                workspace.files.get(self.candidate).map(|file| {
-                    let length = path.len().min(file.path.len());
-                    let byte = (self.comparison < length)
-                        .then(|| (file.path[self.comparison], path[self.comparison]));
-                    (file.path.len(), file.text.bytes.len(), byte)
-                })
-            };
-            let Some((file_path_len, file_text_len, byte)) = file else {
-                self.finish_path(meter);
-                return match self.kind {
-                    WorkspaceQueryKind::PathExists => Ok(Progress::Done(Value::Bool(false))),
-                    WorkspaceQueryKind::ReadFile => {
-                        Err(Error::new(ErrorKind::FileNotFound, "file does not exist"))
-                    }
-                };
-            };
-            if let Some((file_byte, path_byte)) = byte {
-                meter.work(1)?;
-                if file_byte == path_byte {
-                    self.comparison += 1;
-                } else {
-                    self.candidate += 1;
-                    self.comparison = 0;
-                }
+            let relation = self.classifier.step(path, workspace, meter)?;
+            let Progress::Done(relation) = relation else {
                 return Ok(Progress::Continue);
-            }
-            meter.work(1)?;
-            let path_len = self
-                .path
-                .as_ref()
-                .ok_or_else(|| Error::internal("normalized workspace path is missing"))?
-                .as_bytes()
-                .len();
-            let exact = path_len == file_path_len;
-            let directory = path_len < file_path_len && {
-                let workspace = meter.workspace(workspace)?;
-                workspace.files[self.candidate].path[path_len] == b'/'
             };
-            if exact || directory {
-                return match self.kind {
+            return match relation {
+                path::PathRelation::File(index) => match self.kind {
                     WorkspaceQueryKind::PathExists => {
                         Ok(self.finish_immediate(Value::Bool(true), meter))
                     }
-                    WorkspaceQueryKind::ReadFile if directory => Err(Error::new(
+                    WorkspaceQueryKind::ReadFile => {
+                        self.candidate = index;
+                        self.file_len = meter.workspace(workspace)?.files[index].text.bytes.len();
+                        let output = meter.allocate_string(self.file_len)?;
+                        self.finish_path(meter);
+                        self.output = Some(output);
+                        Ok(Progress::Continue)
+                    }
+                },
+                path::PathRelation::Directory => match self.kind {
+                    WorkspaceQueryKind::PathExists => {
+                        Ok(self.finish_immediate(Value::Bool(true), meter))
+                    }
+                    WorkspaceQueryKind::ReadFile => Err(Error::new(
                         ErrorKind::IsDirectory,
                         "cannot read a directory as a file",
                     )),
-                    WorkspaceQueryKind::ReadFile => {
-                        let output = meter.allocate_string(file_text_len)?;
-                        self.finish_path(meter);
-                        self.output = Some(output);
-                        self.file_len = file_text_len;
-                        Ok(Progress::Continue)
+                },
+                path::PathRelation::Missing | path::PathRelation::ParentFile => {
+                    self.finish_path(meter);
+                    match self.kind {
+                        WorkspaceQueryKind::PathExists => Ok(Progress::Done(Value::Bool(false))),
+                        WorkspaceQueryKind::ReadFile => {
+                            Err(Error::new(ErrorKind::FileNotFound, "file does not exist"))
+                        }
                     }
-                };
-            }
-            self.candidate += 1;
-            self.comparison = 0;
-            return Ok(Progress::Continue);
+                }
+            };
         }
         if let Some(output) = self.output {
             if self.position < self.file_len {

@@ -28,6 +28,9 @@ fn execute_with_limits(source: &str, limits: ResourceLimits) -> Result<String, E
     vm.dispose(&mut meter)?;
     program.dispose(&mut meter)?;
     assert_eq!(meter.live_heap_bytes(root)?, 0);
+    if result.is_err() {
+        eprintln!("stdout before error: {stdout:?}");
+    }
     result.map(|()| stdout)
 }
 
@@ -155,4 +158,121 @@ fn child_writes_do_not_mutate_the_parent_workspace() {
     )
     .unwrap();
     assert_eq!(stdout, "False\nFalse\nparent\n");
+}
+
+#[test]
+fn explicit_directories_persist_and_list_direct_children_in_order() {
+    let stdout = execute(
+        "make_dir('/a/empty/nested')\nprint(list_dir('/a'))\nprint(list_dir('/a/empty'))\nprint(list_dir('/a/empty/nested'))\nwrite_file('/a/empty/file.txt', 'x')\ndelete_file('/a/empty/file.txt')\nprint(path_exists('/a/empty'))\nprint(path_exists('/a/empty/nested'))\nwrite_file('/a/b/c.txt', 'c')\ntry:\n    make_dir('/a/b')\nexcept file_exists:\n    print('implicit exists')\ntry:\n    make_dir('/a/empty')\nexcept file_exists:\n    print('explicit exists')\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "['empty']\n['nested']\n[]\nTrue\nTrue\nimplicit exists\nexplicit exists\n"
+    );
+}
+
+#[test]
+fn list_dir_sorts_files_and_directories_and_checks_target_type() {
+    let stdout = execute(
+        "write_file('/root/z.txt', 'z')\nwrite_file('/root/a.txt', 'a')\nwrite_file('/root/绢.txt', 'u')\nwrite_file('/root/nested/one.txt', '1')\nwrite_file('/root/nested/two.txt', '2')\nmake_dir('/root/empty')\nprint(list_dir('/root'))\nprint(list_dir('/'))\ntry:\n    list_dir('/missing')\nexcept file_not_found:\n    print('missing')\ntry:\n    list_dir('/root/a.txt')\nexcept not_directory:\n    print('file')\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "['a.txt', 'empty', 'nested', 'z.txt', '绢.txt']\n['root']\nmissing\nfile\n"
+    );
+}
+
+#[test]
+fn rename_moves_without_copying_and_copy_preserves_source() {
+    let stdout = execute(
+        "write_file('/old/nested/file.txt', 'payload')\nrename_file('/old/nested/file.txt', '/new/renamed.txt')\nprint(path_exists('/old'))\nprint(read_file('/new/renamed.txt'))\nprint(list_dir('/new'))\ncopy_file('/new/renamed.txt', '/copy/deep/file.txt')\nprint(read_file('/new/renamed.txt'))\nprint(read_file('/copy/deep/file.txt'))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "False\npayload\n['renamed.txt']\npayload\npayload\n"
+    );
+}
+
+#[test]
+fn transfer_rejects_overwrite_directories_missing_sources_and_parent_files() {
+    let stdout = execute(
+        "write_file('/source.txt', 'source')\nwrite_file('/destination.txt', 'destination')\nmake_dir('/directory')\nwrite_file('/parent', 'file')\nfor operation in ['same rename', 'same copy']:\n    try:\n        if operation == 'same rename':\n            rename_file('/source.txt', '/source.txt')\n        else:\n            copy_file('/source.txt', '/source.txt')\n    except file_exists:\n        print(operation)\ntry:\n    rename_file('/source.txt', '/destination.txt')\nexcept file_exists:\n    print('existing')\ntry:\n    copy_file('/source.txt', '/directory')\nexcept is_directory:\n    print('directory')\ntry:\n    rename_file('/missing', '/new')\nexcept file_not_found:\n    print('missing')\ntry:\n    copy_file('/directory', '/new')\nexcept is_directory:\n    print('source dir')\ntry:\n    copy_file('/source.txt', '/parent/child')\nexcept not_directory:\n    print('parent')\nprint(read_file('/source.txt'))\nprint(read_file('/destination.txt'))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "same rename\nsame copy\nexisting\ndirectory\nmissing\nsource dir\nparent\nsource\ndestination\n"
+    );
+}
+
+#[test]
+fn directory_storage_limit_does_not_leave_partial_parents() {
+    let stdout = execute_with_limits(
+        "try:\n    make_dir('/a/b')\nexcept file_limit_error:\n    print('limited')\nprint(path_exists('/a'))\nprint(path_exists('/a/b'))\n",
+        ResourceLimits {
+            max_workspace_octets: 65,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "limited\nFalse\nFalse\n");
+}
+
+#[test]
+fn rename_uses_source_release_in_storage_projection_and_copy_adds_storage() {
+    let source = "write_file('/a', 'x')\nrename_file('/a', '/b')\nprint(read_file('/b'))\ntry:\n    rename_file('/b', '/longer')\nexcept file_limit_error:\n    print('limited')\nprint(read_file('/b'))\ntry:\n    copy_file('/b', '/c')\nexcept file_limit_error:\n    print('copy limited')\nprint(path_exists('/c'))\n";
+    let stdout = execute_with_limits(
+        source,
+        ResourceLimits {
+            max_workspace_octets: 67,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "x\nlimited\nx\ncopy limited\nFalse\n");
+}
+
+#[test]
+fn list_dir_enforces_sequence_limit_after_deduplication() {
+    let stdout = execute_with_limits(
+        "write_file('/root/a', 'a')\nwrite_file('/root/nested/one', '1')\nwrite_file('/root/nested/two', '2')\nmake_dir('/root/empty')\nprint(list_dir('/root'))\n",
+        ResourceLimits {
+            max_sequence_length: 3,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "['a', 'empty', 'nested']\n");
+    let error = execute_with_limits(
+        "write_file('/root/a', 'a')\nwrite_file('/root/nested/one', '1')\nwrite_file('/root/nested/two', '2')\nmake_dir('/root/empty')\nprint(list_dir('/root'))\n",
+        ResourceLimits {
+            max_sequence_length: 2,
+            ..limits()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+}
+
+#[test]
+fn directory_operations_validate_arity_and_path_types() {
+    for source in [
+        "make_dir()\n",
+        "make_dir('/a', '/b')\n",
+        "make_dir(1)\n",
+        "list_dir()\n",
+        "list_dir('/a', '/b')\n",
+        "list_dir(None)\n",
+        "rename_file('/a')\n",
+        "rename_file('/a', '/b', '/c')\n",
+        "rename_file(1, '/b')\n",
+        "copy_file('/a')\n",
+        "copy_file('/a', '/b', '/c')\n",
+        "copy_file('/a', None)\n",
+    ] {
+        assert_eq!(execute(source).unwrap_err().kind, ErrorKind::TypeError);
+    }
 }

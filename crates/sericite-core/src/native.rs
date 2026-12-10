@@ -11,7 +11,9 @@ use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::record::{UnwrapJob, WrapJob};
 use crate::trace::Trace;
 use crate::value::{ReturnPayload, Value};
+use crate::vfs::directory::{ListDirJob, MakeDirJob};
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
+use crate::vfs::transfer::{FileTransferJob, FileTransferKind};
 use crate::vfs::{WorkspaceQueryJob, WorkspaceQueryKind};
 use crate::vm::RegisterVm;
 
@@ -301,6 +303,9 @@ enum NativePhase {
     RunVm(VmRunJob),
     WorkspaceQuery(WorkspaceQueryJob),
     WorkspaceMutation(WorkspaceMutationJob),
+    MakeDir(MakeDirJob),
+    ListDir(ListDirJob),
+    FileTransfer(FileTransferJob),
     FeedVmInput(FeedInputJob),
     Dict(DictBuildJob),
     Render(ValueRenderJob),
@@ -376,6 +381,53 @@ impl NativeCallJob {
                         output,
                         position: 0,
                     },
+                    finished: false,
+                    waiting_input: false,
+                })
+            }
+            NativeFunction::MakeDir | NativeFunction::ListDir => {
+                if arguments.len() != 1 {
+                    return Err(Error::type_error(
+                        "make_dir/list_dir requires one path argument",
+                    ));
+                }
+                meter.work(1)?;
+                let path = Self::argument(arguments, registers, 0)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("path must be a string"))?;
+                let phase = if function == NativeFunction::MakeDir {
+                    NativePhase::MakeDir(MakeDirJob::new(path, meter)?)
+                } else {
+                    NativePhase::ListDir(ListDirJob::new(path, meter)?)
+                };
+                Ok(Self {
+                    phase,
+                    finished: false,
+                    waiting_input: false,
+                })
+            }
+            NativeFunction::RenameFile | NativeFunction::CopyFile => {
+                if arguments.len() != 2 {
+                    return Err(Error::type_error(
+                        "rename_file/copy_file requires source and destination arguments",
+                    ));
+                }
+                meter.work(2)?;
+                let old_path = Self::argument(arguments, registers, 0)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("path must be a string"))?;
+                let new_path = Self::argument(arguments, registers, 1)?
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("path must be a string"))?;
+                let kind = if function == NativeFunction::RenameFile {
+                    FileTransferKind::Rename
+                } else {
+                    FileTransferKind::Copy
+                };
+                Ok(Self {
+                    phase: NativePhase::FileTransfer(FileTransferJob::new(
+                        kind, old_path, new_path, meter,
+                    )?),
                     finished: false,
                     waiting_input: false,
                 })
@@ -525,6 +577,10 @@ impl NativeCallJob {
                     | NativeFunction::PathExists
                     | NativeFunction::WriteFile
                     | NativeFunction::DeleteFile
+                    | NativeFunction::MakeDir
+                    | NativeFunction::ListDir
+                    | NativeFunction::RenameFile
+                    | NativeFunction::CopyFile
                     | NativeFunction::Wrap
                     | NativeFunction::Unwrap => unreachable!(),
                 };
@@ -596,6 +652,7 @@ impl NativeCallJob {
             NativePhase::Conversion(job) => job.created_len(),
             NativePhase::Render(job) => job.job.disposal_hint() + 8,
             NativePhase::WorkspaceQuery(job) => job.created_len(),
+            NativePhase::ListDir(job) => job.created_len(),
             NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
             _ => 0,
         }
@@ -612,6 +669,7 @@ impl NativeCallJob {
             NativePhase::WorkspaceQuery(job) => {
                 job.take_created().map(|handle| (vec![handle], None))
             }
+            NativePhase::ListDir(job) => job.take_created(),
             _ => None,
         }
     }
@@ -627,6 +685,9 @@ impl NativeCallJob {
             NativePhase::RunVm(job) => job.target.trace_handles(visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),
+            NativePhase::MakeDir(job) => job.trace_handles(visitor),
+            NativePhase::ListDir(job) => job.trace_handles(visitor),
+            NativePhase::FileTransfer(job) => job.trace_handles(visitor),
             NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
@@ -649,6 +710,9 @@ impl NativeCallJob {
             NativePhase::RunVm(job) => job.abort(meter),
             NativePhase::WorkspaceQuery(job) => job.abort(meter),
             NativePhase::WorkspaceMutation(job) => job.abort(meter),
+            NativePhase::MakeDir(job) => job.abort(meter),
+            NativePhase::ListDir(job) => job.abort(meter),
+            NativePhase::FileTransfer(job) => job.abort(meter),
             NativePhase::FeedVmInput(job) => job.abort(meter),
             NativePhase::Dict(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
@@ -756,6 +820,27 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
+            NativePhase::MakeDir(ref mut job) => match job.step(workspace, meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
+            NativePhase::ListDir(ref mut job) => match job.step(workspace, meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
+            NativePhase::FileTransfer(ref mut job) => match job.step(workspace, meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
             NativePhase::FeedVmInput(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
@@ -842,6 +927,9 @@ impl Trace for NativeCallJob {
             NativePhase::RunVm(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),
+            NativePhase::MakeDir(job) => job.trace_handles(visitor),
+            NativePhase::ListDir(job) => job.trace_handles(visitor),
+            NativePhase::FileTransfer(job) => job.trace_handles(visitor),
             NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),

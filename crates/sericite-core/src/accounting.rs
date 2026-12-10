@@ -12,8 +12,9 @@ use crate::value::{SequenceKind, Value};
 #[cfg(test)]
 use crate::vfs::WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES;
 use crate::vfs::{
-    PreparedWorkspaceFile, VirtualFileSystem, WORKSPACE_OVERHEAD_BYTES, WorkspaceAttachment,
-    WorkspaceFile, WorkspaceOwner,
+    NormalizedPath, PreparedWorkspaceDirectoryBatch, PreparedWorkspaceFile, VirtualFileSystem,
+    WORKSPACE_OVERHEAD_BYTES, WorkspaceAttachment, WorkspaceDirectoryBatch, WorkspaceFile,
+    WorkspaceOwner,
 };
 
 pub type AccountId = usize;
@@ -1472,6 +1473,51 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    pub(crate) fn rename_workspace_file(
+        &mut self,
+        handle: Handle,
+        index: usize,
+        path: &mut Option<NormalizedPath>,
+        storage_octets: u64,
+    ) -> Result<(), Error> {
+        self.workspace(handle)?;
+        let path_ref = path
+            .as_ref()
+            .ok_or_else(|| Error::internal("rename destination path is missing"))?;
+        let new_receipt = path_ref
+            .receipt
+            .as_ref()
+            .ok_or_else(|| Error::internal("rename destination receipt is missing"))?;
+        let (route, old_path_bytes) = {
+            let (workspace, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
+            if receipt.route != new_receipt.route {
+                return Err(Error::internal(
+                    "workspace rename allocation route changed before commit",
+                ));
+            }
+            let file = workspace
+                .files
+                .get(index)
+                .ok_or_else(|| Error::internal("workspace rename index is invalid"))?;
+            let old_path_bytes = file.path.capacity() as u64;
+            receipt.bytes = receipt
+                .bytes
+                .checked_add(new_receipt.bytes)
+                .and_then(|bytes| bytes.checked_sub(old_path_bytes))
+                .ok_or_else(|| Error::internal("workspace rename receipt overflow"))?;
+            let mut path = path
+                .take()
+                .expect("rename destination path was checked above");
+            let new_path = std::mem::take(&mut path.bytes);
+            path.receipt.take();
+            workspace.files[index].path = new_path;
+            workspace.storage_octets = storage_octets;
+            (receipt.route.clone(), old_path_bytes)
+        };
+        self.ledger.release_bytes(&route, old_path_bytes);
+        Ok(())
+    }
+
     pub(crate) fn delete_workspace_file(
         &mut self,
         handle: Handle,
@@ -1498,6 +1544,86 @@ impl<'a> Meter<'a> {
             (receipt.route.clone(), bytes)
         };
         self.ledger.release_bytes(&route, bytes);
+        Ok(())
+    }
+
+    pub(crate) fn reserve_workspace_directory_slot(
+        &mut self,
+        handle: Handle,
+        receipt: &mut AllocationReceipt,
+    ) -> Result<usize, Error> {
+        self.workspace(handle)?;
+        let old_capacity = self.heap.vfs(handle)?.directory_batches.capacity();
+        let requested = size_of::<WorkspaceDirectoryBatch>() as u64;
+        self.grow_scratch(receipt, requested)?;
+        let reserved = self
+            .heap
+            .vfs_with_receipt_mut(handle)?
+            .0
+            .directory_batches
+            .try_reserve_exact(1);
+        if reserved.is_err() {
+            self.release_scratch_bytes(receipt, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                self.current_account(),
+                "workspace directory table allocation failed",
+            ));
+        }
+        let new_capacity = self.heap.vfs(handle)?.directory_batches.capacity();
+        let actual = (new_capacity - old_capacity) as u64 * requested;
+        if actual > requested
+            && let Err(error) = self.grow_scratch(receipt, actual - requested)
+        {
+            self.heap
+                .vfs_with_receipt_mut(handle)?
+                .0
+                .directory_batches
+                .shrink_to(old_capacity);
+            self.release_scratch_bytes(receipt, requested);
+            return Err(error);
+        }
+        Ok(old_capacity)
+    }
+
+    pub(crate) fn shrink_workspace_directory_batches(
+        &mut self,
+        handle: Handle,
+        capacity: usize,
+    ) -> Result<(), Error> {
+        self.heap
+            .vfs_with_receipt_mut(handle)?
+            .0
+            .directory_batches
+            .shrink_to(capacity);
+        Ok(())
+    }
+
+    pub(crate) fn commit_workspace_directories(
+        &mut self,
+        handle: Handle,
+        prepared: &mut Option<PreparedWorkspaceDirectoryBatch>,
+        storage_octets: u64,
+    ) -> Result<(), Error> {
+        self.workspace(handle)?;
+        let prepared_ref = prepared
+            .as_ref()
+            .ok_or_else(|| Error::internal("prepared workspace directories are missing"))?;
+        let (workspace, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
+        if receipt.route != prepared_ref.receipt.route {
+            return Err(Error::internal(
+                "workspace directory allocation route changed before commit",
+            ));
+        }
+        receipt.bytes = receipt
+            .bytes
+            .checked_add(prepared_ref.receipt.bytes)
+            .ok_or_else(|| Error::internal("workspace directory receipt overflow"))?;
+        let prepared = prepared
+            .take()
+            .expect("prepared workspace directories were checked above");
+        workspace.directory_batches.push(prepared.batch);
+        workspace.storage_octets = storage_octets;
         Ok(())
     }
 
