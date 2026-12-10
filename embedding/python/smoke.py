@@ -125,9 +125,7 @@ def main() -> None:
     assert printed.stdout == "1000000001\n0\n", printed
     assert printed.output_octets == len(printed.stdout.encode("utf-8")), printed
 
-    executed = host.execute(
-        "print(42)\n", compile_work=10000, work=10000, bits=4096
-    )
+    executed = host.execute("print(42)\n", compile_work=10000, work=10000, bits=4096)
     assert executed.status == 0, executed
     assert executed.text == "", executed
     assert executed.stdout == "42\n", executed
@@ -225,7 +223,40 @@ def main() -> None:
     assert printed_large.stdout == f"{digits}\n", printed_large
     assert printed_large.output_octets == 6001, printed_large
 
-    print("PASS: Python Wasmtime executed decimal, compiler, register VM, and stdout cases")
+    opened = host.open_session(
+        "def descend(n):\n    if n == 0:\n        return 0\n    return descend(n - 1) + 1\nresult = descend(5)\nprint(result)\n",
+        compile_work=10000,
+        work=10000,
+        bits=4096,
+        debug_result=True,
+    )
+    assert opened.status == 0, opened
+    assert opened.compile_work > 0, opened
+    assert not opened.done, opened
+    current = host.step_session()
+    assert current.status == 0, current
+    assert current.compile_work == opened.compile_work, current
+    while current.frame_depth < 2 and not current.done:
+        current = host.step_session()
+        assert current.status == 0, current
+    assert current.frame_depth >= 2, current
+    resumed = host.resume_session()
+    assert resumed.status == 0, resumed
+    assert resumed.done, resumed
+    assert resumed.stdout == "5\n", resumed
+    assert resumed.text == "5", resumed
+    repeated = host.resume_session()
+    assert repeated.status == 0, repeated
+    assert repeated.work == resumed.work, repeated
+    assert repeated.compile_work == resumed.compile_work, repeated
+    assert repeated.stdout == resumed.stdout, repeated
+    closed = host.close_session()
+    assert closed.status == 0, closed
+    assert host.close_session().status == 0
+
+    print(
+        "PASS: Python Wasmtime executed decimal, compiler, register VM, stdout, and persistent session cases"
+    )
 
 
 if __name__ == "__main__":

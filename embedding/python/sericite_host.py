@@ -19,6 +19,9 @@ class Result:
     retired: int
     stdout: str
     output_octets: int
+    done: bool
+    failed: bool
+    frame_depth: int
 
 
 class WasmHost:
@@ -55,6 +58,9 @@ class WasmHost:
             retired=self.exports["sericite_last_retired"](self.store),
             stdout=stdout,
             output_octets=self.exports["sericite_last_output_octets"](self.store),
+            done=bool(self.exports["sericite_last_done"](self.store)),
+            failed=bool(self.exports["sericite_last_failed"](self.store)),
+            frame_depth=self.exports["sericite_last_frame_depth"](self.store),
         )
 
     def parse(self, text: str, work: int, bits: int) -> Result:
@@ -77,6 +83,39 @@ class WasmHost:
         status = self.exports[export](
             self.store, input_length, compile_work, work, bits, output
         )
+        return self._result(status)
+
+    def open_session(
+        self,
+        source: str,
+        compile_work: int,
+        work: int,
+        bits: int,
+        output: int = 1024 * 1024,
+        debug_result: bool = False,
+    ) -> Result:
+        input_length = self._write_input(source)
+        status = self.exports["sericite_session_open"](
+            self.store,
+            input_length,
+            compile_work,
+            work,
+            bits,
+            output,
+            int(debug_result),
+        )
+        return self._result(status)
+
+    def step_session(self) -> Result:
+        status = self.exports["sericite_session_step"](self.store)
+        return self._result(status)
+
+    def resume_session(self) -> Result:
+        status = self.exports["sericite_session_resume"](self.store)
+        return self._result(status)
+
+    def close_session(self) -> Result:
+        status = self.exports["sericite_session_close"](self.store)
         return self._result(status)
 
     def run(

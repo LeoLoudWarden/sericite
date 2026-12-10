@@ -24,6 +24,7 @@ pub mod native;
 pub mod output;
 pub mod record;
 pub mod sequence;
+pub mod session;
 pub mod text;
 pub mod trace;
 pub mod value;

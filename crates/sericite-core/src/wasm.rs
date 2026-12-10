@@ -2,9 +2,7 @@ use crate::Kernel;
 use crate::accounting::ResourceLimits;
 use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
-use crate::output::VirtualStdout;
-use crate::value::Value;
-use crate::vm::RegisterVm;
+use crate::session::{HostSession, SessionView};
 
 const BUFFER_CAPACITY: usize = 64 * 1024;
 static mut INPUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
@@ -17,6 +15,10 @@ static mut LAST_COMPILE_WORK: u64 = 0;
 static mut LAST_RETIRED: u64 = 0;
 static mut LAST_BITS: u32 = 0;
 static mut LAST_OUTPUT_OCTETS: u64 = 0;
+static mut LAST_DONE: u32 = 0;
+static mut LAST_FAILED: u32 = 0;
+static mut LAST_FRAME_DEPTH: u32 = 0;
+static mut HOST_SESSION: Option<HostSession> = None;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_input_ptr() -> *mut u8 {
@@ -68,6 +70,21 @@ pub extern "C" fn sericite_last_output_octets() -> u64 {
     unsafe { std::ptr::addr_of!(LAST_OUTPUT_OCTETS).read() }
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_done() -> u32 {
+    unsafe { std::ptr::addr_of!(LAST_DONE).read() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_failed() -> u32 {
+    unsafe { std::ptr::addr_of!(LAST_FAILED).read() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_frame_depth() -> u32 {
+    unsafe { std::ptr::addr_of!(LAST_FRAME_DEPTH).read() }
+}
+
 fn set_output(text: &str) -> Result<(), Error> {
     if text.len() > BUFFER_CAPACITY {
         return Err(Error::internal("WASM response buffer is too small"));
@@ -83,11 +100,10 @@ fn set_output(text: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn set_stdout(stdout: &VirtualStdout) -> Result<(), Error> {
-    if stdout.len() > BUFFER_CAPACITY {
+fn set_stdout_bytes(bytes: &[u8]) -> Result<(), Error> {
+    if bytes.len() > BUFFER_CAPACITY {
         return Err(Error::internal("WASM stdout buffer is too small"));
     }
-    let bytes = stdout.bytes();
     unsafe {
         std::ptr::copy_nonoverlapping(
             bytes.as_ptr(),
@@ -99,19 +115,16 @@ fn set_stdout(stdout: &VirtualStdout) -> Result<(), Error> {
     Ok(())
 }
 
-fn record_vm(
-    meter: &crate::accounting::Meter<'_>,
-    vm: &RegisterVm,
-    root: crate::accounting::AccountId,
-) -> Result<(), Error> {
-    set_stdout(vm.stdout())?;
-    let work = meter.account_work(root)?;
-    let output = meter.account_output_octets(root)?;
-    let retired = vm.instructions_retired();
+fn record_session(view: &SessionView) -> Result<(), Error> {
+    set_stdout_bytes(&view.stdout)?;
     unsafe {
-        std::ptr::addr_of_mut!(LAST_WORK).write(work);
-        std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(output);
-        std::ptr::addr_of_mut!(LAST_RETIRED).write(retired);
+        std::ptr::addr_of_mut!(LAST_WORK).write(view.work);
+        std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(view.compile_work);
+        std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(view.output_octets);
+        std::ptr::addr_of_mut!(LAST_RETIRED).write(view.retired);
+        std::ptr::addr_of_mut!(LAST_DONE).write(view.done as u32);
+        std::ptr::addr_of_mut!(LAST_FAILED).write(view.failed as u32);
+        std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(view.frame_depth);
     }
     Ok(())
 }
@@ -161,6 +174,9 @@ pub extern "C" fn sericite_parse_decimal(
         std::ptr::addr_of_mut!(LAST_RETIRED).write(0);
         std::ptr::addr_of_mut!(LAST_BITS).write(0);
         std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(0);
+        std::ptr::addr_of_mut!(LAST_DONE).write(0);
+        std::ptr::addr_of_mut!(LAST_FAILED).write(0);
+        std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(0);
     }
     if input_len as usize > BUFFER_CAPACITY {
         return fail(Error::conversion("decimal input exceeds the host buffer"));
@@ -253,14 +269,7 @@ pub extern "C" fn sericite_compile_run(
     )
 }
 
-fn run_source(
-    input_len: u32,
-    max_compile_work: u64,
-    max_work: u64,
-    max_integer_bits: u32,
-    max_output_octets: u64,
-    debug_result: bool,
-) -> u32 {
+fn reset_observations() {
     unsafe {
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
         std::ptr::addr_of_mut!(STDOUT_LEN).write(0);
@@ -269,17 +278,14 @@ fn run_source(
         std::ptr::addr_of_mut!(LAST_RETIRED).write(0);
         std::ptr::addr_of_mut!(LAST_BITS).write(0);
         std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(0);
+        std::ptr::addr_of_mut!(LAST_DONE).write(0);
+        std::ptr::addr_of_mut!(LAST_FAILED).write(0);
+        std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(0);
     }
-    if input_len as usize > BUFFER_CAPACITY {
-        return fail(Error::syntax("source exceeds the host buffer"));
-    }
-    let input = unsafe {
-        std::slice::from_raw_parts(sericite_input_ptr().cast_const(), input_len as usize)
-    };
-    let Ok(source) = std::str::from_utf8(input) else {
-        return fail(Error::syntax("source is not valid UTF-8"));
-    };
-    let mut kernel = Kernel::new(ResourceLimits {
+}
+
+fn resource_limits(max_work: u64, max_integer_bits: u32, max_output_octets: u64) -> ResourceLimits {
+    ResourceLimits {
         max_work: Some(max_work),
         max_live_heap_bytes: (16 * BUFFER_CAPACITY) as u64,
         max_allocation_bytes: None,
@@ -292,84 +298,148 @@ fn run_source(
         max_nesting_depth: 64,
         max_live_descendants: 1024,
         max_frames: 100,
-    });
-    let root = kernel.root();
-    let program = match kernel.compile_root(
-        root,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_open(
+    input_len: u32,
+    max_compile_work: u64,
+    max_work: u64,
+    max_integer_bits: u32,
+    max_output_octets: u64,
+    debug_result: u32,
+) -> u32 {
+    reset_observations();
+    let occupied = unsafe { (&*std::ptr::addr_of!(HOST_SESSION)).is_some() };
+    if occupied {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "a host session is already open",
+        ));
+    }
+    if input_len as usize > BUFFER_CAPACITY {
+        return fail(Error::syntax("source exceeds the host buffer"));
+    }
+    let input = unsafe {
+        std::slice::from_raw_parts(sericite_input_ptr().cast_const(), input_len as usize)
+    };
+    let Ok(source) = std::str::from_utf8(input) else {
+        return fail(Error::syntax("source is not valid UTF-8"));
+    };
+    let session = match HostSession::new(
         source,
+        resource_limits(max_work, max_integer_bits, max_output_octets),
         CompileLimits {
             max_compile_work,
             max_compile_heap_bytes: (16 * BUFFER_CAPACITY) as u64,
             ..CompileLimits::default()
         },
+        debug_result != 0,
     ) {
-        Ok(program) => program,
+        Ok(session) => session,
         Err(error) => return fail(error),
     };
-    unsafe {
-        std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(program.compile_work());
-    }
-    let route = match kernel.route(&[root]) {
-        Ok(route) => route,
-        Err(error) => return fail(error),
-    };
-    let mut meter = kernel.meter(route);
-    let mut vm = match RegisterVm::new(&program, &mut meter) {
-        Ok(vm) => vm,
-        Err(error) => {
-            let work = meter.account_work(root).unwrap_or(0);
-            unsafe {
-                std::ptr::addr_of_mut!(LAST_WORK).write(work);
-            }
-            let _ = program.dispose(&mut meter);
-            return fail(error);
-        }
-    };
-    if let Err(error) = vm.run(&program, &mut meter) {
-        let _ = record_vm(&meter, &vm, root);
-        let _ = vm.dispose(&mut meter);
-        let _ = program.dispose(&mut meter);
-        return fail(error);
-    }
-    if let Err(error) = record_vm(&meter, &vm, root) {
-        let _ = vm.dispose(&mut meter);
-        let _ = program.dispose(&mut meter);
-        return fail(error);
-    }
-    let bits = if debug_result {
-        let Some(result) = vm.register(&program, "result").and_then(Value::as_bigint) else {
-            let _ = vm.dispose(&mut meter);
-            let _ = program.dispose(&mut meter);
-            return fail(Error::name("result variable is not defined"));
-        };
-        let value = match meter.bigint(result) {
-            Ok(value) => value,
-            Err(error) => {
-                let _ = vm.dispose(&mut meter);
-                let _ = program.dispose(&mut meter);
-                return fail(error);
-            }
-        };
-        let text = value.to_hex();
-        let bits = value.bit_length();
-        if let Err(error) = set_output(&text) {
-            let _ = vm.dispose(&mut meter);
-            let _ = program.dispose(&mut meter);
-            return fail(error);
-        }
-        bits
-    } else {
-        0
-    };
-    if let Err(error) = vm.dispose(&mut meter) {
-        let _ = program.dispose(&mut meter);
-        return fail(error);
-    }
-    if let Err(error) = program.dispose(&mut meter) {
+    if let Err(error) = session.view().and_then(|view| record_session(&view)) {
+        let _ = session.dispose();
         return fail(error);
     }
     unsafe {
-        std::ptr::addr_of_mut!(LAST_BITS).write(bits);
+        std::ptr::addr_of_mut!(HOST_SESSION).write(Some(session));
     }
     0
+}
+
+fn drive_session(single_slice: bool) -> u32 {
+    let session = unsafe {
+        (&mut *std::ptr::addr_of_mut!(HOST_SESSION))
+            .as_mut()
+            .map(|session| session as &mut HostSession)
+    };
+    let Some(session) = session else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    let result = if single_slice {
+        session.step().map(|_| ())
+    } else {
+        session.resume()
+    };
+    let view = session.view();
+    if let Err(error) = result {
+        if let Ok(view) = view {
+            let _ = record_session(&view);
+        }
+        return fail(error);
+    }
+    let view = match view {
+        Ok(view) => view,
+        Err(error) => return fail(error),
+    };
+    if let Err(error) = record_session(&view) {
+        return fail(error);
+    }
+    if view.done {
+        match session.debug_result() {
+            Ok(Some((text, bits))) => {
+                if let Err(error) = set_output(&text) {
+                    return fail(error);
+                }
+                unsafe {
+                    std::ptr::addr_of_mut!(LAST_BITS).write(bits);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => return fail(error),
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_step() -> u32 {
+    drive_session(true)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_resume() -> u32 {
+    drive_session(false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_close() -> u32 {
+    let session = unsafe { (&mut *std::ptr::addr_of_mut!(HOST_SESSION)).take() };
+    match session {
+        Some(session) => match session.dispose() {
+            Ok(_) => 0,
+            Err(error) => fail(error),
+        },
+        None => 0,
+    }
+}
+
+fn run_source(
+    input_len: u32,
+    max_compile_work: u64,
+    max_work: u64,
+    max_integer_bits: u32,
+    max_output_octets: u64,
+    debug_result: bool,
+) -> u32 {
+    let status = sericite_session_open(
+        input_len,
+        max_compile_work,
+        max_work,
+        max_integer_bits,
+        max_output_octets,
+        debug_result as u32,
+    );
+    if status != 0 {
+        return status;
+    }
+    let status = sericite_session_resume();
+    let close_status = sericite_session_close();
+    if status == 0 { close_status } else { status }
 }

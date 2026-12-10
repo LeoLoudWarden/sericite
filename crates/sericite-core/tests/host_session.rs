@@ -1,0 +1,111 @@
+use sericite_core::accounting::ResourceLimits;
+use sericite_core::compiler::CompileLimits;
+use sericite_core::error::{ErrorKind, ResourceKind};
+use sericite_core::session::HostSession;
+
+fn session(source: &str, debug_result: bool) -> HostSession {
+    HostSession::new(
+        source,
+        ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        debug_result,
+    )
+    .unwrap()
+}
+
+#[test]
+fn repeated_resume_preserves_stdout_and_does_not_recompile_or_charge_done_work() {
+    let mut session = session("value = 40\nprint(value)\n", false);
+    let opened = session.view().unwrap();
+    assert!(opened.compile_work > 0);
+    session.resume().unwrap();
+    let completed = session.view().unwrap();
+    assert!(completed.done);
+    assert_eq!(completed.stdout, b"40\n");
+    assert_eq!(completed.compile_work, opened.compile_work);
+    session.resume().unwrap();
+    let repeated = session.view().unwrap();
+    assert_eq!(repeated, completed);
+    let closed = session.dispose().unwrap();
+    assert_eq!(closed.live_heap_bytes, 0);
+    assert_eq!(closed.work, completed.work);
+}
+
+#[test]
+fn single_slices_preserve_pending_bigint_work_and_debug_result() {
+    let source = format!(
+        "left = {}\nprint(left)\nresult = left + 2\n",
+        "9".repeat(200)
+    );
+    let mut session = session(&source, true);
+    let compile_work = session.view().unwrap().compile_work;
+    let mut slices = 0;
+    while !session.view().unwrap().done {
+        session.step().unwrap();
+        slices += 1;
+        assert_eq!(session.view().unwrap().compile_work, compile_work);
+    }
+    assert!(slices > 200);
+    let view = session.view().unwrap();
+    assert_eq!(view.stdout, format!("{}\n", "9".repeat(200)).as_bytes());
+    let (hex, bits) = session.debug_result().unwrap().unwrap();
+    assert_eq!(bits, 665);
+    assert_eq!(hex.len(), 167);
+    assert!(view.retired > 0);
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn persistent_session_retains_suspended_function_frames() {
+    let source = "def descend(n):\n    if n == 0:\n        return 0\n    return descend(n - 1) + 1\nresult = descend(20)\nprint(result)\n";
+    let mut session = session(source, true);
+    let mut max_depth = 0;
+    while !session.view().unwrap().done {
+        session.step().unwrap();
+        max_depth = max_depth.max(session.view().unwrap().frame_depth);
+    }
+    assert!(max_depth > 2);
+    assert_eq!(session.view().unwrap().stdout, b"20\n");
+    assert_eq!(session.debug_result().unwrap().unwrap().0, "14");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn failed_session_retains_observable_work_until_cleanup() {
+    let mut session = HostSession::new(
+        "result = 42\n",
+        ResourceLimits {
+            max_work: Some(1),
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        true,
+    )
+    .unwrap();
+    let error = session.resume().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    assert_eq!(session.view().unwrap().work, 1);
+    assert!(session.view().unwrap().failed);
+    let second = session.resume().unwrap_err();
+    assert_eq!(second.kind, ErrorKind::RuntimeError);
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn runtime_failure_does_not_replay_or_destroy_the_session_before_close() {
+    let mut session = session("print('before')\nresult = 1 // 0\n", true);
+    let error = session.resume().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ZeroDivision);
+    let failed = session.view().unwrap();
+    assert_eq!(failed.stdout, b"before\n");
+    assert!(failed.failed);
+    assert!(failed.live_heap_bytes > 0);
+    let second = session.resume().unwrap_err();
+    assert_eq!(second.kind, ErrorKind::RuntimeError);
+    assert_eq!(session.view().unwrap().stdout, failed.stdout);
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}

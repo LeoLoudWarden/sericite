@@ -380,6 +380,10 @@ impl RegisterVm {
         self.pending.is_some() || self.unwinding.is_some()
     }
 
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
     pub fn stdout(&self) -> &VirtualStdout {
         &self.stdout
     }
