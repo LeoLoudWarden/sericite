@@ -2,6 +2,7 @@ use crate::accounting::{AccountId, AccountRoute, AllocationReceipt};
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
 use crate::input::VirtualInput;
+use crate::module::CodeIdentity;
 use crate::trace::Trace;
 use crate::value::{Contract, SequenceKind, Value};
 use crate::vfs::VirtualFileSystem;
@@ -237,6 +238,7 @@ impl DictValue {
 
 #[derive(Debug)]
 pub struct FunctionValue {
+    pub(crate) home: CodeIdentity,
     pub(crate) definition: u32,
     pub(crate) defaults: Vec<Value>,
     pub(crate) captures: Vec<Handle>,
@@ -247,6 +249,10 @@ pub struct FunctionValue {
 }
 
 impl FunctionValue {
+    pub fn home(&self) -> CodeIdentity {
+        self.home
+    }
+
     pub fn definition(&self) -> u32 {
         self.definition
     }

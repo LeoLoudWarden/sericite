@@ -13,6 +13,8 @@
 - **CompileSession**：一次源码编译的局部预算、用量和临时对象，不等同于任何 VM 的执行会话。
 - **Job**：编译、执行、回收或长原生操作的可续跑任务。一次内部调度片只完成有界工作。
 - **EngineLedger**：引擎自身图遍历、GC 和销毁的独立 work/scratch 账，不属于任何脚本 VM。
+- **ModuleEnvironment**：一个 VM 会话持续拥有的命名模块绑定及其收据；root 停止后接管这些绑定，不与某次 root frame 的临时寄存器混同。
+- **CodeIdentity**：编译产物在一个 Engine 内的稳定身份。函数值和逻辑帧用它解析定义方代码，禁止把旧 definition 下标静默解释到其他 CompiledProgram。
 
 `work` 是确定性的抽象工作量，是预算单位；`instructions_retired` 是完整执行完毕的逻辑指令数，只用于统计与调试。二者不得共用一个字段。
 
@@ -110,6 +112,7 @@ VM 树创建先检查全部祖先的相对嵌套深度和当前后代数量，�
 
 - VM 句柄源码、程序、执行器、输入和工作区均有明确所有者，并进入 Trace/abort/disposal。
 - 子执行和输出沿子 AccountRoute 计入全部祖先。新子 Account 的初始 runtime work 为 0，不承担自身已经完成的构造编译 work。
+- root 停止后，命名模块绑定及其原帧收据移交 ModuleEnvironment；临时寄存器不再作为环境保留。后续 GC、宿主读取和销毁都从该持久环境处理。
 - 子 Account 只有在 live heap、堆对象数和存活后代都归零后才能注销；注销沿祖先各减一个后代。已经消耗的 work、累计分配和 output 不退款。
 - Terminated 只是状态，不释放程序、账户或后代槽位。dispose 不执行目标脚本 finalizer。
 - 每个 VM 的输入独立。无可用行时保留 NativeCall continuation 并进入 waiting_input，不退休调用、不重复入口收费，也不触发异常或 finally。

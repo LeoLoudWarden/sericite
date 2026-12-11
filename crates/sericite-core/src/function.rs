@@ -7,6 +7,7 @@ use crate::heap::Handle;
 use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit, ContractOperand};
 use crate::iteration::NextJob;
 use crate::job::Progress;
+use crate::module::CodeIdentity;
 use crate::record::{ContractCheckJob, resolve_contract};
 use crate::sequence::ListAppendJob;
 use crate::trace::Trace;
@@ -21,8 +22,16 @@ const ERROR_SLOT_BYTES: u64 = size_of::<Option<Error>>() as u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameCode {
-    Root,
-    Function(u32),
+    Root(CodeIdentity),
+    Function { home: CodeIdentity, definition: u32 },
+}
+
+impl FrameCode {
+    pub(crate) fn home(self) -> CodeIdentity {
+        match self {
+            Self::Root(home) | Self::Function { home, .. } => home,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -181,12 +190,14 @@ pub(crate) struct FunctionBuildJob {
 
 impl FunctionBuildJob {
     pub(crate) fn new(
+        home: CodeIdentity,
         definition: u32,
         operands: FunctionOperands,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         meter.work(1)?;
         let output = meter.allocate_function(
+            home,
             definition,
             operands.defaults_len,
             operands.captures_len,
@@ -394,6 +405,10 @@ impl FunctionCallJob {
         let (definition_index, parameter_count, has_kwargs) = if let Some(schema) = schema {
             (u32::MAX, meter.schema(schema)?.fields.len(), false)
         } else {
+            let home = meter.function(target)?.home;
+            if home != program.identity() {
+                return Err(Error::internal("function home program is unavailable"));
+            }
             let definition_index = meter.function(target)?.definition;
             let definition = program.function_definition(definition_index)?;
             (
@@ -999,7 +1014,10 @@ impl FunctionCallJob {
                 let cell_count =
                     definition.unwrap().code.variables.len() + definition.unwrap().captures.len();
                 self.frame = Some(Frame::allocate(
-                    FrameCode::Function(self.definition),
+                    FrameCode::Function {
+                        home: meter.function(self.target)?.home,
+                        definition: self.definition,
+                    },
                     &definition.unwrap().code,
                     Some(self.continuation),
                     meter.function(self.target)?.return_contract,
@@ -1187,7 +1205,11 @@ impl FrameReturnJob {
             match job.step(meter)? {
                 Progress::Continue => return Ok(Progress::Continue),
                 Progress::Done(false) => {
-                    let FrameCode::Function(definition) = self.frame.code else {
+                    let FrameCode::Function {
+                        home: _,
+                        definition,
+                    } = self.frame.code
+                    else {
                         return Err(Error::internal(
                             "return contract is attached to a root frame",
                         ));

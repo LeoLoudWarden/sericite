@@ -7,6 +7,7 @@ use crate::heap::{
     SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES, SchemaField, SchemaValue, SequenceValue,
     StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
 };
+use crate::module::CodeIdentity;
 use crate::output::VirtualStdout;
 use crate::value::{SequenceKind, Value};
 #[cfg(test)]
@@ -188,6 +189,7 @@ pub struct AllocationReceipt {
 #[derive(Debug)]
 pub struct Ledger {
     accounts: Vec<Account>,
+    next_code_identity: u64,
 }
 
 impl Ledger {
@@ -205,11 +207,18 @@ impl Ledger {
                 live_descendants: 0,
                 live: true,
             }],
+            next_code_identity: 0,
         }
     }
 
     pub fn root(&self) -> AccountId {
         0
+    }
+
+    fn allocate_code_identity(&mut self) -> CodeIdentity {
+        let identity = CodeIdentity(self.next_code_identity);
+        self.next_code_identity += 1;
+        identity
     }
 
     pub fn create_child(
@@ -704,6 +713,10 @@ impl<'a> Meter<'a> {
         self.ledger.retire_account(account)
     }
 
+    pub(crate) fn next_code_identity(&mut self) -> CodeIdentity {
+        self.ledger.allocate_code_identity()
+    }
+
     pub fn work(&mut self, amount: u64) -> Result<(), Error> {
         self.ledger.charge(&self.route, Charge::work(amount))
     }
@@ -1062,6 +1075,7 @@ impl<'a> Meter<'a> {
 
     pub fn allocate_function(
         &mut self,
+        home: CodeIdentity,
         definition: u32,
         default_capacity: usize,
         capture_capacity: usize,
@@ -1086,6 +1100,7 @@ impl<'a> Meter<'a> {
         let requested = Charge::allocation(requested_bytes, 1);
         self.ledger.charge(&self.route, requested)?;
         let mut function = FunctionValue {
+            home,
             definition,
             defaults: Vec::new(),
             captures: Vec::new(),

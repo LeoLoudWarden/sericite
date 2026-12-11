@@ -23,6 +23,7 @@ use crate::isa::{
 use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
 use crate::metered::{CreatedBatch, CreatedObjects, MeteredVec};
+use crate::module::ModuleEnvironment;
 use crate::native::NativeCallJob;
 use crate::output::{PrintCallJob, VirtualStdout};
 use crate::record::{AttributeJob, ContractCheckJob, SchemaBuildJob, resolve_contract};
@@ -326,6 +327,7 @@ pub(crate) struct PendingCapture {
 
 #[derive(Debug)]
 pub struct RegisterVm {
+    module: ModuleEnvironment,
     code: FrameCode,
     registers: Vec<Option<Value>>,
     owned: Option<Box<CreatedBatch>>,
@@ -370,7 +372,14 @@ impl RegisterVm {
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         meter.workspace(workspace)?;
-        let mut root = Frame::allocate(FrameCode::Root, &program.code, None, None, 0, meter)?;
+        let mut root = Frame::allocate(
+            FrameCode::Root(program.identity()),
+            &program.code,
+            None,
+            None,
+            0,
+            meter,
+        )?;
         loop {
             match root.initialize_step(meter) {
                 Ok(true) => break,
@@ -413,11 +422,12 @@ impl RegisterVm {
             }
         }
         trace.push(TraceFrame {
-            code: FrameCode::Root,
+            code: FrameCode::Root(program.identity()),
             pc: 0,
         });
         Ok(Self {
-            code: FrameCode::Root,
+            module: ModuleEnvironment::new(program.identity()),
+            code: FrameCode::Root(program.identity()),
             registers: root.registers,
             owned,
             pc: 0,
@@ -503,7 +513,10 @@ impl RegisterVm {
     }
 
     fn root_registers(&self) -> &[Option<Value>] {
-        if self.code == FrameCode::Root {
+        if self.done {
+            return self.module.bindings();
+        }
+        if matches!(self.code, FrameCode::Root(_)) {
             &self.registers
         } else {
             self.root_frame
@@ -514,7 +527,7 @@ impl RegisterVm {
     }
 
     fn root_registers_mut(&mut self) -> &mut [Option<Value>] {
-        if self.code == FrameCode::Root {
+        if matches!(self.code, FrameCode::Root(_)) {
             &mut self.registers
         } else {
             self.root_frame
@@ -528,9 +541,12 @@ impl RegisterVm {
         &self,
         program: &'a CompiledProgram,
     ) -> Result<&'a crate::isa::CodeUnit, Error> {
+        if self.code.home() != program.identity() {
+            return Err(Error::internal("frame home program is unavailable"));
+        }
         match self.code {
-            FrameCode::Root => program.code_unit(None),
-            FrameCode::Function(index) => program.code_unit(Some(index)),
+            FrameCode::Root(_) => program.code_unit(None),
+            FrameCode::Function { definition, .. } => program.code_unit(Some(definition)),
         }
     }
 
@@ -572,7 +588,7 @@ impl RegisterVm {
             return_contract: self.return_contract,
             caller: self.callers.take(),
         };
-        if self.code == FrameCode::Root {
+        if matches!(self.code, FrameCode::Root(_)) {
             caller.caller = None;
             self.root_frame = Some(Box::new(caller));
         } else {
@@ -655,6 +671,13 @@ impl RegisterVm {
     ) -> Option<Option<Value>> {
         let mut remaining = index;
         let mut code = self.active_code(program).ok()?;
+        if self.done {
+            if remaining < code.variable_registers.len() {
+                let register = code.variable_registers[remaining];
+                return Some(self.module.binding(register));
+            }
+            return None;
+        }
         if remaining < code.variable_registers.len() {
             let register = code.variable_registers[remaining] as usize;
             return self.registers.get(register).copied();
@@ -663,8 +686,11 @@ impl RegisterVm {
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
             code = match frame.code {
-                FrameCode::Root => program.code_unit(None).ok()?,
-                FrameCode::Function(function) => program.code_unit(Some(function)).ok()?,
+                FrameCode::Root(_) => program.code_unit(None).ok()?,
+                FrameCode::Function {
+                    definition: function,
+                    ..
+                } => program.code_unit(Some(function)).ok()?,
             };
             if remaining < code.variable_registers.len() {
                 let register = code.variable_registers[remaining] as usize;
@@ -706,6 +732,9 @@ impl RegisterVm {
     ) -> Option<(bool, Option<Value>)> {
         let mut remaining = index;
         let mut code = self.active_code(program).ok()?;
+        if self.done {
+            return None;
+        }
         if remaining < self.registers.len() {
             return Self::frame_live_slot(code, &self.registers, self.pc, remaining);
         }
@@ -713,8 +742,11 @@ impl RegisterVm {
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
             code = match frame.code {
-                FrameCode::Root => program.code_unit(None).ok()?,
-                FrameCode::Function(function) => program.code_unit(Some(function)).ok()?,
+                FrameCode::Root(_) => program.code_unit(None).ok()?,
+                FrameCode::Function {
+                    definition: function,
+                    ..
+                } => program.code_unit(Some(function)).ok()?,
             };
             if remaining < frame.registers.len() {
                 return Self::frame_live_slot(code, &frame.registers, frame.pc, remaining);
@@ -735,6 +767,7 @@ impl RegisterVm {
         program: &CompiledProgram,
         visitor: &mut dyn FnMut(Handle),
     ) {
+        self.module.trace_handles(visitor);
         fn trace_frame(
             code: &crate::isa::CodeUnit,
             registers: &[Option<Value>],
@@ -766,8 +799,11 @@ impl RegisterVm {
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
             let code = match frame.code {
-                FrameCode::Root => program.code_unit(None),
-                FrameCode::Function(function) => program.code_unit(Some(function)),
+                FrameCode::Root(_) => program.code_unit(None),
+                FrameCode::Function {
+                    definition: function,
+                    ..
+                } => program.code_unit(Some(function)),
             };
             if let Ok(code) = code {
                 trace_frame(code, &frame.registers, frame.pc, visitor);
@@ -905,12 +941,16 @@ impl RegisterVm {
     ) -> Result<(), Error> {
         meter.work(1)?;
         let unit = match code {
-            FrameCode::Root => program.code_unit(None)?,
-            FrameCode::Function(index) => program.code_unit(Some(index))?,
+            FrameCode::Root(_) => program.code_unit(None)?,
+            FrameCode::Function {
+                definition: index, ..
+            } => program.code_unit(Some(index))?,
         };
         let function = match code {
-            FrameCode::Root => "<module>".to_owned(),
-            FrameCode::Function(index) => program.function_definition(index)?.name.clone(),
+            FrameCode::Root(_) => "<module>".to_owned(),
+            FrameCode::Function {
+                definition: index, ..
+            } => program.function_definition(index)?.name.clone(),
         };
         let line = unit
             .source_lines
@@ -1090,7 +1130,7 @@ impl RegisterVm {
         }
         match job.reason {
             UnwindReason::Error(error) => {
-                if self.code == FrameCode::Root {
+                if matches!(self.code, FrameCode::Root(_)) {
                     return Ok(Some(error));
                 }
                 let frame = self.detach_active_frame()?;
@@ -1666,6 +1706,7 @@ impl RegisterVm {
                 contracts_len,
             } => {
                 let job = FunctionBuildJob::new(
+                    self.code.home(),
                     definition,
                     FunctionOperands {
                         defaults_start,
@@ -2374,6 +2415,11 @@ impl RegisterVm {
                 self.pending = Some(PendingOperation::FrameReturn(job));
             }
             Instruction::Stop => {
+                self.module.adopt_stopped_root(
+                    code,
+                    &mut self.registers,
+                    &mut self.frame_receipts,
+                )?;
                 self.done = true;
                 self.instructions_retired += 1;
                 return Ok(Progress::Done(()));
@@ -2472,6 +2518,9 @@ impl RegisterVm {
         if let Some(receipt) = self.receipts.pop() {
             return Some(receipt);
         }
+        if let Some(receipt) = self.module.pop_receipt() {
+            return Some(receipt);
+        }
         self.input.pop_storage_receipt()
     }
 
@@ -2498,6 +2547,7 @@ impl RegisterVm {
         self.root_frame
             .as_deref()
             .is_some_and(|frame| !frame.receipts.is_empty())
+            || self.module.has_receipts()
     }
 
     pub(crate) fn detach_caller(&mut self) -> Option<Frame> {
@@ -2548,6 +2598,9 @@ impl RegisterVm {
             meter.release(workspace)?;
         }
         release_receipts(std::mem::take(&mut self.receipts), meter)?;
+        while let Some(receipt) = self.module.pop_receipt() {
+            meter.release_scratch(receipt);
+        }
         self.input.release(meter);
         Ok(())
     }
@@ -2555,6 +2608,7 @@ impl RegisterVm {
 
 impl Trace for RegisterVm {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.module.trace_handles(visitor);
         self.workspace.trace_handles(visitor);
         for value in self.registers.iter().flatten() {
             value.trace_handles(visitor);

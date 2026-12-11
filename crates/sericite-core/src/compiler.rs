@@ -13,6 +13,7 @@ use crate::isa::{
     VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
 };
 use crate::job::Progress;
+use crate::module::CodeIdentity;
 use crate::trace::Trace;
 use crate::value::{ContractTag, SequenceKind, Value};
 
@@ -43,6 +44,7 @@ impl Default for CompileLimits {
 pub struct CompileSession<'a> {
     meter: Meter<'a>,
     owner: AccountId,
+    identity: CodeIdentity,
     limits: CompileLimits,
     work_used: u64,
     emitted_instructions: u64,
@@ -58,6 +60,7 @@ impl<'a> CompileSession<'a> {
     pub fn new(
         meter: Meter<'a>,
         owner: AccountId,
+        identity: CodeIdentity,
         limits: CompileLimits,
         source_len: usize,
     ) -> Result<Self, Error> {
@@ -70,6 +73,7 @@ impl<'a> CompileSession<'a> {
         Ok(Self {
             meter,
             owner,
+            identity,
             limits,
             work_used: 0,
             emitted_instructions: 0,
@@ -85,11 +89,12 @@ impl<'a> CompileSession<'a> {
     fn nested(
         meter: Meter<'a>,
         owner: AccountId,
+        identity: CodeIdentity,
         limits: CompileLimits,
         source_len: usize,
         persistent_route: AccountRoute,
     ) -> Result<Self, Error> {
-        let mut session = Self::new(meter, owner, limits, source_len)?;
+        let mut session = Self::new(meter, owner, identity, limits, source_len)?;
         session.persistent_route = Some(persistent_route);
         session.charge_runtime = true;
         Ok(session)
@@ -5410,6 +5415,7 @@ pub struct DiagnosticLabel {
 
 #[derive(Debug)]
 pub struct CompiledProgram {
+    identity: CodeIdentity,
     pub code: CodeUnit,
     pub functions: Vec<FunctionDefinition>,
     diagnostic_names: Vec<DiagnosticLabel>,
@@ -5432,6 +5438,10 @@ impl Trace for CompiledProgram {
 }
 
 impl CompiledProgram {
+    pub fn identity(&self) -> CodeIdentity {
+        self.identity
+    }
+
     pub fn compile_work(&self) -> u64 {
         self.compile_work
     }
@@ -6108,6 +6118,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         .receipts
         .append(&mut generator.session.diagnostic_receipts);
     Ok(CompiledProgram {
+        identity: generator.session.identity,
         code: generator.code,
         functions: std::mem::take(&mut generator.session.functions),
         diagnostic_names: std::mem::take(&mut generator.session.diagnostic_names),
@@ -6125,9 +6136,16 @@ impl Meter<'_> {
     ) -> Result<(AccountId, CompiledProgram), Error> {
         let owner = self.current_account();
         let (child, persistent_route) = self.create_nested_target()?;
-        let meter = self.reborrow();
-        let mut session =
-            CompileSession::nested(meter, owner, limits, source.len(), persistent_route)?;
+        let mut meter = self.reborrow();
+        let identity = meter.next_code_identity();
+        let mut session = CompileSession::nested(
+            meter,
+            owner,
+            identity,
+            limits,
+            source.len(),
+            persistent_route,
+        )?;
         match compile_inner(source, &mut session) {
             Ok(program) => Ok((child, program)),
             Err(error) => {
@@ -6148,8 +6166,9 @@ impl Kernel {
         limits: CompileLimits,
     ) -> Result<CompiledProgram, Error> {
         let route: AccountRoute = self.route(&[account])?;
-        let meter = self.meter(route);
-        let mut session = CompileSession::new(meter, account, limits, source.len())?;
+        let mut meter = self.meter(route);
+        let identity = meter.next_code_identity();
+        let mut session = CompileSession::new(meter, account, identity, limits, source.len())?;
         match compile_inner(source, &mut session) {
             Ok(program) => Ok(program),
             Err(error) => {
@@ -6171,7 +6190,8 @@ mod liveness_tests {
         let root = kernel.root();
         let route = kernel.route(&[root]).unwrap();
         let meter = kernel.meter(route);
-        let mut session = CompileSession::new(meter, root, CompileLimits::default(), 0).unwrap();
+        let mut session =
+            CompileSession::new(meter, root, CodeIdentity(0), CompileLimits::default(), 0).unwrap();
         let mut code = CodeUnit {
             instructions: vec![
                 Instruction::BuildSequence {
