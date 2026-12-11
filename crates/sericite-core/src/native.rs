@@ -286,15 +286,18 @@ struct VmExecJob {
 impl VmExecJob {
     fn new(target: Handle, source: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
         let vm = meter.vm(target)?;
-        let valid = match vm.state() {
-            VmState::Ready => vm.execution.is_none(),
-            VmState::Done => vm.execution.as_deref().is_some_and(RegisterVm::is_done),
-            _ => false,
-        };
+        let valid = matches!(
+            vm.state(),
+            VmState::Ready
+                | VmState::WaitingInput
+                | VmState::Done
+                | VmState::Error
+                | VmState::ResourceExhausted
+        );
         if !valid {
             return Err(Error::new(
                 ErrorKind::RuntimeError,
-                "VM exec currently requires an undelivered or completed execution",
+                "VM cannot accept exec in its current state",
             ));
         }
         if vm.workspace().is_none() {
@@ -323,7 +326,6 @@ impl VmExecJob {
     fn prepare_execution(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         let mut route = meter.vm_target_route(self.target)?;
         meter.swap_route(&mut route);
-        let has_old_execution = meter.vm(self.target)?.execution.is_some();
         let prepared = (|| {
             let mut environment = {
                 let route = meter.route.clone();
@@ -338,16 +340,16 @@ impl VmExecJob {
                     .program
                     .as_deref()
                     .ok_or_else(|| Error::internal("exec program is missing"))?;
-                let old = vm
-                    .execution
-                    .as_deref()
-                    .map(|execution| (old_program, execution.exec_module()));
+                let old = vm.execution.as_deref().map(|execution| {
+                    (
+                        old_program,
+                        execution.exec_module(),
+                        execution.exec_root_registers(),
+                    )
+                });
                 let mut scratch = ScratchMeter::new(ledger, route);
                 ModuleEnvironment::prepare_exec(old, program, &mut scratch)?
             };
-            if !has_old_execution {
-                environment.reserve_history(1, meter)?;
-            }
             let program = self
                 .program
                 .as_deref()
@@ -370,28 +372,28 @@ impl VmExecJob {
     fn commit(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         let mut route = meter.vm_target_route(self.target)?;
         meter.swap_route(&mut route);
-        let reserved = meter.prepare_vm_exec_history(self.target);
+        let reserved = self
+            .program
+            .as_deref_mut()
+            .ok_or_else(|| Error::internal("exec program is missing"))?
+            .reserve_history(meter);
         meter.swap_route(&mut route);
         reserved?;
-        let parts = meter.begin_vm_run(self.target)?;
+        let parts = meter.begin_vm_exec(self.target)?;
         let mut old_execution = parts.execution;
         let mut execution = self
             .execution
             .take()
             .ok_or_else(|| Error::internal("prepared exec execution is missing"))?;
-        execution.inherit_exec(
-            old_execution.as_deref_mut(),
-            parts.program,
-            parts.input,
-            parts.workspace,
-        );
+        execution.inherit_exec(old_execution.as_deref_mut(), parts.input, parts.workspace);
         if let Some(old_execution) = old_execution {
             old_execution.dispose(meter)?;
         }
-        let program = self
+        let mut program = self
             .program
             .take()
             .ok_or_else(|| Error::internal("exec program is missing"))?;
+        program.push_history_reserved(parts.program);
         self.run = Some(VmRunJob::from_exec(
             self.target,
             parts.route,

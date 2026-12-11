@@ -2199,22 +2199,21 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
-    pub(crate) fn prepare_vm_exec_history(&mut self, handle: Handle) -> Result<(), Error> {
-        let mut execution = self.heap.vm_with_receipt_mut(handle)?.0.execution.take();
-        let result = match execution.as_deref_mut() {
-            Some(execution) => execution.reserve_exec_history(self),
-            None => Ok(()),
-        };
-        self.heap.vm_with_receipt_mut(handle)?.0.execution = execution;
-        result
+    pub(crate) fn begin_vm_run(&mut self, handle: Handle) -> Result<VmRunParts, Error> {
+        self.begin_vm_operation(handle, false)
     }
 
-    pub(crate) fn begin_vm_run(&mut self, handle: Handle) -> Result<VmRunParts, Error> {
+    pub(crate) fn begin_vm_exec(&mut self, handle: Handle) -> Result<VmRunParts, Error> {
+        self.begin_vm_operation(handle, true)
+    }
+
+    fn begin_vm_operation(&mut self, handle: Handle, exec: bool) -> Result<VmRunParts, Error> {
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
-        if !matches!(
+        let valid = matches!(
             vm.state,
             VmState::Ready | VmState::WaitingInput | VmState::Done
-        ) {
+        ) || (exec && matches!(vm.state, VmState::Error | VmState::ResourceExhausted));
+        if !valid {
             return Err(Error::new(
                 crate::error::ErrorKind::RuntimeError,
                 "VM is not runnable",

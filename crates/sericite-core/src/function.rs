@@ -406,9 +406,9 @@ impl FunctionCallJob {
             (u32::MAX, meter.schema(schema)?.fields.len(), false)
         } else {
             let home = meter.function(target)?.home;
-            if home != program.identity() {
-                return Err(Error::internal("function home program is unavailable"));
-            }
+            let program = program
+                .program_for(home)
+                .ok_or_else(|| Error::internal("function home program is unavailable"))?;
             let definition_index = meter.function(target)?.definition;
             let definition = program.function_definition(definition_index)?;
             (
@@ -641,15 +641,24 @@ impl FunctionCallJob {
         unit: &CodeUnit,
         registers: &[Option<Value>],
         program: &CompiledProgram,
+        call_site: &CompiledProgram,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<CallCompletion>, Error> {
         if self.phase == CallPhase::Done {
             return Err(Error::internal("function call job has already finished"));
         }
+        let definition_program = if self.schema.is_some() {
+            program
+        } else {
+            let home = meter.function(self.target)?.home;
+            program
+                .program_for(home)
+                .ok_or_else(|| Error::internal("function home program is unavailable"))?
+        };
         let definition = if self.schema.is_some() {
             None
         } else {
-            Some(program.function_definition(self.definition)?)
+            Some(definition_program.function_definition(self.definition)?)
         };
         let parameter_count = match (definition, self.schema) {
             (Some(definition), _) => definition.parameters.len(),
@@ -667,8 +676,8 @@ impl FunctionCallJob {
                         return Err(contract_violation(
                             &format!("field {name}"),
                             field.contract,
-                            program.diagnostic_name(
-                                program.diagnostic_field_label(self.diagnostic_label, &name),
+                            call_site.diagnostic_name(
+                                call_site.diagnostic_field_label(self.diagnostic_label, &name),
                             ),
                             self.contract_value.unwrap(),
                             meter,
@@ -690,7 +699,7 @@ impl FunctionCallJob {
                     return Err(contract_violation(
                         &format!("argument {} of {}", parameter_name, definition.name),
                         contract,
-                        program.diagnostic_name(label),
+                        definition_program.diagnostic_name(label),
                         self.contract_value.unwrap(),
                         meter,
                     )?);
@@ -720,7 +729,7 @@ impl FunctionCallJob {
         }
         if let Some(job) = &mut self.write {
             if job.step(meter)? == Progress::Done(Value::None) {
-                self.finish_write(program, meter)?;
+                self.finish_write(call_site, meter)?;
                 if self.phase == CallPhase::Collect
                     && self.expansion.is_none()
                     && self.mapping_index == 0
@@ -839,7 +848,7 @@ impl FunctionCallJob {
                     if self.schema.is_some() {
                         return Err(Error::contract_diagnostic(format!(
                             "{} takes {} positional argument(s), got {}",
-                            self.schema_call_name(program),
+                            self.schema_call_name(call_site),
                             parameter_count,
                             length
                         )));
@@ -866,7 +875,7 @@ impl FunctionCallJob {
                                 "got unexpected field '",
                                 key.as_string().unwrap(),
                                 true,
-                                program,
+                                call_site,
                                 meter,
                             )?);
                         }
@@ -917,7 +926,7 @@ impl FunctionCallJob {
                             "got multiple values for field '",
                             key_handle,
                             true,
-                            program,
+                            call_site,
                             meter,
                         )?);
                     }
@@ -947,7 +956,7 @@ impl FunctionCallJob {
                             "missing field(s): ",
                             field,
                             false,
-                            program,
+                            call_site,
                             meter,
                         )?);
                     }
@@ -1205,15 +1214,14 @@ impl FrameReturnJob {
             match job.step(meter)? {
                 Progress::Continue => return Ok(Progress::Continue),
                 Progress::Done(false) => {
-                    let FrameCode::Function {
-                        home: _,
-                        definition,
-                    } = self.frame.code
-                    else {
+                    let FrameCode::Function { home, definition } = self.frame.code else {
                         return Err(Error::internal(
                             "return contract is attached to a root frame",
                         ));
                     };
+                    let program = program
+                        .program_for(home)
+                        .ok_or_else(|| Error::internal("function home program is unavailable"))?;
                     let definition = program.function_definition(definition)?;
                     let contract = self.frame.return_contract.unwrap();
                     let label = definition.return_label;

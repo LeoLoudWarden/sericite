@@ -2,7 +2,6 @@ use crate::accounting::{AllocationReceipt, Meter, ScratchContext};
 use crate::compiler::CompiledProgram;
 use crate::error::{Error, ResourceKind};
 use crate::isa::CodeUnit;
-use crate::metered::MeteredVec;
 use crate::trace::Trace;
 use crate::value::Value;
 
@@ -22,7 +21,6 @@ pub struct ModuleEnvironment {
     names: Option<Vec<String>>,
     storage: Option<AllocationReceipt>,
     receipts: Vec<AllocationReceipt>,
-    history: MeteredVec<Box<CompiledProgram>>,
 }
 
 impl ModuleEnvironment {
@@ -33,7 +31,6 @@ impl ModuleEnvironment {
             names: None,
             storage: None,
             receipts: Vec::new(),
-            history: MeteredVec::default(),
         }
     }
 
@@ -52,6 +49,42 @@ impl ModuleEnvironment {
             .iter()
             .position(|candidate| candidate == name)?;
         self.bindings.get(index).copied().flatten()
+    }
+
+    pub(crate) fn named_binding_metered(
+        &self,
+        name: &str,
+        meter: &mut dyn ScratchContext,
+    ) -> Result<Option<Value>, Error> {
+        let Some(names) = &self.names else {
+            return Ok(None);
+        };
+        for (index, candidate) in names.iter().enumerate() {
+            meter.work(1)?;
+            if candidate == name {
+                return Ok(self.bindings.get(index).copied().flatten());
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn set_named_binding(
+        &mut self,
+        name: &str,
+        value: Value,
+        meter: &mut dyn ScratchContext,
+    ) -> Result<bool, Error> {
+        let Some(names) = &self.names else {
+            return Ok(false);
+        };
+        for (index, candidate) in names.iter().enumerate() {
+            meter.work(1)?;
+            if candidate == name {
+                self.bindings[index] = Some(value);
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn bindings(&self) -> &[Option<Value>] {
@@ -138,12 +171,24 @@ impl ModuleEnvironment {
         }
     }
 
+    fn old_value(
+        old_program: &CompiledProgram,
+        old_environment: &ModuleEnvironment,
+        root_registers: &[Option<Value>],
+        index: usize,
+    ) -> Option<Value> {
+        if index < old_program.code.variable_registers.len() {
+            return root_registers.get(index).copied().flatten();
+        }
+        old_environment.bindings.get(index).copied().flatten()
+    }
+
     pub(crate) fn prepare_exec(
-        old: Option<(&CompiledProgram, &ModuleEnvironment)>,
+        old: Option<(&CompiledProgram, &ModuleEnvironment, &[Option<Value>])>,
         program: &CompiledProgram,
         meter: &mut dyn ScratchContext,
     ) -> Result<Self, Error> {
-        let old_len = old.map_or(0, |(old_program, old_environment)| {
+        let old_len = old.map_or(0, |(old_program, old_environment, _)| {
             old_environment
                 .names
                 .as_ref()
@@ -160,20 +205,25 @@ impl ModuleEnvironment {
         let prepared = (|| {
             for name in &program.code.variables {
                 let mut value = None;
-                if let Some((old_program, old_environment)) = old {
+                if let Some((old_program, old_environment, root_registers)) = old {
                     for index in 0..old_len {
                         meter.work(1)?;
                         let old_name = Self::old_name(old_program, old_environment, index)
                             .ok_or_else(|| Error::internal("old module name is missing"))?;
                         if old_name == name {
-                            value = old_environment.bindings.get(index).copied().flatten();
+                            value = Self::old_value(
+                                old_program,
+                                old_environment,
+                                root_registers,
+                                index,
+                            );
                             break;
                         }
                     }
                 }
                 environment.append_named(name, value, meter)?;
             }
-            if let Some((old_program, old_environment)) = old {
+            if let Some((old_program, old_environment, root_registers)) = old {
                 for index in 0..old_len {
                     let name = Self::old_name(old_program, old_environment, index)
                         .ok_or_else(|| Error::internal("old module name is missing"))?;
@@ -186,7 +236,8 @@ impl ModuleEnvironment {
                         }
                     }
                     if !retained_in_current {
-                        let value = old_environment.bindings.get(index).copied().flatten();
+                        let value =
+                            Self::old_value(old_program, old_environment, root_registers, index);
                         environment.append_named(name, value, meter)?;
                     }
                 }
@@ -233,50 +284,12 @@ impl ModuleEnvironment {
         Ok(())
     }
 
-    pub(crate) fn reserve_history(
-        &mut self,
-        additional: usize,
-        meter: &mut Meter<'_>,
-    ) -> Result<(), Error> {
-        self.history.try_reserve(additional, meter)
-    }
-
-    pub(crate) fn take_history(&mut self) -> MeteredVec<Box<CompiledProgram>> {
-        std::mem::take(&mut self.history)
-    }
-
-    pub(crate) fn adopt_history(&mut self, history: MeteredVec<Box<CompiledProgram>>) {
-        debug_assert!(self.history.is_empty());
-        self.history = history;
-    }
-
-    pub(crate) fn push_history_reserved(&mut self, program: Box<CompiledProgram>) {
-        self.history.push_reserved(program);
-    }
-
-    pub(crate) fn pop_program(&mut self) -> Option<Box<CompiledProgram>> {
-        self.history.pop()
-    }
-
     pub(crate) fn gc_binding(&self, index: usize) -> Option<Option<Value>> {
         self.bindings.get(index).copied()
     }
 
-    pub(crate) fn gc_history_constant(&self, index: usize) -> Option<Value> {
-        let mut remaining = index;
-        for program in self.history.iter() {
-            if let Some(value) = program.gc_constant(remaining) {
-                return Some(value);
-            }
-            remaining -= program.constant_count();
-        }
-        None
-    }
-
     pub(crate) fn release_unused(&mut self, meter: &mut Meter<'_>) {
-        debug_assert!(self.history.is_empty());
         self.release_named_storage(meter);
-        self.history.release(meter);
     }
 
     fn release_named_storage(&mut self, meter: &mut dyn ScratchContext) {
@@ -295,11 +308,11 @@ impl ModuleEnvironment {
         if let Some(receipt) = self.storage.take() {
             return Some(receipt);
         }
-        self.history.take_receipt()
+        None
     }
 
     pub fn has_receipts(&self) -> bool {
-        !self.receipts.is_empty() || self.storage.is_some() || self.history.has_receipt()
+        !self.receipts.is_empty() || self.storage.is_some()
     }
 }
 
@@ -307,9 +320,6 @@ impl Trace for ModuleEnvironment {
     fn trace_handles(&self, visitor: &mut dyn FnMut(crate::heap::Handle)) {
         for value in self.bindings.iter().flatten() {
             value.trace_handles(visitor);
-        }
-        for program in self.history.iter() {
-            program.trace_handles(visitor);
         }
     }
 }

@@ -645,20 +645,6 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 self.mark_value(kernel, value)?;
                             }
                         } else {
-                            self.current.as_mut().unwrap().part = 5;
-                            self.current.as_mut().unwrap().cursor = 0;
-                        }
-                    }
-                    5 => {
-                        let value = vm
-                            .execution
-                            .as_deref()
-                            .and_then(|execution| execution.gc_history_constant(current.cursor));
-                        if let Some(value) = value {
-                            kernel.engine.work(1)?;
-                            self.current.as_mut().unwrap().cursor += 1;
-                            self.mark_value(kernel, value)?;
-                        } else {
                             self.current.as_mut().unwrap().part = 6;
                             self.current.as_mut().unwrap().cursor = 0;
                         }

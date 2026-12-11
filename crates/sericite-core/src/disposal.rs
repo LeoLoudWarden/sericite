@@ -476,14 +476,17 @@ impl DisposalJob {
                     if let Some(handle) = value.as_handle() {
                         self.queue.object(handle)?;
                     }
-                    if program.has_constants() || program.has_receipts() {
+                    if program.has_constants() || program.has_receipts() || program.has_history() {
                         self.queue.program(program)?;
                     }
                 } else if let Some(receipt) = program.pop_receipt() {
                     self.release_receipt(receipt, meter);
-                    if program.has_receipts() {
+                    if program.has_receipts() || program.has_history() {
                         self.queue.program(program)?;
                     }
+                } else if let Some(history) = program.pop_program() {
+                    self.queue.program(program)?;
+                    self.queue.program(history)?;
                 }
             }
             DisposalPart::Execution(mut execution) => {
@@ -517,9 +520,6 @@ impl DisposalJob {
                 } else if let Some(workspace) = execution.take_workspace() {
                     self.queue.execution(execution)?;
                     self.queue.object(workspace)?;
-                } else if let Some(program) = execution.pop_code_history() {
-                    self.queue.execution(execution)?;
-                    self.queue.program(program)?;
                 }
             }
             DisposalPart::Input(mut input) => {

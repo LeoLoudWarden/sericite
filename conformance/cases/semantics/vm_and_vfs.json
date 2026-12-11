@@ -40,6 +40,31 @@
       "name": "exec_preserves_queued_input_and_workspace",
       "source": "vm = VM(\"write_file('/state', 'initial')\")\nvm.run()\nvm.feed_input('queued')\nprint(vm.exec(\"value = input()\\nwrite_file('/state', value)\\nprint(read_file('/state'))\"), end='')\nreturned = vm.take_fs()\nprint(returned.read_file('/state'))\n",
       "expected": {"state": "done", "stdout": "queued\nqueued\n"}
+    },
+    {
+      "name": "exec_old_functions_and_closures_use_current_module_bindings",
+      "source": "vm = VM(\"later = 0\\ndef get():\\n    return later\\ndef outer(x):\\n    def inner(y):\\n        return x + y\\n    return inner\")\nvm.run()\nvm.exec('add = outer(40)')\nprint(vm.exec('later = 7\\nprint(get(), add(2))'), end='')\n",
+      "expected": {"state": "done", "stdout": "7 42\n"}
+    },
+    {
+      "name": "exec_recovers_runtime_error_with_latest_bindings",
+      "source": "vm = VM('x = 5')\nvm.run()\ntry:\n    vm.exec(\"x = 6\\nprint('before')\\nraise 'boom'\")\nexcept raise_error:\n    print('caught')\nprint(vm.exec('print(x)'), end='')\nprint(vm.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "caught\n6\nbefore\n6\n"}
+    },
+    {
+      "name": "exec_replaces_waiting_function_without_running_old_finally",
+      "source": "vm = VM(\"x = 5\\ndef wait():\\n    global x\\n    x = 6\\n    try:\\n        input()\\n    finally:\\n        print('wrong finally')\\nwait()\")\nprint(vm.run(), end='')\nprint(vm.exec(\"print(x)\\nprint('replacement')\"), end='')\n",
+      "expected": {"state": "done", "stdout": "6\nreplacement\n"}
+    },
+    {
+      "name": "exec_compile_failure_preserves_waiting_scene",
+      "source": "vm = VM(\"x = 5\\nvalue = input()\\nx = 6\")\nvm.run()\ntry:\n    vm.exec('(')\nexcept syntax_error:\n    print('syntax')\nvm.feed_input('ok')\nvm.run()\nprint(vm.exec('print(x)'), end='')\n",
+      "expected": {"state": "done", "stdout": "syntax\n6\n"}
+    },
+    {
+      "name": "exec_rejects_terminated_disposed_and_detached_vms",
+      "source": "vm = VM('x = 1')\nvm.terminate()\ntry:\n    vm.exec('print(1)')\nexcept runtime_error:\n    print('terminated')\nvm.dispose()\ntry:\n    vm.exec('print(2)')\nexcept runtime_error:\n    print('disposed')\nfs = VFS()\nfs.write_file('/alive', 'yes')\nother = VM('', fs=fs)\nother.run()\nreturned = other.take_fs()\ntry:\n    other.exec('print(3)')\nexcept runtime_error:\n    print('detached')\nprint(returned.read_file('/alive'))\n",
+      "expected": {"state": "done", "stdout": "terminated\ndisposed\ndetached\nyes\n"}
     }
   ]
 }

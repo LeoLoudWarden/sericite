@@ -543,28 +543,23 @@ impl RegisterVm {
         &self.module
     }
 
-    pub(crate) fn reserve_exec_history(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        self.module.reserve_history(1, meter)
+    pub(crate) fn exec_root_registers(&self) -> &[Option<Value>] {
+        self.root_registers()
     }
 
     pub(crate) fn inherit_exec(
         &mut self,
         old: Option<&mut RegisterVm>,
-        old_program: Box<CompiledProgram>,
         input: VirtualInput,
         workspace: Handle,
     ) {
         if let Some(old) = old {
-            debug_assert!(old.done);
             debug_assert!(!old.input.has_storage());
             let old_workspace = old.take_workspace();
             debug_assert_eq!(old_workspace, Some(workspace));
             self.owned = old.owned.take();
             self.stdout = old.take_stdout();
-            let history = old.module.take_history();
-            self.module.adopt_history(history);
         }
-        self.module.push_history_reserved(old_program);
         self.input = input;
         self.workspace = Some(workspace);
     }
@@ -594,17 +589,25 @@ impl RegisterVm {
         }
     }
 
+    fn code_for(
+        program: &CompiledProgram,
+        code: FrameCode,
+    ) -> Result<&crate::isa::CodeUnit, Error> {
+        let home = code.home();
+        let program = program
+            .program_for(home)
+            .ok_or_else(|| Error::internal("frame home program is unavailable"))?;
+        match code {
+            FrameCode::Root(_) => program.code_unit(None),
+            FrameCode::Function { definition, .. } => program.code_unit(Some(definition)),
+        }
+    }
+
     fn active_code<'a>(
         &self,
         program: &'a CompiledProgram,
     ) -> Result<&'a crate::isa::CodeUnit, Error> {
-        if self.code.home() != program.identity() {
-            return Err(Error::internal("frame home program is unavailable"));
-        }
-        match self.code {
-            FrameCode::Root(_) => program.code_unit(None),
-            FrameCode::Function { definition, .. } => program.code_unit(Some(definition)),
-        }
+        Self::code_for(program, self.code)
     }
 
     fn push_frame(&mut self, mut frame: Frame, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -744,13 +747,7 @@ impl RegisterVm {
         remaining -= code.variable_registers.len();
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
-            code = match frame.code {
-                FrameCode::Root(_) => program.code_unit(None).ok()?,
-                FrameCode::Function {
-                    definition: function,
-                    ..
-                } => program.code_unit(Some(function)).ok()?,
-            };
+            code = Self::code_for(program, frame.code).ok()?;
             if remaining < code.variable_registers.len() {
                 let register = code.variable_registers[remaining] as usize;
                 return frame.registers.get(register).copied();
@@ -759,7 +756,7 @@ impl RegisterVm {
             caller = frame.caller.as_deref();
         }
         let root = self.root_frame.as_deref()?;
-        let code = program.code_unit(None).ok()?;
+        let code = Self::code_for(program, root.code).ok()?;
         if remaining < code.variable_registers.len() {
             let register = code.variable_registers[remaining] as usize;
             return root.registers.get(register).copied();
@@ -800,13 +797,7 @@ impl RegisterVm {
         remaining -= self.registers.len();
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
-            code = match frame.code {
-                FrameCode::Root(_) => program.code_unit(None).ok()?,
-                FrameCode::Function {
-                    definition: function,
-                    ..
-                } => program.code_unit(Some(function)).ok()?,
-            };
+            code = Self::code_for(program, frame.code).ok()?;
             if remaining < frame.registers.len() {
                 return Self::frame_live_slot(code, &frame.registers, frame.pc, remaining);
             }
@@ -814,7 +805,7 @@ impl RegisterVm {
             caller = frame.caller.as_deref();
         }
         let root = self.root_frame.as_deref()?;
-        let code = program.code_unit(None).ok()?;
+        let code = Self::code_for(program, root.code).ok()?;
         if remaining < root.registers.len() {
             return Self::frame_live_slot(code, &root.registers, root.pc, remaining);
         }
@@ -823,10 +814,6 @@ impl RegisterVm {
 
     pub(crate) fn gc_module_binding(&self, index: usize) -> Option<Option<Value>> {
         self.module.gc_binding(index)
-    }
-
-    pub(crate) fn gc_history_constant(&self, index: usize) -> Option<Value> {
-        self.module.gc_history_constant(index)
     }
 
     pub(crate) fn trace_for_program(
@@ -865,13 +852,7 @@ impl RegisterVm {
         }
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
-            let code = match frame.code {
-                FrameCode::Root(_) => program.code_unit(None),
-                FrameCode::Function {
-                    definition: function,
-                    ..
-                } => program.code_unit(Some(function)),
-            };
+            let code = Self::code_for(program, frame.code);
             if let Ok(code) = code {
                 trace_frame(code, &frame.registers, frame.pc, visitor);
             }
@@ -884,7 +865,7 @@ impl RegisterVm {
             caller = frame.caller.as_deref();
         }
         if let Some(root) = self.root_frame.as_deref()
-            && let Ok(code) = program.code_unit(None)
+            && let Ok(code) = Self::code_for(program, root.code)
         {
             trace_frame(code, &root.registers, root.pc, visitor);
             for job in root.iterators.iter().flatten() {
@@ -954,6 +935,96 @@ impl RegisterVm {
             .ok_or_else(|| Error::name("undefined name at runtime"))
     }
 
+    fn global_name(program: &CompiledProgram, register: u32) -> Result<&str, Error> {
+        program
+            .code
+            .variables
+            .get(register as usize)
+            .map(String::as_str)
+            .ok_or_else(|| Error::internal("global variable mapping is missing"))
+    }
+
+    fn current_global_register(
+        current: &CompiledProgram,
+        name: &str,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<u32>, Error> {
+        for (index, candidate) in current.code.variables.iter().enumerate() {
+            meter.work(1)?;
+            if candidate == name {
+                return current
+                    .code
+                    .variable_registers
+                    .get(index)
+                    .copied()
+                    .map(Some)
+                    .ok_or_else(|| Error::internal("global variable mapping is missing"));
+            }
+        }
+        Ok(None)
+    }
+
+    fn load_global(
+        &self,
+        current: &CompiledProgram,
+        active: &CompiledProgram,
+        source: u32,
+        meter: &mut Meter<'_>,
+    ) -> Result<Value, Error> {
+        if active.identity() == current.identity() {
+            return self
+                .root_registers()
+                .get(source as usize)
+                .copied()
+                .flatten()
+                .ok_or_else(|| Error::name("undefined global name at runtime"));
+        }
+        let name = Self::global_name(active, source)?;
+        if let Some(register) = Self::current_global_register(current, name, meter)?
+            && let Some(value) = self
+                .root_registers()
+                .get(register as usize)
+                .copied()
+                .flatten()
+        {
+            return Ok(value);
+        }
+        self.module
+            .named_binding_metered(name, meter)?
+            .ok_or_else(|| Error::name("undefined global name at runtime"))
+    }
+
+    fn store_global(
+        &mut self,
+        current: &CompiledProgram,
+        active: &CompiledProgram,
+        target: u32,
+        value: Value,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        if active.identity() == current.identity() {
+            let slot = self
+                .root_registers_mut()
+                .get_mut(target as usize)
+                .ok_or_else(|| Error::internal("global target register is out of bounds"))?;
+            *slot = Some(value);
+            return Ok(());
+        }
+        let name = Self::global_name(active, target)?;
+        if let Some(register) = Self::current_global_register(current, name, meter)? {
+            let slot = self
+                .root_registers_mut()
+                .get_mut(register as usize)
+                .ok_or_else(|| Error::internal("global target register is out of bounds"))?;
+            *slot = Some(value);
+            return Ok(());
+        }
+        if self.module.set_named_binding(name, value, meter)? {
+            return Ok(());
+        }
+        Err(Error::internal("persistent global binding is missing"))
+    }
+
     fn start_numeric(
         &mut self,
         dst: u32,
@@ -1007,6 +1078,9 @@ impl RegisterVm {
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
         meter.work(1)?;
+        let program = program
+            .program_for(code.home())
+            .ok_or_else(|| Error::internal("frame home program is unavailable"))?;
         let unit = match code {
             FrameCode::Root(_) => program.code_unit(None)?,
             FrameCode::Function {
@@ -1295,6 +1369,9 @@ impl RegisterVm {
             return Ok(Progress::Done(()));
         }
         let code = self.active_code(program)?;
+        let active_program = program
+            .program_for(self.code.home())
+            .ok_or_else(|| Error::internal("frame home program is unavailable"))?;
         let workspace = self
             .workspace
             .ok_or_else(|| Error::internal("VM workspace is missing"))?;
@@ -1362,7 +1439,7 @@ impl RegisterVm {
                     let progress =
                         pending
                             .job
-                            .step_with(program, &mut self.input, workspace, meter)?;
+                            .step_with(active_program, &mut self.input, workspace, meter)?;
                     if pending.job.waiting_input() {
                         self.waiting_input = true;
                         return Ok(Progress::Continue);
@@ -1525,7 +1602,7 @@ impl RegisterVm {
                     }
                 }
                 PendingOperation::Attribute(pending) => {
-                    match pending.job.step_with(program, meter)? {
+                    match pending.job.step_with(active_program, meter)? {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(value) => {
                             if let Some(dst) = pending.dst {
@@ -1544,7 +1621,7 @@ impl RegisterVm {
                         return Err(contract_violation(
                             "annotated assignment",
                             pending.contract,
-                            program.diagnostic_name(pending.label),
+                            active_program.diagnostic_name(pending.label),
                             pending.value,
                             meter,
                         )?);
@@ -1564,7 +1641,7 @@ impl RegisterVm {
                     }
                 },
                 PendingOperation::Call(job) => {
-                    match job.step_with(code, &self.registers, program, meter)? {
+                    match job.step_with(code, &self.registers, program, active_program, meter)? {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(CallCompletion::Frame(prepared)) => {
                             self.pending = None;
@@ -1713,7 +1790,7 @@ impl RegisterVm {
                                 meter.cell_mut(cell)?.value = Some(value);
                             }
                             ExceptionBinding::Global(register) => {
-                                self.root_registers_mut()[register as usize] = Some(value);
+                                self.store_global(program, active_program, register, value, meter)?;
                             }
                         }
                         self.pc += 1;
@@ -1883,23 +1960,14 @@ impl RegisterVm {
                 self.instructions_retired += 1;
             }
             Instruction::LoadGlobal { dst, source } => {
-                let value = self
-                    .root_registers()
-                    .get(source as usize)
-                    .copied()
-                    .flatten()
-                    .ok_or_else(|| Error::name("undefined global name at runtime"))?;
+                let value = self.load_global(program, active_program, source, meter)?;
                 self.registers[dst as usize] = Some(value);
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
             Instruction::StoreGlobal { target, src } => {
                 let value = self.operand(src)?;
-                let slot = self
-                    .root_registers_mut()
-                    .get_mut(target as usize)
-                    .ok_or_else(|| Error::internal("global target register is out of bounds"))?;
-                *slot = Some(value);
+                self.store_global(program, active_program, target, value, meter)?;
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -2618,10 +2686,6 @@ impl RegisterVm {
             || self.module.has_receipts()
     }
 
-    pub(crate) fn pop_code_history(&mut self) -> Option<Box<CompiledProgram>> {
-        self.module.pop_program()
-    }
-
     pub(crate) fn detach_caller(&mut self) -> Option<Frame> {
         if self.callers.is_none() {
             return self.root_frame.take().map(|frame| *frame);
@@ -2672,9 +2736,6 @@ impl RegisterVm {
         release_receipts(std::mem::take(&mut self.receipts), meter)?;
         while let Some(receipt) = self.module.pop_receipt() {
             meter.release_scratch(receipt);
-        }
-        while let Some(program) = self.module.pop_program() {
-            program.dispose(meter)?;
         }
         self.input.release(meter);
         Ok(())

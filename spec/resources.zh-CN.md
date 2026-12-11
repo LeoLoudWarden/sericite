@@ -113,8 +113,10 @@ VM 树创建先检查全部祖先的相对嵌套深度和当前后代数量，�
 - VM 句柄源码、程序、执行器、输入和工作区均有明确所有者，并进入 Trace/abort/disposal。
 - 子执行和输出沿子 AccountRoute 计入全部祖先。新子 Account 的初始 runtime work 为 0，不承担自身已经完成的构造编译 work。
 - root 停止后，命名模块绑定及其原帧收据移交 ModuleEnvironment；临时寄存器不再作为环境保留。后续 GC、宿主读取和销毁都从该持久环境处理。
-- `exec` 先复制并编译新源码，再准备新执行器和按名合并的模块环境；这些步骤失败不改变旧执行现场。当前变量名排在环境前部，历史名字即使在中间某次投递中未出现也不丢失。
-- 投递提交保留旧 CompiledProgram 及其常量，统一进入模块代码历史、Trace、增量 GC 和销毁。旧执行现场被丢弃而不执行脚本 finally；对象所有权、输入、stdout、VFS 和 Account 转交新执行器。
+- `exec` 先复制并编译新源码，再准备新执行器和按名合并的模块环境；这些步骤失败不改变旧执行现场。当前变量名排在环境前部，历史名字即使在中间某次投递中未出现也不丢失。Ready、WaitingInput、Done、Error 和 ResourceExhausted 都可提交新投递；等待或失败现场以当前 root 帧覆盖同名旧环境值，历史尾部继续保留。
+- 投递提交保留旧 CompiledProgram 及其常量，作为单前驱历史挂入新当前程序，统一进入 Trace、增量 GC 和销毁。旧执行现场被丢弃而不执行脚本 finally；对象所有权、输入、stdout、VFS 和 Account 转交新执行器。
+- 函数与帧按 home 在当前程序历史中找代码。新旧函数可以交替调用；旧函数的全局访问按名字解析到当前 root 或持久尾槽，不使用旧寄存器编号误读新布局。参数、返回契约和诊断标签分别使用定义方或调用方 home 的元数据。
+- Running、Terminated、Disposed、Allocated 和没有附加 VFS 的 VM 在编译前拒绝 exec；普通 run 的可驱动状态不因 exec 扩展而放宽。
 - `exec` 只返回本次新增 stdout，后续 `run()` 仍返回完整保留输出。偏移读取按输出块跳过旧前缀，不复制或重收旧输出字节。
 - 子 Account 只有在 live heap、堆对象数和存活后代都归零后才能注销；注销沿祖先各减一个后代。已经消耗的 work、累计分配和 output 不退款。
 - Terminated 只是状态，不释放程序、账户或后代槽位。dispose 不执行目标脚本 finalizer。

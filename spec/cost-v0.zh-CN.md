@@ -379,9 +379,11 @@ VM 对象保存独立源码缓冲，基础逻辑字节为：
 - 外部模块读取名的预声明使用普通 compile work；新程序常量与 CodeUnit 从分配起归目标 AccountRoute，运行编译 work 不计入目标；
 - 模块准备每次新旧名字比较及每个实际保存名字各计目标 work 1，绑定槽、名字槽和 UTF-8 容量按实际值入账；
 - 投递后的根帧复用普通初始化成本，空 `owned` 预分配在提交前释放；命名环境提交每个当前变量计目标 work 1；
-- 旧代码历史按 `size_of::<Box<CompiledProgram>>() * actual_capacity` 持收据，历史常量和 CodeUnit 本身沿用各自原有成本，不重复分配。
+- 当前 CompiledProgram 以单前驱历史保留旧程序，历史槽按 `size_of::<Box<CompiledProgram>>() * actual_capacity` 持收据；旧常量和 CodeUnit 本身沿用各自原有成本，不重复分配。
+- 跨 home 的 LoadGlobal/StoreGlobal 先按名字扫描当前 root 候选，必要时扫描持久尾槽，每个实际比较计目标 work 1；当前 home 仍使用原寄存器直读，不增加成本。
+- 当前程序常量游标迭代覆盖整条历史，每个历史程序在增量销毁中是独立队列单元；代码查询、Trace 和直接销毁均使用迭代，不随投递次数产生宿主递归。
 
-返回新增 stdout 时，旧前缀每跳过一个完整或部分输出块计父 work 1；只有新增字节复制到结果 String。模块绑定与历史常量分别作为独立 GC 游标项逐条计量。
+返回新增 stdout 时，旧前缀每跳过一个完整或部分输出块计父 work 1；只有新增字节复制到结果 String。模块绑定作为独立 GC 游标项逐条计量。
 
 显式 dispose 保留固定 64 字节 tombstone，累计分配和 output 不退款。子执行器先于子程序销毁，嵌套 VM 复用同一增量路径。
 

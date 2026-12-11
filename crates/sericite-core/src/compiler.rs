@@ -13,6 +13,7 @@ use crate::isa::{
     VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
 };
 use crate::job::Progress;
+use crate::metered::MeteredVec;
 use crate::module::CodeIdentity;
 use crate::trace::Trace;
 use crate::value::{ContractTag, SequenceKind, Value};
@@ -5439,19 +5440,27 @@ pub struct CompiledProgram {
     pub functions: Vec<FunctionDefinition>,
     diagnostic_names: Vec<DiagnosticLabel>,
     receipts: Vec<AllocationReceipt>,
+    history: MeteredVec<Box<CompiledProgram>>,
     compile_work: u64,
     constant_unit: usize,
 }
 
 impl Trace for CompiledProgram {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        for value in &self.code.constants {
-            value.trace_handles(visitor);
-        }
-        for function in &self.functions {
-            for value in &function.code.constants {
+        let mut current = self;
+        loop {
+            for value in &current.code.constants {
                 value.trace_handles(visitor);
             }
+            for function in &current.functions {
+                for value in &function.code.constants {
+                    value.trace_handles(visitor);
+                }
+            }
+            let Some(next) = current.history.first() else {
+                break;
+            };
+            current = next;
         }
     }
 }
@@ -5459,6 +5468,33 @@ impl Trace for CompiledProgram {
 impl CompiledProgram {
     pub fn identity(&self) -> CodeIdentity {
         self.identity
+    }
+
+    pub(crate) fn program_for(&self, home: CodeIdentity) -> Option<&CompiledProgram> {
+        let mut current = self;
+        loop {
+            if current.identity == home {
+                return Some(current);
+            }
+            current = current.history.first()?;
+        }
+    }
+
+    pub(crate) fn reserve_history(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        debug_assert!(self.history.is_empty());
+        self.history.try_reserve(1, meter)
+    }
+
+    pub(crate) fn push_history_reserved(&mut self, program: Box<CompiledProgram>) {
+        self.history.push_reserved(program);
+    }
+
+    pub(crate) fn pop_program(&mut self) -> Option<Box<CompiledProgram>> {
+        self.history.pop()
+    }
+
+    pub(crate) fn has_history(&self) -> bool {
+        !self.history.is_empty()
     }
 
     pub fn compile_work(&self) -> u64 {
@@ -5495,28 +5531,29 @@ impl CompiledProgram {
             .ok_or_else(|| Error::internal("function definition is out of bounds"))
     }
 
-    pub(crate) fn constant_count(&self) -> usize {
-        self.code.constants.len()
-            + self
-                .functions
-                .iter()
-                .map(|function| function.code.constants.len())
-                .sum::<usize>()
-    }
-
     pub(crate) fn gc_constant(&self, index: usize) -> Option<Value> {
-        let root_len = self.code.constants.len();
-        if index < root_len {
-            return self.code.constants.get(index).copied();
-        }
-        let mut remaining = index - root_len;
-        for function in &self.functions {
-            if remaining < function.code.constants.len() {
-                return function.code.constants.get(remaining).copied();
+        let mut remaining = index;
+        let mut current = self;
+        loop {
+            let root_len = current.code.constants.len();
+            if remaining < root_len {
+                return current.code.constants.get(remaining).copied();
             }
-            remaining -= function.code.constants.len();
+            remaining -= root_len;
+            let mut function_constant = None;
+            for function in &current.functions {
+                if remaining < function.code.constants.len() {
+                    function_constant = function.code.constants.get(remaining).copied();
+                    break;
+                }
+                remaining -= function.code.constants.len();
+            }
+            if function_constant.is_some() {
+                return function_constant;
+            }
+            let next = current.history.first()?;
+            current = next;
         }
-        None
     }
 
     pub fn variable(&self, name: &str) -> Option<u32> {
@@ -5548,11 +5585,11 @@ impl CompiledProgram {
     }
 
     pub(crate) fn pop_receipt(&mut self) -> Option<AllocationReceipt> {
-        self.receipts.pop()
+        self.receipts.pop().or_else(|| self.history.take_receipt())
     }
 
     pub(crate) fn has_receipts(&self) -> bool {
-        !self.receipts.is_empty()
+        !self.receipts.is_empty() || self.history.has_receipt()
     }
 
     pub(crate) fn has_constants(&self) -> bool {
@@ -5563,19 +5600,29 @@ impl CompiledProgram {
                 .any(|function| !function.code.constants.is_empty())
     }
 
-    pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        for value in self.code.constants.drain(..) {
-            meter.release_value(value)?;
-        }
-        for function in &mut self.functions {
-            for value in function.code.constants.drain(..) {
+    pub fn dispose(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let mut current = self;
+        loop {
+            for value in current.code.constants.drain(..) {
                 meter.release_value(value)?;
             }
+            for function in &mut current.functions {
+                for value in function.code.constants.drain(..) {
+                    meter.release_value(value)?;
+                }
+            }
+            for receipt in current.receipts.drain(..) {
+                meter.release_scratch(receipt);
+            }
+            if let Some(receipt) = current.history.take_receipt() {
+                meter.release_scratch(receipt);
+            }
+            let next = current.history.pop().map(|program| *program);
+            let Some(next) = next else {
+                return Ok(());
+            };
+            current = next;
         }
-        for receipt in self.receipts.drain(..) {
-            meter.release_scratch(receipt);
-        }
-        Ok(())
     }
 }
 
@@ -6151,6 +6198,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         functions: std::mem::take(&mut generator.session.functions),
         diagnostic_names: std::mem::take(&mut generator.session.diagnostic_names),
         receipts: generator.receipts,
+        history: MeteredVec::default(),
         compile_work: generator.session.work_used,
         constant_unit: 0,
     })
