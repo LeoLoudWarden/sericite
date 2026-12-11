@@ -17,7 +17,7 @@
 | 基础字符串 | `basic_strings` 及部分序列、输出用例 | 拼接、比较、文本限制、UTF-8 输出和中止清理 | 字符串方法、f-string 与完整格式化 |
 | 控制流 | `basic_control_flow`、`control_flow` | 跳转修补、循环配额和退休指令 | 条件表达式 |
 | list / tuple | `sequences` 及深语义用例 | 容量、浅拷贝、切片、部分结果释放和 GC | list/tuple 方法 |
-| dict | `dictionaries`、`deep_semantics` | 碰撞、增量扩容、探针成本和循环回收 | dict 方法 |
+| dict | `dictionaries`、`deep_semantics` | 碰撞、增量扩容、探针成本和循环回收 | dict 方法与 NaN 键身份边界 |
 | 迭代与解构 | `iteration` | 列表活视图、dict 快照、嵌套目标和切片中止 | `range` 及其相关公开组合 |
 | 推导式 | `comprehensions` | 独立作用域、增长配额、每片 GC 和销毁 | 依赖 `range` 的共享用例 |
 | 函数与闭包 | `functions_basic`、`functions_and_closures` | 参数绑定、显式帧栈、默认值、捕获、递归和每片 GC | 共享 JSON 尚未覆盖旧函数测试的全部边界 |
