@@ -1,0 +1,68 @@
+# 当前实现状态
+
+本文记录自有 0.x 引擎**当前实际具备的能力和接口**，服务需要修改或评审实现的读者。目标行为由[语义基线](semantics.zh-CN.md)和[资源契约](resources.zh-CN.md)定义，具体成本公式见[成本模型](cost-v0.zh-CN.md)，测试证据按主题见[覆盖视图](../conformance/coverage.zh-CN.md)。
+
+当前接口全部是实验性开发接口，不构成正式版或稳定 ABI 承诺。
+
+## 子系统状态
+
+| 子系统 | 当前状态 | 主要边界 |
+|---|---|---|
+| 编译与寄存器执行 | 自有 lexer/parser、CodeUnit、显式 continuation、函数帧和异常展开已接入 | 条件表达式、模块和部分内建尚未接入 |
+| 数值与文本 | 任意精度整数、binary64、自有解析/渲染、基础 Unicode 字符串已接入 | 完整字符串方法和格式化尚未接入 |
+| 容器与深语义 | list/tuple/dict、迭代、解构、推导式、深比较和安全渲染已接入 | `range` 和封闭值方法集合尚未补齐 |
+| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨模块及授予函数的 home 尚未建立 |
+| 嵌套 VM | 构造时编译、运行、输入、状态、终止、销毁和祖先配额已接入 | `exec`、完整输出配置、addon 和调试尚未接入 |
+| IO 与工作区 | 虚拟输入/输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | output writer 和完整宿主 VFS 句柄 API 尚未接入 |
+| 对象图与回收 | 统一 Value/Object/Trace、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
+| 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入和关闭；Python 通过 Wasmtime 执行同一构件 | 尚无稳定 Python 包、CLI 或 JS 宿主接口 |
+
+精确到 JSON 用例的支持状态由 `conformance/next_support.json` 声明；只有新引擎通过 WASM 实际执行的用例才计为 supported。
+
+## 脚本 VM 接口矩阵
+
+| 接口或选项 | 状态 | 当前行为或限制 |
+|---|---|---|
+| `VM(source)` | 已接入 | 构造时复制并编译源码，使用独立空工作区 |
+| `VM(entry_file=path, fs=workspace)` | 已接入 | 从分离 VFS 读取入口，成功创建后排他移入 |
+| `run()` | 已接入 | 驱动目标并返回当前保留 stdout；等待输入时保留现场 |
+| `run(inputs)` | 未接入 | 当前 `run` 不接受参数 |
+| `feed_input(value)` | 已接入 | 排队输入并唤醒等待目标，不隐式执行目标 |
+| `exec(source)` | 未接入 | 持久模块环境和稳定代码身份需先建立 |
+| `stdout()` | 未接入 | 当前只能由 `run()` 返回输出 |
+| `terminate()` | 已接入 | 可终止 Ready/WaitingInput；终态调用按既有规则处理 |
+| `dispose()` | 已接入 | 增量递归销毁并保留失效句柄语义 |
+| `take_fs()` | 已接入 | 仅从允许的终态排他取回工作区 |
+| `step()` / `step_instruction()` | 未接入 | 不作为当前脚本接口 |
+| `snapshot()` / 断点接口 | 未接入 | 安全快照与断点尚未接入 |
+| `buffer_output` | 未接入 | 当前始终保留输出 |
+| 自定义子限额选项 | 未接入 | 子账户当前继承父账户配置 |
+| `addons` | 未接入 | 函数授予和 caller/home 路由尚未建立 |
+| `output_writer` | 未接入 | 等待授予函数与输出回调语义 |
+
+## 脚本 VFS 接口矩阵
+
+| 接口 | 依附工作区 | 分离 `VFS()` 句柄 |
+|---|---|---|
+| `read_file` / `write_file` / `delete_file` | 已接入 | 已接入 |
+| `path_exists` / `list_dir` | 已接入 | 已接入 |
+| `make_dir` | 已接入 | 已接入 |
+| `rename_file` / `copy_file` | 已接入 | 已接入 |
+| `delete_dir` / `rename_dir` / `copy_dir` | 已接入 | 已接入 |
+| 作为 `fs=` 移入 VM | 不适用 | 已接入，成功后旧别名为 Consumed |
+| 从终态 VM `take_fs()` 取回 | 已接入 | 取回后可继续操作或再次移交 |
+
+宿主可以通过 `HostSession::new_with_files` 预置 root 文件并选择内联源码或 `entry_file`。这不等于旧版完整的宿主 VFS 句柄 API；后者当前未提供。
+
+## 当前主要缺口
+
+按后续实现顺序，优先处理：
+
+1. 持久模块环境、稳定代码身份和 `VM.exec`；
+2. `stdout`、`buffer_output`、`run(inputs)` 和自定义子限额；
+3. addon、定义方 home、调用方路由和 output writer；
+4. 模块、包、缓存和相对导入；
+5. `range`、条件表达式、封闭值方法和完整格式化；
+6. 单步、断点、快照与观察。
+
+这份列表描述当前开发顺序，不改变[语义基线](semantics.zh-CN.md)已经确定的目标行为。
