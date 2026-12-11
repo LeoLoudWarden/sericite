@@ -173,7 +173,14 @@
     "entry_file_syntax_error_remains_a_compile_error",
     "host_file_conflicts_use_workspace_errors",
     "sibling_vms_keep_independent_workspaces",
-    "child_workspace_survives_input_wait_and_repeated_run"
+    "child_workspace_survives_input_wait_and_repeated_run",
+    "detached_vfs_moves_into_child_and_returns",
+    "detached_vfs_supports_all_file_methods_and_keywords",
+    "successful_vfs_transfer_consumes_every_old_alias",
+    "failed_vm_creation_does_not_consume_detached_vfs",
+    "take_fs_requires_terminal_state_and_preserves_failure_ownership",
+    "vfs_and_vm_validate_closed_arguments_without_consuming",
+    "vfs_values_have_handle_identity_truthiness_and_stable_rendering"
   ],
   "unsupported": {
     "comprehension_scope_does_not_replace_outer_name": "missing_ranges",
@@ -189,7 +196,6 @@
     "package_and_file_with_same_name_are_rejected": "missing_modules_and_vfs",
     "unwrap_is_a_shallow_copy": "missing_list_methods",
     "granted_function_retains_definition_environment": "missing_nested_vm_addons_functions_and_strings",
-    "exec_reuses_module_bindings": "missing_nested_vm_exec_and_general_print",
-    "detached_vfs_moves_into_child_and_returns": "missing_nested_vm_vfs_and_strings"
+    "exec_reuses_module_bindings": "missing_nested_vm_exec_and_general_print"
   }
 }

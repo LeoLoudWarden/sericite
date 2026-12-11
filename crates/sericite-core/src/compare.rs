@@ -92,6 +92,7 @@ impl CompareJob {
                         (Value::None, Value::None) => true,
                         (Value::Bool(left), Value::Bool(right)) => left == right,
                         (Value::Vm(left), Value::Vm(right)) => left == right,
+                        (Value::Vfs(left), Value::Vfs(right)) => left == right,
                         (Value::Function(left), Value::Function(right)) => left == right,
                         (Value::Schema(left), Value::Schema(right))
                         | (Value::Record(left), Value::Record(right)) => left == right,

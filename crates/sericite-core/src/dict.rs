@@ -101,7 +101,8 @@ impl KeyHashJob {
             | Value::Function(_)
             | Value::Schema(_)
             | Value::Record(_)
-            | Value::Vm(_) => {
+            | Value::Vm(_)
+            | Value::Vfs(_) => {
                 return Err(Error::type_error("dict key is not hashable"));
             }
         };

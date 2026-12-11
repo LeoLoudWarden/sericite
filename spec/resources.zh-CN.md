@@ -91,7 +91,15 @@ VM 的增量销毁按新批次到旧批次逆序弹出 Handle；当前批次为�
 
 `entry_file` 复用 WorkspaceQueryJob 从已经准备的 root 工作区读取 UTF-8 源码，然后进入独立 root CompileSession；入口缺失、目录冲突和读取失败的错误与 `read_file` 相同，入口编译错误仍只计编译账。预置文件不隐式复制到任何子 VM。各子 VM 的默认空白工作区彼此独立，并在输入等待、重复 `run` 和销毁之间保持既有归属与生命周期。
 
-WASM 使用定长前缀的 UTF-8 二进制请求传递一个源码或入口路径及文件表，拒绝未知程序种类、截断、尾随数据和超过 64 KiB 的宿主请求；Python 宿主不自行规范化路径。`files` 与 `entry_file` 已进入共享一致性运行器。模块导入仍留到 3.27，`VFS()`、`fs=` 和 `take_fs` 仍留到 3.24。
+WASM 使用定长前缀的 UTF-8 二进制请求传递一个源码或入口路径及文件表，拒绝未知程序种类、截断、尾随数据和超过 64 KiB 的宿主请求；Python 宿主不自行规范化路径。`files` 与 `entry_file` 已进入共享一致性运行器。模块导入仍留到 3.27。
+
+阶段 3.24 将 VFS 纳入统一 Value/Object/Trace/销毁体系。`VFS()` 沿当前 AccountRoute 分配固定 64 字节的 Detached 对象。成功移入子 VM 时，原 Handle 保留为 Consumed tombstone，文件表、目录表和正文缓冲原样移动到新的 Attached 对象；不复制文件正文，也不让旧别名继续访问文件。入口读取和嵌套编译先完成，目标工作区结构限额、账户净迁移和堆槽准备全部成功后才消费旧句柄。
+
+账户迁移按每个账户的净变化原子执行，而不是先向共享祖先收取整棵文件树再退款。移入时共享祖先只增加新对象的 64 字节和一个对象，目标子账户增加整份 live 收据；累计分配只增加真实的新对象固定开销，不把迁移的既有正文算作新分配。目标拒绝或堆槽失败时，原 Detached 对象、文件树和账户均不变。
+
+`take_fs` 只允许 Done、Error、ResourceExhausted 和 Terminated。迁移回调用方时共享祖先的 live/object 净变化为零，仅旧子账户减少；没有新对象或累计分配。VM 对象与已保存执行器必须同时清空工作区 Handle，防止之后 dispose 误释放已返回的 VFS。实际取回前，调用方 VM 先为返回结果预留一个 owned Handle 槽，保证取回后的写回不会因扩容失败而破坏原子性。
+
+VFS 文件方法复用现有 Workspace Job，Meter 允许当前 Attached 工作区或显式 Detached 工作区，Consumed 及其他 VM 的 Attached 工作区不可访问。Pending 入口读取、创建、文件操作和返回值全部进入 Trace/abort/disposal。宿主侧 VFS 句柄及取回 API 不在本步范围。
 
 阶段 3.10 的减法、乘法、整除、取模和非负幂全部使用显式 continuation。乘法和幂可以在分配或迭代前拒绝必然超过 `max_integer_bits` 的结果，但不能以此预付整段 work；每个实际 limb、位扫描和 floor 修正仍逐片收费。运算临时对象沿当前 AccountRoute 分配，嵌套执行同时收紧子账户与祖先的整数位宽和 work，中止后 live 账归零而累计用量保留。
 

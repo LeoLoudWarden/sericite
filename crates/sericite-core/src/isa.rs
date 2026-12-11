@@ -7,6 +7,7 @@ pub const CONSTANT_SLOT_BYTES: u64 = size_of::<Value>() as u64;
 pub const VARIABLE_SLOT_BYTES: u64 = 24;
 pub const VARIABLE_REGISTER_BYTES: u64 = 4;
 pub const NATIVE_ARGUMENT_BYTES: u64 = 4;
+pub const NATIVE_MISSING_ARGUMENT: u32 = u32::MAX;
 pub const CALL_OPERAND_BYTES: u64 = size_of::<CallOperand>() as u64;
 pub const KEYWORD_SLOT_BYTES: u64 = 24;
 
@@ -38,6 +39,7 @@ impl CompareOp {
 pub enum NativeFunction {
     Input,
     Vm,
+    Vfs,
     ReadFile,
     PathExists,
     WriteFile,
@@ -67,6 +69,18 @@ pub enum NativeMethod {
     VmFeedInput,
     VmTerminate,
     VmDispose,
+    VmTakeFs,
+    VfsReadFile,
+    VfsWriteFile,
+    VfsDeleteFile,
+    VfsRenameFile,
+    VfsCopyFile,
+    VfsMakeDir,
+    VfsDeleteDir,
+    VfsRenameDir,
+    VfsCopyDir,
+    VfsListDir,
+    VfsPathExists,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +275,7 @@ pub enum Instruction {
         function: NativeFunction,
         arguments_start: u32,
         arguments_len: u32,
+        arguments_valid: bool,
         diagnostic_label: Option<u32>,
     },
     Call {
@@ -324,6 +339,7 @@ pub enum Instruction {
         method: NativeMethod,
         arguments_start: u32,
         arguments_len: u32,
+        arguments_valid: bool,
     },
     IterReset {
         iterator: u32,

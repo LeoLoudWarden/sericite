@@ -420,6 +420,12 @@ impl Heap {
         Ok(index)
     }
 
+    pub(crate) fn cancel_reservation(&mut self, index: usize) {
+        let slot = &mut self.slots[index];
+        debug_assert!(slot.object.is_none());
+        self.free.push(index);
+    }
+
     pub(crate) fn insert(
         &mut self,
         index: usize,

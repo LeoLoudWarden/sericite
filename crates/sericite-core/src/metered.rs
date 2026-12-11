@@ -202,29 +202,38 @@ impl CreatedBatch {
         Self::from_objects(CreatedObjects::single(handle), meter)
     }
 
-    pub fn push(&mut self, handle: Handle, meter: &mut dyn PrimitiveContext) -> Result<(), Error> {
-        let additional = size_of::<Handle>() as u64;
-        if self.handles.len() == self.handles.capacity() {
-            let old_capacity = self.handles.capacity();
-            let requested = additional;
-            meter.grow_scratch(&mut self.receipt, requested)?;
-            if self.handles.try_reserve_exact(1).is_err() {
-                meter.release_scratch_bytes(&mut self.receipt, requested);
-                return Err(Error::resource(
-                    ResourceKind::LiveHeapBytes,
-                    meter.current_account(),
-                    "owned handle allocation failed",
-                ));
-            }
-            let actual = (self.handles.capacity() - old_capacity) as u64 * additional;
-            if actual > requested
-                && let Err(error) = meter.grow_scratch(&mut self.receipt, actual - requested)
-            {
-                self.handles.shrink_to(old_capacity);
-                meter.release_scratch_bytes(&mut self.receipt, requested);
-                return Err(error);
-            }
+    pub fn try_reserve(
+        &mut self,
+        additional: usize,
+        meter: &mut dyn PrimitiveContext,
+    ) -> Result<(), Error> {
+        if self.handles.capacity() - self.handles.len() >= additional {
+            return Ok(());
         }
+        let old_capacity = self.handles.capacity();
+        let requested = additional as u64 * size_of::<Handle>() as u64;
+        meter.grow_scratch(&mut self.receipt, requested)?;
+        if self.handles.try_reserve_exact(additional).is_err() {
+            meter.release_scratch_bytes(&mut self.receipt, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                meter.current_account(),
+                "owned handle allocation failed",
+            ));
+        }
+        let actual = (self.handles.capacity() - old_capacity) as u64 * size_of::<Handle>() as u64;
+        if actual > requested
+            && let Err(error) = meter.grow_scratch(&mut self.receipt, actual - requested)
+        {
+            self.handles.shrink_to(old_capacity);
+            meter.release_scratch_bytes(&mut self.receipt, requested);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn push(&mut self, handle: Handle, meter: &mut dyn PrimitiveContext) -> Result<(), Error> {
+        self.try_reserve(1, meter)?;
         self.handles.push(handle);
         Ok(())
     }
@@ -235,6 +244,11 @@ impl CreatedBatch {
 
     pub fn is_empty(&self) -> bool {
         self.handles.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.handles.len()
     }
 
     #[cfg(test)]

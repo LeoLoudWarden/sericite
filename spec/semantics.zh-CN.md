@@ -134,7 +134,15 @@ Schema 契约采用宽度检查：实际 Record 必须包含全部期望字段�
 
 `rename_file` 移动文件并保留正文，`copy_file` 创建独立副本；二者都隐式创建目标父目录，源缺失报 `file_not_found`，源为目录报 `is_directory`，目标已存在不覆盖，目标中间段为文件报 `not_directory`。规范化后源与目标相同也拒绝。
 
-`delete_dir` 递归删除目录及全部后代，包括显式空目录。`rename_dir` 和 `copy_dir` 递归移动或复制整棵目录树，保留文件正文和显式目录，目标父目录按既有隐式目录规则形成。源不存在报 `file_not_found`，源为文件报 `not_directory`，目标已存在报 `file_exists`；根目录作为源或目标、目标位于源内部均报 `runtime_error`。这些操作先构造完整结果再提交，失败不留下半棵目录树。分离 VFS 句柄和宿主预置尚不在本步范围。
+`delete_dir` 递归删除目录及全部后代，包括显式空目录。`rename_dir` 和 `copy_dir` 递归移动或复制整棵目录树，保留文件正文和显式目录，目标父目录按既有隐式目录规则形成。源不存在报 `file_not_found`，源为文件报 `not_directory`，目标已存在报 `file_exists`；根目录作为源或目标、目标位于源内部均报 `runtime_error`。这些操作先构造完整结果再提交，失败不留下半棵目录树。
+
+## 分离 VFS 与排他移交
+
+`VFS()` 创建无参数的分离工作区。分离句柄提供与文件内建同名的 11 个方法，参数、路径、返回和错误规则不变；已依附或已消费句柄调用文件方法报 `runtime_error`。VFS 句柄具有身份相等、恒真 truthiness 和 `<VFS>` 渲染，不可作为 dict 键。
+
+`VM(source=..., fs=...)` 或 `VM(entry_file=..., fs=...)` 接受有效分离 VFS。`source` 与 `entry_file` 必须恰好存在一个，入口必须显式配合 `fs`。入口在编译前读取；编译、入口读取、目标配额或账户迁移失败均不消费原句柄。成功创建后，文件树排他依附新 VM，所有旧别名都成为已消费句柄。
+
+终态 `done`、`error`、`resource_exhausted` 或 `terminated` 的 VM 可以 `take_fs()`，得到新的分离句柄。`ready`、`waiting_input`、正在运行、已销毁或已经取出的 VM 拒绝操作且保持原所有权。取回同时解除 VM 对象与保存的执行现场对文件树的依附；之后销毁原 VM 不影响返回的 VFS。当前只实现脚本内 VFS 值和子 VM 移交，宿主 API 仍使用 3.23.5 的文件预置，不提供宿主侧 VFS 句柄或取回方法。
 
 ## 暂缓
 

@@ -901,13 +901,14 @@ impl PrintJob {
                     meter,
                     trailing_newline,
                 )?)),
-                Value::Function(_) | Value::Vm(_) => {
+                Value::Function(_) | Value::Vm(_) | Value::Vfs(_) => {
                     meter.work(1)?;
                     ValuePrintPhase::Scalar {
-                        bytes: if matches!(value, Value::Function(_)) {
-                            b"<function>"
-                        } else {
-                            b"<VM>"
+                        bytes: match value {
+                            Value::Function(_) => b"<function>",
+                            Value::Vm(_) => b"<VM>",
+                            Value::Vfs(_) => b"<VFS>",
+                            _ => unreachable!(),
                         },
                         position: 0,
                     }

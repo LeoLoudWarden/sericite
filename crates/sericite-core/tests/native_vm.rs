@@ -170,9 +170,15 @@ fn native_vm_copy_slices_are_bounded_and_abort_releases_the_handle() {
         let mut meter = kernel.meter(route);
         let registers = [Some(Value::String(source))];
         let arguments = [0_u32];
-        let mut job =
-            NativeCallJob::call(NativeFunction::Vm, None, &arguments, &registers, &mut meter)
-                .unwrap();
+        let mut job = NativeCallJob::call(
+            NativeFunction::Vm,
+            None,
+            &arguments,
+            &registers,
+            true,
+            &mut meter,
+        )
+        .unwrap();
         let mut steps = 0;
         let output = loop {
             let before = meter.account_work(root).unwrap();

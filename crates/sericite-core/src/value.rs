@@ -75,6 +75,7 @@ pub enum Value {
     Schema(Handle),
     Record(Handle),
     Vm(Handle),
+    Vfs(Handle),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +95,8 @@ impl Value {
             | Self::Function(handle)
             | Self::Schema(handle)
             | Self::Record(handle)
-            | Self::Vm(handle) => Some(handle),
+            | Self::Vm(handle)
+            | Self::Vfs(handle) => Some(handle),
             Self::None | Self::Bool(_) | Self::Float(_) => None,
         }
     }
@@ -159,6 +161,13 @@ impl Value {
     pub const fn as_vm(self) -> Option<Handle> {
         match self {
             Self::Vm(handle) => Some(handle),
+            _ => None,
+        }
+    }
+
+    pub const fn as_vfs(self) -> Option<Handle> {
+        match self {
+            Self::Vfs(handle) => Some(handle),
             _ => None,
         }
     }

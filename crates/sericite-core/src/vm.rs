@@ -73,6 +73,18 @@ fn own_handle(
     owned.as_mut().unwrap().push(handle, meter)
 }
 
+fn reserve_owned(
+    owned: &mut Option<Box<CreatedBatch>>,
+    additional: usize,
+    meter: &mut Meter<'_>,
+) -> Result<(), Error> {
+    if owned.is_none() {
+        *owned = Some(CreatedBatch::with_capacity(additional, meter)?);
+        return Ok(());
+    }
+    owned.as_mut().unwrap().try_reserve(additional, meter)
+}
+
 fn adopt_created(
     owned: &mut Option<Box<CreatedBatch>>,
     objects: CreatedObjects,
@@ -876,7 +888,11 @@ impl RegisterVm {
                 Ok(!meter.sequence(handle)?.elements.is_empty())
             }
             Value::Dict(handle) => Ok(!meter.dict(handle)?.is_empty()),
-            Value::Function(_) | Value::Schema(_) | Value::Record(_) | Value::Vm(_) => Ok(true),
+            Value::Function(_)
+            | Value::Schema(_)
+            | Value::Record(_)
+            | Value::Vm(_)
+            | Value::Vfs(_) => Ok(true),
         }
     }
 
@@ -1233,6 +1249,9 @@ impl RegisterVm {
                     }
                 },
                 PendingOperation::Native(pending) => {
+                    if pending.job.takes_workspace() {
+                        reserve_owned(&mut self.owned, 1, meter)?;
+                    }
                     let progress =
                         pending
                             .job
@@ -2164,6 +2183,7 @@ impl RegisterVm {
                 function,
                 arguments_start,
                 arguments_len,
+                arguments_valid,
                 diagnostic_label,
             } => {
                 let arguments = Self::native_arguments(code, arguments_start, arguments_len)?;
@@ -2172,6 +2192,7 @@ impl RegisterVm {
                     diagnostic_label,
                     arguments,
                     &self.registers,
+                    arguments_valid,
                     meter,
                 )?;
                 self.pending = Some(PendingOperation::Native(PendingNative {
@@ -2207,10 +2228,18 @@ impl RegisterVm {
                 method,
                 arguments_start,
                 arguments_len,
+                arguments_valid,
             } => {
                 let target = self.operand(target)?;
                 let arguments = Self::native_arguments(code, arguments_start, arguments_len)?;
-                let job = NativeCallJob::method(method, target, arguments, &self.registers, meter)?;
+                let job = NativeCallJob::method(
+                    method,
+                    target,
+                    arguments,
+                    &self.registers,
+                    arguments_valid,
+                    meter,
+                )?;
                 self.pending = Some(PendingOperation::Native(PendingNative {
                     job,
                     continuation,
@@ -2681,6 +2710,59 @@ mod ownership_tests {
         for handle in handles {
             assert!(!meter.is_live(handle));
         }
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    }
+
+    #[test]
+    fn take_workspace_reserves_result_ownership_before_detaching() {
+        let (mut kernel, program, mut vm) =
+            session("vm = VM('x = 1')\nvm.run()\nreturned = vm.take_fs()\n");
+        let root = kernel.root();
+        let mut meter = root_meter(&mut kernel);
+        loop {
+            if matches!(vm.pending.as_ref(), Some(PendingOperation::Native(pending)) if pending.job.takes_workspace())
+            {
+                break;
+            }
+            vm.step(&program, &mut meter).unwrap();
+        }
+        while vm.owned.as_ref().unwrap().len() < vm.owned.as_ref().unwrap().capacity() {
+            let handle = meter.allocate_bigint(0).unwrap();
+            own_handle(&mut vm.owned, handle, &mut meter).unwrap();
+        }
+        let baseline = meter.live_heap_bytes(root).unwrap();
+        meter.ledger.set_limits_for_test(
+            root,
+            ResourceLimits {
+                max_work: None,
+                max_live_heap_bytes: baseline,
+                ..ResourceLimits::default()
+            },
+        );
+        let error = vm.step(&program, &mut meter).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        let target = vm.register(&program, "vm").unwrap().as_vm().unwrap();
+        assert!(meter.vm(target).unwrap().workspace().is_some());
+        assert!(
+            meter
+                .vm(target)
+                .unwrap()
+                .execution
+                .as_ref()
+                .unwrap()
+                .workspace
+                .is_some()
+        );
+        meter.ledger.set_limits_for_test(
+            root,
+            ResourceLimits {
+                max_work: None,
+                ..ResourceLimits::default()
+            },
+        );
+        vm.run(&program, &mut meter).unwrap();
         vm.dispose(&mut meter).unwrap();
         program.dispose(&mut meter).unwrap();
         assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);

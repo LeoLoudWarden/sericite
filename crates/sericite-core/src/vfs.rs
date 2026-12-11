@@ -23,6 +23,7 @@ pub enum WorkspaceAttachment {
     Attached(WorkspaceOwner),
     #[default]
     Detached,
+    Consumed,
 }
 
 #[derive(Debug)]
@@ -109,6 +110,16 @@ impl VirtualFileSystem {
 
     pub fn detach(&mut self) {
         self.attachment = WorkspaceAttachment::Detached;
+    }
+
+    pub(crate) fn consume(&mut self) -> Self {
+        self.attachment = WorkspaceAttachment::Consumed;
+        Self {
+            files: std::mem::take(&mut self.files),
+            directory_batches: std::mem::take(&mut self.directory_batches),
+            storage_octets: std::mem::take(&mut self.storage_octets),
+            attachment: WorkspaceAttachment::Detached,
+        }
     }
 }
 

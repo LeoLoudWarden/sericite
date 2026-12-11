@@ -8,8 +8,9 @@ use crate::isa::{
     CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallArgumentKind,
     CallContinuation, CallOperand, CodeUnit, CompareOp, ContractOperand, ExceptionBinding,
     ExceptionFilter, ExceptionHandler, ExitAction, FieldOperand, FunctionDefinition,
-    INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES, NativeFunction,
-    NativeMethod, VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
+    INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES,
+    NATIVE_MISSING_ARGUMENT, NativeFunction, NativeMethod, VARIABLE_REGISTER_BYTES,
+    VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
 };
 use crate::job::Progress;
 use crate::trace::Trace;
@@ -792,6 +793,61 @@ struct Argument {
     kind: ArgumentKind,
 }
 
+fn native_function_signature(function: NativeFunction) -> (&'static [&'static str], bool) {
+    let signature: &'static [&'static str] = match function {
+        NativeFunction::Input | NativeFunction::Vfs | NativeFunction::Dict => &[],
+        NativeFunction::Vm => &["source", "entry_file", "fs"],
+        NativeFunction::ReadFile
+        | NativeFunction::PathExists
+        | NativeFunction::DeleteFile
+        | NativeFunction::MakeDir
+        | NativeFunction::ListDir
+        | NativeFunction::DeleteDir => &["path"],
+        NativeFunction::WriteFile => &["path", "text"],
+        NativeFunction::RenameFile | NativeFunction::RenameDir => &["old_path", "new_path"],
+        NativeFunction::CopyFile | NativeFunction::CopyDir => &["source_path", "destination_path"],
+        NativeFunction::Int
+        | NativeFunction::Float
+        | NativeFunction::Bool
+        | NativeFunction::Str
+        | NativeFunction::Repr
+        | NativeFunction::List
+        | NativeFunction::Tuple => &["value"],
+        NativeFunction::Wrap => &["schema", "data"],
+        NativeFunction::Unwrap => &["record"],
+    };
+    let empty_is_zero_slots = matches!(
+        function,
+        NativeFunction::Int
+            | NativeFunction::Float
+            | NativeFunction::Bool
+            | NativeFunction::List
+            | NativeFunction::Tuple
+    );
+    (signature, empty_is_zero_slots)
+}
+
+fn native_method_signature(method: NativeMethod) -> &'static [&'static str] {
+    match method {
+        NativeMethod::VmRun
+        | NativeMethod::VmTerminate
+        | NativeMethod::VmDispose
+        | NativeMethod::VmTakeFs => &[],
+        NativeMethod::VmFeedInput => &["value"],
+        NativeMethod::VfsReadFile
+        | NativeMethod::VfsDeleteFile
+        | NativeMethod::VfsMakeDir
+        | NativeMethod::VfsDeleteDir
+        | NativeMethod::VfsListDir
+        | NativeMethod::VfsPathExists => &["path"],
+        NativeMethod::VfsWriteFile => &["path", "text"],
+        NativeMethod::VfsRenameFile | NativeMethod::VfsRenameDir => &["old_path", "new_path"],
+        NativeMethod::VfsCopyFile | NativeMethod::VfsCopyDir => {
+            &["source_path", "destination_path"]
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Expression {
     None,
@@ -833,7 +889,7 @@ enum Expression {
     Len(Box<Expression>),
     NativeCall {
         name: String,
-        arguments: Vec<Expression>,
+        arguments: Vec<Argument>,
     },
     Print {
         arguments: Vec<Argument>,
@@ -845,7 +901,7 @@ enum Expression {
     NativeMethodCall {
         target: Box<Expression>,
         method: String,
-        arguments: Vec<Expression>,
+        arguments: Vec<Argument>,
     },
     Not(Box<Expression>),
     And(Box<Expression>, Box<Expression>),
@@ -1010,39 +1066,6 @@ impl Parser<'_, '_, '_, '_> {
         self.parse_postfix(expression)
     }
 
-    fn parse_arguments(&mut self) -> Result<Vec<Expression>, Error> {
-        if self.token().kind != TokenKind::LeftParen {
-            return Err(Error::syntax("expected '(' after a callable name"));
-        }
-        self.advance();
-        self.depth += 1;
-        if self.depth > self.session.limits.max_syntax_nesting {
-            return Err(Error::compile_resource(
-                ResourceKind::SyntaxNesting,
-                "syntax nesting limit exceeded",
-            ));
-        }
-        let mut arguments = Vec::new();
-        if self.token().kind != TokenKind::RightParen {
-            loop {
-                arguments.push(self.parse_expression()?);
-                if self.token().kind != TokenKind::Comma {
-                    break;
-                }
-                self.advance();
-                if self.token().kind == TokenKind::RightParen {
-                    break;
-                }
-            }
-        }
-        if self.token().kind != TokenKind::RightParen {
-            return Err(Error::syntax("expected ')' after arguments"));
-        }
-        self.advance();
-        self.depth -= 1;
-        Ok(arguments)
-    }
-
     fn parse_call_arguments(&mut self) -> Result<Vec<Argument>, Error> {
         if self.token().kind != TokenKind::LeftParen {
             return Err(Error::syntax("expected '(' after a callable expression"));
@@ -1137,10 +1160,25 @@ impl Parser<'_, '_, '_, '_> {
                 if self.token().kind == TokenKind::LeftParen
                     && matches!(
                         self.text(method),
-                        "run" | "feed_input" | "terminate" | "dispose"
+                        "run"
+                            | "feed_input"
+                            | "terminate"
+                            | "dispose"
+                            | "take_fs"
+                            | "read_file"
+                            | "write_file"
+                            | "delete_file"
+                            | "rename_file"
+                            | "copy_file"
+                            | "make_dir"
+                            | "delete_dir"
+                            | "rename_dir"
+                            | "copy_dir"
+                            | "list_dir"
+                            | "path_exists"
                     )
                 {
-                    let arguments = self.parse_arguments()?;
+                    let arguments = self.parse_call_arguments()?;
                     self.allocate_node(method.end - method.start)?;
                     expression = Expression::NativeMethodCall {
                         target: Box::new(expression),
@@ -1306,6 +1344,7 @@ impl Parser<'_, '_, '_, '_> {
                 if matches!(
                     self.text(token),
                     "input"
+                        | "VFS"
                         | "read_file"
                         | "path_exists"
                         | "write_file"
@@ -1331,7 +1370,7 @@ impl Parser<'_, '_, '_, '_> {
                     == Some(TokenKind::LeftParen) =>
             {
                 self.advance();
-                let arguments = self.parse_arguments()?;
+                let arguments = self.parse_call_arguments()?;
                 self.allocate_node(0)?;
                 Ok(Expression::NativeCall {
                     name: self.text(token).to_owned(),
@@ -1344,7 +1383,7 @@ impl Parser<'_, '_, '_, '_> {
                         == Some(TokenKind::LeftParen) =>
             {
                 self.advance();
-                let arguments = self.parse_arguments()?;
+                let arguments = self.parse_call_arguments()?;
                 self.allocate_node(0)?;
                 Ok(Expression::NativeCall {
                     name: "VM".to_owned(),
@@ -1813,6 +1852,7 @@ impl Parser<'_, '_, '_, '_> {
                     | "len"
                     | "print"
                     | "VM"
+                    | "VFS"
             )
     }
 
@@ -3154,7 +3194,7 @@ impl CodeGenerator<'_, '_> {
             Expression::NativeCall { arguments, .. }
             | Expression::NativeMethodCall { arguments, .. } => {
                 for argument in arguments {
-                    self.scope_expression(usage, argument)?;
+                    self.scope_expression(usage, &argument.value)?;
                 }
                 if let Expression::NativeMethodCall { target, .. } = expression {
                     self.scope_expression(usage, target)?;
@@ -3735,6 +3775,68 @@ impl CodeGenerator<'_, '_> {
         Ok((start, len))
     }
 
+    fn closed_native_arguments(
+        &mut self,
+        arguments: &[Argument],
+        signature: &[&str],
+        empty_is_zero_slots: bool,
+    ) -> Result<(u32, u32, bool), Error> {
+        let mut evaluated = Vec::new();
+        for argument in arguments {
+            evaluated.push(self.expression(&argument.value)?);
+            self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+        }
+        let slot_count = if empty_is_zero_slots && arguments.is_empty() {
+            0
+        } else {
+            signature.len()
+        };
+        let mut slots = vec![NATIVE_MISSING_ARGUMENT; slot_count];
+        let mut valid = true;
+        let mut next_positional = 0;
+        for (register, argument) in evaluated.into_iter().zip(arguments) {
+            let slot = match &argument.kind {
+                ArgumentKind::Positional => {
+                    let slot = next_positional;
+                    next_positional += 1;
+                    (slot < slot_count).then_some(slot)
+                }
+                ArgumentKind::Keyword(name) => {
+                    let mut found = None;
+                    for (index, candidate) in signature.iter().enumerate() {
+                        self.session.work(1)?;
+                        if candidate == name {
+                            found = Some(index);
+                        }
+                    }
+                    found
+                }
+                ArgumentKind::ExpandSequence | ArgumentKind::ExpandMapping => {
+                    valid = false;
+                    continue;
+                }
+            };
+            let Some(slot) = slot else {
+                valid = false;
+                continue;
+            };
+            if slots[slot] != NATIVE_MISSING_ARGUMENT {
+                valid = false;
+            } else {
+                slots[slot] = register;
+            }
+        }
+        let start = u32::try_from(self.code.native_arguments.len())
+            .map_err(|_| Error::internal("native argument index overflow"))?;
+        for register in slots {
+            self.session.work(1)?;
+            self.code.native_arguments.push(register);
+        }
+        let len = u32::try_from(slot_count)
+            .map_err(|_| Error::internal("native argument count overflow"))?;
+        Ok((start, len, valid))
+    }
+
     fn print_expression(&mut self, arguments: &[Argument]) -> Result<u32, Error> {
         let (operands_start, operands_len) = self.call_arguments(arguments)?;
         let dst = self.temporary()?;
@@ -4124,6 +4226,7 @@ impl CodeGenerator<'_, '_> {
                 let function = match name.as_str() {
                     "input" => NativeFunction::Input,
                     "VM" => NativeFunction::Vm,
+                    "VFS" => NativeFunction::Vfs,
                     "read_file" => NativeFunction::ReadFile,
                     "path_exists" => NativeFunction::PathExists,
                     "write_file" => NativeFunction::WriteFile,
@@ -4149,13 +4252,15 @@ impl CodeGenerator<'_, '_> {
                 };
                 let diagnostic_label = if function == NativeFunction::Wrap {
                     match arguments.first() {
-                        Some(schema) => self.expression_label(schema)?,
+                        Some(schema) => self.expression_label(&schema.value)?,
                         None => None,
                     }
                 } else {
                     None
                 };
-                let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
+                let (signature, empty_is_zero_slots) = native_function_signature(function);
+                let (arguments_start, arguments_len, arguments_valid) =
+                    self.closed_native_arguments(arguments, signature, empty_is_zero_slots)?;
                 let dst = self.temporary()?;
                 let continuation = self.ordinary_continuation(dst)?;
                 self.emit(Instruction::NativeCall {
@@ -4163,6 +4268,7 @@ impl CodeGenerator<'_, '_> {
                     function,
                     arguments_start,
                     arguments_len,
+                    arguments_valid,
                     diagnostic_label,
                 })?;
                 Ok(dst)
@@ -4189,14 +4295,27 @@ impl CodeGenerator<'_, '_> {
                 arguments,
             } => {
                 let target = self.expression(target)?;
-                let (arguments_start, arguments_len) = self.native_arguments(arguments)?;
                 let method = match method.as_str() {
                     "run" => NativeMethod::VmRun,
                     "feed_input" => NativeMethod::VmFeedInput,
                     "terminate" => NativeMethod::VmTerminate,
                     "dispose" => NativeMethod::VmDispose,
+                    "take_fs" => NativeMethod::VmTakeFs,
+                    "read_file" => NativeMethod::VfsReadFile,
+                    "write_file" => NativeMethod::VfsWriteFile,
+                    "delete_file" => NativeMethod::VfsDeleteFile,
+                    "rename_file" => NativeMethod::VfsRenameFile,
+                    "copy_file" => NativeMethod::VfsCopyFile,
+                    "make_dir" => NativeMethod::VfsMakeDir,
+                    "delete_dir" => NativeMethod::VfsDeleteDir,
+                    "rename_dir" => NativeMethod::VfsRenameDir,
+                    "copy_dir" => NativeMethod::VfsCopyDir,
+                    "list_dir" => NativeMethod::VfsListDir,
+                    "path_exists" => NativeMethod::VfsPathExists,
                     _ => return Err(Error::name("unknown native method")),
                 };
+                let (arguments_start, arguments_len, arguments_valid) = self
+                    .closed_native_arguments(arguments, native_method_signature(method), false)?;
                 let dst = self.temporary()?;
                 let continuation = self.ordinary_continuation(dst)?;
                 self.emit(Instruction::NativeMethodCall {
@@ -4205,6 +4324,7 @@ impl CodeGenerator<'_, '_> {
                     method,
                     arguments_start,
                     arguments_len,
+                    arguments_valid,
                 })?;
                 Ok(dst)
             }
@@ -5536,7 +5656,9 @@ fn for_each_read(
                 .get(*elements_start as usize..end as usize)
                 .ok_or_else(|| Error::internal("liveness operands are out of bounds"))?
             {
-                visit(*operand)?;
+                if *operand != NATIVE_MISSING_ARGUMENT {
+                    visit(*operand)?;
+                }
             }
         }
         Instruction::MakeFunction {
@@ -5641,7 +5763,9 @@ fn for_each_read(
                 .get(*arguments_start as usize..end as usize)
                 .ok_or_else(|| Error::internal("liveness operands are out of bounds"))?
             {
-                visit(*operand)?;
+                if *operand != NATIVE_MISSING_ARGUMENT {
+                    visit(*operand)?;
+                }
             }
         }
     }

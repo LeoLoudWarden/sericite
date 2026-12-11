@@ -5,7 +5,7 @@ use crate::dict::DictBuildJob;
 use crate::error::{Error, ErrorKind};
 use crate::heap::{Handle, StringValue, VmState};
 use crate::input::{FeedInputJob, InputJob, VirtualInput};
-use crate::isa::{NativeFunction, NativeMethod};
+use crate::isa::{NATIVE_MISSING_ARGUMENT, NativeFunction, NativeMethod};
 use crate::job::Progress;
 use crate::metered::CreatedObjects;
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
@@ -297,10 +297,17 @@ enum NativePhase {
         source: Handle,
         output: Handle,
         position: usize,
+        detached_workspace: Option<Handle>,
+        release_source: bool,
+    },
+    ReadVmEntry {
+        job: WorkspaceQueryJob,
+        workspace: Handle,
     },
     CompileVm {
         source: StringValue,
         output: Handle,
+        detached_workspace: Option<Handle>,
     },
     RunVm(VmRunJob),
     WorkspaceQuery(WorkspaceQueryJob),
@@ -315,6 +322,9 @@ enum NativePhase {
     Conversion(Box<ConversionJob>),
     Wrap(WrapJob),
     Unwrap(UnwrapJob),
+    TakeVm {
+        target: Handle,
+    },
     TerminateVm {
         target: Handle,
     },
@@ -329,6 +339,7 @@ pub struct NativeCallJob {
     phase: NativePhase,
     finished: bool,
     waiting_input: bool,
+    workspace_override: Option<Handle>,
 }
 
 impl NativeCallJob {
@@ -339,11 +350,25 @@ impl NativeCallJob {
     ) -> Result<Value, Error> {
         let register = *arguments
             .get(index)
-            .ok_or_else(|| Error::internal("native argument is missing"))?;
+            .ok_or_else(|| Error::type_error("required native argument is missing"))?;
+        if register == NATIVE_MISSING_ARGUMENT {
+            return Err(Error::type_error("required native argument is missing"));
+        }
         registers
             .get(register as usize)
             .ok_or_else(|| Error::internal("native argument register is out of bounds"))?
             .ok_or_else(|| Error::name("undefined name at runtime"))
+    }
+
+    fn optional_argument(
+        arguments: &[u32],
+        registers: &[Option<Value>],
+        index: usize,
+    ) -> Result<Option<Value>, Error> {
+        match arguments.get(index) {
+            None | Some(&NATIVE_MISSING_ARGUMENT) => Ok(None),
+            Some(_) => Self::argument(arguments, registers, index).map(Some),
+        }
     }
 
     pub fn call(
@@ -351,9 +376,13 @@ impl NativeCallJob {
         diagnostic_label: Option<u32>,
         arguments: &[u32],
         registers: &[Option<Value>],
+        arguments_valid: bool,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         meter.work(1)?;
+        if !arguments_valid {
+            return Err(Error::type_error("invalid native call arguments"));
+        }
         match function {
             NativeFunction::Input => {
                 if !arguments.is_empty() {
@@ -363,29 +392,83 @@ impl NativeCallJob {
                     phase: NativePhase::Input(InputJob::new()),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::Vm => {
-                if arguments.len() != 1 {
-                    return Err(Error::type_error("VM requires one source argument"));
+                let source = Self::optional_argument(arguments, registers, 0)?;
+                let entry_file = Self::optional_argument(arguments, registers, 1)?;
+                let detached_workspace = Self::optional_argument(arguments, registers, 2)?;
+                if source.is_some() == entry_file.is_some() {
+                    return Err(Error::type_error(
+                        "VM requires exactly one of source and entry_file",
+                    ));
                 }
-                meter.work(1)?;
-                let source = Self::argument(arguments, registers, 0)?
-                    .as_string()
-                    .ok_or_else(|| Error::type_error("VM source must be a string"))?;
-                let source_value = meter.string(source)?;
-                let capacity = source_value.bytes.len();
-                let codepoints = source_value.len();
-                let output = meter.allocate_vm(capacity)?;
-                meter.vm_source_mut(output)?.codepoints = codepoints;
+                if entry_file.is_some() && detached_workspace.is_none() {
+                    return Err(Error::type_error("VM entry_file requires fs"));
+                }
+                meter.work(
+                    usize::from(source.is_some()) as u64
+                        + usize::from(entry_file.is_some()) as u64
+                        + usize::from(detached_workspace.is_some()) as u64,
+                )?;
+                let detached_workspace = detached_workspace
+                    .map(|value| {
+                        value
+                            .as_vfs()
+                            .ok_or_else(|| Error::type_error("VM fs must be a VFS"))
+                    })
+                    .transpose()?;
+                if let Some(workspace) = detached_workspace {
+                    meter.require_detached_workspace(workspace)?;
+                }
+                if let Some(source) = source {
+                    let source = source
+                        .as_string()
+                        .ok_or_else(|| Error::type_error("VM source must be a string"))?;
+                    let source_value = meter.string(source)?;
+                    let capacity = source_value.bytes.len();
+                    let codepoints = source_value.len();
+                    let output = meter.allocate_vm(capacity)?;
+                    meter.vm_source_mut(output)?.codepoints = codepoints;
+                    Ok(Self {
+                        phase: NativePhase::CreateVm {
+                            source,
+                            output,
+                            position: 0,
+                            detached_workspace,
+                            release_source: false,
+                        },
+                        finished: false,
+                        waiting_input: false,
+                        workspace_override: None,
+                    })
+                } else {
+                    let path = entry_file
+                        .expect("entry presence was checked")
+                        .as_string()
+                        .ok_or_else(|| Error::type_error("VM entry_file must be a string"))?;
+                    Ok(Self {
+                        phase: NativePhase::ReadVmEntry {
+                            job: WorkspaceQueryJob::new(WorkspaceQueryKind::ReadFile, path, meter)?,
+                            workspace: detached_workspace.expect("entry workspace was checked"),
+                        },
+                        finished: false,
+                        waiting_input: false,
+                        workspace_override: None,
+                    })
+                }
+            }
+            NativeFunction::Vfs => {
+                if !arguments.is_empty() {
+                    return Err(Error::type_error("VFS takes no arguments"));
+                }
+                let output = meter.allocate_detached_workspace()?;
                 Ok(Self {
-                    phase: NativePhase::CreateVm {
-                        source,
-                        output,
-                        position: 0,
-                    },
+                    phase: NativePhase::Ready(Value::Vfs(output)),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::DeleteDir => {
@@ -405,6 +488,7 @@ impl NativeCallJob {
                     )?)),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::RenameDir | NativeFunction::CopyDir => {
@@ -434,6 +518,7 @@ impl NativeCallJob {
                     )?)),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::MakeDir | NativeFunction::ListDir => {
@@ -455,6 +540,7 @@ impl NativeCallJob {
                     phase,
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::RenameFile | NativeFunction::CopyFile => {
@@ -481,6 +567,7 @@ impl NativeCallJob {
                     )?),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::WriteFile => {
@@ -505,6 +592,7 @@ impl NativeCallJob {
                     )?),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::DeleteFile => {
@@ -524,6 +612,7 @@ impl NativeCallJob {
                     )?),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::ReadFile | NativeFunction::PathExists => {
@@ -547,6 +636,7 @@ impl NativeCallJob {
                     )?),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::Str | NativeFunction::Repr => {
@@ -563,6 +653,7 @@ impl NativeCallJob {
                     )?),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::Dict => {
@@ -573,6 +664,7 @@ impl NativeCallJob {
                     phase: NativePhase::Dict(DictBuildJob::new(0, 0, meter)?),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::Wrap => {
@@ -586,6 +678,7 @@ impl NativeCallJob {
                     phase: NativePhase::Wrap(WrapJob::new(schema, data, diagnostic_label, meter)?),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::Unwrap => {
@@ -598,6 +691,7 @@ impl NativeCallJob {
                     phase: NativePhase::Unwrap(UnwrapJob::new(record, meter)?),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
             NativeFunction::Int
@@ -624,6 +718,7 @@ impl NativeCallJob {
                     NativeFunction::Str | NativeFunction::Repr => unreachable!(),
                     NativeFunction::Input
                     | NativeFunction::Vm
+                    | NativeFunction::Vfs
                     | NativeFunction::ReadFile
                     | NativeFunction::PathExists
                     | NativeFunction::WriteFile
@@ -644,6 +739,7 @@ impl NativeCallJob {
                     )?)),
                     finished: false,
                     waiting_input: false,
+                    workspace_override: None,
                 })
             }
         }
@@ -654,8 +750,36 @@ impl NativeCallJob {
         target: Value,
         arguments: &[u32],
         registers: &[Option<Value>],
+        arguments_valid: bool,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
+        let vfs_function = match method {
+            NativeMethod::VfsReadFile => Some(NativeFunction::ReadFile),
+            NativeMethod::VfsWriteFile => Some(NativeFunction::WriteFile),
+            NativeMethod::VfsDeleteFile => Some(NativeFunction::DeleteFile),
+            NativeMethod::VfsRenameFile => Some(NativeFunction::RenameFile),
+            NativeMethod::VfsCopyFile => Some(NativeFunction::CopyFile),
+            NativeMethod::VfsMakeDir => Some(NativeFunction::MakeDir),
+            NativeMethod::VfsDeleteDir => Some(NativeFunction::DeleteDir),
+            NativeMethod::VfsRenameDir => Some(NativeFunction::RenameDir),
+            NativeMethod::VfsCopyDir => Some(NativeFunction::CopyDir),
+            NativeMethod::VfsListDir => Some(NativeFunction::ListDir),
+            NativeMethod::VfsPathExists => Some(NativeFunction::PathExists),
+            _ => None,
+        };
+        if let Some(function) = vfs_function {
+            let workspace = target
+                .as_vfs()
+                .ok_or_else(|| Error::type_error("native method requires a VFS handle"))?;
+            meter.require_detached_workspace(workspace)?;
+            let mut job = Self::call(function, None, arguments, registers, arguments_valid, meter)?;
+            job.workspace_override = Some(workspace);
+            return Ok(job);
+        }
+        if !arguments_valid {
+            meter.work(1)?;
+            return Err(Error::type_error("invalid native method arguments"));
+        }
         if method == NativeMethod::VmFeedInput {
             if arguments.len() != 1 {
                 return Err(Error::type_error("feed_input requires one string argument"));
@@ -670,6 +794,7 @@ impl NativeCallJob {
                 phase: NativePhase::FeedVmInput(FeedInputJob::new(target, source, meter)?),
                 finished: false,
                 waiting_input: false,
+                workspace_override: None,
             });
         }
         meter.work(1)?;
@@ -685,19 +810,26 @@ impl NativeCallJob {
                 NativePhase::Ready(Value::String(output))
             }
             NativeMethod::VmRun => NativePhase::RunVm(VmRunJob::new(target, meter)?),
+            NativeMethod::VmTakeFs => NativePhase::TakeVm { target },
             NativeMethod::VmFeedInput => unreachable!(),
             NativeMethod::VmTerminate => NativePhase::TerminateVm { target },
             NativeMethod::VmDispose => NativePhase::DisposeVm { target },
+            _ => unreachable!(),
         };
         Ok(Self {
             phase,
             finished: false,
             waiting_input: false,
+            workspace_override: None,
         })
     }
 
     pub fn waiting_input(&self) -> bool {
         self.waiting_input
+    }
+
+    pub fn takes_workspace(&self) -> bool {
+        matches!(self.phase, NativePhase::TakeVm { .. })
     }
 
     pub(crate) fn created_len(&self) -> usize {
@@ -727,11 +859,28 @@ impl NativeCallJob {
     pub(crate) fn trace_for_disposal(&self, visitor: &mut dyn FnMut(Handle)) {
         match &self.phase {
             NativePhase::Input(job) => job.trace_handles(visitor),
-            NativePhase::CreateVm { source, output, .. } => {
+            NativePhase::CreateVm {
+                source,
+                output,
+                detached_workspace,
+                ..
+            } => {
                 source.trace_handles(visitor);
                 output.trace_handles(visitor);
+                detached_workspace.trace_handles(visitor);
             }
-            NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
+            NativePhase::ReadVmEntry { job, workspace } => {
+                job.trace_handles(visitor);
+                workspace.trace_handles(visitor);
+            }
+            NativePhase::CompileVm {
+                output,
+                detached_workspace,
+                ..
+            } => {
+                output.trace_handles(visitor);
+                detached_workspace.trace_handles(visitor);
+            }
             NativePhase::RunVm(job) => job.target.trace_handles(visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),
@@ -745,19 +894,34 @@ impl NativeCallJob {
             NativePhase::Conversion(job) => job.trace_handles(visitor),
             NativePhase::Wrap(job) => job.trace_handles(visitor),
             NativePhase::Unwrap(job) => job.trace_handles(visitor),
-            NativePhase::TerminateVm { target } | NativePhase::DisposeVm { target } => {
+            NativePhase::TakeVm { target }
+            | NativePhase::TerminateVm { target }
+            | NativePhase::DisposeVm { target } => {
                 target.trace_handles(visitor);
             }
             NativePhase::Ready(value) => value.trace_handles(visitor),
         }
+        self.workspace_override.trace_handles(visitor);
     }
 
     pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
         match self.phase {
             NativePhase::Input(job) => job.abort(meter),
-            NativePhase::CreateVm { output, .. } | NativePhase::CompileVm { output, .. } => {
-                meter.release(output)
+            NativePhase::CreateVm {
+                source,
+                output,
+                release_source,
+                ..
+            } => {
+                let result = meter.release(output);
+                if release_source {
+                    result.and(meter.release(source))
+                } else {
+                    result
+                }
             }
+            NativePhase::ReadVmEntry { job, .. } => job.abort(meter),
+            NativePhase::CompileVm { output, .. } => meter.release(output),
             NativePhase::RunVm(job) => job.abort(meter),
             NativePhase::WorkspaceQuery(job) => job.abort(meter),
             NativePhase::WorkspaceMutation(job) => job.abort(meter),
@@ -772,11 +936,13 @@ impl NativeCallJob {
             NativePhase::Wrap(job) => job.abort(meter),
             NativePhase::Unwrap(job) => job.abort(meter),
             NativePhase::Ready(Value::Vm(handle))
+            | NativePhase::Ready(Value::Vfs(handle))
             | NativePhase::Ready(Value::Dict(handle))
             | NativePhase::Ready(Value::Record(handle))
             | NativePhase::Ready(Value::String(handle))
             | NativePhase::Ready(Value::BigInt(handle)) => meter.release(handle),
             NativePhase::DisposeVm { .. }
+            | NativePhase::TakeVm { .. }
             | NativePhase::TerminateVm { .. }
             | NativePhase::Ready(_) => Ok(()),
         }
@@ -792,6 +958,7 @@ impl NativeCallJob {
         if self.finished {
             return Err(Error::internal("native call job has already finished"));
         }
+        let workspace = self.workspace_override.unwrap_or(workspace);
         match self.phase {
             NativePhase::Input(ref mut job) => {
                 let progress = job.step(input, meter);
@@ -809,6 +976,8 @@ impl NativeCallJob {
                 source,
                 output,
                 position,
+                detached_workspace,
+                release_source,
             } => {
                 let prepared = {
                     let source = meter.string(source)?;
@@ -819,8 +988,15 @@ impl NativeCallJob {
                     })
                 };
                 let Some((chunk, width)) = prepared else {
-                    let source = meter.take_vm_source(output)?;
-                    self.phase = NativePhase::CompileVm { source, output };
+                    let source_value = meter.take_vm_source(output)?;
+                    if release_source {
+                        meter.release(source)?;
+                    }
+                    self.phase = NativePhase::CompileVm {
+                        source: source_value,
+                        output,
+                        detached_workspace,
+                    };
                     return Ok(Progress::Continue);
                 };
                 meter.work(1)?;
@@ -832,18 +1008,50 @@ impl NativeCallJob {
                     source,
                     output,
                     position: position + width,
+                    detached_workspace,
+                    release_source,
                 };
                 Ok(Progress::Continue)
             }
+            NativePhase::ReadVmEntry {
+                ref mut job,
+                workspace: detached_workspace,
+            } => match job.step(detached_workspace, meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(Value::String(source)) => {
+                    let (capacity, codepoints) = {
+                        let source_value = meter.string(source)?;
+                        (source_value.bytes.len(), source_value.len())
+                    };
+                    let output = meter.allocate_vm(capacity)?;
+                    meter.vm_source_mut(output)?.codepoints = codepoints;
+                    self.phase = NativePhase::CreateVm {
+                        source,
+                        output,
+                        position: 0,
+                        detached_workspace: Some(detached_workspace),
+                        release_source: true,
+                    };
+                    Ok(Progress::Continue)
+                }
+                Progress::Done(_) => Err(Error::internal("VM entry read returned a non-string")),
+            },
             NativePhase::CompileVm {
                 ref mut source,
                 output,
+                detached_workspace,
             } => {
                 let text = std::str::from_utf8(&source.bytes)
                     .map_err(|_| Error::internal("VM source is not valid UTF-8"))?;
                 let (child, program) = meter.compile_nested(text, CompileLimits::default())?;
                 let source = std::mem::take(source);
-                meter.complete_vm_create(output, source, child, Box::new(program))?;
+                meter.complete_vm_create(
+                    output,
+                    source,
+                    child,
+                    Box::new(program),
+                    detached_workspace,
+                )?;
                 self.phase = NativePhase::Ready(Value::Vm(output));
                 Ok(Progress::Continue)
             }
@@ -943,6 +1151,11 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
+            NativePhase::TakeVm { target } => {
+                let workspace = meter.take_vm_workspace(target)?;
+                self.finished = true;
+                Ok(Progress::Done(ReturnPayload::Value(Value::Vfs(workspace))))
+            }
             NativePhase::TerminateVm { target } => {
                 meter.terminate_vm(target)?;
                 self.finished = true;
@@ -978,11 +1191,28 @@ impl Trace for NativeCallJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         match &self.phase {
             NativePhase::Input(job) => job.trace_handles(visitor),
-            NativePhase::CreateVm { source, output, .. } => {
+            NativePhase::CreateVm {
+                source,
+                output,
+                detached_workspace,
+                ..
+            } => {
                 source.trace_handles(visitor);
                 output.trace_handles(visitor);
+                detached_workspace.trace_handles(visitor);
             }
-            NativePhase::CompileVm { output, .. } => output.trace_handles(visitor),
+            NativePhase::ReadVmEntry { job, workspace } => {
+                job.trace_handles(visitor);
+                workspace.trace_handles(visitor);
+            }
+            NativePhase::CompileVm {
+                output,
+                detached_workspace,
+                ..
+            } => {
+                output.trace_handles(visitor);
+                detached_workspace.trace_handles(visitor);
+            }
             NativePhase::RunVm(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),
@@ -996,10 +1226,13 @@ impl Trace for NativeCallJob {
             NativePhase::Conversion(job) => job.trace_handles(visitor),
             NativePhase::Wrap(job) => job.trace_handles(visitor),
             NativePhase::Unwrap(job) => job.trace_handles(visitor),
-            NativePhase::TerminateVm { target } | NativePhase::DisposeVm { target } => {
+            NativePhase::TakeVm { target }
+            | NativePhase::TerminateVm { target }
+            | NativePhase::DisposeVm { target } => {
                 target.trace_handles(visitor);
             }
             NativePhase::Ready(value) => value.trace_handles(visitor),
         }
+        self.workspace_override.trace_handles(visitor);
     }
 }

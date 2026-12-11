@@ -467,6 +467,118 @@ impl Ledger {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn migrate_allocation(
+        &mut self,
+        old: &AllocationReceipt,
+        old_retained_bytes: u64,
+        old_retained_objects: u64,
+        new_route: &AccountRoute,
+        new_bytes: u64,
+        new_objects: u64,
+        allocated_bytes: u64,
+    ) -> Result<(), Error> {
+        let ids = old.route.accounts.iter().chain(
+            new_route
+                .accounts
+                .iter()
+                .filter(|id| !old.route.accounts.contains(id)),
+        );
+        for &id in ids {
+            let in_old = old.route.accounts.contains(&id);
+            let in_new = new_route.accounts.contains(&id);
+            let mut live = 0_i128;
+            let mut objects = 0_i128;
+            if in_old {
+                live += old_retained_bytes as i128 - old.bytes as i128;
+                objects += old_retained_objects as i128 - old.objects as i128;
+            }
+            if in_new {
+                live += new_bytes as i128;
+                objects += new_objects as i128;
+            }
+            let account = self.account(id)?;
+            let projected_live = account.live_heap_bytes as i128 + live;
+            let projected_objects = account.heap_objects as i128 + objects;
+            let projected_allocation =
+                account.allocation_bytes as i128 + if in_new { allocated_bytes as i128 } else { 0 };
+            let error = if projected_live < 0 || projected_objects < 0 {
+                Some(Error::internal(
+                    "account migration would make live resources negative",
+                ))
+            } else if projected_live > account.limits.max_live_heap_bytes as i128 {
+                Some(Error::resource(
+                    ResourceKind::LiveHeapBytes,
+                    id,
+                    "live heap limit exceeded",
+                ))
+            } else if projected_objects > account.limits.max_heap_objects as i128 {
+                Some(Error::resource(
+                    ResourceKind::HeapObjects,
+                    id,
+                    "heap object limit exceeded",
+                ))
+            } else if projected_allocation > u64::MAX as i128 {
+                Some(Error::resource(
+                    ResourceKind::AllocationBytes,
+                    id,
+                    "allocation accounting overflow",
+                ))
+            } else if account
+                .limits
+                .max_allocation_bytes
+                .is_some_and(|limit| projected_allocation > limit as i128)
+            {
+                Some(Error::resource(
+                    ResourceKind::AllocationBytes,
+                    id,
+                    "allocation limit exceeded",
+                ))
+            } else {
+                None
+            };
+            if let Some(mut error) = error {
+                error.account = Some(id);
+                return Err(error);
+            }
+        }
+        let ids = old.route.accounts.iter().chain(
+            new_route
+                .accounts
+                .iter()
+                .filter(|id| !old.route.accounts.contains(id)),
+        );
+        for &id in ids {
+            let in_old = old.route.accounts.contains(&id);
+            let in_new = new_route.accounts.contains(&id);
+            let mut live = 0_i128;
+            let mut objects = 0_i128;
+            if in_old {
+                live += old_retained_bytes as i128 - old.bytes as i128;
+                objects += old_retained_objects as i128 - old.objects as i128;
+            }
+            if in_new {
+                live += new_bytes as i128;
+                objects += new_objects as i128;
+            }
+            let account = &mut self.accounts[id];
+            account.live_heap_bytes = if live >= 0 {
+                account.live_heap_bytes + live as u64
+            } else {
+                account.live_heap_bytes - (-live) as u64
+            };
+            account.heap_objects = if objects >= 0 {
+                account.heap_objects + objects as u64
+            } else {
+                account.heap_objects - (-objects) as u64
+            };
+            if in_new {
+                account.allocation_bytes += allocated_bytes;
+            }
+        }
+        Ok(())
+    }
+
     fn check_integer_bits(&self, route: &AccountRoute, bits: u32) -> Result<(), Error> {
         for &id in &route.accounts {
             if bits > self.account(id)?.limits.max_integer_bits {
@@ -1298,7 +1410,11 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
-    pub fn allocate_workspace(&mut self, owner: AccountId) -> Result<Handle, Error> {
+    fn allocate_workspace_with_attachment(
+        &mut self,
+        owner: AccountId,
+        attachment: WorkspaceAttachment,
+    ) -> Result<Handle, Error> {
         if owner != self.current_account() {
             return Err(Error::internal(
                 "workspace owner must be the current account",
@@ -1319,22 +1435,113 @@ impl<'a> Meter<'a> {
             objects: 1,
         };
         let workspace = VirtualFileSystem {
-            attachment: WorkspaceAttachment::Attached(WorkspaceOwner(owner)),
+            attachment,
             ..VirtualFileSystem::default()
         };
         Ok(self.heap.insert(index, Object::Vfs(workspace), receipt))
     }
 
+    pub fn allocate_workspace(&mut self, owner: AccountId) -> Result<Handle, Error> {
+        self.allocate_workspace_with_attachment(
+            owner,
+            WorkspaceAttachment::Attached(WorkspaceOwner(owner)),
+        )
+    }
+
+    pub fn allocate_detached_workspace(&mut self) -> Result<Handle, Error> {
+        self.allocate_workspace_with_attachment(
+            self.current_account(),
+            WorkspaceAttachment::Detached,
+        )
+    }
+
+    pub fn require_detached_workspace(&self, handle: Handle) -> Result<(), Error> {
+        if self.heap.vfs(handle)?.attachment() == WorkspaceAttachment::Detached {
+            Ok(())
+        } else {
+            Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VFS handle is not a valid detached workspace",
+            ))
+        }
+    }
+
     pub fn workspace(&self, handle: Handle) -> Result<&VirtualFileSystem, Error> {
         let workspace = self.heap.vfs(handle)?;
-        if workspace.attachment()
-            != (WorkspaceAttachment::Attached(WorkspaceOwner(self.current_account())))
-        {
-            return Err(Error::internal(
-                "workspace is not attached to the current VM",
-            ));
+        match workspace.attachment() {
+            WorkspaceAttachment::Attached(WorkspaceOwner(owner))
+                if owner == self.current_account() => {}
+            WorkspaceAttachment::Detached => {}
+            WorkspaceAttachment::Attached(_) | WorkspaceAttachment::Consumed => {
+                return Err(Error::internal(
+                    "workspace is not attached to the current VM",
+                ));
+            }
         }
         Ok(workspace)
+    }
+
+    pub fn consume_workspace_for_vm(
+        &mut self,
+        source: Handle,
+        owner: AccountId,
+    ) -> Result<Handle, Error> {
+        self.require_detached_workspace(source)?;
+        let (file_count, storage_octets) = {
+            let source_workspace = self.heap.vfs(source)?;
+            (
+                source_workspace.file_count() as u64,
+                source_workspace.storage_octets(),
+            )
+        };
+        let mut max_file_octets = 0;
+        for index in 0..file_count as usize {
+            self.work(1)?;
+            max_file_octets =
+                max_file_octets.max(self.heap.vfs(source)?.files[index].text.bytes.len() as u64);
+        }
+        let mut target_route = self.ledger.route(&[owner])?;
+        self.swap_route(&mut target_route);
+        let result = (|| {
+            self.check_workspace_growth(0, file_count, 0, max_file_octets, 0, storage_octets)?;
+            let old_receipt = {
+                let (workspace, receipt) = self.heap.vfs_with_receipt_mut(source)?;
+                if workspace.attachment() != WorkspaceAttachment::Detached {
+                    return Err(Error::new(
+                        ErrorKind::RuntimeError,
+                        "VFS handle is not a valid detached workspace",
+                    ));
+                }
+                receipt.clone()
+            };
+            let index = self.heap.reserve_slot()?;
+            if let Err(error) = self.ledger.migrate_allocation(
+                &old_receipt,
+                WORKSPACE_OVERHEAD_BYTES,
+                1,
+                &self.route,
+                old_receipt.bytes,
+                1,
+                WORKSPACE_OVERHEAD_BYTES,
+            ) {
+                self.heap.cancel_reservation(index);
+                return Err(error);
+            }
+            let mut workspace = {
+                let (source, receipt) = self.heap.vfs_with_receipt_mut(source)?;
+                receipt.bytes = WORKSPACE_OVERHEAD_BYTES;
+                source.consume()
+            };
+            workspace.attachment = WorkspaceAttachment::Attached(WorkspaceOwner(owner));
+            let receipt = AllocationReceipt {
+                route: self.route.clone(),
+                bytes: old_receipt.bytes,
+                objects: 1,
+            };
+            Ok(self.heap.insert(index, Object::Vfs(workspace), receipt))
+        })();
+        self.swap_route(&mut target_route);
+        result
     }
 
     pub fn check_workspace_growth(
@@ -1832,17 +2039,22 @@ impl<'a> Meter<'a> {
         source: StringValue,
         child: AccountId,
         program: Box<crate::compiler::CompiledProgram>,
+        detached_workspace: Option<Handle>,
     ) -> Result<(), Error> {
-        let mut route = self.ledger.route(&[child])?;
-        self.swap_route(&mut route);
-        let workspace = self.allocate_workspace(child);
-        self.swap_route(&mut route);
+        let workspace = match detached_workspace {
+            Some(workspace) => self.consume_workspace_for_vm(workspace, child),
+            None => {
+                let mut route = self.ledger.route(&[child])?;
+                self.swap_route(&mut route);
+                let workspace = self.allocate_workspace(child);
+                self.swap_route(&mut route);
+                workspace
+            }
+        };
         let workspace = match workspace {
             Ok(workspace) => workspace,
             Err(error) => {
-                self.swap_route(&mut route);
                 let disposed = program.dispose(self);
-                self.swap_route(&mut route);
                 disposed?;
                 self.retire_nested_target(child)?;
                 return Err(error);
@@ -1912,6 +2124,12 @@ impl<'a> Meter<'a> {
                 "VM is not runnable",
             ));
         }
+        if vm.workspace.is_none() {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM does not have an attached workspace",
+            ));
+        }
         let child = vm
             .child_account
             .ok_or_else(|| Error::internal("VM child account is missing"))?;
@@ -1921,10 +2139,12 @@ impl<'a> Meter<'a> {
             .ok_or_else(|| Error::internal("VM program is missing"))?;
         let execution = vm.execution.take();
         let input = std::mem::take(&mut vm.input);
-        let workspace = vm
-            .workspace
-            .take()
-            .ok_or_else(|| Error::internal("VM workspace is missing"))?;
+        let workspace = vm.workspace.take().ok_or_else(|| {
+            Error::new(
+                ErrorKind::RuntimeError,
+                "VM does not have an attached workspace",
+            )
+        })?;
         vm.state = VmState::Running;
         let route = self.ledger.route(&[child])?;
         Ok(VmRunParts {
@@ -1953,6 +2173,49 @@ impl<'a> Meter<'a> {
         vm.workspace = Some(workspace);
         vm.state = state;
         Ok(())
+    }
+
+    pub fn take_vm_workspace(&mut self, handle: Handle) -> Result<Handle, Error> {
+        let workspace = {
+            let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+            if !matches!(
+                vm.state,
+                VmState::Done | VmState::Error | VmState::ResourceExhausted | VmState::Terminated
+            ) {
+                return Err(Error::new(
+                    ErrorKind::RuntimeError,
+                    "VM workspace can only be taken from a terminal VM",
+                ));
+            }
+            vm.workspace.ok_or_else(|| {
+                Error::new(
+                    ErrorKind::RuntimeError,
+                    "VM does not have an attached workspace",
+                )
+            })?
+        };
+        let old_receipt = self.heap.vfs_with_receipt_mut(workspace)?.1.clone();
+        let target_route = self.route.clone();
+        self.ledger.migrate_allocation(
+            &old_receipt,
+            0,
+            0,
+            &target_route,
+            old_receipt.bytes,
+            old_receipt.objects,
+            0,
+        )?;
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        vm.workspace = None;
+        if let Some(execution) = vm.execution.as_mut()
+            && execution.take_workspace() != Some(workspace)
+        {
+            return Err(Error::internal("VM execution workspace is inconsistent"));
+        }
+        let (vfs, receipt) = self.heap.vfs_with_receipt_mut(workspace)?;
+        vfs.detach();
+        receipt.route = target_route;
+        Ok(workspace)
     }
 
     pub fn terminate_vm(&mut self, handle: Handle) -> Result<(), Error> {

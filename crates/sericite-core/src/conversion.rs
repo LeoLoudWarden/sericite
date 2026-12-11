@@ -222,9 +222,13 @@ impl ConversionJob {
                     !meter.sequence(handle)?.elements.is_empty()
                 }
                 Some(Value::Dict(handle)) => !meter.dict(handle)?.is_empty(),
-                Some(Value::Function(_) | Value::Schema(_) | Value::Record(_) | Value::Vm(_)) => {
-                    true
-                }
+                Some(
+                    Value::Function(_)
+                    | Value::Schema(_)
+                    | Value::Record(_)
+                    | Value::Vm(_)
+                    | Value::Vfs(_),
+                ) => true,
             })),
             ConversionKind::Int => match value {
                 None => ConversionPhase::Ready(Value::BigInt(meter.allocate_bigint(0)?)),

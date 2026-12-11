@@ -329,6 +329,7 @@ mod tests {
                 Value::Vm(target),
                 &[0],
                 &registers,
+                true,
                 &mut meter,
             )
             .unwrap_err();
@@ -400,6 +401,7 @@ mod allocation_tests {
             Value::Vm(target),
             &[0],
             &registers,
+            true,
             &mut meter,
         )
         .unwrap();
