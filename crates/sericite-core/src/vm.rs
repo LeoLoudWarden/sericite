@@ -372,6 +372,23 @@ impl RegisterVm {
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         meter.workspace(workspace)?;
+        Self::with_optional_workspace(program, Some(workspace), meter)
+    }
+
+    pub(crate) fn prepare_exec(
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        let mut vm = Self::with_optional_workspace(program, None, meter)?;
+        release_owned(vm.owned.take(), meter)?;
+        Ok(vm)
+    }
+
+    fn with_optional_workspace(
+        program: &CompiledProgram,
+        workspace: Option<Handle>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
         let mut root = Frame::allocate(
             FrameCode::Root(program.identity()),
             &program.code,
@@ -446,7 +463,7 @@ impl RegisterVm {
             trace,
             input: VirtualInput::default(),
             waiting_input: false,
-            workspace: Some(workspace),
+            workspace,
             stdout: VirtualStdout::default(),
             receipts,
             instructions_retired: 0,
@@ -510,6 +527,46 @@ impl RegisterVm {
 
     pub(crate) fn restore_stdout(&mut self, stdout: VirtualStdout) {
         self.stdout = stdout;
+    }
+
+    pub(crate) fn install_exec_module(&mut self, module: ModuleEnvironment) {
+        for (index, slot) in self.registers.iter_mut().enumerate() {
+            if index >= module.bindings().len() {
+                break;
+            }
+            *slot = module.binding(index as u32);
+        }
+        self.module = module;
+    }
+
+    pub(crate) fn exec_module(&self) -> &ModuleEnvironment {
+        &self.module
+    }
+
+    pub(crate) fn reserve_exec_history(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        self.module.reserve_history(1, meter)
+    }
+
+    pub(crate) fn inherit_exec(
+        &mut self,
+        old: Option<&mut RegisterVm>,
+        old_program: Box<CompiledProgram>,
+        input: VirtualInput,
+        workspace: Handle,
+    ) {
+        if let Some(old) = old {
+            debug_assert!(old.done);
+            debug_assert!(!old.input.has_storage());
+            let old_workspace = old.take_workspace();
+            debug_assert_eq!(old_workspace, Some(workspace));
+            self.owned = old.owned.take();
+            self.stdout = old.take_stdout();
+            let history = old.module.take_history();
+            self.module.adopt_history(history);
+        }
+        self.module.push_history_reserved(old_program);
+        self.input = input;
+        self.workspace = Some(workspace);
     }
 
     fn root_registers(&self) -> &[Option<Value>] {
@@ -660,8 +717,10 @@ impl RegisterVm {
     }
 
     pub fn register(&self, program: &CompiledProgram, name: &str) -> Option<Value> {
-        let index = program.variable(name)? as usize;
-        self.root_registers().get(index).copied().flatten()
+        match program.variable(name) {
+            Some(index) => self.root_registers().get(index as usize).copied().flatten(),
+            None => self.module.named_binding(name),
+        }
     }
 
     pub(crate) fn gc_variable(
@@ -760,6 +819,14 @@ impl RegisterVm {
             return Self::frame_live_slot(code, &root.registers, root.pc, remaining);
         }
         None
+    }
+
+    pub(crate) fn gc_module_binding(&self, index: usize) -> Option<Option<Value>> {
+        self.module.gc_binding(index)
+    }
+
+    pub(crate) fn gc_history_constant(&self, index: usize) -> Option<Value> {
+        self.module.gc_history_constant(index)
     }
 
     pub(crate) fn trace_for_program(
@@ -2419,6 +2486,7 @@ impl RegisterVm {
                     code,
                     &mut self.registers,
                     &mut self.frame_receipts,
+                    meter,
                 )?;
                 self.done = true;
                 self.instructions_retired += 1;
@@ -2550,6 +2618,10 @@ impl RegisterVm {
             || self.module.has_receipts()
     }
 
+    pub(crate) fn pop_code_history(&mut self) -> Option<Box<CompiledProgram>> {
+        self.module.pop_program()
+    }
+
     pub(crate) fn detach_caller(&mut self) -> Option<Frame> {
         if self.callers.is_none() {
             return self.root_frame.take().map(|frame| *frame);
@@ -2600,6 +2672,9 @@ impl RegisterVm {
         release_receipts(std::mem::take(&mut self.receipts), meter)?;
         while let Some(receipt) = self.module.pop_receipt() {
             meter.release_scratch(receipt);
+        }
+        while let Some(program) = self.module.pop_program() {
+            program.dispose(meter)?;
         }
         self.input.release(meter);
         Ok(())

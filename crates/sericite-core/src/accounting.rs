@@ -657,6 +657,68 @@ pub(crate) struct VmDisposalParts {
     pub(crate) released_bytes: u64,
 }
 
+pub(crate) trait ScratchContext {
+    fn current_account(&self) -> AccountId;
+    fn work(&mut self, amount: u64) -> Result<(), Error>;
+    fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error>;
+    fn grow_scratch(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        additional: u64,
+    ) -> Result<(), Error>;
+    fn release_scratch(&mut self, receipt: AllocationReceipt);
+}
+
+pub(crate) struct ScratchMeter<'a> {
+    ledger: &'a mut Ledger,
+    route: AccountRoute,
+}
+
+impl<'a> ScratchMeter<'a> {
+    pub(crate) fn new(ledger: &'a mut Ledger, route: AccountRoute) -> Self {
+        Self { ledger, route }
+    }
+}
+
+impl ScratchContext for ScratchMeter<'_> {
+    fn current_account(&self) -> AccountId {
+        self.route.accounts[0]
+    }
+
+    fn work(&mut self, amount: u64) -> Result<(), Error> {
+        self.ledger.charge(&self.route, Charge::work(amount))
+    }
+
+    fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error> {
+        self.ledger
+            .charge(&self.route, Charge::allocation(bytes, 0))?;
+        Ok(AllocationReceipt {
+            route: self.route.clone(),
+            bytes,
+            objects: 0,
+        })
+    }
+
+    fn grow_scratch(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        additional: u64,
+    ) -> Result<(), Error> {
+        let bytes = receipt
+            .bytes
+            .checked_add(additional)
+            .ok_or_else(|| Error::internal("scratch allocation size overflow"))?;
+        self.ledger
+            .charge(&receipt.route, Charge::allocation(additional, 0))?;
+        receipt.bytes = bytes;
+        Ok(())
+    }
+
+    fn release_scratch(&mut self, receipt: AllocationReceipt) {
+        self.ledger.release(&receipt);
+    }
+}
+
 pub struct Meter<'a> {
     pub(crate) ledger: &'a mut Ledger,
     pub(crate) heap: &'a mut Heap,
@@ -2084,6 +2146,15 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    pub(crate) fn vm_target_route(&self, handle: Handle) -> Result<AccountRoute, Error> {
+        let child = self
+            .heap
+            .vm(handle)?
+            .child_account
+            .ok_or_else(|| Error::internal("VM child account is missing"))?;
+        self.ledger.route(&[child])
+    }
+
     pub(crate) fn vm_input_route(&self, handle: Handle) -> Result<AccountRoute, Error> {
         let child = self
             .heap
@@ -2126,6 +2197,16 @@ impl<'a> Meter<'a> {
     ) -> Result<(), Error> {
         self.heap.vm_with_receipt_mut(handle)?.0.input = input;
         Ok(())
+    }
+
+    pub(crate) fn prepare_vm_exec_history(&mut self, handle: Handle) -> Result<(), Error> {
+        let mut execution = self.heap.vm_with_receipt_mut(handle)?.0.execution.take();
+        let result = match execution.as_deref_mut() {
+            Some(execution) => execution.reserve_exec_history(self),
+            None => Ok(()),
+        };
+        self.heap.vm_with_receipt_mut(handle)?.0.execution = execution;
+        result
     }
 
     pub(crate) fn begin_vm_run(&mut self, handle: Handle) -> Result<VmRunParts, Error> {
@@ -2373,6 +2454,32 @@ impl<'a> Meter<'a> {
         let object = self.heap.remove(handle)?;
         self.ledger.release(&object.receipt);
         Ok(())
+    }
+}
+
+impl ScratchContext for Meter<'_> {
+    fn current_account(&self) -> AccountId {
+        Meter::current_account(self)
+    }
+
+    fn work(&mut self, amount: u64) -> Result<(), Error> {
+        Meter::work(self, amount)
+    }
+
+    fn allocate_scratch(&mut self, bytes: u64) -> Result<AllocationReceipt, Error> {
+        Meter::allocate_scratch(self, bytes)
+    }
+
+    fn grow_scratch(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        additional: u64,
+    ) -> Result<(), Error> {
+        Meter::grow_scratch(self, receipt, additional)
+    }
+
+    fn release_scratch(&mut self, receipt: AllocationReceipt) {
+        Meter::release_scratch(self, receipt);
     }
 }
 

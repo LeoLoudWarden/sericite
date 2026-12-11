@@ -54,6 +54,7 @@ pub struct CompileSession<'a> {
     diagnostic_receipts: Vec<AllocationReceipt>,
     persistent_route: Option<AccountRoute>,
     charge_runtime: bool,
+    exec_mode: bool,
 }
 
 impl<'a> CompileSession<'a> {
@@ -83,6 +84,7 @@ impl<'a> CompileSession<'a> {
             diagnostic_receipts: Vec::new(),
             persistent_route: None,
             charge_runtime: false,
+            exec_mode: false,
         })
     }
 
@@ -839,6 +841,7 @@ fn native_method_signature(method: NativeMethod) -> &'static [&'static str] {
         | NativeMethod::VmDispose
         | NativeMethod::VmTakeFs => &[],
         NativeMethod::VmFeedInput => &["value"],
+        NativeMethod::VmExec => &["source"],
         NativeMethod::VfsReadFile
         | NativeMethod::VfsDeleteFile
         | NativeMethod::VfsMakeDir
@@ -1166,6 +1169,7 @@ impl Parser<'_, '_, '_, '_> {
                     && matches!(
                         self.text(method),
                         "run"
+                            | "exec"
                             | "feed_input"
                             | "terminate"
                             | "dispose"
@@ -3264,7 +3268,13 @@ impl CodeGenerator<'_, '_> {
         parameters: &[String],
     ) -> Result<(), Error> {
         let mut usage = ScopeUse::default();
-        self.validate_declaration_statements(statements, parameters, &mut usage)
+        self.validate_declaration_statements(statements, parameters, &mut usage)?;
+        if self.session.exec_mode && !self.in_function {
+            for name in usage.loaded {
+                self.declare_variable(&name)?;
+            }
+        }
+        Ok(())
     }
 
     fn validate_declaration_statements(
@@ -3335,6 +3345,7 @@ impl CodeGenerator<'_, '_> {
                     parameters: function_parameters,
                     decorators,
                     return_annotation,
+                    body,
                     ..
                 } => {
                     for decorator in decorators {
@@ -3360,6 +3371,13 @@ impl CodeGenerator<'_, '_> {
                         self.scope_read(usage, annotation)?;
                     }
                     self.scope_write(usage, name)?;
+                    if self.session.exec_mode && !self.in_function {
+                        let mut function_usage = ScopeUse::default();
+                        self.validate_declaration_statements(body, &[], &mut function_usage)?;
+                        for loaded in function_usage.loaded {
+                            self.scope_read(usage, &loaded)?;
+                        }
+                    }
                 }
                 StatementKind::Scope { global, names } => {
                     for name in names {
@@ -4302,6 +4320,7 @@ impl CodeGenerator<'_, '_> {
                 let target = self.expression(target)?;
                 let method = match method.as_str() {
                     "run" => NativeMethod::VmRun,
+                    "exec" => NativeMethod::VmExec,
                     "feed_input" => NativeMethod::VmFeedInput,
                     "terminate" => NativeMethod::VmTerminate,
                     "dispose" => NativeMethod::VmDispose,
@@ -5476,6 +5495,15 @@ impl CompiledProgram {
             .ok_or_else(|| Error::internal("function definition is out of bounds"))
     }
 
+    pub(crate) fn constant_count(&self) -> usize {
+        self.code.constants.len()
+            + self
+                .functions
+                .iter()
+                .map(|function| function.code.constants.len())
+                .sum::<usize>()
+    }
+
     pub(crate) fn gc_constant(&self, index: usize) -> Option<Value> {
         let root_len = self.code.constants.len();
         if index < root_len {
@@ -6152,6 +6180,33 @@ impl Meter<'_> {
                 session.release_temporary();
                 drop(session);
                 self.retire_nested_target(child)?;
+                Err(error)
+            }
+        }
+    }
+    pub fn compile_exec(
+        &mut self,
+        target: crate::heap::Handle,
+        source: &str,
+        limits: CompileLimits,
+    ) -> Result<CompiledProgram, Error> {
+        let owner = self.current_account();
+        let persistent_route = self.vm_target_route(target)?;
+        let mut meter = self.reborrow();
+        let identity = meter.next_code_identity();
+        let mut session = CompileSession::nested(
+            meter,
+            owner,
+            identity,
+            limits,
+            source.len(),
+            persistent_route,
+        )?;
+        session.exec_mode = true;
+        match compile_inner(source, &mut session) {
+            Ok(program) => Ok(program),
+            Err(error) => {
+                session.release_temporary();
                 Err(error)
             }
         }

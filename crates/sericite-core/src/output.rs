@@ -73,16 +73,21 @@ pub(crate) struct StdoutReader {
     ordered: Option<Box<OutputChunk>>,
     consumed: Option<Box<OutputChunk>>,
     len: usize,
+    restore_len: usize,
+    skip: usize,
     chunk_position: usize,
 }
 
 impl StdoutReader {
-    pub(crate) fn new(stdout: VirtualStdout) -> Self {
+    pub(crate) fn new(stdout: VirtualStdout, offset: usize) -> Self {
+        debug_assert!(offset <= stdout.len);
         Self {
             pending: stdout.newest,
             ordered: None,
             consumed: None,
-            len: stdout.len,
+            len: stdout.len - offset,
+            restore_len: stdout.len,
+            skip: offset,
             chunk_position: 0,
         }
     }
@@ -98,6 +103,27 @@ impl StdoutReader {
         self.pending = chunk.previous.take();
         chunk.previous = self.ordered.take();
         self.ordered = Some(chunk);
+        true
+    }
+
+    pub(crate) fn skip_step(&mut self) -> bool {
+        if self.skip == 0 {
+            return false;
+        }
+        let chunk = self
+            .ordered
+            .as_ref()
+            .expect("stdout offset must leave a chunk to skip");
+        if self.skip < chunk.len {
+            self.chunk_position = self.skip;
+            self.skip = 0;
+            return true;
+        }
+        self.skip -= chunk.len;
+        let mut chunk = self.ordered.take().unwrap();
+        self.ordered = chunk.previous.take();
+        chunk.previous = self.consumed.take();
+        self.consumed = Some(chunk);
         true
     }
 
@@ -141,7 +167,7 @@ impl StdoutReader {
         let newest = Self::prepend(self.pending.take(), processed);
         VirtualStdout {
             newest,
-            len: self.len,
+            len: self.restore_len,
         }
     }
 }

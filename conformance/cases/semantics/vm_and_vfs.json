@@ -25,6 +25,21 @@
       "name": "child_compile_error_can_be_caught_by_parent",
       "source": "try:\n    VM('value = lambda: 1')\nexcept syntax_error:\n    print('invalid child')\n",
       "expected": {"state": "done", "stdout": "invalid child\n"}
+    },
+    {
+      "name": "exec_reads_existing_names_and_preserves_intermediate_bindings",
+      "source": "vm = VM('not_run = 99')\nfirst = vm.exec('value = 40')\nsecond = vm.exec('other = 2')\nthird = vm.exec('print(value + other)')\nretained = vm.run()\nprint(first == '', second == '', third == retained)\nprint(retained, end='')\n",
+      "expected": {"state": "done", "stdout": "True True True\n42\n"}
+    },
+    {
+      "name": "exec_preserves_retained_stdout_while_run_returns_the_whole_buffer",
+      "source": "vm = VM(\"print('old')\")\nprint(vm.run(), end='')\nprint(vm.exec(\"print('new')\"), end='')\nprint(vm.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "old\nnew\nold\nnew\n"}
+    },
+    {
+      "name": "exec_preserves_queued_input_and_workspace",
+      "source": "vm = VM(\"write_file('/state', 'initial')\")\nvm.run()\nvm.feed_input('queued')\nprint(vm.exec(\"value = input()\\nwrite_file('/state', value)\\nprint(read_file('/state'))\"), end='')\nreturned = vm.take_fs()\nprint(returned.read_file('/state'))\n",
+      "expected": {"state": "done", "stdout": "queued\nqueued\n"}
     }
   ]
 }

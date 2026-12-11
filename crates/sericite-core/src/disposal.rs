@@ -517,6 +517,9 @@ impl DisposalJob {
                 } else if let Some(workspace) = execution.take_workspace() {
                     self.queue.execution(execution)?;
                     self.queue.object(workspace)?;
+                } else if let Some(program) = execution.pop_code_history() {
+                    self.queue.execution(execution)?;
+                    self.queue.program(program)?;
                 }
             }
             DisposalPart::Input(mut input) => {

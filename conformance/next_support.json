@@ -123,6 +123,10 @@
     "explicit_raise_can_be_caught",
     "missing_key_and_index_have_distinct_errors",
     "child_compile_error_can_be_caught_by_parent",
+    "exec_reuses_module_bindings",
+    "exec_reads_existing_names_and_preserves_intermediate_bindings",
+    "exec_preserves_retained_stdout_while_run_returns_the_whole_buffer",
+    "exec_preserves_queued_input_and_workspace",
     "input_single_value_strips_lf",
     "input_strips_crlf",
     "input_preserves_empty_line",
@@ -195,7 +199,6 @@
     "package_relative_import_uses_definition_module": "missing_modules",
     "package_and_file_with_same_name_are_rejected": "missing_modules",
     "unwrap_is_a_shallow_copy": "missing_builtin_methods",
-    "granted_function_retains_definition_environment": "missing_addons",
-    "exec_reuses_module_bindings": "missing_exec"
+    "granted_function_retains_definition_environment": "missing_addons"
   }
 }

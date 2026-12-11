@@ -1,4 +1,4 @@
-use crate::accounting::{AccountRoute, Meter};
+use crate::accounting::{AccountRoute, AllocationReceipt, Meter, ScratchMeter};
 use crate::compiler::{CompileLimits, CompiledProgram};
 use crate::conversion::{ConversionJob, ConversionKind};
 use crate::dict::DictBuildJob;
@@ -8,6 +8,7 @@ use crate::input::{FeedInputJob, InputJob, VirtualInput};
 use crate::isa::{NATIVE_MISSING_ARGUMENT, NativeFunction, NativeMethod};
 use crate::job::Progress;
 use crate::metered::CreatedObjects;
+use crate::module::ModuleEnvironment;
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::record::{UnwrapJob, WrapJob};
 use crate::trace::Trace;
@@ -28,6 +29,7 @@ struct VmRunJob {
     workspace: Handle,
     reader: Option<StdoutReader>,
     output: Option<Handle>,
+    output_offset: usize,
     settle_state: VmState,
 }
 
@@ -74,8 +76,30 @@ impl VmRunJob {
             workspace,
             reader: None,
             output: None,
+            output_offset: 0,
             settle_state: VmState::Done,
         })
+    }
+
+    fn from_exec(
+        target: Handle,
+        route: AccountRoute,
+        program: Box<CompiledProgram>,
+        execution: Box<RegisterVm>,
+        workspace: Handle,
+        output_offset: usize,
+    ) -> Self {
+        Self {
+            target,
+            route,
+            program: Some(program),
+            execution: Some(execution),
+            workspace,
+            reader: None,
+            output: None,
+            output_offset,
+            settle_state: VmState::Done,
+        }
     }
 
     fn settle(&mut self, meter: &mut Meter<'_>, state: VmState) -> Result<(), Error> {
@@ -104,7 +128,7 @@ impl VmRunJob {
             .as_mut()
             .ok_or_else(|| Error::internal("VM execution is missing"))?
             .take_stdout();
-        let reader = StdoutReader::new(stdout);
+        let reader = StdoutReader::new(stdout, self.output_offset);
         let length = reader.len();
         match meter.allocate_string(length) {
             Ok(output) => {
@@ -133,6 +157,10 @@ impl VmRunJob {
                 .as_mut()
                 .ok_or_else(|| Error::internal("VM stdout reader is missing"))?;
             if reader.reverse_step() {
+                meter.work(1)?;
+                return Ok(Progress::Continue);
+            }
+            if reader.skip_step() {
                 meter.work(1)?;
                 return Ok(Progress::Continue);
             }
@@ -243,6 +271,256 @@ impl VmRunJob {
 }
 
 #[derive(Debug)]
+struct VmExecJob {
+    target: Handle,
+    source: Handle,
+    source_copy: Option<StringValue>,
+    source_receipt: Option<AllocationReceipt>,
+    source_position: usize,
+    program: Option<Box<CompiledProgram>>,
+    execution: Option<Box<RegisterVm>>,
+    output_offset: usize,
+    run: Option<VmRunJob>,
+}
+
+impl VmExecJob {
+    fn new(target: Handle, source: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        let vm = meter.vm(target)?;
+        let valid = match vm.state() {
+            VmState::Ready => vm.execution.is_none(),
+            VmState::Done => vm.execution.as_deref().is_some_and(RegisterVm::is_done),
+            _ => false,
+        };
+        if !valid {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM exec currently requires an undelivered or completed execution",
+            ));
+        }
+        if vm.workspace().is_none() {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "cannot exec into a VM without an attached VFS",
+            ));
+        }
+        let output_offset = vm
+            .execution
+            .as_deref()
+            .map_or(0, |execution| execution.stdout().len());
+        Ok(Self {
+            target,
+            source,
+            source_copy: None,
+            source_receipt: None,
+            source_position: 0,
+            program: None,
+            execution: None,
+            output_offset,
+            run: None,
+        })
+    }
+
+    fn prepare_execution(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let mut route = meter.vm_target_route(self.target)?;
+        meter.swap_route(&mut route);
+        let has_old_execution = meter.vm(self.target)?.execution.is_some();
+        let prepared = (|| {
+            let mut environment = {
+                let route = meter.route.clone();
+                let heap = &*meter.heap;
+                let ledger = &mut *meter.ledger;
+                let vm = heap.vm(self.target)?;
+                let old_program = vm
+                    .program
+                    .as_deref()
+                    .ok_or_else(|| Error::internal("VM program is missing"))?;
+                let program = self
+                    .program
+                    .as_deref()
+                    .ok_or_else(|| Error::internal("exec program is missing"))?;
+                let old = vm
+                    .execution
+                    .as_deref()
+                    .map(|execution| (old_program, execution.exec_module()));
+                let mut scratch = ScratchMeter::new(ledger, route);
+                ModuleEnvironment::prepare_exec(old, program, &mut scratch)?
+            };
+            if !has_old_execution {
+                environment.reserve_history(1, meter)?;
+            }
+            let program = self
+                .program
+                .as_deref()
+                .ok_or_else(|| Error::internal("exec program is missing"))?;
+            let mut execution = match RegisterVm::prepare_exec(program, meter) {
+                Ok(execution) => execution,
+                Err(error) => {
+                    environment.release_unused(meter);
+                    return Err(error);
+                }
+            };
+            execution.install_exec_module(environment);
+            Ok(Box::new(execution))
+        })();
+        meter.swap_route(&mut route);
+        self.execution = Some(prepared?);
+        Ok(())
+    }
+
+    fn commit(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let mut route = meter.vm_target_route(self.target)?;
+        meter.swap_route(&mut route);
+        let reserved = meter.prepare_vm_exec_history(self.target);
+        meter.swap_route(&mut route);
+        reserved?;
+        let parts = meter.begin_vm_run(self.target)?;
+        let mut old_execution = parts.execution;
+        let mut execution = self
+            .execution
+            .take()
+            .ok_or_else(|| Error::internal("prepared exec execution is missing"))?;
+        execution.inherit_exec(
+            old_execution.as_deref_mut(),
+            parts.program,
+            parts.input,
+            parts.workspace,
+        );
+        if let Some(old_execution) = old_execution {
+            old_execution.dispose(meter)?;
+        }
+        let program = self
+            .program
+            .take()
+            .ok_or_else(|| Error::internal("exec program is missing"))?;
+        self.run = Some(VmRunJob::from_exec(
+            self.target,
+            parts.route,
+            program,
+            execution,
+            parts.workspace,
+            self.output_offset,
+        ));
+        Ok(())
+    }
+
+    fn copy_source_step(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if self.source_copy.is_none() {
+            let length = meter.string(self.source)?.bytes.len();
+            let mut receipt = meter.allocate_scratch(length as u64)?;
+            let mut bytes = Vec::new();
+            if bytes.try_reserve_exact(length).is_err() {
+                meter.release_scratch(receipt);
+                return Err(Error::resource(
+                    crate::error::ResourceKind::LiveHeapBytes,
+                    meter.current_account(),
+                    "VM exec source allocation failed",
+                ));
+            }
+            let actual = bytes.capacity() as u64;
+            if actual > length as u64
+                && let Err(error) = meter.grow_scratch(&mut receipt, actual - length as u64)
+            {
+                meter.release_scratch(receipt);
+                return Err(error);
+            }
+            self.source_copy = Some(StringValue {
+                bytes,
+                codepoints: 0,
+            });
+            self.source_receipt = Some(receipt);
+            return Ok(());
+        }
+        let prepared = {
+            let source = meter.string(self.source)?;
+            source
+                .next_codepoint(self.source_position)
+                .map(|(_, width)| {
+                    let mut chunk = [0_u8; 4];
+                    chunk[..width].copy_from_slice(
+                        &source.bytes[self.source_position..self.source_position + width],
+                    );
+                    (chunk, width)
+                })
+        };
+        if let Some((chunk, width)) = prepared {
+            meter.work(1)?;
+            let output = self.source_copy.as_mut().unwrap();
+            output.bytes.extend_from_slice(&chunk[..width]);
+            output.codepoints += 1;
+            self.source_position += width;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if let Some(run) = &mut self.run {
+            let result = run.step(meter);
+            if result.is_err() {
+                self.run = None;
+            }
+            return result;
+        }
+        if self.program.is_none() {
+            if self.source_copy.is_none()
+                || self.source_position < meter.string(self.source)?.bytes.len()
+            {
+                self.copy_source_step(meter)?;
+                return Ok(Progress::Continue);
+            }
+            let source = self.source_copy.take().unwrap();
+            let receipt = self.source_receipt.take().unwrap();
+            let text = std::str::from_utf8(&source.bytes)
+                .map_err(|_| Error::internal("VM exec source is not valid UTF-8"))?;
+            let compiled = meter.compile_exec(self.target, text, CompileLimits::default());
+            meter.release_scratch(receipt);
+            self.program = Some(Box::new(compiled?));
+            return Ok(Progress::Continue);
+        }
+        if self.execution.is_none() {
+            self.prepare_execution(meter)?;
+            return Ok(Progress::Continue);
+        }
+        self.commit(meter)?;
+        Ok(Progress::Continue)
+    }
+
+    fn abort(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(run) = self.run.take() {
+            return run.abort(meter);
+        }
+        let execution = match self.execution.take() {
+            Some(execution) => execution.dispose(meter),
+            None => Ok(()),
+        };
+        let program = match self.program.take() {
+            Some(program) => program.dispose(meter),
+            None => Ok(()),
+        };
+        if let Some(receipt) = self.source_receipt.take() {
+            meter.release_scratch(receipt);
+        }
+        execution.and(program)
+    }
+}
+
+impl Trace for VmExecJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.source.trace_handles(visitor);
+        if let Some(run) = &self.run {
+            run.trace_handles(visitor);
+            return;
+        }
+        self.program.trace_handles(visitor);
+        if let (Some(program), Some(execution)) = (&self.program, &self.execution) {
+            execution.trace_for_program(program, visitor);
+        } else {
+            self.execution.trace_handles(visitor);
+        }
+    }
+}
+
+#[derive(Debug)]
 struct ValueRenderJob {
     job: PrintJob,
     sink: TextRenderSink,
@@ -310,6 +588,7 @@ enum NativePhase {
         detached_workspace: Option<Handle>,
     },
     RunVm(VmRunJob),
+    ExecVm(VmExecJob),
     WorkspaceQuery(WorkspaceQueryJob),
     WorkspaceMutation(WorkspaceMutationJob),
     MakeDir(MakeDirJob),
@@ -780,6 +1059,24 @@ impl NativeCallJob {
             meter.work(1)?;
             return Err(Error::type_error("invalid native method arguments"));
         }
+        if method == NativeMethod::VmExec {
+            meter.work(1)?;
+            if arguments.len() != 1 {
+                return Err(Error::type_error("exec requires one string argument"));
+            }
+            let target = target
+                .as_vm()
+                .ok_or_else(|| Error::type_error("native method requires a VM handle"))?;
+            let source = Self::argument(arguments, registers, 0)?
+                .as_string()
+                .ok_or_else(|| Error::type_error("VM.exec source must be a string"))?;
+            return Ok(Self {
+                phase: NativePhase::ExecVm(VmExecJob::new(target, source, meter)?),
+                finished: false,
+                waiting_input: false,
+                workspace_override: None,
+            });
+        }
         if method == NativeMethod::VmFeedInput {
             if arguments.len() != 1 {
                 return Err(Error::type_error("feed_input requires one string argument"));
@@ -882,6 +1179,7 @@ impl NativeCallJob {
                 detached_workspace.trace_handles(visitor);
             }
             NativePhase::RunVm(job) => job.target.trace_handles(visitor),
+            NativePhase::ExecVm(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),
             NativePhase::MakeDir(job) => job.trace_handles(visitor),
@@ -923,6 +1221,7 @@ impl NativeCallJob {
             NativePhase::ReadVmEntry { job, .. } => job.abort(meter),
             NativePhase::CompileVm { output, .. } => meter.release(output),
             NativePhase::RunVm(job) => job.abort(meter),
+            NativePhase::ExecVm(mut job) => job.abort(meter),
             NativePhase::WorkspaceQuery(job) => job.abort(meter),
             NativePhase::WorkspaceMutation(job) => job.abort(meter),
             NativePhase::MakeDir(job) => job.abort(meter),
@@ -1064,6 +1363,13 @@ impl NativeCallJob {
                 Err(error) => {
                     self.phase = NativePhase::Ready(Value::None);
                     Err(error)
+                }
+            },
+            NativePhase::ExecVm(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
             NativePhase::WorkspaceQuery(ref mut job) => match job.step(workspace, meter)? {
@@ -1214,6 +1520,7 @@ impl Trace for NativeCallJob {
                 detached_workspace.trace_handles(visitor);
             }
             NativePhase::RunVm(job) => job.trace_handles(visitor),
+            NativePhase::ExecVm(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),
             NativePhase::MakeDir(job) => job.trace_handles(visitor),

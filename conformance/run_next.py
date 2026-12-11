@@ -24,7 +24,6 @@ UNSUPPORTED_REASONS = {
     "missing_builtin_methods",
     "missing_modules",
     "missing_addons",
-    "missing_exec",
 }
 ERROR_KINDS = {
     1: "resource_exhausted",

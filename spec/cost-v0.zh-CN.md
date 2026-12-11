@@ -373,6 +373,16 @@ VM 对象保存独立源码缓冲，基础逻辑字节为：
 
 `vm.run()` 每个外部 step 推进一个子 VM slice。StdoutReader 每步反转一个固定 64 字节输出块，准备每块计父 work 1；每向结果 String 写入一个 UTF-8 字节计父 work 1，并按新码点检查父文本上限。子 print 已计 output，返回字符串本身不再次产生 stdout。
 
+`vm.exec()` 使用同一嵌套执行成本，另有以下投递费用：
+
+- 源码临时副本每个码点计调用方 work 1，编译结束后释放临时容量；
+- 外部模块读取名的预声明使用普通 compile work；新程序常量与 CodeUnit 从分配起归目标 AccountRoute，运行编译 work 不计入目标；
+- 模块准备每次新旧名字比较及每个实际保存名字各计目标 work 1，绑定槽、名字槽和 UTF-8 容量按实际值入账；
+- 投递后的根帧复用普通初始化成本，空 `owned` 预分配在提交前释放；命名环境提交每个当前变量计目标 work 1；
+- 旧代码历史按 `size_of::<Box<CompiledProgram>>() * actual_capacity` 持收据，历史常量和 CodeUnit 本身沿用各自原有成本，不重复分配。
+
+返回新增 stdout 时，旧前缀每跳过一个完整或部分输出块计父 work 1；只有新增字节复制到结果 String。模块绑定与历史常量分别作为独立 GC 游标项逐条计量。
+
 显式 dispose 保留固定 64 字节 tombstone，累计分配和 output 不退款。子执行器先于子程序销毁，嵌套 VM 复用同一增量路径。
 
 ### 输入

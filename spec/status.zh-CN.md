@@ -11,8 +11,8 @@
 | 编译与寄存器执行 | 自有 lexer/parser、CodeUnit、显式 continuation、函数帧和异常展开已接入 | 条件表达式、模块和部分内建尚未接入；嵌套编译可计费中止，但尚未提升为外部可恢复 continuation |
 | 数值与文本 | 任意精度整数、binary64、自有解析/渲染、基础 Unicode 字符串已接入 | 完整字符串方法和格式化尚未接入 |
 | 容器与深语义 | list/tuple/dict、迭代、解构、推导式、深比较和安全渲染已接入 | `range`、封闭值方法集合及 NaN dict 键身份边界尚未收口 |
-| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 代码身份已建立；跨模块及授予函数的 home 尚未建立 |
-| 嵌套 VM | 构造时编译、运行、输入、状态、终止、销毁和祖先配额已接入 | `exec`、完整输出配置、addon 和调试尚未接入 |
+| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 持久代码身份与历史已建立；跨模块及授予函数的 home 尚未建立 |
+| 嵌套 VM | 构造时编译、运行、基础 `exec`、输入、状态、终止、销毁和祖先配额已接入 | 复杂 `exec` 状态恢复、跨代码旧函数、完整输出配置、addon 和调试尚未接入 |
 | IO 与工作区 | 虚拟输入/输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | output writer 和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
 | 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入和关闭；Python 通过 Wasmtime 执行同一构件 | 尚无稳定 Python 包、CLI 或 JS 宿主接口 |
@@ -28,7 +28,7 @@
 | `run()` | 已接入 | 驱动目标并返回当前保留 stdout；等待输入时保留现场 |
 | `run(inputs)` | 未接入 | 当前 `run` 不接受参数 |
 | `feed_input(value)` | 已接入 | 排队输入并唤醒等待目标，不隐式执行目标 |
-| `exec(source)` | 未接入 | 持久模块环境和代码身份已建立，投递与状态提交协议尚未接入 |
+| `exec(source)` | 已接入（基础路径） | 支持尚未运行的 Ready 与正常 Done；按名保留模块绑定和代码历史，保留 input/stdout/VFS/账户，返回本次新增 stdout；等待输入、错误恢复和跨代码旧函数尚未接入 |
 | `stdout()` | 未接入 | 当前只能由 `run()` 返回输出 |
 | `terminate()` | 已接入 | 可终止 Ready/WaitingInput；终态调用按既有规则处理 |
 | `dispose()` | 已接入 | 增量递归销毁并保留失效句柄语义 |
@@ -58,7 +58,7 @@
 
 按后续实现顺序，优先处理：
 
-1. 持久模块环境、稳定代码身份和 `VM.exec`；
+1. 完整 `VM.exec` 状态恢复、跨代码旧函数与生命周期收口；
 2. `stdout`、`buffer_output`、`run(inputs)` 和自定义子限额；
 3. addon、定义方 home、调用方路由和 output writer；
 4. 模块、包、缓存和相对导入；
