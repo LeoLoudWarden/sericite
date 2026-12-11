@@ -185,17 +185,17 @@
   "unsupported": {
     "comprehension_scope_does_not_replace_outer_name": "missing_ranges",
     "dict_comprehension_keeps_last_duplicate_value": "missing_ranges",
-    "conditional_expression_only_evaluates_selected_branch": "missing_functions_and_conditional_expressions",
-    "constructors_and_range_follow_closed_interfaces": "missing_constructors_ranges_strings_and_containers",
-    "string_split_join_and_replace": "missing_strings_containers_and_methods",
-    "dict_views_preserve_insertion_order": "missing_dicts_and_dict_views",
-    "list_and_tuple_structural_search": "missing_containers_and_methods",
-    "default_argument_is_evaluated_once": "missing_list_methods",
-    "successful_module_is_cached_per_vm": "missing_modules_members_and_strings",
-    "package_relative_import_uses_definition_module": "missing_modules_and_vfs",
-    "package_and_file_with_same_name_are_rejected": "missing_modules_and_vfs",
-    "unwrap_is_a_shallow_copy": "missing_list_methods",
-    "granted_function_retains_definition_environment": "missing_nested_vm_addons_functions_and_strings",
-    "exec_reuses_module_bindings": "missing_nested_vm_exec_and_general_print"
+    "conditional_expression_only_evaluates_selected_branch": "missing_conditional_expressions",
+    "constructors_and_range_follow_closed_interfaces": "missing_ranges",
+    "string_split_join_and_replace": "missing_builtin_methods",
+    "dict_views_preserve_insertion_order": "missing_builtin_methods",
+    "list_and_tuple_structural_search": "missing_builtin_methods",
+    "default_argument_is_evaluated_once": "missing_builtin_methods",
+    "successful_module_is_cached_per_vm": "missing_modules",
+    "package_relative_import_uses_definition_module": "missing_modules",
+    "package_and_file_with_same_name_are_rejected": "missing_modules",
+    "unwrap_is_a_shallow_copy": "missing_builtin_methods",
+    "granted_function_retains_definition_environment": "missing_addons",
+    "exec_reuses_module_bindings": "missing_exec"
   }
 }

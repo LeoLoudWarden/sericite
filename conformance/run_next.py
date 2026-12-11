@@ -18,6 +18,14 @@ from case_format import (
 ROOT = Path(__file__).resolve().parent.parent
 SUPPORT = Path(__file__).resolve().parent / "next_support.json"
 SUPPORT_KEYS = {"format", "supported", "unsupported"}
+UNSUPPORTED_REASONS = {
+    "missing_ranges",
+    "missing_conditional_expressions",
+    "missing_builtin_methods",
+    "missing_modules",
+    "missing_addons",
+    "missing_exec",
+}
 ERROR_KINDS = {
     1: "resource_exhausted",
     2: "conversion_error",
@@ -52,9 +60,7 @@ INTEGER_BITS = 20_000
 OUTPUT_OCTETS = 1024 * 1024
 
 
-def validate_support(
-    raw: Any, cases: list[tuple[Path, dict[str, Any]]]
-) -> set[str]:
+def validate_support(raw: Any, cases: list[tuple[Path, dict[str, Any]]]) -> set[str]:
     document = require_mapping(raw, str(SUPPORT))
     unknown = set(document) - SUPPORT_KEYS
     if unknown:
@@ -77,10 +83,16 @@ def validate_support(
         reason = require_string(reason, f"{SUPPORT}.unsupported[{name!r}]")
         if not reason:
             raise CaseError(f"{SUPPORT}.unsupported[{name!r}] must not be empty")
+        if reason not in UNSUPPORTED_REASONS:
+            raise CaseError(
+                f"{SUPPORT}.unsupported[{name!r}] has unknown reason code: {reason!r}"
+            )
     unsupported = set(unsupported_items)
     overlap = supported & unsupported
     if overlap:
-        raise CaseError(f"cases have duplicate support classifications: {sorted(overlap)}")
+        raise CaseError(
+            f"cases have duplicate support classifications: {sorted(overlap)}"
+        )
     known = {case["name"] for _, case in cases}
     declared = supported | unsupported
     unknown_names = declared - known
@@ -173,7 +185,9 @@ def main() -> int:
         print(f"{failed} of {len(selected)} next cases failed", file=sys.stderr)
         return 1
     unsupported = len(cases) - len(selected)
-    print(f"PASS: {len(selected)} next conformance cases; {unsupported} explicitly unsupported")
+    print(
+        f"PASS: {len(selected)} next conformance cases; {unsupported} explicitly unsupported"
+    )
     return 0
 
 

@@ -1,0 +1,52 @@
+# 覆盖视图
+
+本文帮助实现者判断“哪些公开主题已有可执行证据，下一步缺什么”。精确到用例的支持状态以 [`next_support.json`](next_support.json) 和 `run_next.py` 的实际输出为准；本文按主题解释覆盖，不用通过数量代替语言完成率。
+
+## 证据层级
+
+- **共享语义用例**：参考引擎和新引擎都执行同一 JSON，比较 stdout、状态和错误。这是跨实现行为证据。
+- **Rust 治理测试**：验证增量收费、预算边界、GC、销毁、原子提交和内存归属。它不能替代脚本级语义用例。
+- **符号化治理用例**：`cases/governance/` 中的目标描述，当前不由 `run_next.py` 执行，不计为通过。
+- **未充分迁移**：旧版已有更多公开行为测试，但尚未全部转成共享 JSON。一个主题有用例通过，不表示该主题的所有公开边界都已覆盖。
+
+## 按公开主题查看
+
+| 主题 | 共享语义证据 | 主要 Rust 治理证据 | 当前缺口 |
+|---|---|---|---|
+| 标量、整数和浮点 | `minimal_integer_execution`、`values_and_operators`、`scalar_truthiness_and_comparison`、`floats_and_numeric_conversion` | 精确 work/内存边界、确定性对照、长运算中止和清理 | 当前清单无未支持项，但旧数值测试仍未全量迁移 |
+| 基础字符串 | `basic_strings` 及部分序列、输出用例 | 拼接、比较、文本限制、UTF-8 输出和中止清理 | 字符串方法、f-string 与完整格式化 |
+| 控制流 | `basic_control_flow`、`control_flow` | 跳转修补、循环配额和退休指令 | 条件表达式 |
+| list / tuple | `sequences` 及深语义用例 | 容量、浅拷贝、切片、部分结果释放和 GC | list/tuple 方法 |
+| dict | `dictionaries`、`deep_semantics` | 碰撞、增量扩容、探针成本和循环回收 | dict 方法 |
+| 迭代与解构 | `iteration` | 列表活视图、dict 快照、嵌套目标和切片中止 | `range` 及其相关公开组合 |
+| 推导式 | `comprehensions` | 独立作用域、增长配额、每片 GC 和销毁 | 依赖 `range` 的共享用例 |
+| 函数与闭包 | `functions_basic`、`functions_and_closures` | 参数绑定、显式帧栈、默认值、捕获、递归和每片 GC | 共享 JSON 尚未覆盖旧函数测试的全部边界 |
+| record / schema / 契约 | `records` | 结构契约、宽度检查、诊断标签、构造中止和回收 | 诊断与跨层行为的共享覆盖仍需扩充 |
+| 错误与异常 | `errors` | 静态过滤、跨帧展开、异常 record、finally、资源来源和清理 | 旧异常矩阵尚未全部迁入共享 JSON |
+| print / input / stdout | `output`、`input` | 输出配额、参数预检、等待恢复、逐片副作用和输入内存 | output writer、完整 VM 输出配置 |
+| 嵌套 VM | `native_vm_handles`、`nested_vm`、`nested_vm_state` | 编译归属、祖先配额、输入、销毁、后代槽和状态 | `exec`、`stdout`、`run(inputs)`、子限额、addon、调试接口 |
+| 文件、目录和分离 VFS | `vfs_*` 系列 | 准备—提交、递归操作、失败所有权、账户净迁移和每片 GC | 宿主侧完整 VFS 句柄 API 不在当前共享语料中 |
+| 模块与包 | `modules` 中 3 个用例均明确未支持 | 尚无可据此宣称模块已实现的证据 | 文件/包解析、相对导入、缓存、失败恢复 |
+| 通用内建和值方法 | 构造、转换、`str/repr` 等部分覆盖 | 对应长操作和错误路径有 Rust 测试 | `range` 及封闭方法集合尚未补齐 |
+| f-string 与格式化 | 尚无共享 JSON 覆盖 | 不以数值渲染测试代替格式化语言证据 | 插值、转换符、动态格式说明符及格式化语法 |
+| 单步、断点、快照与观察 | 尚无共享 JSON 覆盖 | 现有 GC/销毁测试不等于调试接口证据 | 公开调试与观察语义尚未实现 |
+| 宿主 FFI / addon | addon 相关共享用例明确未支持 | 当前 Rust 测试不构成宿主 FFI 覆盖 | 函数授予、home/caller、宿主深拷贝和异常契约 |
+
+## 当前未支持原因
+
+`unsupported` 只允许下列原因代码。数量是当前清单快照，实现相应能力并实际通过用例后，应与清单一同更新。
+
+| 原因代码 | 用例数 | 含义 |
+|---|---:|---|
+| `missing_ranges` | 3 | `range` 尚未实现，阻塞构造器及两个推导式组合用例 |
+| `missing_conditional_expressions` | 1 | 条件表达式尚未实现 |
+| `missing_builtin_methods` | 5 | list/tuple/dict/str 的公开方法尚未补齐 |
+| `missing_modules` | 3 | 模块、包和相对导入尚未实现 |
+| `missing_addons` | 1 | 函数授予与定义方环境尚未实现 |
+| `missing_exec` | 1 | VM 会话内继续投递源码尚未实现 |
+
+## 如何更新
+
+新增共享用例时，先确认参考引擎通过，再把它恰好加入 `supported` 或 `unsupported`。只有新引擎通过 WASM 实际执行后才能列为 `supported`；改变原因代码时同步更新本文。
+
+增加一个主题的少量用例不代表该主题完成。判断主题收口时，还要检查旧公开手册和旧测试是否仍有未迁移的可见行为，以及 Rust 治理测试是否覆盖预算、中途失败、GC 和销毁。

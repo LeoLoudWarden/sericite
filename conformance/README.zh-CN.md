@@ -27,9 +27,9 @@ python -m unittest discover -s conformance -p 'test_*.py'
 `next_support.json` 必须对全部共享语义用例进行且只进行一次分类：
 
 - `supported`：本轮必须在 WASM 新引擎上实际执行并通过；
-- `unsupported`：尚未实现的功能，值为非空原因代码，不计入通过数，也不伪装成成功。
+- `unsupported`：尚未实现的功能，值为封闭集合中的原因代码，不计入通过数，也不伪装成成功。原因分类和按公开手册组织的证据见[覆盖视图](coverage.zh-CN.md)。
 
-清单存在未知名字、重复分类、遗漏分类或空原因时，运行器在执行前失败。新增共享用例后必须同步分类，因此不能用默认跳过悄悄扩大未验证范围。当前 `run_next.py` 只执行 `semantics/`；`governance/` 的符号化文档尚未由它解释，已实现的治理行为仍由 Rust 测试验证。
+清单存在未知名字、重复分类、遗漏分类、空原因或未知原因代码时，运行器在执行前失败。新增共享用例后必须同步分类，因此不能用默认跳过悄悄扩大未验证范围。当前 `run_next.py` 只执行 `semantics/`；`governance/` 的符号化文档尚未由它解释，已实现的治理行为仍由 Rust 测试验证。
 
 ## 语义用例格式
 
@@ -62,6 +62,8 @@ python -m unittest discover -s conformance -p 'test_*.py'
 `expected` 支持 `state`、`stdout`、`error_kind`、`error_message`，以及字符串数组 `error_message_contains`、`error_message_excludes`。未列出的字段不检查；没有 `error_kind` 表示不应出现 Sericite 错误。旧宿主错误文本不应成为共享契约，只有稳定、安全且确有必要时才断言消息。
 
 ## 覆盖与变更
+
+[覆盖视图](coverage.zh-CN.md)按公开手册主题区分共享语义、Rust 治理证据、未实现和未充分迁移；通过数量不代表对应主题已经完整。
 
 用例按语言主题分文件，优先覆盖公开手册、边界条件和跨 VM 行为，不迁移依赖 `_contexts`、旧 opcode、旧配额字段或旧成本数字的 Python 内部测试。
 
