@@ -142,6 +142,7 @@ pub struct VmObject {
     pub(crate) execution: Option<Box<RegisterVm>>,
     pub(crate) input: VirtualInput,
     pub(crate) workspace: Option<Handle>,
+    pub(crate) buffer_output: bool,
 }
 
 impl VmObject {
@@ -159,6 +160,10 @@ impl VmObject {
 
     pub fn workspace(&self) -> Option<Handle> {
         self.workspace
+    }
+
+    pub fn buffer_output(&self) -> bool {
+        self.buffer_output
     }
 }
 

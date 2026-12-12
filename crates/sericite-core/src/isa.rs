@@ -68,6 +68,7 @@ pub enum NativeMethod {
     VmRun,
     VmExec,
     VmFeedInput,
+    VmStdout,
     VmTerminate,
     VmDispose,
     VmTakeFs,

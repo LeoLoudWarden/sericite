@@ -19,13 +19,39 @@ struct OutputChunk {
     previous: Option<Box<OutputChunk>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct VirtualStdout {
     newest: Option<Box<OutputChunk>>,
     len: usize,
+    buffer_output: bool,
+}
+
+impl Default for VirtualStdout {
+    fn default() -> Self {
+        Self {
+            newest: None,
+            len: 0,
+            buffer_output: true,
+        }
+    }
 }
 
 impl VirtualStdout {
+    pub fn with_buffering(buffer_output: bool) -> Self {
+        Self {
+            buffer_output,
+            ..Self::default()
+        }
+    }
+
+    pub fn buffer_output(&self) -> bool {
+        self.buffer_output
+    }
+
+    pub fn set_buffer_output(&mut self, buffer_output: bool) {
+        self.buffer_output = buffer_output;
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }
@@ -49,6 +75,9 @@ impl VirtualStdout {
     }
 
     pub(crate) fn write_byte(&mut self, byte: u8) {
+        if !self.buffer_output {
+            return;
+        }
         if self
             .newest
             .as_ref()
@@ -74,6 +103,7 @@ pub(crate) struct StdoutReader {
     consumed: Option<Box<OutputChunk>>,
     len: usize,
     restore_len: usize,
+    buffer_output: bool,
     skip: usize,
     chunk_position: usize,
 }
@@ -81,12 +111,14 @@ pub(crate) struct StdoutReader {
 impl StdoutReader {
     pub(crate) fn new(stdout: VirtualStdout, offset: usize) -> Self {
         debug_assert!(offset <= stdout.len);
+        let buffer_output = stdout.buffer_output;
         Self {
             pending: stdout.newest,
             ordered: None,
             consumed: None,
             len: stdout.len - offset,
             restore_len: stdout.len,
+            buffer_output,
             skip: offset,
             chunk_position: 0,
         }
@@ -168,6 +200,7 @@ impl StdoutReader {
         VirtualStdout {
             newest,
             len: self.restore_len,
+            buffer_output: self.buffer_output,
         }
     }
 }

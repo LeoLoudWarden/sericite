@@ -12,8 +12,8 @@
 | 数值与文本 | 任意精度整数、binary64、自有解析/渲染、基础 Unicode 字符串已接入 | 完整字符串方法和格式化尚未接入 |
 | 容器与深语义 | list/tuple/dict、迭代、解构、推导式、深比较和安全渲染已接入 | `range`、封闭值方法集合及 NaN dict 键身份边界尚未收口 |
 | 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home 与混合代码帧已接入；跨模块及授予函数的 home 尚未建立 |
-| 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、输入、终止、销毁和祖先配额已接入 | 完整输出配置、addon 和调试尚未接入 |
-| IO 与工作区 | 虚拟输入/输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | output writer 和完整宿主 VFS 句柄 API 尚未接入 |
+| 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入 | output writer、addon 和调试尚未接入 |
+| IO 与工作区 | 虚拟输入/输出、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | output writer 和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
 | 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入和关闭；Python 通过 Wasmtime 执行同一构件 | 尚无稳定 Python 包、CLI 或 JS 宿主接口 |
 
@@ -26,16 +26,16 @@
 | `VM(source)` | 已接入 | 构造时复制并编译源码，使用独立空工作区 |
 | `VM(entry_file=path, fs=workspace)` | 已接入 | 从分离 VFS 读取入口，成功创建后排他移入 |
 | `run()` | 已接入 | 驱动目标并返回当前保留 stdout；等待输入时保留现场 |
-| `run(inputs)` | 未接入 | 当前 `run` 不接受参数 |
+| `run(inputs)` | 已接入 | 接受 list/tuple；整批校验、复制和计量完成后一次入队，再按普通 `run` 驱动 |
 | `feed_input(value)` | 已接入 | 排队输入并唤醒等待目标，不隐式执行目标 |
 | `exec(source)` | 已接入 | Ready/WaitingInput/Done/Error/ResourceExhausted 可投递；编译与准备失败保留旧现场；保留模块绑定、代码历史、input/stdout/VFS/账户，支持旧函数与闭包，返回本次新增 stdout |
-| `stdout()` | 未接入 | 当前只能由 `run()` 返回输出 |
+| `stdout()` | 已接入 | 不驱动目标，按调用方账户复制当前保留输出；Disposed/Running 拒绝 |
 | `terminate()` | 已接入 | 可终止 Ready/WaitingInput；终态调用按既有规则处理 |
 | `dispose()` | 已接入 | 增量递归销毁并保留失效句柄语义 |
 | `take_fs()` | 已接入 | 仅从允许的终态排他取回工作区 |
 | `step()` / `step_instruction()` | 未接入 | 不作为当前脚本接口 |
 | `snapshot()` / 断点接口 | 未接入 | 安全快照与断点尚未接入 |
-| `buffer_output` | 未接入 | 当前始终保留输出 |
+| `buffer_output` | 已接入 | 默认 true；false 时仍计 output octets，但不保留文本，run/exec/stdout 返回空串，配置跨 exec 保留 |
 | 自定义子限额选项 | 未接入 | 子账户当前继承父账户配置 |
 | `addons` | 未接入 | 函数授予和 caller/home 路由尚未建立 |
 | `output_writer` | 未接入 | 等待授予函数与输出回调语义 |
@@ -58,7 +58,7 @@
 
 按后续实现顺序，优先处理：
 
-1. `stdout`、`buffer_output`、`run(inputs)` 和自定义子限额；
+1. 自定义子限额选项；
 2. addon、定义方 home、调用方路由和 output writer；
 3. 模块、包、缓存和相对导入；
 4. `range`、条件表达式、封闭值方法和完整格式化；

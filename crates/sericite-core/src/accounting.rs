@@ -646,6 +646,7 @@ pub(crate) struct VmRunParts {
     pub(crate) input: crate::input::VirtualInput,
     pub(crate) workspace: Handle,
     pub(crate) route: AccountRoute,
+    pub(crate) buffer_output: bool,
 }
 
 pub(crate) struct VmDisposalParts {
@@ -2053,6 +2054,7 @@ impl<'a> Meter<'a> {
             execution: None,
             input: crate::input::VirtualInput::default(),
             workspace: None,
+            buffer_output: true,
         };
         if vm.source.bytes.try_reserve_exact(source_capacity).is_err() {
             self.ledger.rollback(&self.route, requested);
@@ -2099,6 +2101,52 @@ impl<'a> Meter<'a> {
             return Ok(None);
         };
         Ok(execution.register(program, name))
+    }
+
+    pub(crate) fn set_vm_buffer_output(
+        &mut self,
+        handle: Handle,
+        buffer_output: bool,
+    ) -> Result<(), Error> {
+        self.heap.vm_with_receipt_mut(handle)?.0.buffer_output = buffer_output;
+        Ok(())
+    }
+
+    pub(crate) fn take_vm_stdout(
+        &mut self,
+        handle: Handle,
+    ) -> Result<crate::output::VirtualStdout, Error> {
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        if matches!(
+            vm.state,
+            VmState::Allocated | VmState::Running | VmState::Disposed
+        ) {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM stdout is not available in its current state",
+            ));
+        }
+        Ok(vm
+            .execution
+            .as_deref_mut()
+            .map(|execution| execution.take_stdout())
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn restore_vm_stdout(
+        &mut self,
+        handle: Handle,
+        stdout: crate::output::VirtualStdout,
+    ) -> Result<(), Error> {
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        if let Some(execution) = vm.execution.as_deref_mut() {
+            execution.restore_stdout(stdout);
+            return Ok(());
+        }
+        if stdout.is_empty() {
+            return Ok(());
+        }
+        Err(Error::internal("VM execution is missing"))
     }
 
     pub fn vm_source_mut(&mut self, handle: Handle) -> Result<&mut StringValue, Error> {
@@ -2190,6 +2238,30 @@ impl<'a> Meter<'a> {
         result
     }
 
+    pub(crate) fn append_vm_input(
+        &mut self,
+        handle: Handle,
+        lines: &mut crate::metered::MeteredVec<crate::input::InputLine>,
+    ) -> Result<(), Error> {
+        let mut input = {
+            let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+            if matches!(vm.state, VmState::Running | VmState::Disposed) {
+                return Err(Error::new(
+                    crate::error::ErrorKind::RuntimeError,
+                    "VM cannot accept input in its current state",
+                ));
+            }
+            std::mem::take(&mut vm.input)
+        };
+        let result = input.append_metered(lines, self);
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        vm.input = input;
+        if result.is_ok() && vm.state == VmState::WaitingInput {
+            vm.state = VmState::Ready;
+        }
+        result
+    }
+
     pub(crate) fn restore_vm_input(
         &mut self,
         handle: Handle,
@@ -2248,6 +2320,7 @@ impl<'a> Meter<'a> {
             input,
             workspace,
             route,
+            buffer_output: vm.buffer_output,
         })
     }
 

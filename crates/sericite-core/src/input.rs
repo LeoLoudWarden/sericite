@@ -4,6 +4,7 @@ use crate::accounting::{AccountRoute, AllocationReceipt, Meter};
 use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::heap::Handle;
 use crate::job::Progress;
+use crate::metered::MeteredVec;
 use crate::trace::Trace;
 use crate::value::Value;
 
@@ -58,6 +59,45 @@ impl VirtualInput {
             bytes: std::mem::take(&mut line.bytes),
             receipt: line.receipt.take(),
         });
+        Ok(())
+    }
+
+    pub(crate) fn append_metered(
+        &mut self,
+        lines: &mut MeteredVec<InputLine>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let additional = lines.len();
+        if additional != 0 && self.lines.capacity() - self.lines.len() < additional {
+            let old_capacity = self.lines.capacity();
+            let requested = additional as u64 * size_of::<InputLine>() as u64;
+            let mut receipt = meter.allocate_scratch(requested)?;
+            if self.lines.try_reserve_exact(additional).is_err() {
+                meter.release_scratch(receipt);
+                return Err(Error::resource(
+                    ResourceKind::LiveHeapBytes,
+                    meter.current_account(),
+                    "input queue allocation failed",
+                ));
+            }
+            let actual =
+                (self.lines.capacity() - old_capacity) as u64 * size_of::<InputLine>() as u64;
+            if actual > requested
+                && let Err(error) = meter.grow_scratch(&mut receipt, actual - requested)
+            {
+                self.lines.shrink_to(old_capacity);
+                meter.release_scratch(receipt);
+                return Err(error);
+            }
+            self.queue_receipts.push(receipt);
+        }
+        let (values, receipt) = std::mem::take(lines).into_parts();
+        for line in values {
+            self.lines.push_back(line);
+        }
+        if let Some(receipt) = receipt {
+            meter.release_scratch(receipt);
+        }
         Ok(())
     }
 
@@ -186,6 +226,149 @@ impl FeedInputJob {
 }
 
 impl Trace for FeedInputJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.source.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug)]
+struct PendingInputLine {
+    line: InputLine,
+    position: usize,
+}
+
+#[derive(Debug)]
+pub struct FeedBatchJob {
+    target: Handle,
+    source: Handle,
+    route: AccountRoute,
+    prepared: MeteredVec<InputLine>,
+    current: Option<PendingInputLine>,
+    index: usize,
+    finished: bool,
+}
+
+impl FeedBatchJob {
+    pub fn new(target: Handle, source: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        if matches!(
+            meter.vm(target)?.state(),
+            crate::heap::VmState::Running | crate::heap::VmState::Disposed
+        ) {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM cannot accept input in its current state",
+            ));
+        }
+        Ok(Self {
+            target,
+            source,
+            route: meter.vm_input_route(target)?,
+            prepared: MeteredVec::default(),
+            current: None,
+            index: 0,
+            finished: false,
+        })
+    }
+
+    fn start_line(&mut self, source: Handle, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let (source_len, codepoints) = {
+            let source = meter.string(source)?;
+            (source.bytes.len(), source.len())
+        };
+        meter.work(1)?;
+        meter.check_text_codepoints(codepoints)?;
+        let mut receipt = meter.allocate_scratch(source_len as u64)?;
+        let mut bytes = Vec::new();
+        if bytes.try_reserve_exact(source_len).is_err() {
+            meter.release_scratch(receipt);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                meter.current_account(),
+                "input line allocation failed",
+            ));
+        }
+        let actual = bytes.capacity() as u64;
+        if actual > source_len as u64
+            && let Err(error) = meter.grow_scratch(&mut receipt, actual - source_len as u64)
+        {
+            meter.release_scratch(receipt);
+            return Err(error);
+        }
+        self.current = Some(PendingInputLine {
+            line: InputLine {
+                bytes,
+                receipt: Some(receipt),
+            },
+            position: 0,
+        });
+        Ok(())
+    }
+
+    fn step_metered(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if self.finished {
+            return Err(Error::internal("input batch job has already finished"));
+        }
+        let length = meter.sequence(self.source)?.elements.len();
+        if self.index < length {
+            if self.current.is_none() {
+                let value = meter.sequence(self.source)?.elements[self.index];
+                let source = value.as_string().ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::RuntimeError,
+                        "VM.run inputs must be a list of strings",
+                    )
+                })?;
+                self.start_line(source, meter)?;
+                return Ok(Progress::Continue);
+            }
+            let current = self.current.as_mut().unwrap();
+            let source = meter.sequence(self.source)?.elements[self.index]
+                .as_string()
+                .unwrap();
+            if current.position < meter.string(source)?.bytes.len() {
+                let byte = meter.string(source)?.bytes[current.position];
+                meter.work(1)?;
+                current.line.bytes.push(byte);
+                current.position += 1;
+                return Ok(Progress::Continue);
+            }
+            let current = self.current.take().unwrap();
+            self.prepared.push(current.line, meter)?;
+            self.index += 1;
+            return Ok(Progress::Continue);
+        }
+        meter.append_vm_input(self.target, &mut self.prepared)?;
+        self.finished = true;
+        Ok(Progress::Done(Value::None))
+    }
+
+    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        meter.swap_route(&mut self.route);
+        let result = self.step_metered(meter);
+        meter.swap_route(&mut self.route);
+        result
+    }
+
+    pub fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(current) = self.current.take()
+            && let Some(receipt) = current.line.receipt
+        {
+            meter.release_scratch(receipt);
+        }
+        while let Some(line) = self.prepared.pop() {
+            if let Some(receipt) = line.receipt {
+                meter.release_scratch(receipt);
+            }
+        }
+        if let Some(receipt) = self.prepared.take_receipt() {
+            meter.release_scratch(receipt);
+        }
+        Ok(())
+    }
+}
+
+impl Trace for FeedBatchJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
         self.source.trace_handles(visitor);

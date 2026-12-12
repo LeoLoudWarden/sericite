@@ -4,7 +4,7 @@ use crate::conversion::{ConversionJob, ConversionKind};
 use crate::dict::DictBuildJob;
 use crate::error::{Error, ErrorKind};
 use crate::heap::{Handle, StringValue, VmState};
-use crate::input::{FeedInputJob, InputJob, VirtualInput};
+use crate::input::{FeedBatchJob, FeedInputJob, InputJob, VirtualInput};
 use crate::isa::{NATIVE_MISSING_ARGUMENT, NativeFunction, NativeMethod};
 use crate::job::Progress;
 use crate::metered::CreatedObjects;
@@ -12,13 +12,252 @@ use crate::module::ModuleEnvironment;
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::record::{UnwrapJob, WrapJob};
 use crate::trace::Trace;
-use crate::value::{ReturnPayload, Value};
+use crate::value::{ReturnPayload, SequenceKind, Value};
 use crate::vfs::directory::{ListDirJob, MakeDirJob};
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
 use crate::vfs::transfer::{FileTransferJob, FileTransferKind};
 use crate::vfs::tree::{TreeOperationJob, TreeOperationKind};
 use crate::vfs::{WorkspaceQueryJob, WorkspaceQueryKind};
 use crate::vm::RegisterVm;
+
+#[derive(Debug)]
+struct VmStdoutJob {
+    target: Handle,
+    reader: Option<StdoutReader>,
+    output: Option<Handle>,
+}
+
+impl VmStdoutJob {
+    fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        let stdout = meter.take_vm_stdout(target)?;
+        let reader = StdoutReader::new(stdout, 0);
+        let output = match meter.allocate_string(reader.len()) {
+            Ok(output) => output,
+            Err(error) => {
+                meter.restore_vm_stdout(target, reader.restore())?;
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            target,
+            reader: Some(reader),
+            output: Some(output),
+        })
+    }
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        let result = (|| {
+            let output = self
+                .output
+                .ok_or_else(|| Error::internal("VM stdout output is missing"))?;
+            let reader = self
+                .reader
+                .as_mut()
+                .ok_or_else(|| Error::internal("VM stdout reader is missing"))?;
+            if reader.reverse_step() {
+                meter.work(1)?;
+                return Ok(Progress::Continue);
+            }
+            if let Some(byte) = reader.read_byte() {
+                meter.work(1)?;
+                let codepoints = if byte & 0xc0 == 0x80 {
+                    None
+                } else {
+                    Some(
+                        meter
+                            .string(output)?
+                            .len()
+                            .checked_add(1)
+                            .ok_or_else(|| Error::internal("VM stdout length overflow"))?,
+                    )
+                };
+                if let Some(codepoints) = codepoints {
+                    meter.check_text_codepoints(codepoints)?;
+                }
+                let string = meter.string_mut(output)?;
+                if let Some(codepoints) = codepoints {
+                    string.codepoints = codepoints;
+                }
+                string.bytes.push(byte);
+                return Ok(Progress::Continue);
+            }
+            let reader = self.reader.take().unwrap();
+            meter.restore_vm_stdout(self.target, reader.restore())?;
+            let output = self.output.take().unwrap();
+            Ok(Progress::Done(Value::String(output)))
+        })();
+        if let Err(error) = result {
+            if let Some(output) = self.output.take() {
+                meter.release(output)?;
+            }
+            if let Some(reader) = self.reader.take() {
+                meter.restore_vm_stdout(self.target, reader.restore())?;
+            }
+            return Err(error);
+        }
+        result
+    }
+
+    fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(output) = self.output.take() {
+            meter.release(output)?;
+        }
+        if let Some(reader) = self.reader.take() {
+            meter.restore_vm_stdout(self.target, reader.restore())?;
+        }
+        Ok(())
+    }
+}
+
+impl Trace for VmStdoutJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug)]
+enum VmDriveJob {
+    Run(VmRunJob),
+    Stdout(VmStdoutJob),
+}
+
+impl VmDriveJob {
+    fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        if meter.vm(target)?.state() == VmState::Terminated {
+            Ok(Self::Stdout(VmStdoutJob::new(target, meter)?))
+        } else {
+            Ok(Self::Run(VmRunJob::new(target, meter)?))
+        }
+    }
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        match self {
+            Self::Run(job) => job.step(meter),
+            Self::Stdout(job) => job.step(meter),
+        }
+    }
+
+    fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        match self {
+            Self::Run(job) => job.abort(meter),
+            Self::Stdout(job) => job.abort(meter),
+        }
+    }
+
+    fn trace(&self, visitor: &mut dyn FnMut(Handle)) {
+        match self {
+            Self::Run(job) => job.trace_handles(visitor),
+            Self::Stdout(job) => job.trace_handles(visitor),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct VmRunInputsJob {
+    target: Handle,
+    source: Handle,
+    validation_index: usize,
+    batch: Option<FeedBatchJob>,
+    drive: Option<VmDriveJob>,
+}
+
+impl VmRunInputsJob {
+    fn new(target: Handle, source: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        if !matches!(
+            meter.sequence(source)?.kind(),
+            SequenceKind::List | SequenceKind::Tuple
+        ) {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM.run inputs must be a list of strings",
+            ));
+        }
+        Ok(Self {
+            target,
+            source,
+            validation_index: 0,
+            batch: None,
+            drive: None,
+        })
+    }
+
+    fn validate_step(&mut self, meter: &mut Meter<'_>) -> Result<bool, Error> {
+        let length = meter.sequence(self.source)?.elements.len();
+        if self.validation_index < length {
+            let value = meter.sequence(self.source)?.elements[self.validation_index];
+            meter.work(1)?;
+            if value.as_string().is_none() {
+                return Err(Error::new(
+                    ErrorKind::RuntimeError,
+                    "VM.run inputs must be a list of strings",
+                ));
+            }
+            self.validation_index += 1;
+            return Ok(false);
+        }
+        self.batch = Some(FeedBatchJob::new(self.target, self.source, meter)?);
+        Ok(true)
+    }
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if let Some(drive) = &mut self.drive {
+            let result = drive.step(meter);
+            if result.is_err() {
+                self.drive = None;
+            }
+            return result;
+        }
+        if self.batch.is_none() {
+            if self.validation_index == meter.sequence(self.source)?.elements.len()
+                && matches!(
+                    meter.vm(self.target)?.state(),
+                    VmState::Running | VmState::Disposed
+                )
+            {
+                return Err(Error::new(
+                    ErrorKind::RuntimeError,
+                    "VM cannot accept input in its current state",
+                ));
+            }
+            self.validate_step(meter)?;
+            return Ok(Progress::Continue);
+        }
+        let batch = self.batch.as_mut().unwrap();
+        match batch.step(meter)? {
+            Progress::Continue => Ok(Progress::Continue),
+            Progress::Done(Value::None) => {
+                self.batch = None;
+                self.drive = Some(VmDriveJob::new(self.target, meter)?);
+                Ok(Progress::Continue)
+            }
+            Progress::Done(_) => Err(Error::internal("VM input batch returned a value")),
+        }
+    }
+
+    fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(drive) = self.drive.take() {
+            return drive.abort(meter);
+        }
+        if let Some(batch) = self.batch.take() {
+            return batch.abort(meter);
+        }
+        Ok(())
+    }
+}
+
+impl Trace for VmRunInputsJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.source.trace_handles(visitor);
+        if let Some(batch) = &self.batch {
+            batch.trace_handles(visitor);
+        }
+        if let Some(drive) = &self.drive {
+            drive.trace(visitor);
+        }
+    }
+}
 
 #[derive(Debug)]
 struct VmRunJob {
@@ -40,9 +279,11 @@ impl VmRunJob {
         let execution = parts.execution;
         let input = parts.input;
         let workspace = parts.workspace;
+        let buffer_output = parts.buffer_output;
         let mut route = parts.route;
         let execution = match execution {
             Some(mut execution) => {
+                execution.set_buffer_output(buffer_output);
                 execution.restore_input(input);
                 Some(execution)
             }
@@ -52,6 +293,7 @@ impl VmRunJob {
                 meter.swap_route(&mut route);
                 match created {
                     Ok(mut execution) => {
+                        execution.set_buffer_output(buffer_output);
                         execution.restore_input(input);
                         Some(Box::new(execution))
                     }
@@ -88,7 +330,10 @@ impl VmRunJob {
         execution: Box<RegisterVm>,
         workspace: Handle,
         output_offset: usize,
+        buffer_output: bool,
     ) -> Self {
+        let mut execution = execution;
+        execution.set_buffer_output(buffer_output);
         Self {
             target,
             route,
@@ -401,6 +646,7 @@ impl VmExecJob {
             execution,
             parts.workspace,
             self.output_offset,
+            parts.buffer_output,
         ));
         Ok(())
     }
@@ -583,6 +829,7 @@ enum NativePhase {
     ReadVmEntry {
         job: WorkspaceQueryJob,
         workspace: Handle,
+        buffer_output: bool,
     },
     CompileVm {
         source: StringValue,
@@ -590,6 +837,8 @@ enum NativePhase {
         detached_workspace: Option<Handle>,
     },
     RunVm(VmRunJob),
+    RunVmInputs(VmRunInputsJob),
+    ReadVmStdout(VmStdoutJob),
     ExecVm(VmExecJob),
     WorkspaceQuery(WorkspaceQueryJob),
     WorkspaceMutation(WorkspaceMutationJob),
@@ -680,6 +929,14 @@ impl NativeCallJob {
                 let source = Self::optional_argument(arguments, registers, 0)?;
                 let entry_file = Self::optional_argument(arguments, registers, 1)?;
                 let detached_workspace = Self::optional_argument(arguments, registers, 2)?;
+                let buffer_option = Self::optional_argument(arguments, registers, 3)?;
+                let buffer_output = buffer_option
+                    .map(|value| match value {
+                        Value::Bool(value) => Ok(value),
+                        _ => Err(Error::type_error("VM option buffer_output must be a bool")),
+                    })
+                    .transpose()?
+                    .unwrap_or(true);
                 if source.is_some() == entry_file.is_some() {
                     return Err(Error::type_error(
                         "VM requires exactly one of source and entry_file",
@@ -691,7 +948,8 @@ impl NativeCallJob {
                 meter.work(
                     usize::from(source.is_some()) as u64
                         + usize::from(entry_file.is_some()) as u64
-                        + usize::from(detached_workspace.is_some()) as u64,
+                        + usize::from(detached_workspace.is_some()) as u64
+                        + usize::from(buffer_option.is_some()) as u64,
                 )?;
                 let detached_workspace = detached_workspace
                     .map(|value| {
@@ -711,6 +969,7 @@ impl NativeCallJob {
                     let capacity = source_value.bytes.len();
                     let codepoints = source_value.len();
                     let output = meter.allocate_vm(capacity)?;
+                    meter.set_vm_buffer_output(output, buffer_output)?;
                     meter.vm_source_mut(output)?.codepoints = codepoints;
                     Ok(Self {
                         phase: NativePhase::CreateVm {
@@ -733,6 +992,7 @@ impl NativeCallJob {
                         phase: NativePhase::ReadVmEntry {
                             job: WorkspaceQueryJob::new(WorkspaceQueryKind::ReadFile, path, meter)?,
                             workspace: detached_workspace.expect("entry workspace was checked"),
+                            buffer_output,
                         },
                         finished: false,
                         waiting_input: false,
@@ -1096,6 +1356,44 @@ impl NativeCallJob {
                 workspace_override: None,
             });
         }
+        if method == NativeMethod::VmRun {
+            meter.work(1)?;
+            if arguments.len() > 1 {
+                return Err(Error::type_error("run accepts at most one input batch"));
+            }
+            let target = target
+                .as_vm()
+                .ok_or_else(|| Error::type_error("native method requires a VM handle"))?;
+            let source = match arguments.first() {
+                None | Some(&NATIVE_MISSING_ARGUMENT) => None,
+                Some(_) => Some(Self::argument(arguments, registers, 0)?),
+            };
+            let phase = match source {
+                Some(source) => {
+                    let source =
+                        source
+                            .as_sequence()
+                            .map(|(handle, _)| handle)
+                            .ok_or_else(|| {
+                                Error::new(
+                                    ErrorKind::RuntimeError,
+                                    "VM.run inputs must be a list of strings",
+                                )
+                            })?;
+                    NativePhase::RunVmInputs(VmRunInputsJob::new(target, source, meter)?)
+                }
+                None if meter.vm(target)?.state() == VmState::Terminated => {
+                    NativePhase::ReadVmStdout(VmStdoutJob::new(target, meter)?)
+                }
+                None => NativePhase::RunVm(VmRunJob::new(target, meter)?),
+            };
+            return Ok(Self {
+                phase,
+                finished: false,
+                waiting_input: false,
+                workspace_override: None,
+            });
+        }
         meter.work(1)?;
         if !arguments.is_empty() {
             return Err(Error::type_error("native method takes no arguments"));
@@ -1104,13 +1402,9 @@ impl NativeCallJob {
             .as_vm()
             .ok_or_else(|| Error::type_error("native method requires a VM handle"))?;
         let phase = match method {
-            NativeMethod::VmRun if meter.vm(target)?.state() == VmState::Terminated => {
-                let output = meter.allocate_string(0)?;
-                NativePhase::Ready(Value::String(output))
-            }
-            NativeMethod::VmRun => NativePhase::RunVm(VmRunJob::new(target, meter)?),
+            NativeMethod::VmStdout => NativePhase::ReadVmStdout(VmStdoutJob::new(target, meter)?),
             NativeMethod::VmTakeFs => NativePhase::TakeVm { target },
-            NativeMethod::VmFeedInput => unreachable!(),
+            NativeMethod::VmRun | NativeMethod::VmFeedInput => unreachable!(),
             NativeMethod::VmTerminate => NativePhase::TerminateVm { target },
             NativeMethod::VmDispose => NativePhase::DisposeVm { target },
             _ => unreachable!(),
@@ -1168,7 +1462,7 @@ impl NativeCallJob {
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
             }
-            NativePhase::ReadVmEntry { job, workspace } => {
+            NativePhase::ReadVmEntry { job, workspace, .. } => {
                 job.trace_handles(visitor);
                 workspace.trace_handles(visitor);
             }
@@ -1181,6 +1475,8 @@ impl NativeCallJob {
                 detached_workspace.trace_handles(visitor);
             }
             NativePhase::RunVm(job) => job.target.trace_handles(visitor),
+            NativePhase::RunVmInputs(job) => job.trace_handles(visitor),
+            NativePhase::ReadVmStdout(job) => job.trace_handles(visitor),
             NativePhase::ExecVm(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),
@@ -1223,6 +1519,8 @@ impl NativeCallJob {
             NativePhase::ReadVmEntry { job, .. } => job.abort(meter),
             NativePhase::CompileVm { output, .. } => meter.release(output),
             NativePhase::RunVm(job) => job.abort(meter),
+            NativePhase::RunVmInputs(job) => job.abort(meter),
+            NativePhase::ReadVmStdout(job) => job.abort(meter),
             NativePhase::ExecVm(mut job) => job.abort(meter),
             NativePhase::WorkspaceQuery(job) => job.abort(meter),
             NativePhase::WorkspaceMutation(job) => job.abort(meter),
@@ -1317,6 +1615,7 @@ impl NativeCallJob {
             NativePhase::ReadVmEntry {
                 ref mut job,
                 workspace: detached_workspace,
+                buffer_output,
             } => match job.step(detached_workspace, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(Value::String(source)) => {
@@ -1325,6 +1624,7 @@ impl NativeCallJob {
                         (source_value.bytes.len(), source_value.len())
                     };
                     let output = meter.allocate_vm(capacity)?;
+                    meter.set_vm_buffer_output(output, buffer_output)?;
                     meter.vm_source_mut(output)?.codepoints = codepoints;
                     self.phase = NativePhase::CreateVm {
                         source,
@@ -1365,6 +1665,20 @@ impl NativeCallJob {
                 Err(error) => {
                     self.phase = NativePhase::Ready(Value::None);
                     Err(error)
+                }
+            },
+            NativePhase::RunVmInputs(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
+            NativePhase::ReadVmStdout(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
             NativePhase::ExecVm(ref mut job) => match job.step(meter)? {
@@ -1509,7 +1823,7 @@ impl Trace for NativeCallJob {
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
             }
-            NativePhase::ReadVmEntry { job, workspace } => {
+            NativePhase::ReadVmEntry { job, workspace, .. } => {
                 job.trace_handles(visitor);
                 workspace.trace_handles(visitor);
             }
@@ -1522,6 +1836,8 @@ impl Trace for NativeCallJob {
                 detached_workspace.trace_handles(visitor);
             }
             NativePhase::RunVm(job) => job.trace_handles(visitor),
+            NativePhase::RunVmInputs(job) => job.trace_handles(visitor),
+            NativePhase::ReadVmStdout(job) => job.trace_handles(visitor),
             NativePhase::ExecVm(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),

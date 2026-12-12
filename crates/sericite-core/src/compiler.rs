@@ -804,7 +804,7 @@ struct Argument {
 fn native_function_signature(function: NativeFunction) -> (&'static [&'static str], bool) {
     let signature: &'static [&'static str] = match function {
         NativeFunction::Input | NativeFunction::Vfs | NativeFunction::Dict => &[],
-        NativeFunction::Vm => &["source", "entry_file", "fs"],
+        NativeFunction::Vm => &["source", "entry_file", "fs", "buffer_output"],
         NativeFunction::ReadFile
         | NativeFunction::PathExists
         | NativeFunction::DeleteFile
@@ -837,11 +837,10 @@ fn native_function_signature(function: NativeFunction) -> (&'static [&'static st
 
 fn native_method_signature(method: NativeMethod) -> &'static [&'static str] {
     match method {
-        NativeMethod::VmRun
-        | NativeMethod::VmTerminate
-        | NativeMethod::VmDispose
-        | NativeMethod::VmTakeFs => &[],
+        NativeMethod::VmRun => &["inputs"],
+        NativeMethod::VmTerminate | NativeMethod::VmDispose | NativeMethod::VmTakeFs => &[],
         NativeMethod::VmFeedInput => &["value"],
+        NativeMethod::VmStdout => &[],
         NativeMethod::VmExec => &["source"],
         NativeMethod::VfsReadFile
         | NativeMethod::VfsDeleteFile
@@ -1172,6 +1171,7 @@ impl Parser<'_, '_, '_, '_> {
                         "run"
                             | "exec"
                             | "feed_input"
+                            | "stdout"
                             | "terminate"
                             | "dispose"
                             | "take_fs"
@@ -4323,6 +4323,7 @@ impl CodeGenerator<'_, '_> {
                     "run" => NativeMethod::VmRun,
                     "exec" => NativeMethod::VmExec,
                     "feed_input" => NativeMethod::VmFeedInput,
+                    "stdout" => NativeMethod::VmStdout,
                     "terminate" => NativeMethod::VmTerminate,
                     "dispose" => NativeMethod::VmDispose,
                     "take_fs" => NativeMethod::VmTakeFs,

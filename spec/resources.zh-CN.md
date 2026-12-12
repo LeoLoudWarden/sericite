@@ -123,6 +123,9 @@ VM 树创建先检查全部祖先的相对嵌套深度和当前后代数量，�
 - 每个 VM 的输入独立。无可用行时保留 NativeCall continuation 并进入 waiting_input，不退休调用、不重复入口收费，也不触发异常或 finally。
 - 喂输入只更新队列和状态，不隐式驱动 VM。输入行在完整消费后释放 live 字节，队列容量和未消费行由终止后的销毁或 GC 释放。
 - stdout 的 work 与 output octets 在同一 AccountRoute 原子收费；被拒绝的字节不写入，已提交前缀和费用保留。累计输出不因 VM 或临时缓冲销毁而退款。
+- 每台 VM 的 `buffer_output` 默认 true。false 只禁止保留输出文本，仍按相同路由累计 work 和 output octets；run/exec/stdout 因此返回空串，配置在投递后保持不变。
+- `stdout()` 不执行目标。它按调用方 AccountRoute 分配并逐块复制当前保留输出，不增加 output octets，也不向目标账户收 work；完成、失败和 abort 都恢复原输出块。Terminated 的 run 同样返回保留输出。
+- `run(inputs)` 只接受 list/tuple。元素类型先由调用方逐项检查；各行复制和临时存储沿输入路由完成后，整批一次入队。失败不留下已入队前缀，已消耗 work 不退款。空批合法；随后仍按普通 run 的可驱动状态和输出规则执行。
 - 通用 `print` 先增量收集并校验全部实参，再开始输出，后续非法实参不得留下半个输出。
 
 HostSession 是同一执行会话的持久宿主封装。完成后的重复恢复不增加 work；失败现场保留到关闭；销毁仍先清理执行器，再清理程序。

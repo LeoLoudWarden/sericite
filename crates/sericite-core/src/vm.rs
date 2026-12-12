@@ -529,6 +529,10 @@ impl RegisterVm {
         self.stdout = stdout;
     }
 
+    pub(crate) fn set_buffer_output(&mut self, buffer_output: bool) {
+        self.stdout.set_buffer_output(buffer_output);
+    }
+
     pub(crate) fn install_exec_module(&mut self, module: ModuleEnvironment) {
         for (index, slot) in self.registers.iter_mut().enumerate() {
             if index >= module.bindings().len() {

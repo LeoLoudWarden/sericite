@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "unbuffered_output_returns_empty_and_persists_across_exec",
+      "source": "vm = VM(\"print('child')\", buffer_output=False)\nprint(vm.run() == '')\nprint(vm.stdout() == '')\nprint(vm.exec(\"print('next')\") == '')\nprint(vm.stdout() == '')\n",
+      "expected": {"state": "done", "stdout": "True\nTrue\nTrue\nTrue\n"}
+    },
+    {
+      "name": "stdout_reads_current_waiting_output_and_rejects_disposed_handle",
+      "source": "vm = VM(\"print('before')\\ninput()\")\nprint(vm.run(), end='')\nprint(vm.stdout(), end='')\nvm.dispose()\ntry:\n    vm.stdout()\nexcept runtime_error:\n    print('disposed')\n",
+      "expected": {"state": "done", "stdout": "before\nbefore\ndisposed\n"}
+    },
+    {
+      "name": "run_accepts_list_and_tuple_input_batches",
+      "source": "vm = VM(\"a = input()\\nb = input()\\nprint(a + b)\")\nprint(vm.run(['2', '3']))\nother = VM(\"a = input()\\nb = input()\\nprint(a + b)\")\nprint(other.run(('x', 'y')))\n",
+      "expected": {"state": "done", "stdout": "23\n\nxy\n\n"}
+    },
+    {
+      "name": "run_empty_batch_and_resumes_waiting_input",
+      "source": "vm = VM(\"a = input()\\nb = input()\\nprint(a + b)\")\nprint(vm.run())\nprint(vm.run(['x', 'y']))\nother = VM('print(input())')\nother.feed_input('queued')\nprint(other.run([]))\n",
+      "expected": {"state": "done", "stdout": "\nxy\n\nqueued\n\n"}
+    },
+    {
+      "name": "run_invalid_batch_is_rejected_without_queueing_prefix",
+      "source": "vm = VM('value = input()\\nprint(value)')\nfor inputs in [['ok', 1], ('also', None)]:\n    try:\n        vm.run(inputs)\n    except runtime_error:\n        print('invalid')\nvm.feed_input('after')\nprint(vm.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "invalid\ninvalid\nafter\n"}
+    }
+  ]
+}
