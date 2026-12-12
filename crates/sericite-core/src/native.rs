@@ -1,4 +1,6 @@
-use crate::accounting::{AccountRoute, AllocationReceipt, Meter, ScratchMeter};
+use crate::accounting::{
+    AccountRoute, AllocationReceipt, Meter, ResourceLimits, ScratchMeter, VmLimitRequest,
+};
 use crate::compiler::{CompileLimits, CompiledProgram};
 use crate::conversion::{ConversionJob, ConversionKind};
 use crate::dict::DictBuildJob;
@@ -825,16 +827,19 @@ enum NativePhase {
         position: usize,
         detached_workspace: Option<Handle>,
         release_source: bool,
+        resource_limits: ResourceLimits,
     },
     ReadVmEntry {
         job: WorkspaceQueryJob,
         workspace: Handle,
         buffer_output: bool,
+        resource_limits: ResourceLimits,
     },
     CompileVm {
         source: StringValue,
         output: Handle,
         detached_workspace: Option<Handle>,
+        resource_limits: ResourceLimits,
     },
     RunVm(VmRunJob),
     RunVmInputs(VmRunInputsJob),
@@ -901,6 +906,50 @@ impl NativeCallJob {
         }
     }
 
+    fn vm_limits(
+        arguments: &[u32],
+        registers: &[Option<Value>],
+        meter: &mut Meter<'_>,
+    ) -> Result<ResourceLimits, Error> {
+        let mut limits = meter.current_limits()?;
+        for option in ResourceLimits::VM_FIRST_LIMIT_OPTION..ResourceLimits::VM_OPTION_NAMES.len() {
+            let Some(value) = Self::optional_argument(arguments, registers, option)? else {
+                continue;
+            };
+            meter.work(1)?;
+            let cumulative = matches!(option, 4 | 7 | 15);
+            let message = if cumulative {
+                "VM cumulative limit must be a non-negative int or -1"
+            } else {
+                "VM structural limit must be a non-negative int"
+            };
+            let handle = value
+                .as_bigint()
+                .ok_or_else(|| Error::type_error(message))?;
+            let integer = meter.bigint(handle)?;
+            let requested = if integer.is_negative() {
+                if cumulative && integer.bit_length() == 1 {
+                    VmLimitRequest::Unlimited
+                } else {
+                    return Err(Error::type_error(message));
+                }
+            } else {
+                let value = if integer.bit_length() > 64 {
+                    u64::MAX
+                } else {
+                    integer
+                        .limbs
+                        .iter()
+                        .rev()
+                        .fold(0_u64, |value, limb| (value << 32) | u64::from(*limb))
+                };
+                VmLimitRequest::Finite(value)
+            };
+            limits.tighten_vm_option(option, requested)?;
+        }
+        Ok(limits)
+    }
+
     pub fn call(
         function: NativeFunction,
         diagnostic_label: Option<u32>,
@@ -937,6 +986,7 @@ impl NativeCallJob {
                     })
                     .transpose()?
                     .unwrap_or(true);
+                let resource_limits = Self::vm_limits(arguments, registers, meter)?;
                 if source.is_some() == entry_file.is_some() {
                     return Err(Error::type_error(
                         "VM requires exactly one of source and entry_file",
@@ -978,6 +1028,7 @@ impl NativeCallJob {
                             position: 0,
                             detached_workspace,
                             release_source: false,
+                            resource_limits,
                         },
                         finished: false,
                         waiting_input: false,
@@ -993,6 +1044,7 @@ impl NativeCallJob {
                             job: WorkspaceQueryJob::new(WorkspaceQueryKind::ReadFile, path, meter)?,
                             workspace: detached_workspace.expect("entry workspace was checked"),
                             buffer_output,
+                            resource_limits,
                         },
                         finished: false,
                         waiting_input: false,
@@ -1577,6 +1629,7 @@ impl NativeCallJob {
                 position,
                 detached_workspace,
                 release_source,
+                resource_limits,
             } => {
                 let prepared = {
                     let source = meter.string(source)?;
@@ -1595,6 +1648,7 @@ impl NativeCallJob {
                         source: source_value,
                         output,
                         detached_workspace,
+                        resource_limits,
                     };
                     return Ok(Progress::Continue);
                 };
@@ -1609,6 +1663,7 @@ impl NativeCallJob {
                     position: position + width,
                     detached_workspace,
                     release_source,
+                    resource_limits,
                 };
                 Ok(Progress::Continue)
             }
@@ -1616,6 +1671,7 @@ impl NativeCallJob {
                 ref mut job,
                 workspace: detached_workspace,
                 buffer_output,
+                resource_limits,
             } => match job.step(detached_workspace, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(Value::String(source)) => {
@@ -1632,6 +1688,7 @@ impl NativeCallJob {
                         position: 0,
                         detached_workspace: Some(detached_workspace),
                         release_source: true,
+                        resource_limits,
                     };
                     Ok(Progress::Continue)
                 }
@@ -1641,10 +1698,12 @@ impl NativeCallJob {
                 ref mut source,
                 output,
                 detached_workspace,
+                resource_limits,
             } => {
                 let text = std::str::from_utf8(&source.bytes)
                     .map_err(|_| Error::internal("VM source is not valid UTF-8"))?;
-                let (child, program) = meter.compile_nested(text, CompileLimits::default())?;
+                let (child, program) =
+                    meter.compile_nested(text, CompileLimits::default(), resource_limits)?;
                 let source = std::mem::take(source);
                 meter.complete_vm_create(
                     output,

@@ -34,6 +34,12 @@ fn dict_allocation_size(entries: usize, table: usize) -> Result<u64, Error> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VmLimitRequest {
+    Finite(u64),
+    Unlimited,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceLimits {
     pub max_work: Option<u64>,
     pub max_live_heap_bytes: u64,
@@ -50,6 +56,91 @@ pub struct ResourceLimits {
     pub max_workspace_files: u64,
     pub max_workspace_file_octets: u64,
     pub max_workspace_octets: u64,
+}
+
+impl ResourceLimits {
+    pub const VM_OPTION_NAMES: &'static [&'static str] = &[
+        "source",
+        "entry_file",
+        "fs",
+        "buffer_output",
+        "max_work",
+        "max_frames",
+        "max_live_heap_bytes",
+        "max_allocation_bytes",
+        "max_heap_objects",
+        "max_integer_bits",
+        "max_text_codepoints",
+        "max_sequence_length",
+        "max_mapping_entries",
+        "max_nesting_depth",
+        "max_live_descendants",
+        "max_output_octets",
+        "max_workspace_files",
+        "max_workspace_file_octets",
+        "max_workspace_octets",
+    ];
+    pub const VM_FIRST_LIMIT_OPTION: usize = 4;
+
+    fn tighten(ceiling: u64, requested: VmLimitRequest) -> u64 {
+        match requested {
+            VmLimitRequest::Finite(requested) => ceiling.min(requested),
+            VmLimitRequest::Unlimited => ceiling,
+        }
+    }
+
+    fn tighten_cumulative(ceiling: Option<u64>, requested: VmLimitRequest) -> Option<u64> {
+        match (ceiling, requested) {
+            (Some(ceiling), VmLimitRequest::Finite(requested)) => Some(ceiling.min(requested)),
+            (None, VmLimitRequest::Finite(requested)) => Some(requested),
+            (ceiling, VmLimitRequest::Unlimited) => ceiling,
+        }
+    }
+
+    pub(crate) fn tighten_vm_option(
+        &mut self,
+        option: usize,
+        requested: VmLimitRequest,
+    ) -> Result<(), Error> {
+        match option {
+            4 => self.max_work = Self::tighten_cumulative(self.max_work, requested),
+            5 => self.max_frames = Self::tighten(self.max_frames.into(), requested) as u32,
+            6 => self.max_live_heap_bytes = Self::tighten(self.max_live_heap_bytes, requested),
+            7 => {
+                self.max_allocation_bytes =
+                    Self::tighten_cumulative(self.max_allocation_bytes, requested);
+            }
+            8 => self.max_heap_objects = Self::tighten(self.max_heap_objects, requested),
+            9 => {
+                self.max_integer_bits =
+                    Self::tighten(self.max_integer_bits.into(), requested) as u32;
+            }
+            10 => {
+                self.max_text_codepoints = Self::tighten(self.max_text_codepoints, requested);
+            }
+            11 => self.max_sequence_length = Self::tighten(self.max_sequence_length, requested),
+            12 => self.max_mapping_entries = Self::tighten(self.max_mapping_entries, requested),
+            13 => {
+                self.max_nesting_depth =
+                    Self::tighten(self.max_nesting_depth.into(), requested) as u32;
+            }
+            14 => {
+                self.max_live_descendants = Self::tighten(self.max_live_descendants, requested);
+            }
+            15 => {
+                self.max_output_octets =
+                    Self::tighten_cumulative(self.max_output_octets, requested);
+            }
+            16 => self.max_workspace_files = Self::tighten(self.max_workspace_files, requested),
+            17 => {
+                self.max_workspace_file_octets =
+                    Self::tighten(self.max_workspace_file_octets, requested);
+            }
+            18 => self.max_workspace_octets = Self::tighten(self.max_workspace_octets, requested),
+            _ => return Err(Error::internal("VM limit option is out of bounds")),
+        }
+        Ok(())
+    }
 }
 
 impl Default for ResourceLimits {
@@ -764,9 +855,15 @@ impl<'a> Meter<'a> {
         std::mem::swap(&mut self.route, route);
     }
 
-    pub(crate) fn create_nested_target(&mut self) -> Result<(AccountId, AccountRoute), Error> {
+    pub(crate) fn current_limits(&self) -> Result<ResourceLimits, Error> {
+        Ok(self.ledger.account(self.current_account())?.limits())
+    }
+
+    pub(crate) fn create_nested_target(
+        &mut self,
+        limits: ResourceLimits,
+    ) -> Result<(AccountId, AccountRoute), Error> {
         let parent = self.route.accounts[0];
-        let limits = self.ledger.account(parent)?.limits();
         let child = self.ledger.create_child(parent, limits)?;
         let route = self.ledger.route(&[child])?;
         Ok((child, route))
@@ -881,6 +978,10 @@ impl<'a> Meter<'a> {
             }
         }
         Ok(())
+    }
+
+    pub fn account_limits(&self, id: AccountId) -> Result<ResourceLimits, Error> {
+        Ok(self.ledger.account(id)?.limits())
     }
 
     pub fn account_work(&self, id: AccountId) -> Result<u64, Error> {

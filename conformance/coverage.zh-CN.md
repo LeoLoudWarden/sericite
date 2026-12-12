@@ -24,7 +24,7 @@
 | record / schema / 契约 | `records` | 结构契约、宽度检查、诊断标签、构造中止和回收 | 诊断与跨层行为的共享覆盖仍需扩充 |
 | 错误与异常 | `errors` | 静态过滤、跨帧展开、异常 record、finally、资源来源和清理 | 旧异常矩阵尚未全部迁入共享 JSON |
 | print / input / stdout | `output`、`input`、`session_io` | 输出配额、参数预检、等待恢复、非缓冲输出、stdout 复制、批量输入原子性和逐片副作用 | output writer |
-| 嵌套 VM | `native_vm_handles`、`nested_vm`、`nested_vm_state`、`vm_and_vfs` 中的基础与复杂 `exec` 用例 | 编译归属、祖先配额、输入、销毁、后代槽、持久模块环境、混合 home、失败恢复、长代码历史和每片 GC | 子限额、addon、调试接口 |
+| 嵌套 VM | `native_vm_handles`、`nested_vm`、`nested_vm_state`、`vm_and_vfs` 中的基础与复杂 `exec` 用例 | 编译归属、祖先配额、输入、销毁、后代槽、全部自定义子限额及收紧规则、编译初始化失败回滚、持久模块环境、混合 home、失败恢复、长代码历史和每片 GC | addon、调试接口 |
 | 文件、目录和分离 VFS | `vfs_*` 系列 | 准备—提交、递归操作、失败所有权、账户净迁移和每片 GC | 宿主侧完整 VFS 句柄 API 不在当前共享语料中 |
 | 模块与包 | `modules` 中 3 个用例均明确未支持 | 尚无可据此宣称模块已实现的证据 | 文件/包解析、相对导入、缓存、失败恢复 |
 | 通用内建和值方法 | 构造、转换、`str/repr` 等部分覆盖 | 对应长操作和错误路径有 Rust 测试 | `range` 及封闭方法集合尚未补齐 |
@@ -49,3 +49,5 @@
 新增共享用例时，先确认参考引擎通过，再把它恰好加入 `supported` 或 `unsupported`。只有新引擎通过 WASM 实际执行后才能列为 `supported`；改变原因代码时同步更新本文。
 
 增加一个主题的少量用例不代表该主题完成。判断主题收口时，还要检查旧公开手册和旧测试是否仍有未迁移的可见行为，以及 Rust 治理测试是否覆盖预算、中途失败、GC 和销毁。
+
+0.x 自定义子限额使用新资源字段，旧参考实现的选项名和资源口径不同，因此 `vm_limits` 只作为 Rust 治理证据，不加入双引擎共享 JSON，也不改变 `next_support.json` 的 supported/unsupported 清单。

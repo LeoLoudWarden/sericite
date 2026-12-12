@@ -1,5 +1,7 @@
 use crate::Kernel;
-use crate::accounting::{AccountId, AccountRoute, AllocationReceipt, Meter, PrimitiveContext};
+use crate::accounting::{
+    AccountId, AccountRoute, AllocationReceipt, Meter, PrimitiveContext, ResourceLimits,
+};
 use crate::decimal::DecimalParseJob;
 use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::float_parse::FloatParseJob;
@@ -804,7 +806,7 @@ struct Argument {
 fn native_function_signature(function: NativeFunction) -> (&'static [&'static str], bool) {
     let signature: &'static [&'static str] = match function {
         NativeFunction::Input | NativeFunction::Vfs | NativeFunction::Dict => &[],
-        NativeFunction::Vm => &["source", "entry_file", "fs", "buffer_output"],
+        NativeFunction::Vm => ResourceLimits::VM_OPTION_NAMES,
         NativeFunction::ReadFile
         | NativeFunction::PathExists
         | NativeFunction::DeleteFile
@@ -6210,19 +6212,26 @@ impl Meter<'_> {
         &mut self,
         source: &str,
         limits: CompileLimits,
+        resource_limits: ResourceLimits,
     ) -> Result<(AccountId, CompiledProgram), Error> {
         let owner = self.current_account();
-        let (child, persistent_route) = self.create_nested_target()?;
+        let (child, persistent_route) = self.create_nested_target(resource_limits)?;
         let mut meter = self.reborrow();
         let identity = meter.next_code_identity();
-        let mut session = CompileSession::nested(
+        let mut session = match CompileSession::nested(
             meter,
             owner,
             identity,
             limits,
             source.len(),
             persistent_route,
-        )?;
+        ) {
+            Ok(session) => session,
+            Err(error) => {
+                self.retire_nested_target(child)?;
+                return Err(error);
+            }
+        };
         match compile_inner(source, &mut session) {
             Ok(program) => Ok((child, program)),
             Err(error) => {
