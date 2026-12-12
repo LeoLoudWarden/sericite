@@ -74,6 +74,15 @@ impl VirtualStdout {
         bytes
     }
 
+    pub(crate) fn drop_newest_chunk(&mut self) -> bool {
+        let Some(chunk) = self.newest.take() else {
+            return false;
+        };
+        self.len -= chunk.len;
+        self.newest = chunk.previous;
+        true
+    }
+
     pub(crate) fn write_byte(&mut self, byte: u8) {
         if !self.buffer_output {
             return;

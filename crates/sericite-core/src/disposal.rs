@@ -9,6 +9,8 @@ use crate::heap::{Handle, VmState};
 use crate::input::VirtualInput;
 use crate::iteration::NextJob;
 use crate::job::Progress;
+use crate::module::ModuleEnvironment;
+use crate::output::VirtualStdout;
 use crate::trace::Trace;
 use crate::vm::{PendingOperation, RegisterVm};
 
@@ -25,7 +27,9 @@ enum DisposalPart {
     Object(Handle),
     Program(Box<CompiledProgram>),
     Execution(Box<RegisterVm>),
+    Module(ModuleEnvironment),
     Input(VirtualInput),
+    Stdout(VirtualStdout),
     Scratch(AllocationReceipt),
     Retire(AccountId),
 }
@@ -116,6 +120,14 @@ impl DisposalQueue {
         self.push_part(DisposalPart::Input(input))
     }
 
+    fn module(&mut self, module: ModuleEnvironment) -> Result<(), EngineError> {
+        self.push_part(DisposalPart::Module(module))
+    }
+
+    fn stdout(&mut self, stdout: VirtualStdout) -> Result<(), EngineError> {
+        self.push_part(DisposalPart::Stdout(stdout))
+    }
+
     fn retire(&mut self, account: AccountId) -> Result<(), EngineError> {
         self.push_part(DisposalPart::Retire(account))
     }
@@ -151,6 +163,18 @@ impl DisposalJob {
 
     fn release_object(&mut self, handle: Handle, meter: &mut Meter<'_>) -> Result<(), EngineError> {
         if !meter.is_live(handle) {
+            return Ok(());
+        }
+        if matches!(meter.heap.object(handle)?, crate::heap::Object::Home(_)) {
+            let parts = meter.detach_home(handle)?;
+            self.report.bytes += parts.released_bytes;
+            self.report.objects += 1;
+            self.queue.module(parts.module)?;
+            self.queue.input(parts.input)?;
+            self.queue.stdout(parts.stdout)?;
+            if let Some(workspace) = parts.workspace {
+                self.queue.object(workspace)?;
+            }
             return Ok(());
         }
         if matches!(meter.heap.object(handle)?, crate::heap::Object::Vm(_)) {
@@ -520,6 +544,17 @@ impl DisposalJob {
                 } else if let Some(workspace) = execution.take_workspace() {
                     self.queue.execution(execution)?;
                     self.queue.object(workspace)?;
+                } else if let Some(home) = execution.take_home() {
+                    self.queue.execution(execution)?;
+                    self.queue.object(home)?;
+                }
+            }
+            DisposalPart::Module(mut module) => {
+                if let Some(receipt) = module.pop_receipt() {
+                    self.release_receipt(receipt, meter);
+                }
+                if module.has_receipts() {
+                    self.queue.module(module)?;
                 }
             }
             DisposalPart::Input(mut input) => {
@@ -528,6 +563,11 @@ impl DisposalJob {
                 }
                 if input.has_storage() {
                     self.queue.input(input)?;
+                }
+            }
+            DisposalPart::Stdout(mut stdout) => {
+                if stdout.drop_newest_chunk() {
+                    self.queue.stdout(stdout)?;
                 }
             }
             DisposalPart::Scratch(receipt) => self.release_receipt(receipt, meter),
@@ -544,7 +584,13 @@ impl DisposalJob {
             Some(DisposalPart::Object(_)) => 4,
             Some(DisposalPart::Program(_)) => 2,
             Some(DisposalPart::Execution(execution)) => 64 + execution.disposal_created_hint(),
-            Some(DisposalPart::Input(_) | DisposalPart::Scratch(_) | DisposalPart::Retire(_))
+            Some(
+                DisposalPart::Module(_)
+                | DisposalPart::Input(_)
+                | DisposalPart::Stdout(_)
+                | DisposalPart::Scratch(_)
+                | DisposalPart::Retire(_),
+            )
             | None => 0,
         }
     }

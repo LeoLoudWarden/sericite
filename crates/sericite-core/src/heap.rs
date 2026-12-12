@@ -1,6 +1,7 @@
 use crate::accounting::{AccountId, AccountRoute, AllocationReceipt};
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
+use crate::home::HomeObject;
 use crate::input::VirtualInput;
 use crate::module::CodeIdentity;
 use crate::trace::Trace;
@@ -164,6 +165,10 @@ impl VmObject {
 
     pub fn buffer_output(&self) -> bool {
         self.buffer_output
+    }
+
+    pub fn home_handle(&self) -> Option<Handle> {
+        self.execution.as_deref().map(RegisterVm::home_handle)
     }
 }
 
@@ -331,6 +336,7 @@ pub enum Object {
     Record(RecordValue),
     Vm(VmObject),
     Vfs(VirtualFileSystem),
+    Home(HomeObject),
 }
 
 impl Trace for VmObject {
@@ -351,6 +357,7 @@ impl Trace for Object {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         match self {
             Self::BigInt(_) | Self::String(_) | Self::Vfs(_) => {}
+            Self::Home(home) => home.trace_handles(visitor),
             Self::Sequence(sequence) => {
                 for value in &sequence.elements {
                     value.trace_handles(visitor);
@@ -708,6 +715,13 @@ impl Heap {
         match &mut object.object {
             Object::Vfs(vfs) => Ok((vfs, &mut object.receipt)),
             _ => Err(Error::internal("heap handle is not a VFS")),
+        }
+    }
+
+    pub(crate) fn home(&self, handle: Handle) -> Result<&HomeObject, Error> {
+        match self.object(handle)? {
+            Object::Home(home) => Ok(home),
+            _ => Err(Error::internal("heap handle is not a home")),
         }
     }
 

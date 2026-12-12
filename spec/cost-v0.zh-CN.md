@@ -62,11 +62,13 @@ size_of::<CodeUnit>()
 - `LOAD_CONST`、`MOVE`、`JUMP` 等简单指令各收基础成本 1。
 - 条件跳转另收真值判断 1；循环重新执行的指令每次重新计费并计入退休数。
 - `LOAD_CELL`、`STORE_CELL`、`LOAD_GLOBAL`、`STORE_GLOBAL` 都是 O(1) 指令，各收基础成本 1。
-- root 停止时，命名槽前缀及其收据以 O(1) 的 `truncate` 接管到 ModuleEnvironment，临时后缀被丢弃；不改变原 STOP 基础成本。
+- root 停止时，命名槽前缀及其收据以 O(1) 的 `truncate` 接管到 Home 的 ModuleEnvironment，临时后缀被丢弃；不改变原 STOP 基础成本。
 - 原生参数寄存器槽在 CodeUnit 中按每项 4 字节计，编译期每个实际生成槽计 work 1。
 - 实参表达式从左到右求值；编译器重排到固定参数槽的每个关键字比较和写入各计 compile work 1。未提供槽的哨兵不进入活性位图。
 
 VM 寄存器槽按 `size_of::<Option<Value>>()` 计，自有结果 Handle 槽按 `size_of::<Handle>()` 计，寄存器初始化每槽计 work 1。
+
+每个 Home 对象的固定逻辑字节为 64，模块绑定、输入、stdout 和工作区另按各自公式入账。执行器只保存 Home 句柄和共享状态引用，不重复计算同一份会话状态。
 
 每个活跃函数帧的逻辑字节为固定 64，加实际寄存器、内部迭代器、Cell Handle 和异常槽容量。调用者帧链式保存，根帧单独保存；所有挂起帧、返回清理帧和 pending continuation 都进入 Trace/销毁。
 
@@ -387,7 +389,7 @@ VM 对象保存独立源码缓冲，基础逻辑字节为：
 
 返回新增 stdout 时，旧前缀每跳过一个完整或部分输出块计父 work 1；只有新增字节复制到结果 String。模块绑定作为独立 GC 游标项逐条计量。
 
-显式 dispose 保留固定 64 字节 tombstone，累计分配和 output 不退款。子执行器先于子程序销毁，嵌套 VM 复用同一增量路径。
+显式 dispose 保留固定 64 字节 tombstone，累计分配和 output 不退款。子执行器先于子程序销毁，嵌套 VM 复用同一增量路径。exec 保留原 Home 固定对象，新执行器准备的临时 Home 在提交时释放；旧 ModuleEnvironment 的收据逐张释放，不重复计入新环境。
 
 ### 输入
 
@@ -422,7 +424,7 @@ EngineScratchReceipt 与实际预留容量绑定，drop 时归还。GraphReport�
 
 ### 增量清扫与销毁
 
-每个未标记普通对象在一个清扫槽内按 receipt 释放。不可达 VM 的 DisposalJob 把对象、program、execution、pending 资源包、scratch receipt、输入和账户注销拆成独立单元，每处理一个单元计 Engine work 1。
+每个未标记普通对象在一个清扫槽内按 receipt 释放。不可达 VM 的 DisposalJob 把对象、Home、program、execution、pending 资源包、模块收据、stdout 块、scratch receipt、输入和账户注销拆成独立单元，每处理一个单元计 Engine work 1。
 
 正在运行的子 VM 先归还暂时移出的 program/execution。pending Job 的堆引用先进入销毁队列，abort 使用延迟释放 Meter；handle release 和 scratch receipt 不在原地递归展开。
 

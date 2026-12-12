@@ -13,7 +13,8 @@
 - **CompileSession**：一次源码编译的局部预算、用量和临时对象，不等同于任何 VM 的执行会话。
 - **Job**：编译、执行、回收或长原生操作的可续跑任务。一次内部调度片只完成有界工作。
 - **EngineLedger**：引擎自身图遍历、GC 和销毁的独立 work/scratch 账，不属于任何脚本 VM。
-- **ModuleEnvironment**：一个 VM 会话持续拥有的命名模块绑定及其收据；root 停止后接管这些绑定，不与某次 root frame 的临时寄存器混同。
+- **Home**：一个 VM 会话持续拥有的执行世界，是有明确 AllocationReceipt 的共享堆对象。它保存 Account、当前 CodeIdentity、ModuleEnvironment、input、stdout 和 VFS；执行器及调用帧通过同一句柄访问它。当前尚未用它建立跨 VM 授予函数或 caller/home 联合路由。
+- **ModuleEnvironment**：Home 持续拥有的命名模块绑定及其收据；root 停止后接管这些绑定，不与某次 root frame 的临时寄存器混同。
 - **CodeIdentity**：编译产物在一个 Engine 内的稳定身份。函数值和逻辑帧用它解析定义方代码，禁止把旧 definition 下标静默解释到其他 CompiledProgram。
 
 `work` 是确定性的抽象工作量，是预算单位；`instructions_retired` 是完整执行完毕的逻辑指令数，只用于统计与调试。二者不得共用一个字段。
@@ -112,11 +113,11 @@ VM 树创建先检查全部祖先的相对嵌套深度和当前后代数量，�
 
 ## VM 生命周期、输入与输出
 
-- VM 句柄源码、程序、执行器、输入和工作区均有明确所有者，并进入 Trace/abort/disposal。
+- VM 句柄源码、程序和执行器有明确所有者；输入、stdout 和工作区归该会话的 Home 持有。它们都进入 Trace/abort/disposal，不在 RegisterVm 与 Home 中保留双份状态。
 - 子执行和输出沿子 AccountRoute 计入全部祖先。新子 Account 的初始 runtime work 为 0，不承担自身已经完成的构造编译 work。
 - root 停止后，命名模块绑定及其原帧收据移交 ModuleEnvironment；临时寄存器不再作为环境保留。后续 GC、宿主读取和销毁都从该持久环境处理。
 - `exec` 先复制并编译新源码，再准备新执行器和按名合并的模块环境；这些步骤失败不改变旧执行现场。当前变量名排在环境前部，历史名字即使在中间某次投递中未出现也不丢失。Ready、WaitingInput、Done、Error 和 ResourceExhausted 都可提交新投递；等待或失败现场以当前 root 帧覆盖同名旧环境值，历史尾部继续保留。
-- 投递提交保留旧 CompiledProgram 及其常量，作为单前驱历史挂入新当前程序，统一进入 Trace、增量 GC 和销毁。旧执行现场被丢弃而不执行脚本 finally；对象所有权、输入、stdout、VFS 和 Account 转交新执行器。
+- 投递提交保留旧 CompiledProgram 及其常量，作为单前驱历史挂入新当前程序，统一进入 Trace、增量 GC 和销毁。旧执行现场被丢弃而不执行脚本 finally；Home 句柄跨投递保持同一身份，只更新当前 CodeIdentity 和 ModuleEnvironment，输入、stdout、VFS 和 Account 留在原 Home。被替换的旧 ModuleEnvironment 必须逐张释放收据，不能直接 drop。
 - 函数与帧按 home 在当前程序历史中找代码。新旧函数可以交替调用；旧函数的全局访问按名字解析到当前 root 或持久尾槽，不使用旧寄存器编号误读新布局。参数、返回契约和诊断标签分别使用定义方或调用方 home 的元数据。
 - Running、Terminated、Disposed、Allocated 和没有附加 VFS 的 VM 在编译前拒绝 exec；普通 run 的可驱动状态不因 exec 扩展而放宽。
 - `exec` 只返回本次新增 stdout，后续 `run()` 仍返回完整保留输出。偏移读取按输出块跳过旧前缀，不复制或重收旧输出字节。
@@ -134,7 +135,7 @@ HostSession 是同一执行会话的持久宿主封装。完成后的重复恢�
 
 ## 对象图、GC 与销毁
 
-`Trace` 枚举逻辑引用边。root 包括宿主值、程序常量、命名变量、活性临时寄存器、pending continuation 和嵌套 VM 现场；`RegisterVm::owned` 不是可达性依据。循环和共享引用按 Handle 身份去重，失效 root 是 `InvalidGraph`。
+`Trace` 枚举逻辑引用边。root 包括宿主值、程序常量、Home、命名变量、活性临时寄存器、pending continuation 和嵌套 VM 现场；`RegisterVm::owned` 不是可达性依据。Home 独立枚举模块绑定和工作区，循环和共享引用按 Handle 身份去重，失效 root 是 `InvalidGraph`。
 
 编译器通过向后数据流活性分析确定临时寄存器在各 pc 的存活集合。命名变量始终保留，正在执行的 continuation 另行追踪；超过 64 个寄存器时使用多 word 位图。
 
@@ -150,7 +151,7 @@ CollectionJob 的 root 发现、标记和清扫均分片推进，费用只进入
 
 CollectionPolicy 的 `min_allocation_bytes` 默认关闭。有限阈值下，只有出现新的累计分配且达到阈值才请求收集；阈值 0 也要求新增分配。宿主通过安全点的 `should_collect`/`maybe_collect` 驱动。
 
-DisposalJob 将对象、program、execution、scratch、输入和账户注销拆成显式单元。正在运行的子 VM 先归还暂时移出的现场再拆解；pending Job 的释放进入同一增量队列，不在一个宿主调用中递归销毁整棵子树。
+DisposalJob 将对象、Home、program、execution、模块环境、stdout 块、scratch、输入和账户注销拆成显式单元。正在运行的子 VM 先归还暂时移出的现场再拆解；pending Job 的释放进入同一增量队列，不在一个宿主调用中递归销毁整棵子树。
 
 Engine scratch 与 work 分开计量。收据绑定实际预留容量并在 drop 时归还；图遍历、CollectionJob 和 DisposalQueue 的临时数组均受此上限约束。预算或 scratch 拒绝必须发生在相应动作前，已完成动作保留。
 

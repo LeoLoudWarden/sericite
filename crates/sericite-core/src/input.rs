@@ -126,14 +126,6 @@ impl VirtualInput {
         }
         self.queue_receipts.pop()
     }
-
-    pub(crate) fn release(&mut self, meter: &mut Meter<'_>) {
-        while self.has_storage() {
-            if let Some(receipt) = self.pop_storage_receipt() {
-                meter.release_scratch(receipt);
-            }
-        }
-    }
 }
 
 #[derive(Debug)]

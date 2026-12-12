@@ -587,15 +587,13 @@ impl VmExecJob {
                     .program
                     .as_deref()
                     .ok_or_else(|| Error::internal("exec program is missing"))?;
-                let old = vm.execution.as_deref().map(|execution| {
-                    (
-                        old_program,
-                        execution.exec_module(),
-                        execution.exec_root_registers(),
-                    )
-                });
                 let mut scratch = ScratchMeter::new(ledger, route);
-                ModuleEnvironment::prepare_exec(old, program, &mut scratch)?
+                match vm.execution.as_deref() {
+                    Some(execution) => {
+                        execution.prepare_exec_module(old_program, program, &mut scratch)?
+                    }
+                    None => ModuleEnvironment::prepare_exec(None, program, &mut scratch)?,
+                }
             };
             let program = self
                 .program
@@ -632,7 +630,12 @@ impl VmExecJob {
             .execution
             .take()
             .ok_or_else(|| Error::internal("prepared exec execution is missing"))?;
-        execution.inherit_exec(old_execution.as_deref_mut(), parts.input, parts.workspace);
+        execution.inherit_exec(
+            old_execution.as_deref_mut(),
+            parts.input,
+            parts.workspace,
+            meter,
+        )?;
         if let Some(old_execution) = old_execution {
             old_execution.dispose(meter)?;
         }

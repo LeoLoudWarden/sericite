@@ -7,6 +7,7 @@ use crate::heap::{
     SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES, SchemaField, SchemaValue, SequenceValue,
     StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
 };
+use crate::home::{HOME_OVERHEAD_BYTES, Home, HomeObject, HomeReference};
 use crate::module::CodeIdentity;
 use crate::output::VirtualStdout;
 use crate::value::{SequenceKind, Value};
@@ -738,6 +739,14 @@ pub(crate) struct VmRunParts {
     pub(crate) workspace: Handle,
     pub(crate) route: AccountRoute,
     pub(crate) buffer_output: bool,
+}
+
+pub(crate) struct HomeDisposalParts {
+    pub(crate) module: crate::module::ModuleEnvironment,
+    pub(crate) input: crate::input::VirtualInput,
+    pub(crate) stdout: crate::output::VirtualStdout,
+    pub(crate) workspace: Option<Handle>,
+    pub(crate) released_bytes: u64,
 }
 
 pub(crate) struct VmDisposalParts {
@@ -2139,6 +2148,65 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    pub(crate) fn allocate_home(
+        &mut self,
+        code: CodeIdentity,
+        workspace: Option<Handle>,
+    ) -> Result<HomeReference, Error> {
+        let account = self.current_account();
+        let requested = Charge::allocation(HOME_OVERHEAD_BYTES, 1);
+        self.ledger.charge(&self.route, requested)?;
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: HOME_OVERHEAD_BYTES,
+            objects: 1,
+        };
+        let state = std::rc::Rc::new(std::cell::RefCell::new(Home::new(account, code, workspace)));
+        let handle = self.heap.insert(
+            index,
+            Object::Home(HomeObject::new(std::rc::Rc::clone(&state))),
+            receipt,
+        );
+        Ok(HomeReference { handle, state })
+    }
+
+    pub(crate) fn detach_home(&mut self, handle: Handle) -> Result<HomeDisposalParts, Error> {
+        let object = self.heap.remove(handle)?;
+        let Object::Home(home) = object.object else {
+            return Err(Error::internal("heap handle is not a home"));
+        };
+        self.ledger.release(&object.receipt);
+        let state = home.state();
+        let mut state = state.borrow_mut();
+        if state.account != object.receipt.route.accounts[0] {
+            return Err(Error::internal(
+                "home account does not match its allocation",
+            ));
+        }
+        if !state.alive {
+            return Err(Error::internal("home is already detached"));
+        }
+        state.alive = false;
+        let code = state.code;
+        Ok(HomeDisposalParts {
+            module: std::mem::replace(
+                &mut state.module,
+                crate::module::ModuleEnvironment::new(code),
+            ),
+            input: std::mem::take(&mut state.input),
+            stdout: std::mem::take(&mut state.stdout),
+            workspace: state.workspace.take(),
+            released_bytes: object.receipt.bytes,
+        })
+    }
+
     pub fn allocate_vm(&mut self, source_capacity: usize) -> Result<Handle, Error> {
         let capacity = u64::try_from(source_capacity)
             .map_err(|_| Error::internal("VM source capacity overflow"))?;
@@ -2621,7 +2689,7 @@ impl<'a> Meter<'a> {
         if self.deferred.is_some() {
             return Ok(());
         }
-        if matches!(self.heap.object(handle)?, Object::Vm(_)) {
+        if matches!(self.heap.object(handle)?, Object::Vm(_) | Object::Home(_)) {
             return DisposalJob::new(handle, false).run(self).map(|_| ());
         }
         let object = self.heap.remove(handle)?;

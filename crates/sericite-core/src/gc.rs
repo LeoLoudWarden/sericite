@@ -376,7 +376,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 part: 0,
                             });
                         }
-                        Object::Vm(_) => {
+                        Object::Vm(_) | Object::Home(_) => {
                             self.current = Some(ObjectCursor {
                                 handle,
                                 cursor: 0,
@@ -572,6 +572,36 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         self.mark_value(kernel, value)?;
                     }
                     self.current = None;
+                    return Ok(Progress::Continue);
+                }
+                if matches!(kernel.heap.object(current.handle), Ok(Object::Home(_))) {
+                    let home = kernel
+                        .heap
+                        .home(current.handle)
+                        .map_err(EngineError::InvalidGraph)?
+                        .state();
+                    let home = home.borrow();
+                    match current.part {
+                        0 => {
+                            let value = home.module.gc_binding(current.cursor);
+                            if let Some(value) = value {
+                                kernel.engine.work(1)?;
+                                self.current.as_mut().unwrap().cursor += 1;
+                                if let Some(value) = value {
+                                    self.mark_value(kernel, value)?;
+                                }
+                            } else {
+                                self.current.as_mut().unwrap().part = 1;
+                            }
+                        }
+                        _ => {
+                            if let Some(workspace) = home.workspace {
+                                kernel.engine.work(1)?;
+                                self.mark(kernel, workspace)?;
+                            }
+                            self.current = None;
+                        }
+                    }
                     return Ok(Progress::Continue);
                 }
                 let vm = kernel

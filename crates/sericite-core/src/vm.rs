@@ -1,3 +1,6 @@
+use std::cell::Ref;
+use std::ops::Deref;
+
 use crate::accounting::{AllocationReceipt, Meter};
 pub use crate::arithmetic::BigIntAddJob;
 use crate::arithmetic::{
@@ -16,6 +19,7 @@ use crate::function::{
     FunctionCallSpec, FunctionOperands,
 };
 use crate::heap::Handle;
+use crate::home::{Home, HomeReference};
 use crate::input::VirtualInput;
 use crate::isa::{
     CallContinuation, ExceptionBinding, ExceptionFilter, ExitAction, Instruction, VacuumAction,
@@ -326,8 +330,25 @@ pub(crate) struct PendingCapture {
 }
 
 #[derive(Debug)]
+pub(crate) enum RootRegisters<'a> {
+    Frame(&'a [Option<Value>]),
+    Home(Ref<'a, Home>),
+}
+
+impl Deref for RootRegisters<'_> {
+    type Target = [Option<Value>];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Frame(registers) => registers,
+            Self::Home(home) => home.module.bindings(),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct RegisterVm {
-    module: ModuleEnvironment,
+    home: Option<HomeReference>,
     code: FrameCode,
     registers: Vec<Option<Value>>,
     owned: Option<Box<CreatedBatch>>,
@@ -345,10 +366,7 @@ pub struct RegisterVm {
     callers: Option<Box<Frame>>,
     frame_depth: u32,
     trace: Vec<TraceFrame>,
-    input: VirtualInput,
     waiting_input: bool,
-    workspace: Option<Handle>,
-    stdout: VirtualStdout,
     receipts: MeteredVec<AllocationReceipt>,
     instructions_retired: u64,
     done: bool,
@@ -442,8 +460,17 @@ impl RegisterVm {
             code: FrameCode::Root(program.identity()),
             pc: 0,
         });
+        let home = match meter.allocate_home(program.identity(), workspace) {
+            Ok(home) => home,
+            Err(error) => {
+                release_owned(owned, meter)?;
+                release_receipts(receipts, meter)?;
+                root.abort(meter)?;
+                return Err(error);
+            }
+        };
         Ok(Self {
-            module: ModuleEnvironment::new(program.identity()),
+            home: Some(home),
             code: FrameCode::Root(program.identity()),
             registers: root.registers,
             owned,
@@ -461,10 +488,7 @@ impl RegisterVm {
             callers: None,
             frame_depth: 1,
             trace,
-            input: VirtualInput::default(),
             waiting_input: false,
-            workspace,
-            stdout: VirtualStdout::default(),
             receipts,
             instructions_retired: 0,
             done: false,
@@ -491,46 +515,63 @@ impl RegisterVm {
         self.waiting_input
     }
 
+    fn home(&self) -> &HomeReference {
+        self.home
+            .as_ref()
+            .expect("live register VM always has a home")
+    }
+
+    pub fn home_handle(&self) -> Handle {
+        self.home().handle
+    }
+
     pub fn feed_input(&mut self, value: &str) {
-        self.input.feed(value);
+        self.home().state.borrow_mut().input.feed(value);
         self.waiting_input = false;
     }
 
     pub(crate) fn restore_input(&mut self, input: VirtualInput) {
-        debug_assert!(!self.input.has_storage());
+        debug_assert!(!self.home().state.borrow().input.has_storage());
         if input.has_lines() {
             self.waiting_input = false;
         }
-        self.input = input;
+        self.home().state.borrow_mut().input = input;
     }
 
     pub(crate) fn take_input(&mut self) -> VirtualInput {
-        std::mem::take(&mut self.input)
+        std::mem::take(&mut self.home().state.borrow_mut().input)
     }
 
-    pub fn stdout(&self) -> &VirtualStdout {
-        &self.stdout
+    pub fn stdout(&self) -> Ref<'_, VirtualStdout> {
+        Ref::map(self.home().state.borrow(), |home| &home.stdout)
     }
 
     pub fn workspace(&self) -> Handle {
-        self.workspace
+        self.home()
+            .state
+            .borrow()
+            .workspace
             .expect("live register VM always has a workspace")
     }
 
     pub(crate) fn take_workspace(&mut self) -> Option<Handle> {
-        self.workspace.take()
+        self.home.as_ref()?.state.borrow_mut().workspace.take()
     }
 
     pub(crate) fn take_stdout(&mut self) -> VirtualStdout {
-        std::mem::take(&mut self.stdout)
+        std::mem::take(&mut self.home().state.borrow_mut().stdout)
     }
 
     pub(crate) fn restore_stdout(&mut self, stdout: VirtualStdout) {
-        self.stdout = stdout;
+        self.home().state.borrow_mut().stdout = stdout;
     }
 
     pub(crate) fn set_buffer_output(&mut self, buffer_output: bool) {
-        self.stdout.set_buffer_output(buffer_output);
+        self.home()
+            .state
+            .borrow_mut()
+            .stdout
+            .set_buffer_output(buffer_output);
     }
 
     pub(crate) fn install_exec_module(&mut self, module: ModuleEnvironment) {
@@ -540,15 +581,20 @@ impl RegisterVm {
             }
             *slot = module.binding(index as u32);
         }
-        self.module = module;
+        let mut home = self.home().state.borrow_mut();
+        debug_assert_eq!(home.code, module.code());
+        home.module = module;
     }
 
-    pub(crate) fn exec_module(&self) -> &ModuleEnvironment {
-        &self.module
-    }
-
-    pub(crate) fn exec_root_registers(&self) -> &[Option<Value>] {
-        self.root_registers()
+    pub(crate) fn prepare_exec_module(
+        &self,
+        old_program: &CompiledProgram,
+        program: &CompiledProgram,
+        meter: &mut dyn crate::accounting::ScratchContext,
+    ) -> Result<ModuleEnvironment, Error> {
+        let home = self.home().state.borrow();
+        let root = self.root_registers();
+        ModuleEnvironment::prepare_exec(Some((old_program, &home.module, &root)), program, meter)
     }
 
     pub(crate) fn inherit_exec(
@@ -556,29 +602,56 @@ impl RegisterVm {
         old: Option<&mut RegisterVm>,
         input: VirtualInput,
         workspace: Handle,
-    ) {
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
         if let Some(old) = old {
-            debug_assert!(!old.input.has_storage());
-            let old_workspace = old.take_workspace();
-            debug_assert_eq!(old_workspace, Some(workspace));
             self.owned = old.owned.take();
-            self.stdout = old.take_stdout();
+            let old_home = old.home.take();
+            let old_home = old_home.ok_or_else(|| Error::internal("exec home is missing"))?;
+            let prepared_home = self.home.take();
+            let prepared_home =
+                prepared_home.ok_or_else(|| Error::internal("prepared exec home is missing"))?;
+            let code = prepared_home.state.borrow().code;
+            let module = std::mem::replace(
+                &mut prepared_home.state.borrow_mut().module,
+                ModuleEnvironment::new(code),
+            );
+            {
+                let mut state = old_home.state.borrow_mut();
+                debug_assert!(!state.input.has_storage());
+                let old_workspace = state.workspace.take();
+                debug_assert_eq!(old_workspace, Some(workspace));
+                state.code = code;
+                let mut previous = std::mem::replace(&mut state.module, module);
+                previous.release_unused(meter);
+                state.input = input;
+                state.workspace = Some(workspace);
+            }
+            self.home = Some(old_home);
+            if meter.is_live(prepared_home.handle) {
+                meter.release(prepared_home.handle)?;
+            }
+        } else {
+            let mut home = self.home().state.borrow_mut();
+            home.input = input;
+            home.workspace = Some(workspace);
         }
-        self.input = input;
-        self.workspace = Some(workspace);
+        Ok(())
     }
 
-    fn root_registers(&self) -> &[Option<Value>] {
+    fn root_registers(&self) -> RootRegisters<'_> {
         if self.done {
-            return self.module.bindings();
+            return RootRegisters::Home(self.home().state.borrow());
         }
         if matches!(self.code, FrameCode::Root(_)) {
-            &self.registers
+            RootRegisters::Frame(&self.registers)
         } else {
-            self.root_frame
-                .as_deref()
-                .map(|frame| frame.registers.as_slice())
-                .unwrap_or(&[])
+            RootRegisters::Frame(
+                self.root_frame
+                    .as_deref()
+                    .map(|frame| frame.registers.as_slice())
+                    .unwrap_or(&[]),
+            )
         }
     }
 
@@ -726,7 +799,7 @@ impl RegisterVm {
     pub fn register(&self, program: &CompiledProgram, name: &str) -> Option<Value> {
         match program.variable(name) {
             Some(index) => self.root_registers().get(index as usize).copied().flatten(),
-            None => self.module.named_binding(name),
+            None => self.home().state.borrow().module.named_binding(name),
         }
     }
 
@@ -740,7 +813,7 @@ impl RegisterVm {
         if self.done {
             if remaining < code.variable_registers.len() {
                 let register = code.variable_registers[remaining];
-                return Some(self.module.binding(register));
+                return Some(self.home().state.borrow().module.binding(register));
             }
             return None;
         }
@@ -817,7 +890,7 @@ impl RegisterVm {
     }
 
     pub(crate) fn gc_module_binding(&self, index: usize) -> Option<Option<Value>> {
-        self.module.gc_binding(index)
+        self.home().state.borrow().module.gc_binding(index)
     }
 
     pub(crate) fn trace_for_program(
@@ -825,7 +898,10 @@ impl RegisterVm {
         program: &CompiledProgram,
         visitor: &mut dyn FnMut(Handle),
     ) {
-        self.module.trace_handles(visitor);
+        self.home
+            .as_ref()
+            .map(|home| home.handle)
+            .trace_handles(visitor);
         fn trace_frame(
             code: &crate::isa::CodeUnit,
             registers: &[Option<Value>],
@@ -882,7 +958,10 @@ impl RegisterVm {
     }
 
     pub(crate) fn trace_gc_pending(&self, visitor: &mut dyn FnMut(Handle)) {
-        self.workspace.trace_handles(visitor);
+        self.home
+            .as_ref()
+            .map(|home| home.handle)
+            .trace_handles(visitor);
         if let Some(pending) = &self.pending {
             match pending {
                 PendingOperation::Arithmetic(pending) => pending.job.trace_handles(visitor),
@@ -993,7 +1072,10 @@ impl RegisterVm {
         {
             return Ok(value);
         }
-        self.module
+        self.home()
+            .state
+            .borrow()
+            .module
             .named_binding_metered(name, meter)?
             .ok_or_else(|| Error::name("undefined global name at runtime"))
     }
@@ -1023,7 +1105,13 @@ impl RegisterVm {
             *slot = Some(value);
             return Ok(());
         }
-        if self.module.set_named_binding(name, value, meter)? {
+        if self
+            .home()
+            .state
+            .borrow_mut()
+            .module
+            .set_named_binding(name, value, meter)?
+        {
             return Ok(());
         }
         Err(Error::internal("persistent global binding is missing"))
@@ -1377,8 +1465,12 @@ impl RegisterVm {
             .program_for(self.code.home())
             .ok_or_else(|| Error::internal("frame home program is unavailable"))?;
         let workspace = self
+            .home()
+            .state
+            .borrow()
             .workspace
             .ok_or_else(|| Error::internal("VM workspace is missing"))?;
+        let home = std::rc::Rc::clone(&self.home().state);
         if let Some(pending) = &mut self.pending {
             match pending {
                 PendingOperation::Arithmetic(pending) => match pending.job.step(meter)? {
@@ -1440,10 +1532,12 @@ impl RegisterVm {
                     if pending.job.takes_workspace() {
                         reserve_owned(&mut self.owned, 1, meter)?;
                     }
-                    let progress =
-                        pending
-                            .job
-                            .step_with(active_program, &mut self.input, workspace, meter)?;
+                    let progress = pending.job.step_with(
+                        active_program,
+                        &mut home.borrow_mut().input,
+                        workspace,
+                        meter,
+                    )?;
                     if pending.job.waiting_input() {
                         self.waiting_input = true;
                         return Ok(Progress::Continue);
@@ -1803,7 +1897,7 @@ impl RegisterVm {
                     }
                 },
                 PendingOperation::Print(pending) => match pending.job.step_with(
-                    &mut self.stdout,
+                    &mut home.borrow_mut().stdout,
                     &self.registers,
                     &code.call_operands,
                     meter,
@@ -2554,7 +2648,8 @@ impl RegisterVm {
                 self.pending = Some(PendingOperation::FrameReturn(job));
             }
             Instruction::Stop => {
-                self.module.adopt_stopped_root(
+                let home = std::rc::Rc::clone(&self.home().state);
+                home.borrow_mut().module.adopt_stopped_root(
                     code,
                     &mut self.registers,
                     &mut self.frame_receipts,
@@ -2655,20 +2750,11 @@ impl RegisterVm {
         if self.receipts.is_empty() && self.receipts.has_receipt() {
             return self.receipts.take_receipt();
         }
-        if let Some(receipt) = self.receipts.pop() {
-            return Some(receipt);
-        }
-        if let Some(receipt) = self.module.pop_receipt() {
-            return Some(receipt);
-        }
-        self.input.pop_storage_receipt()
+        self.receipts.pop()
     }
 
     pub(crate) fn has_receipts(&self) -> bool {
         if self.owned.as_ref().is_some_and(|batch| batch.is_empty()) {
-            return true;
-        }
-        if self.input.has_storage() {
             return true;
         }
         if !self.receipts.is_empty()
@@ -2687,7 +2773,6 @@ impl RegisterVm {
         self.root_frame
             .as_deref()
             .is_some_and(|frame| !frame.receipts.is_empty())
-            || self.module.has_receipts()
     }
 
     pub(crate) fn detach_caller(&mut self) -> Option<Frame> {
@@ -2697,6 +2782,10 @@ impl RegisterVm {
         let mut caller = self.callers.take()?;
         self.callers = caller.caller.take();
         Some(*caller)
+    }
+
+    pub(crate) fn take_home(&mut self) -> Option<Handle> {
+        self.home.take().map(|home| home.handle)
     }
 
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -2732,24 +2821,22 @@ impl RegisterVm {
             }
         }
         release_owned(self.owned.take(), meter)?;
-        if let Some(workspace) = self.workspace.take()
-            && meter.is_live(workspace)
-        {
-            meter.release(workspace)?;
-        }
         release_receipts(std::mem::take(&mut self.receipts), meter)?;
-        while let Some(receipt) = self.module.pop_receipt() {
-            meter.release_scratch(receipt);
+        if let Some(home) = self.home.take()
+            && meter.is_live(home.handle)
+        {
+            meter.release(home.handle)?;
         }
-        self.input.release(meter);
         Ok(())
     }
 }
 
 impl Trace for RegisterVm {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        self.module.trace_handles(visitor);
-        self.workspace.trace_handles(visitor);
+        self.home
+            .as_ref()
+            .map(|home| home.handle)
+            .trace_handles(visitor);
         for value in self.registers.iter().flatten() {
             value.trace_handles(visitor);
         }
@@ -2939,15 +3026,15 @@ mod ownership_tests {
         assert_eq!(error.kind, ErrorKind::ResourceExhausted);
         let target = vm.register(&program, "vm").unwrap().as_vm().unwrap();
         assert!(meter.vm(target).unwrap().workspace().is_some());
-        assert!(
+        assert_eq!(
             meter
                 .vm(target)
                 .unwrap()
                 .execution
                 .as_ref()
                 .unwrap()
-                .workspace
-                .is_some()
+                .workspace(),
+            meter.vm(target).unwrap().workspace().unwrap()
         );
         meter.ledger.set_limits_for_test(
             root,
