@@ -4,10 +4,11 @@ use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::job::Progress;
+use crate::module::ModuleMetadata;
 use crate::program::ProgramId;
 use crate::value::Value;
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
-use crate::vfs::{WorkspaceQueryJob, WorkspaceQueryKind};
+use crate::vfs::{PathNormalizeJob, WorkspaceQueryJob, WorkspaceQueryKind};
 use crate::vm::RegisterVm;
 
 #[derive(Debug)]
@@ -96,8 +97,30 @@ fn seed_file(
     result.and(aborted).and(path_result).and(text_result)
 }
 
-fn read_entry_file(workspace: Handle, path: &str, meter: &mut Meter<'_>) -> Result<String, Error> {
+fn read_entry_file(
+    workspace: Handle,
+    path: &str,
+    meter: &mut Meter<'_>,
+) -> Result<(String, ModuleMetadata), Error> {
     let path = host_string(path, meter)?;
+    let mut normalizer = match PathNormalizeJob::new(path, meter) {
+        Ok(job) => job,
+        Err(error) => {
+            meter.release(path)?;
+            return Err(error);
+        }
+    };
+    let normalized = loop {
+        match normalizer.step(meter) {
+            Ok(Progress::Continue) => {}
+            Ok(Progress::Done(normalized)) => break normalized.into_string(meter),
+            Err(error) => {
+                normalizer.abort(meter);
+                meter.release(path)?;
+                return Err(error);
+            }
+        }
+    };
     let mut job = match WorkspaceQueryJob::new(WorkspaceQueryKind::ReadFile, path, meter) {
         Ok(job) => job,
         Err(error) => {
@@ -146,7 +169,7 @@ fn read_entry_file(workspace: Handle, path: &str, meter: &mut Meter<'_>) -> Resu
     match text {
         Ok(text) => {
             released?;
-            Ok(text)
+            Ok((text, ModuleMetadata::entry_file(normalized)))
         }
         Err(error) => {
             let _ = released;
@@ -219,7 +242,10 @@ impl HostSession {
                 }
                 match entry_file {
                     Some(path) => read_entry_file(workspace, path, &mut meter),
-                    None => Ok(source.expect("source presence was checked").to_owned()),
+                    None => Ok((
+                        source.expect("source presence was checked").to_owned(),
+                        ModuleMetadata::default(),
+                    )),
                 }
             })();
             if prepared.is_err() {
@@ -227,14 +253,15 @@ impl HostSession {
             }
             prepared
         };
-        let source = prepared?;
-        let program = match kernel.compile_root(account, &source, compile_limits) {
-            Ok(program) => program,
-            Err(error) => {
-                release_unused_workspace(&mut kernel, account, workspace);
-                return Err(error);
-            }
-        };
+        let (source, metadata) = prepared?;
+        let program =
+            match kernel.compile_root_with_metadata(account, &source, metadata, compile_limits) {
+                Ok(program) => program,
+                Err(error) => {
+                    release_unused_workspace(&mut kernel, account, workspace);
+                    return Err(error);
+                }
+            };
         let compile_work = program.compile_work();
         let route = kernel.route(&[account])?;
         let mut meter = kernel.meter(route);

@@ -11,7 +11,7 @@ use crate::input::{FeedBatchJob, FeedInputJob, InputJob, VirtualInput};
 use crate::isa::{NATIVE_MISSING_ARGUMENT, NativeFunction, NativeMethod};
 use crate::job::Progress;
 use crate::metered::{CreatedObjects, MeteredVec};
-use crate::module::ModuleEnvironment;
+use crate::module::{ModuleEnvironment, ModuleMetadata};
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::record::{UnwrapJob, WrapJob};
@@ -21,7 +21,7 @@ use crate::vfs::directory::{ListDirJob, MakeDirJob};
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
 use crate::vfs::transfer::{FileTransferJob, FileTransferKind};
 use crate::vfs::tree::{TreeOperationJob, TreeOperationKind};
-use crate::vfs::{WorkspaceQueryJob, WorkspaceQueryKind};
+use crate::vfs::{PathNormalizeJob, WorkspaceQueryJob, WorkspaceQueryKind};
 use crate::vm::RegisterVm;
 
 #[derive(Debug)]
@@ -904,6 +904,16 @@ enum NativePhase {
         position: usize,
         detached_workspace: Option<Handle>,
         release_source: bool,
+        metadata: ModuleMetadata,
+        resource_limits: ResourceLimits,
+        addons: MeteredVec<(Handle, Value)>,
+        output_writer: Option<OutputWriter>,
+    },
+    NormalizeVmEntry {
+        job: PathNormalizeJob,
+        path: Handle,
+        workspace: Handle,
+        buffer_output: bool,
         resource_limits: ResourceLimits,
         addons: MeteredVec<(Handle, Value)>,
         output_writer: Option<OutputWriter>,
@@ -912,6 +922,7 @@ enum NativePhase {
         job: WorkspaceQueryJob,
         workspace: Handle,
         buffer_output: bool,
+        metadata: ModuleMetadata,
         resource_limits: ResourceLimits,
         addons: MeteredVec<(Handle, Value)>,
         output_writer: Option<OutputWriter>,
@@ -920,6 +931,7 @@ enum NativePhase {
         source: StringValue,
         output: Handle,
         detached_workspace: Option<Handle>,
+        metadata: ModuleMetadata,
         resource_limits: ResourceLimits,
         addons: MeteredVec<(Handle, Value)>,
         output_writer: Option<OutputWriter>,
@@ -1296,6 +1308,7 @@ impl NativeCallJob {
                                 position: 0,
                                 detached_workspace,
                                 release_source: false,
+                                metadata: ModuleMetadata::default(),
                                 resource_limits,
                                 addons: std::mem::take(&mut addons),
                                 output_writer,
@@ -1310,12 +1323,9 @@ impl NativeCallJob {
                             .as_string()
                             .ok_or_else(|| Error::type_error("VM entry_file must be a string"))?;
                         Ok(Self {
-                            phase: NativePhase::ReadVmEntry {
-                                job: WorkspaceQueryJob::new(
-                                    WorkspaceQueryKind::ReadFile,
-                                    path,
-                                    meter,
-                                )?,
+                            phase: NativePhase::NormalizeVmEntry {
+                                job: PathNormalizeJob::new(path, meter)?,
+                                path,
                                 workspace: detached_workspace.expect("entry workspace was checked"),
                                 buffer_output,
                                 resource_limits,
@@ -1803,6 +1813,17 @@ impl NativeCallJob {
                     result
                 }
             }
+            NativePhase::NormalizeVmEntry {
+                job,
+                mut addons,
+                mut output_writer,
+                ..
+            } => {
+                job.abort(meter);
+                Self::release_addons(&mut addons, meter);
+                Self::release_output_writer(&mut output_writer, meter);
+                Ok(())
+            }
             NativePhase::ReadVmEntry {
                 job,
                 mut addons,
@@ -1896,6 +1917,7 @@ impl NativeCallJob {
                 position,
                 detached_workspace,
                 release_source,
+                ref mut metadata,
                 resource_limits,
                 ref mut addons,
                 output_writer,
@@ -1917,6 +1939,7 @@ impl NativeCallJob {
                         source: source_value,
                         output,
                         detached_workspace,
+                        metadata: std::mem::take(metadata),
                         resource_limits,
                         addons: std::mem::take(addons),
                         output_writer,
@@ -1934,16 +1957,43 @@ impl NativeCallJob {
                     position: position + width,
                     detached_workspace,
                     release_source,
+                    metadata: std::mem::take(metadata),
                     resource_limits,
                     addons: std::mem::take(addons),
                     output_writer,
                 };
                 Ok(Progress::Continue)
             }
+            NativePhase::NormalizeVmEntry {
+                ref mut job,
+                path,
+                workspace: detached_workspace,
+                buffer_output,
+                resource_limits,
+                ref mut addons,
+                output_writer,
+            } => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(normalized) => {
+                    let metadata = ModuleMetadata::entry_file(normalized.into_string(meter));
+                    let job = WorkspaceQueryJob::new(WorkspaceQueryKind::ReadFile, path, meter)?;
+                    self.phase = NativePhase::ReadVmEntry {
+                        job,
+                        workspace: detached_workspace,
+                        buffer_output,
+                        metadata,
+                        resource_limits,
+                        addons: std::mem::take(addons),
+                        output_writer,
+                    };
+                    Ok(Progress::Continue)
+                }
+            },
             NativePhase::ReadVmEntry {
                 ref mut job,
                 workspace: detached_workspace,
                 buffer_output,
+                ref mut metadata,
                 resource_limits,
                 ref mut addons,
                 output_writer,
@@ -1963,6 +2013,7 @@ impl NativeCallJob {
                         position: 0,
                         detached_workspace: Some(detached_workspace),
                         release_source: true,
+                        metadata: std::mem::take(metadata),
                         resource_limits,
                         addons: std::mem::take(addons),
                         output_writer,
@@ -1975,14 +2026,19 @@ impl NativeCallJob {
                 ref mut source,
                 output,
                 detached_workspace,
+                ref mut metadata,
                 resource_limits,
                 ref mut addons,
                 output_writer,
             } => {
                 let text = std::str::from_utf8(&source.bytes)
                     .map_err(|_| Error::internal("VM source is not valid UTF-8"))?;
-                let (child, program) =
-                    meter.compile_nested(text, CompileLimits::default(), resource_limits)?;
+                let (child, program) = meter.compile_nested_with_metadata(
+                    text,
+                    std::mem::take(metadata),
+                    CompileLimits::default(),
+                    resource_limits,
+                )?;
                 let source = std::mem::take(source);
                 meter.complete_vm_create(
                     output,
@@ -2189,6 +2245,23 @@ impl NativeCallJob {
                 source.trace_handles(visitor);
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
+                trace_addons(addons, visitor);
+                if let Some(writer) = output_writer {
+                    writer.function.trace_handles(visitor);
+                    writer.name.trace_handles(visitor);
+                }
+            }
+            NativePhase::NormalizeVmEntry {
+                job,
+                path,
+                workspace,
+                addons,
+                output_writer,
+                ..
+            } => {
+                job.trace_handles(visitor);
+                path.trace_handles(visitor);
+                workspace.trace_handles(visitor);
                 trace_addons(addons, visitor);
                 if let Some(writer) = output_writer {
                     writer.function.trace_handles(visitor);

@@ -153,6 +153,12 @@ impl NormalizedPath {
             meter.release_scratch(receipt);
         }
     }
+
+    pub(crate) fn into_string(mut self, meter: &mut Meter<'_>) -> String {
+        self.release_components(meter);
+        self.release(meter);
+        String::from_utf8(self.bytes).expect("normalized workspace paths remain valid UTF-8")
+    }
 }
 
 #[derive(Debug)]
@@ -291,6 +297,7 @@ pub(crate) enum WorkspaceQueryKind {
 #[derive(Debug)]
 pub(crate) struct WorkspaceQueryJob {
     kind: WorkspaceQueryKind,
+    owner: Option<AccountId>,
     workspace: Option<Handle>,
     normalizer: Option<PathNormalizeJob>,
     path: Option<NormalizedPath>,
@@ -310,6 +317,7 @@ impl WorkspaceQueryJob {
     ) -> Result<Self, Error> {
         Ok(Self {
             kind,
+            owner: None,
             workspace: None,
             normalizer: Some(PathNormalizeJob::new(source, meter)?),
             path: None,
@@ -320,6 +328,11 @@ impl WorkspaceQueryJob {
             position: 0,
             file_len: 0,
         })
+    }
+
+    pub(crate) fn with_owner(mut self, owner: AccountId) -> Self {
+        self.owner = Some(owner);
+        self
     }
 
     fn finish_path(&mut self, meter: &mut Meter<'_>) {
@@ -335,6 +348,20 @@ impl WorkspaceQueryJob {
     }
 
     pub(crate) fn step(
+        &mut self,
+        workspace: Handle,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
+        let previous = meter.workspace_owner;
+        if self.owner.is_some() {
+            meter.workspace_owner = self.owner;
+        }
+        let result = self.step_inner(workspace, meter);
+        meter.workspace_owner = previous;
+        result
+    }
+
+    fn step_inner(
         &mut self,
         workspace: Handle,
         meter: &mut Meter<'_>,

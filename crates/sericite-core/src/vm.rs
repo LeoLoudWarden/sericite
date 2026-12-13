@@ -20,7 +20,7 @@ use crate::function::{
 };
 use crate::heap::Handle;
 use crate::home::{Home, HomeReference};
-use crate::import::ModuleImportJob;
+use crate::import::{ModuleImportJob, resolve_module_name};
 use crate::input::VirtualInput;
 use crate::isa::{
     CallContinuation, ExceptionBinding, ExceptionFilter, ExitAction, Instruction, VacuumAction,
@@ -528,16 +528,21 @@ impl RegisterVm {
             foreign: false,
             display_name: None,
         });
-        let home =
-            match meter.allocate_home(program.identity(), Some(program.identity()), workspace) {
-                Ok(home) => home,
-                Err(error) => {
-                    release_owned(owned, meter)?;
-                    release_receipts(receipts, meter)?;
-                    root.abort(meter)?;
-                    return Err(error);
-                }
-            };
+        let module_root = program.metadata().module_root().to_owned();
+        let home = match meter.allocate_home(
+            program.identity(),
+            Some(program.identity()),
+            workspace,
+            module_root,
+        ) {
+            Ok(home) => home,
+            Err(error) => {
+                release_owned(owned, meter)?;
+                release_receipts(receipts, meter)?;
+                root.abort(meter)?;
+                return Err(error);
+            }
+        };
         root.home = Some(home.clone());
         root.program = home.state.borrow().program;
         Ok(Self {
@@ -890,7 +895,7 @@ impl RegisterVm {
         let mut route = meter.route_with_home(home_account)?;
         std::mem::swap(&mut meter.route, &mut route);
         caller.route = Some(route);
-        if matches!(self.code, FrameCode::Root(_)) {
+        if self.root_frame.is_none() {
             caller.caller = None;
             self.root_frame = Some(Box::new(caller));
         } else {
@@ -2695,7 +2700,11 @@ impl RegisterVm {
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
-            Instruction::ImportModule { continuation, name } => {
+            Instruction::ImportModule {
+                continuation,
+                name,
+                level,
+            } => {
                 let name = code
                     .constants
                     .get(name as usize)
@@ -2704,14 +2713,22 @@ impl RegisterVm {
                 let name = std::str::from_utf8(&meter.string(name)?.bytes)
                     .map_err(|_| Error::internal("module import name is not valid UTF-8"))?
                     .to_owned();
+                let allow_loading = level != 0 && name.is_empty();
+                let name = resolve_module_name(active.metadata(), &name, level, meter)?;
                 let workspace = self
                     .home()
                     .state
                     .borrow()
                     .workspace
                     .ok_or_else(|| Error::internal("VM workspace is missing"))?;
-                let job =
-                    ModuleImportJob::new(name, self.home_handle(), workspace, continuation, meter)?;
+                let job = ModuleImportJob::new(
+                    name,
+                    self.home_handle(),
+                    workspace,
+                    continuation,
+                    allow_loading,
+                    meter,
+                )?;
                 self.pending = Some(PendingOperation::Import(Box::new(PendingImport { job })));
             }
             Instruction::ImportFrom {
@@ -2769,6 +2786,7 @@ impl RegisterVm {
                         self.home_handle(),
                         workspace,
                         continuation,
+                        false,
                         meter,
                     )?;
                     self.pending = Some(PendingOperation::Import(Box::new(PendingImport { job })));

@@ -75,7 +75,12 @@ fn write_source_file(vm: &RegisterVm, path: &str, text: &str, meter: &mut Meter<
 
 fn assert_no_loading(vm: &RegisterVm, name: &str, meter: &mut Meter<'_>) {
     let home = meter.heap.home(vm.home_handle()).unwrap().state();
-    assert!(home.borrow().module_named(name).is_none());
+    let registered = home.borrow().module_named(name);
+    assert!(
+        registered.is_none(),
+        "module still registered: {name} ({:?})",
+        registered.map(|module| module.state.borrow().state())
+    );
 }
 
 #[test]
@@ -262,6 +267,108 @@ fn package_parent_child_and_dynamic_attributes_survive_collection_at_every_slice
         }
     }
     assert_eq!(vm.stdout().bytes(), b"7 42 True\n");
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn failed_relative_child_and_parent_can_be_retried() {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let source = "try:\n    import pkg\nexcept raise_error:\n    pass\nbefore = True\nimport pkg.child\nprint(pkg.child.value)\n";
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    write_source_file(
+        &vm,
+        "/pkg/__init__.sericite",
+        "from . import child\n",
+        &mut meter,
+    );
+    write_source_file(&vm, "/pkg/child.sericite", "raise 'bad'\n", &mut meter);
+    while vm.frame_depth() != 1 || vm.register(&program, "before").is_none() {
+        vm.step(&program, &mut meter).unwrap();
+    }
+    assert_no_loading(&vm, "pkg.child", &mut meter);
+    assert_no_loading(&vm, "pkg", &mut meter);
+    write_source_file(&vm, "/pkg/child.sericite", "value = 25\n", &mut meter);
+    vm.run(&program, &mut meter).unwrap();
+    assert_eq!(vm.stdout().bytes(), b"25\n");
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn parent_failure_after_child_success_does_not_leave_stale_parent() {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let source = "try:\n    import pkg\nexcept raise_error:\n    pass\nbefore = True\nimport pkg.child\nprint(pkg.child.value)\n";
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    write_source_file(
+        &vm,
+        "/pkg/__init__.sericite",
+        "from . import child\nraise 'bad'\n",
+        &mut meter,
+    );
+    write_source_file(&vm, "/pkg/child.sericite", "value = 26\n", &mut meter);
+    while vm.frame_depth() != 1 || vm.register(&program, "before").is_none() {
+        vm.step(&program, &mut meter).unwrap();
+    }
+    assert_no_loading(&vm, "pkg", &mut meter);
+    drop(meter);
+    let mut roots = EngineRoots::default();
+    roots.add_session(&program, &vm);
+    kernel.run_collection(&roots).unwrap();
+    meter = kernel.meter(kernel.route(&[root]).unwrap());
+    write_source_file(&vm, "/pkg/__init__.sericite", "", &mut meter);
+    vm.run(&program, &mut meter).unwrap();
+    assert_eq!(vm.stdout().bytes(), b"26\n");
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn loading_package_and_comma_children_survive_collection_at_every_slice() {
+    let source = "import pkg\nprint(pkg.child.value, pkg.other.value, pkg.answer)\n";
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    write_source_file(
+        &vm,
+        "/pkg/__init__.sericite",
+        "answer = 42\nfrom . import child, other, answer\n",
+        &mut meter,
+    );
+    write_source_file(&vm, "/pkg/child.sericite", "value = 9\n", &mut meter);
+    write_source_file(&vm, "/pkg/other.sericite", "value = 10\n", &mut meter);
+    loop {
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        drop(meter);
+        let mut roots = EngineRoots::default();
+        roots.add_session(&program, &vm);
+        kernel.run_collection(&roots).unwrap();
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(vm.stdout().bytes(), b"9 10 42\n");
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();
     assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);

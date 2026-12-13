@@ -173,6 +173,7 @@ pub enum Instruction {
     ImportModule {
         continuation: CallContinuation,
         name: u32,
+        level: u32,
     },
     ImportFrom {
         continuation: CallContinuation,

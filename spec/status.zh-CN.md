@@ -11,7 +11,7 @@
 | 编译与寄存器执行 | 自有 lexer/parser、CodeUnit、显式 continuation、函数帧和异常展开已接入 | 条件表达式和部分内建尚未接入；嵌套编译可计费中止，但尚未提升为外部可恢复 continuation |
 | 数值与文本 | 任意精度整数、binary64、自有解析/渲染、基础 Unicode 字符串已接入 | 完整字符串方法和格式化尚未接入 |
 | 容器与深语义 | list/tuple/dict、迭代、解构、推导式、深比较和安全渲染已接入 | `range`、封闭值方法集合及 NaN dict 键身份边界尚未收口 |
-| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；文件/包绝对导入、点号与 from 导入、独立环境与成功缓存已接入；相对导入尚未接入 |
+| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；文件/包绝对与相对导入、点号与 from 导入、独立环境与成功缓存已接入；完整循环诊断尚未收口 |
 | 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入 | Home 与 output writer 跨 exec 保持；调试尚未接入 |
 | IO 与工作区 | 虚拟输入/输出、脚本 output writer、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | input/stdout/writer/VFS 已归共享 Home 持有；宿主 output 回调和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、共享 Home、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
@@ -24,7 +24,7 @@
 | 接口或选项 | 状态 | 当前行为或限制 |
 |---|---|---|
 | `VM(source)` | 已接入 | 构造时复制并编译源码，使用独立空工作区 |
-| `VM(entry_file=path, fs=workspace)` | 已接入 | 从分离 VFS 读取入口，成功创建后排他移入 |
+| `VM(entry_file=path, fs=workspace)` | 已接入 | 逐片规范化并读取入口，成功创建后排他移入；以入口父目录为模块根，不改变文件访问根，exec 保留该根 |
 | `run()` | 已接入 | 驱动目标并返回当前保留 stdout；等待输入时保留现场 |
 | `run(inputs)` | 已接入 | 接受 list/tuple；整批校验、复制和计量完成后一次入队，再按普通 `run` 驱动 |
 | `feed_input(value)` | 已接入 | 排队输入并唤醒等待目标，不隐式执行目标 |
@@ -42,7 +42,7 @@
 
 ## 模块底座
 
-已接入 `ModuleMetadata`、`ModuleObject`、`ModuleReference` 和 `Value::Module`。`CompiledProgram` 可携带逻辑路径、规范模块全名和 package；普通主源码使用不分配模块身份的 `<sericite>` 回退元数据。`Home` 保存默认 `/` 的 module_root 和导入模块注册表。
+已接入 `ModuleMetadata`、`ModuleObject`、`ModuleReference` 和 `Value::Module`。`CompiledProgram` 可携带逻辑路径、规范模块全名和 package；普通主源码使用不分配模块身份的 `<sericite>` 回退元数据，entry_file 主源码保存规范化逻辑路径。`Home` 保存导入模块注册表，默认 module_root 为 `/`，入口会话则从该逻辑路径的父目录派生根。
 
 注册模块区分 `Loading` 与 `Loaded`，持有独立 ModuleEnvironment、可选 ProgramId 和父包引用。主模块及其 exec 历史继续使用主环境，注册模块按 CodeIdentity 使用各自环境；账户、IO、stdout、addon 和 VFS 仍由同一会话 Home 共享。重复代码名或模块名注册会被拒绝。
 
@@ -50,9 +50,11 @@
 
 首次导入分别探测文件与包候选，读取选中路径，经独立 CompileSession 编译并注册 Loading，随后在当前执行器的帧栈上运行模块根帧。只有正常返回模块值才提交 Loaded；子模块成功后才挂入父包的命名环境。后续同名导入直接返回同一 ModuleObject，不重复读取或执行。`from` 优先读取模块已有导出；只有包中不存在该导出时才尝试加载同名子模块。多导出按源码顺序使用独立 continuation，导入结果再经普通名字绑定写入根变量或函数 Cell。
 
-模块拥有独立 globals，函数按定义代码身份读取自己的环境；账户、IO、stdout、addon 和 VFS 继续共享。属性按名称只读查找，写入被拒绝。读取、编译或执行失败不会留下 Loaded 缓存；Loading 在错误离开当前导入前移除，修复文件后可以重试。ProgramStore 借出的程序在展开清理帧完成后才释放，失败子模块的清理不会销毁借用的父包。
+相对导入按当前定义程序的 package 和点号层级解析，支持 `from .util import value`、`from . import child` 以及父级形式；主模块没有 package 或相对层级越过根时以 `import_error` 拒绝。`from . import ...` 可以复用正在初始化的当前包，因而包初始化可加载并挂接子模块，其他 Loading 重入仍是循环导入。授予函数使用定义 Home 的 package、VFS 和模块缓存，不使用 caller 的同名文件。嵌套模块根帧使用普通调用链逐级返回，不覆盖已保存的主根帧。
 
-相对导入、包初始化期间经相对导入加载子模块、entry_file 模块根和失败诊断的完整矩阵尚未接入。
+模块拥有独立 globals，函数按定义代码身份读取自己的环境；账户、IO、stdout、addon 和 VFS 继续共享。属性按名称只读查找，写入被拒绝。读取、编译或执行失败不会留下 Loaded 缓存；Loading 在错误离开当前导入前移除，修复文件后可以重试。ProgramStore 借出的程序在展开清理帧完成后才释放，失败子模块的清理不会销毁借用的父包。父包在子模块成功后失败时会解除其子模块父引用，后续缓存命中重新挂接，避免过期句柄进入 GC。
+
+循环导入的完整链式诊断、跨 VM 错误脱敏和缓存生命周期矩阵尚未收口。
 
 ## 脚本 VFS 接口矩阵
 
@@ -72,7 +74,7 @@
 
 按后续实现顺序，优先处理：
 
-1. 相对导入、包初始化期间的相对子模块加载及 entry_file 模块根；
+1. 循环诊断、失败恢复与模块缓存生命周期完整化；
 2. `range`、条件表达式、封闭值方法和完整格式化；
 3. 单步、断点、快照与观察；
 4. 宿主 output 回调等完整嵌入接口。

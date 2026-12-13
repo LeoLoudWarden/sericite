@@ -863,6 +863,7 @@ pub struct Meter<'a> {
     pub(crate) programs: &'a mut ProgramStore,
     pub(crate) route: AccountRoute,
     pub(crate) deferred: Option<&'a mut DisposalQueue>,
+    pub(crate) workspace_owner: Option<AccountId>,
 }
 
 impl<'a> Meter<'a> {
@@ -878,6 +879,7 @@ impl<'a> Meter<'a> {
             programs,
             route,
             deferred: None,
+            workspace_owner: None,
         }
     }
 
@@ -894,6 +896,7 @@ impl<'a> Meter<'a> {
             programs,
             route,
             deferred: Some(deferred),
+            workspace_owner: None,
         }
     }
 
@@ -1832,10 +1835,22 @@ impl<'a> Meter<'a> {
     }
 
     pub fn workspace(&self, handle: Handle) -> Result<&VirtualFileSystem, Error> {
+        self.workspace_for(
+            handle,
+            self.workspace_owner
+                .unwrap_or_else(|| self.current_account()),
+        )
+    }
+
+    pub(crate) fn workspace_for(
+        &self,
+        handle: Handle,
+        owner: AccountId,
+    ) -> Result<&VirtualFileSystem, Error> {
         let workspace = self.heap.vfs(handle)?;
         match workspace.attachment() {
-            WorkspaceAttachment::Attached(WorkspaceOwner(owner))
-                if owner == self.current_account() => {}
+            WorkspaceAttachment::Attached(WorkspaceOwner(attached))
+                if attached == owner && self.route.accounts.contains(&owner) => {}
             WorkspaceAttachment::Detached => {}
             WorkspaceAttachment::Attached(_) | WorkspaceAttachment::Consumed => {
                 return Err(Error::internal(
@@ -2330,9 +2345,10 @@ impl<'a> Meter<'a> {
         code: CodeIdentity,
         program: Option<ProgramId>,
         workspace: Option<Handle>,
+        module_root: String,
     ) -> Result<HomeReference, Error> {
         let account = self.current_account();
-        let root_receipt = self.allocate_scratch(1)?;
+        let root_receipt = self.allocate_scratch(module_root.capacity() as u64)?;
         let requested = Charge::allocation(HOME_OVERHEAD_BYTES, 1);
         if let Err(error) = self.ledger.charge(&self.route, requested) {
             self.release_scratch(root_receipt);
@@ -2356,6 +2372,7 @@ impl<'a> Meter<'a> {
             code,
             program,
             workspace,
+            module_root,
             Some(root_receipt),
         )));
         let handle = self.heap.insert(

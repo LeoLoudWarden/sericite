@@ -978,6 +978,7 @@ enum StatementKind {
     },
     ImportFrom {
         source: String,
+        level: u32,
         bindings: Vec<(String, String)>,
     },
     Assignment {
@@ -2506,10 +2507,20 @@ impl Parser<'_, '_, '_, '_> {
             return self.parse_addon_import();
         }
         self.advance();
-        if self.token().kind == TokenKind::Dot {
-            return Err(Error::syntax("relative module imports are not implemented"));
+        let mut level = 0_u32;
+        while self.token().kind == TokenKind::Dot {
+            level = level
+                .checked_add(1)
+                .ok_or_else(|| Error::syntax("relative import level is too large"))?;
+            self.advance();
         }
-        let source = self.parse_module_path()?;
+        let source = if self.token().kind == TokenKind::Name && !self.keyword("import") {
+            self.parse_module_path()?
+        } else if level == 0 {
+            return Err(Error::syntax("expected a module name after from"));
+        } else {
+            String::new()
+        };
         if !self.keyword("import") {
             return Err(Error::syntax("expected import after a module name"));
         }
@@ -2544,7 +2555,11 @@ impl Parser<'_, '_, '_, '_> {
         }
         self.finish_statement()?;
         self.allocate_node(0)?;
-        Ok(StatementKind::ImportFrom { source, bindings })
+        Ok(StatementKind::ImportFrom {
+            source,
+            level,
+            bindings,
+        })
     }
 
     fn parse_addon_import(&mut self) -> Result<StatementKind, Error> {
@@ -5184,7 +5199,12 @@ impl CodeGenerator<'_, '_> {
         Ok(())
     }
 
-    fn import_chain(&mut self, source: &str, bind_root: bool) -> Result<(Option<u32>, u32), Error> {
+    fn import_chain(
+        &mut self,
+        source: &str,
+        level: u32,
+        bind_root: bool,
+    ) -> Result<(Option<u32>, u32), Error> {
         let segments = source.split('.').collect::<Vec<_>>();
         let mut prefix = String::new();
         let mut root = None;
@@ -5200,7 +5220,11 @@ impl CodeGenerator<'_, '_> {
             }
             let continuation = self.ordinary_continuation(dst)?;
             let name = self.addon_name_constant(&prefix)?;
-            self.emit(Instruction::ImportModule { continuation, name })?;
+            self.emit(Instruction::ImportModule {
+                continuation,
+                name,
+                level,
+            })?;
             target = Some(dst);
         }
         let target = target.ok_or_else(|| Error::internal("module import chain is empty"))?;
@@ -5224,7 +5248,7 @@ impl CodeGenerator<'_, '_> {
                 local,
                 aliased,
             } => {
-                let (root, target) = self.import_chain(source, !*aliased)?;
+                let (root, target) = self.import_chain(source, 0, !*aliased)?;
                 let value = if *aliased {
                     target
                 } else {
@@ -5232,8 +5256,12 @@ impl CodeGenerator<'_, '_> {
                 };
                 self.store_name(local, value, false)?;
             }
-            StatementKind::ImportFrom { source, bindings } => {
-                let (_, module) = self.import_chain(source, false)?;
+            StatementKind::ImportFrom {
+                source,
+                level,
+                bindings,
+            } => {
+                let (_, module) = self.import_chain(source, *level, false)?;
                 for (exported, local) in bindings {
                     let value = self.temporary()?;
                     let continuation = self.ordinary_continuation(value)?;
@@ -6532,6 +6560,21 @@ impl Meter<'_> {
         limits: CompileLimits,
         resource_limits: ResourceLimits,
     ) -> Result<(AccountId, CompiledProgram), Error> {
+        self.compile_nested_with_metadata(
+            source,
+            ModuleMetadata::default(),
+            limits,
+            resource_limits,
+        )
+    }
+
+    pub fn compile_nested_with_metadata(
+        &mut self,
+        source: &str,
+        metadata: ModuleMetadata,
+        limits: CompileLimits,
+        resource_limits: ResourceLimits,
+    ) -> Result<(AccountId, CompiledProgram), Error> {
         let owner = self.current_account();
         let (child, persistent_route) = self.create_nested_target(resource_limits)?;
         let mut meter = self.reborrow();
@@ -6550,6 +6593,7 @@ impl Meter<'_> {
                 return Err(error);
             }
         };
+        session.set_metadata(metadata);
         match compile_inner(source, &mut session) {
             Ok(program) => Ok((child, program)),
             Err(error) => {

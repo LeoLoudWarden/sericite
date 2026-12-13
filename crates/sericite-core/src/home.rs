@@ -45,6 +45,7 @@ impl Home {
         code: CodeIdentity,
         program: Option<ProgramId>,
         workspace: Option<Handle>,
+        module_root: String,
         module_root_receipt: Option<AllocationReceipt>,
     ) -> Self {
         Self {
@@ -53,7 +54,7 @@ impl Home {
             program,
             module: ModuleEnvironment::new(code),
             modules: MeteredVec::default(),
-            module_root: "/".to_owned(),
+            module_root,
             module_root_receipt,
             addons: MeteredVec::default(),
             output_writer: None,

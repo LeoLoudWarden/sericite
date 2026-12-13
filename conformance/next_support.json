@@ -199,7 +199,8 @@
     "vfs_values_have_handle_identity_truthiness_and_stable_rendering",
     "granted_function_retains_definition_environment",
     "successful_module_is_cached_per_vm",
-    "package_and_file_with_same_name_are_rejected"
+    "package_and_file_with_same_name_are_rejected",
+    "package_relative_import_uses_definition_module"
   ],
   "unsupported": {
     "comprehension_scope_does_not_replace_outer_name": "missing_ranges",
@@ -210,7 +211,6 @@
     "dict_views_preserve_insertion_order": "missing_builtin_methods",
     "list_and_tuple_structural_search": "missing_builtin_methods",
     "default_argument_is_evaluated_once": "missing_builtin_methods",
-    "package_relative_import_uses_definition_module": "missing_modules",
     "unwrap_is_a_shallow_copy": "missing_builtin_methods"
   }
 }

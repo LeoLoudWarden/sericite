@@ -14,6 +14,52 @@ use crate::trace::Trace;
 use crate::value::Value;
 use crate::vfs::{WorkspaceQueryJob, WorkspaceQueryKind};
 
+pub(crate) fn resolve_module_name(
+    metadata: &ModuleMetadata,
+    name: &str,
+    level: u32,
+    meter: &mut Meter<'_>,
+) -> Result<String, Error> {
+    if level == 0 {
+        meter.work(name.len() as u64)?;
+        return Ok(name.to_owned());
+    }
+    let mut base = metadata.package();
+    if base.is_empty() {
+        return Err(Error::new(
+            ErrorKind::ImportError,
+            "relative import outside a package",
+        ));
+    }
+    for _ in 1..level {
+        meter.work(base.len() as u64)?;
+        base = base.rsplit_once('.').map_or("", |(parent, _)| parent);
+        if base.is_empty() {
+            return Err(Error::new(
+                ErrorKind::ImportError,
+                "relative import escapes the package root",
+            ));
+        }
+    }
+    let full_name = if name.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}.{name}")
+    };
+    meter.work(full_name.len() as u64)?;
+    Ok(full_name)
+}
+
+fn workspace_query(
+    kind: WorkspaceQueryKind,
+    path: Handle,
+    home: Handle,
+    meter: &mut Meter<'_>,
+) -> Result<WorkspaceQueryJob, Error> {
+    let owner = meter.heap.home(home)?.state().borrow().account;
+    Ok(WorkspaceQueryJob::new(kind, path, meter)?.with_owner(owner))
+}
+
 #[derive(Debug, Clone, Copy)]
 enum ImportPhase {
     CheckFile,
@@ -85,6 +131,7 @@ impl ModuleImportJob {
         home: Handle,
         workspace: Handle,
         continuation: CallContinuation,
+        allow_loading: bool,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         let (cached, parent, root) = {
@@ -97,36 +144,51 @@ impl ModuleImportJob {
             (cached, parent, home.module_root().to_owned())
         };
         if let Some(cached) = cached {
-            return match cached.state.borrow().state() {
-                ModuleLoadState::Loaded => Ok(Self {
-                    name,
-                    continuation,
-                    phase: ImportPhase::Done,
-                    home,
-                    workspace,
-                    query: None,
-                    file_path: None,
-                    package_path: None,
-                    path: None,
-                    file_logical_path: String::new(),
-                    package_logical_path: String::new(),
-                    logical_path: None,
-                    file_exists: false,
-                    is_package: false,
-                    parent: parent.flatten().map(|module| module.handle),
-                    source: None,
-                    program: None,
-                    module: Some(cached.clone()),
-                    owns_module: false,
-                    registered: false,
-                    frame: None,
-                    retired: Vec::new(),
-                }),
-                ModuleLoadState::Loading => {
-                    Err(Error::new(ErrorKind::ImportError, "circular module import")
-                        .with_diagnostic(format!("circular import: {name}")))
+            if cached.state.borrow().state() == ModuleLoadState::Loading && !allow_loading {
+                return Err(Error::new(ErrorKind::ImportError, "circular module import")
+                    .with_diagnostic(format!("circular import: {name}")));
+            }
+            let cached_parent = parent.flatten().map(|module| module.handle);
+            if let Some(parent_handle) = cached_parent {
+                let parent = meter.module(parent_handle)?;
+                let attached = parent
+                    .state
+                    .borrow_mut()
+                    .environment_mut()
+                    .attach_named_binding(
+                        name.rsplit('.').next().unwrap_or(&name),
+                        Value::Module(cached.handle),
+                        meter,
+                    )?;
+                if !attached {
+                    return Err(Error::internal("parent package environment is unavailable"));
                 }
-            };
+                cached.state.borrow_mut().parent = Some(parent_handle);
+            }
+            return Ok(Self {
+                name,
+                continuation,
+                phase: ImportPhase::Done,
+                home,
+                workspace,
+                query: None,
+                file_path: None,
+                package_path: None,
+                path: None,
+                file_logical_path: String::new(),
+                package_logical_path: String::new(),
+                logical_path: None,
+                file_exists: false,
+                is_package: false,
+                parent: cached_parent,
+                source: None,
+                program: None,
+                module: Some(cached.clone()),
+                owns_module: false,
+                registered: false,
+                frame: None,
+                retired: Vec::new(),
+            });
         }
         let parent = match parent {
             Some(Some(parent)) => {
@@ -157,7 +219,7 @@ impl ModuleImportJob {
                 return Err(error);
             }
         };
-        let query = match WorkspaceQueryJob::new(WorkspaceQueryKind::PathExists, file_path, meter) {
+        let query = match workspace_query(WorkspaceQueryKind::PathExists, file_path, home, meter) {
             Ok(query) => query,
             Err(error) => {
                 meter.release(file_path)?;
@@ -281,9 +343,10 @@ impl ModuleImportJob {
         let path = self
             .package_path
             .ok_or_else(|| Error::internal("module package path is missing"))?;
-        self.query = Some(WorkspaceQueryJob::new(
+        self.query = Some(workspace_query(
             WorkspaceQueryKind::PathExists,
             path,
+            self.home,
             meter,
         )?);
         self.phase = ImportPhase::CheckPackage;
@@ -324,9 +387,10 @@ impl ModuleImportJob {
         }
         self.logical_path = Some(logical_path);
         self.path = Some(path);
-        self.query = Some(WorkspaceQueryJob::new(
+        self.query = Some(workspace_query(
             WorkspaceQueryKind::ReadFile,
             path,
+            self.home,
             meter,
         )?);
         self.phase = ImportPhase::Read;
@@ -471,6 +535,19 @@ impl ModuleImportJob {
         }
         if let Some(module) = self.module.take() {
             if self.owns_module {
+                if self.registered {
+                    let home = meter.heap.home(self.home)?.state();
+                    let module_count = home.borrow().modules.len();
+                    for index in 0..module_count {
+                        let candidate = home.borrow().modules.get(index).cloned();
+                        if let Some(candidate) = candidate {
+                            let is_child = candidate.state.borrow().parent() == Some(module.handle);
+                            if is_child {
+                                candidate.state.borrow_mut().parent = None;
+                            }
+                        }
+                    }
+                }
                 let mut parts = if self.registered {
                     let code = module.state.borrow().code();
                     meter.unregister_module(self.home, code)?

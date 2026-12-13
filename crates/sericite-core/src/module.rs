@@ -424,6 +424,24 @@ impl ModuleMetadata {
         self.package.as_deref().unwrap_or("")
     }
 
+    pub fn module_root(&self) -> &str {
+        let Some(path) = self.logical_path.as_deref() else {
+            return "/";
+        };
+        match path.rfind('/') {
+            Some(0) | None => "/",
+            Some(index) => &path[..index],
+        }
+    }
+
+    pub(crate) fn entry_file(logical_path: String) -> Self {
+        Self {
+            logical_path: Some(logical_path),
+            full_name: None,
+            package: Some(String::new()),
+        }
+    }
+
     pub(crate) fn storage_bytes(&self) -> u64 {
         (self.logical_path.as_ref().map_or(0, String::capacity)
             + self.full_name.as_ref().map_or(0, String::capacity)
