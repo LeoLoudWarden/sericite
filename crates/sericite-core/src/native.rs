@@ -5,6 +5,7 @@ use crate::compiler::{CompileLimits, CompiledProgram};
 use crate::conversion::{ConversionJob, ConversionKind};
 use crate::dict::DictBuildJob;
 use crate::error::{Error, ErrorKind};
+use crate::function::HostCallView;
 use crate::heap::{Handle, StringValue, VmState};
 use crate::home::OutputWriter;
 use crate::input::{FeedBatchJob, FeedInputJob, InputJob, VirtualInput};
@@ -146,6 +147,23 @@ impl VmDriveJob {
         }
     }
 
+    fn host_call(&self) -> Option<HostCallView> {
+        match self {
+            Self::Run(job) => job.host_call(),
+            Self::Stdout(_) => None,
+        }
+    }
+
+    fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
+        match self {
+            Self::Run(job) => job.complete_host_call(call_id, response),
+            Self::Stdout(_) => Err(Error::new(
+                crate::error::ErrorKind::RuntimeError,
+                "no host call is pending",
+            )),
+        }
+    }
+
     fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
         match self {
             Self::Run(job) => job.abort(meter),
@@ -247,6 +265,20 @@ impl VmRunInputsJob {
         }
     }
 
+    fn host_call(&self) -> Option<HostCallView> {
+        self.drive.as_ref().and_then(VmDriveJob::host_call)
+    }
+
+    fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
+        match &mut self.drive {
+            Some(drive) => drive.complete_host_call(call_id, response),
+            None => Err(Error::new(
+                crate::error::ErrorKind::RuntimeError,
+                "no host call is pending",
+            )),
+        }
+    }
+
     fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         if let Some(drive) = self.drive.take() {
             return drive.abort(meter);
@@ -288,6 +320,7 @@ struct VmRunJob {
     output: Option<Handle>,
     output_offset: usize,
     settle_state: VmState,
+    host_call: Option<HostCallView>,
 }
 
 impl VmRunJob {
@@ -355,6 +388,7 @@ impl VmRunJob {
             output: None,
             output_offset: 0,
             settle_state: VmState::Done,
+            host_call: None,
         })
     }
 
@@ -379,7 +413,22 @@ impl VmRunJob {
             output: None,
             output_offset,
             settle_state: VmState::Done,
+            host_call: None,
         }
+    }
+
+    fn host_call(&self) -> Option<HostCallView> {
+        self.host_call.clone()
+    }
+
+    fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or_else(|| Error::internal("VM execution is missing"))?;
+        execution.complete_host_call(call_id, response)?;
+        self.host_call = None;
+        Ok(())
     }
 
     fn settle(&mut self, meter: &mut Meter<'_>, state: VmState) -> Result<(), Error> {
@@ -511,6 +560,14 @@ impl VmRunJob {
             }
         };
         meter.swap_route(&mut self.route);
+        if self.host_call.is_none()
+            && let Some(call) = self
+                .execution
+                .as_ref()
+                .and_then(|execution| execution.host_call())
+        {
+            self.host_call = Some(call);
+        }
         match progress {
             Ok(Progress::Continue) => {
                 if self
@@ -795,6 +852,20 @@ impl VmExecJob {
         }
         self.commit(meter)?;
         Ok(Progress::Continue)
+    }
+
+    fn host_call(&self) -> Option<HostCallView> {
+        self.run.as_ref().and_then(VmRunJob::host_call)
+    }
+
+    fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
+        match &mut self.run {
+            Some(run) => run.complete_host_call(call_id, response),
+            None => Err(Error::new(
+                crate::error::ErrorKind::RuntimeError,
+                "no host call is pending",
+            )),
+        }
     }
 
     fn abort(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -1778,6 +1849,31 @@ impl NativeCallJob {
             NativePhase::ListDir(job) => job.created_len(),
             NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
             _ => 0,
+        }
+    }
+
+    pub(crate) fn host_call(&self) -> Option<HostCallView> {
+        match &self.phase {
+            NativePhase::RunVm(job) => job.host_call(),
+            NativePhase::RunVmInputs(job) => job.host_call(),
+            NativePhase::ExecVm(job) => job.host_call(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn complete_host_call(
+        &mut self,
+        call_id: u64,
+        response: &[u8],
+    ) -> Result<(), Error> {
+        match &mut self.phase {
+            NativePhase::RunVm(job) => job.complete_host_call(call_id, response),
+            NativePhase::RunVmInputs(job) => job.complete_host_call(call_id, response),
+            NativePhase::ExecVm(job) => job.complete_host_call(call_id, response),
+            _ => Err(Error::new(
+                crate::error::ErrorKind::RuntimeError,
+                "no host call is pending",
+            )),
         }
     }
 

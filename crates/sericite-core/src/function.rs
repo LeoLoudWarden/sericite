@@ -367,6 +367,27 @@ pub(crate) struct FunctionCallSpec {
     pub(crate) depth: u32,
 }
 
+fn response_text(response: &[u8], position: &mut usize) -> Result<String, Error> {
+    let end = position
+        .checked_add(4)
+        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error length overflow"))?;
+    let length = response
+        .get(*position..end)
+        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error is truncated"))?;
+    let length = u32::from_le_bytes(length.try_into().unwrap()) as usize;
+    *position = end;
+    let end = end
+        .checked_add(length)
+        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error length overflow"))?;
+    let text = response
+        .get(*position..end)
+        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error is truncated"))?;
+    *position = end;
+    std::str::from_utf8(text)
+        .map(str::to_owned)
+        .map_err(|_| Error::new(ErrorKind::AddonError, "host error text is not valid UTF-8"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostCallView {
     pub call_id: u64,
@@ -417,6 +438,7 @@ pub(crate) struct FunctionCallJob {
     host_call_id: Option<u64>,
     host_encoder: Option<ValueEncoder>,
     host_decoder: Option<ValueDecoder>,
+    host_error: Option<Error>,
 }
 
 impl FunctionCallJob {
@@ -611,6 +633,7 @@ impl FunctionCallJob {
             host_call_id: None,
             host_encoder: None,
             host_decoder: None,
+            host_error: None,
         })
     }
 
@@ -632,7 +655,10 @@ impl FunctionCallJob {
     }
 
     pub(crate) fn host_call(&self) -> Option<HostCallView> {
-        if self.phase != CallPhase::HostResponse || self.host_decoder.is_some() {
+        if self.phase != CallPhase::HostResponse
+            || self.host_decoder.is_some()
+            || self.host_error.is_some()
+        {
             return None;
         }
         let encoder = self.host_encoder.as_ref()?;
@@ -654,21 +680,66 @@ impl FunctionCallJob {
                 "host call response does not match the pending call",
             ));
         }
-        if self.host_decoder.is_some() {
+        if self.host_decoder.is_some() || self.host_error.is_some() {
             return Err(Error::new(
                 ErrorKind::RuntimeError,
                 "host call already has a response",
             ));
         }
-        if response.get(4) != Some(&0) {
-            return Err(Error::new(
-                ErrorKind::AddonError,
-                "only successful host call responses are supported",
-            ));
+        match response.get(4) {
+            Some(0) => {
+                let mut value = response[..4].to_vec();
+                value.extend_from_slice(&response[5..]);
+                self.host_decoder = Some(ValueDecoder::new(&value)?);
+            }
+            Some(1) => {
+                let mut position = 5;
+                let kind = response_text(response, &mut position)?;
+                let message = response_text(response, &mut position)?;
+                if position != response.len() {
+                    return Err(Error::new(
+                        ErrorKind::AddonError,
+                        "host error response has trailing data",
+                    ));
+                }
+                let kind = ErrorKind::from_filter(&kind).filter(|kind| {
+                    !matches!(
+                        kind,
+                        ErrorKind::HostError
+                            | ErrorKind::InternalError
+                            | ErrorKind::CompileResourceExhausted
+                    )
+                });
+                let Some(kind) = kind else {
+                    return Err(Error::new(
+                        ErrorKind::AddonError,
+                        "host error kind is invalid",
+                    ));
+                };
+                self.host_error =
+                    Some(Error::new(kind, "host addon failed").with_diagnostic(message));
+            }
+            Some(2) => {
+                let mut position = 5;
+                let exception_type = response_text(response, &mut position)?;
+                if position != response.len() {
+                    return Err(Error::new(
+                        ErrorKind::AddonError,
+                        "host error response has trailing data",
+                    ));
+                }
+                self.host_error = Some(
+                    Error::new(ErrorKind::HostError, "host addon failed")
+                        .with_diagnostic(format!("host addon failed with {exception_type}")),
+                );
+            }
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::AddonError,
+                    "host call response kind is invalid",
+                ));
+            }
         }
-        let mut value = response[..4].to_vec();
-        value.extend_from_slice(&response[5..]);
-        self.host_decoder = Some(ValueDecoder::new(&value)?);
         Ok(())
     }
 
@@ -1341,6 +1412,9 @@ impl FunctionCallJob {
                 }
             }
             CallPhase::HostResponse => {
+                if let Some(error) = self.host_error.take() {
+                    return Err(error);
+                }
                 let Some(decoder) = &mut self.host_decoder else {
                     return Ok(Progress::Continue);
                 };

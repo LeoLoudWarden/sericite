@@ -593,6 +593,7 @@ impl RegisterVm {
     pub fn host_call(&self) -> Option<HostCallView> {
         match &self.pending {
             Some(PendingOperation::Call(job)) => job.host_call(),
+            Some(PendingOperation::Native(pending)) => pending.job.host_call(),
             _ => None,
         }
     }
@@ -600,6 +601,9 @@ impl RegisterVm {
     pub fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
         match &mut self.pending {
             Some(PendingOperation::Call(job)) => job.complete_host_call(call_id, response),
+            Some(PendingOperation::Native(pending)) => {
+                pending.job.complete_host_call(call_id, response)
+            }
             _ => Err(Error::new(
                 crate::error::ErrorKind::RuntimeError,
                 "no host call is pending",

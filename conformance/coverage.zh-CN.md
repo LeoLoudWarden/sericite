@@ -30,7 +30,7 @@
 | 通用内建和值方法 | 构造、转换、`str/repr` 等部分覆盖 | 对应长操作和错误路径有 Rust 测试 | `range` 及封闭方法集合尚未补齐 |
 | f-string 与格式化 | 尚无共享 JSON 覆盖 | 不以数值渲染测试代替格式化语言证据 | 插值、转换符、动态格式说明符及格式化语法 |
 | 单步、断点、快照与观察 | 尚无共享 JSON 覆盖 | 现有 GC/销毁测试不等于调试接口证据 | 公开调试与观察语义尚未实现 |
-| 宿主 FFI / addon | `vm_and_vfs` 的授予函数共享用例已支持 | Rust 覆盖定义环境、闭包与重复授予、caller/home 路由、跨 exec、诊断脱敏、销毁和逐片 GC；`host_calls` 覆盖 SCV1 往返、HostCall 等待与恢复、错误 ID 和待处理销毁；Python 低层驱动覆盖嵌套值、Unicode、大文本和参数类型拒绝 | 自动 Python 回调、完整异常契约和自动注册生命周期 |
+| 宿主 FFI / addon | `vm_and_vfs` 的授予函数共享用例已支持 | Rust 覆盖定义环境、闭包与重复授予、caller/home 路由、跨 exec、诊断脱敏、销毁和逐片 GC；`host_calls` 覆盖 SCV1 往返、HostCall 等待与恢复、错误 ID 和待处理销毁；Python 覆盖自动注册与调用、嵌套值与大整数、独立副本、转授/exec、契约与宿主异常、BaseException 和重入 | 宿主 output/input 回调和完整宿主 VFS 句柄 API |
 
 ## 当前未支持原因
 

@@ -46,4 +46,4 @@ Hatchling 构建钩子会从当前 Rust 源码生成 WASM，并将它同时打�
 
 已提供实验性 `SericiteEngine` 和 `VMHandle`：共享 Module、每 root 独立实例，支持创建、运行、输入、stdout、状态视图和销毁。ABI 输入与输出缓冲按需增长，不再受 64 KiB 限制。
 
-Rust 核心已支持版本化 `SCV1` 值编码和 HostCall continuation：宿主函数沿用普通 addon 导入与参数收集，请求可挂起，匹配的响应解码后恢复。当前仅开放低层手动请求/响应；自动 Python addon 回调、异常完整映射、完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入。
+Rust 核心已支持版本化 `SCV1` 值编码和 HostCall continuation：宿主函数沿用普通 addon 导入与参数收集，请求可挂起，匹配的响应解码后恢复。Python `create_root(addons=...)` 已支持自动注册与执行回调、参数和返回值深拷贝、跨 exec/转授、契约错误与不可捕获 `host_error`；`BaseException` 由宿主处理，同 VM 嵌套驱动会被拒绝。完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入。

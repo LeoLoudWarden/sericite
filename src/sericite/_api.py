@@ -3,9 +3,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Self
 
-from ._errors import SericiteError
+from ._errors import ERROR_KINDS, SericiteError
 from ._limits import CompileLimits, SericiteLimits
+from ._wasm.codec import (
+    ContractFailure,
+    HostCall,
+    HostFailure,
+    decode_host_call,
+    encode_contract_failure,
+    encode_host_failure,
+    encode_response,
+)
 from ._wasm.host import Result, WasmHost, WasmModule
+
+CONTRACT_ERROR_KINDS = set(ERROR_KINDS.values()) - {
+    "compile_resource_exhausted",
+    "host_error",
+    "internal_error",
+}
 
 
 @dataclass(frozen=True)
@@ -19,10 +34,17 @@ class SessionView:
 
 
 class VMHandle:
-    def __init__(self, host: WasmHost, result: Result) -> None:
+    def __init__(
+        self,
+        host: WasmHost,
+        result: Result,
+        addons: dict[int, object],
+    ) -> None:
         self._host = host
         self._result = result
         self._disposed = False
+        self._driving = False
+        self._addons = addons
 
     @property
     def disposed(self) -> bool:
@@ -47,12 +69,43 @@ class VMHandle:
     def _require_live(self) -> None:
         if self._disposed:
             raise SericiteError("VM has been disposed")
+        if self._driving:
+            raise SericiteError("VM is already running")
 
     def _update(self, result: Result) -> Result:
         self._result = result
         if result.status != 0:
             raise SericiteError.from_result(result)
         return result
+
+    def _invoke(self, call: HostCall) -> bytes:
+        callback = self._addons.get(call.callback_id)
+        if callback is None:
+            raise SericiteError("host addon callback is missing", kind="internal_error")
+        try:
+            value = callback(*call.args, **call.kwargs)
+        except SericiteError as error:
+            kind = error.kind if error.kind in CONTRACT_ERROR_KINDS else "addon_error"
+            return encode_contract_failure(ContractFailure(kind, error.message))
+        except Exception as error:  # noqa: BLE001
+            return encode_host_failure(HostFailure(type(error).__name__))
+        return encode_response(value)
+
+    def _drive(self) -> Result:
+        while True:
+            result = self._host.resume_session()
+            if result.status != 26:
+                return self._update(result)
+            call = decode_host_call(result.host_call)
+            try:
+                response = self._invoke(call)
+            except (TypeError, ValueError) as error:
+                response = encode_contract_failure(
+                    ContractFailure("addon_error", str(error))
+                )
+            completed = self._host.complete_host_call(call.call_id, response)
+            if completed.status != 0:
+                self._update(completed)
 
     def run(self, inputs: list[str] | tuple[str, ...] | None = None) -> str:
         self._require_live()
@@ -65,7 +118,11 @@ class VMHandle:
                 )
             for value in inputs:
                 self._update(self._host.feed_input(value))
-        return self._update(self._host.resume_session()).stdout
+        self._driving = True
+        try:
+            return self._drive().stdout
+        finally:
+            self._driving = False
 
     def feed_input(self, value: str) -> None:
         self._require_live()
@@ -92,6 +149,7 @@ class VMHandle:
         if self._disposed:
             return
         self._disposed = True
+        self._addons.clear()
         result = self._host.close_session()
         if result.status != 0:
             raise SericiteError.from_result(result)
@@ -126,6 +184,7 @@ class SericiteEngine:
         entry_file: str | None = None,
         files: dict[str, str] | None = None,
         inputs: list[str] | tuple[str, ...] | None = None,
+        addons: dict[str, object] | None = None,
         limits: SericiteLimits | None = None,
         compile_limits: CompileLimits | None = None,
         buffer_output: bool = True,
@@ -161,6 +220,24 @@ class SericiteEngine:
             raise TypeError("compile_limits must be CompileLimits or None")
         if type(buffer_output) is not bool:
             raise SericiteError("buffer_output must be a bool", kind="type_error")
+        if addons is not None and not isinstance(addons, dict):
+            raise SericiteError("addons must be a dict of callables", kind="type_error")
+        callbacks: dict[int, object] = {}
+        host_addons: dict[str, int] = {}
+        if addons is not None:
+            for name, callback in addons.items():
+                if (
+                    not isinstance(name, str)
+                    or not name.isidentifier()
+                    or name.startswith("__")
+                    or not callable(callback)
+                ):
+                    raise SericiteError(
+                        "invalid host addon registration", kind="type_error"
+                    )
+                callback_id = len(callbacks)
+                callbacks[callback_id] = callback
+                host_addons[name] = callback_id
         effective_limits = limits or self._limits
         effective_compile_limits = compile_limits or self._compile_limits
         host = self._module.create_host()
@@ -172,8 +249,9 @@ class SericiteEngine:
             files=dict(files) if files is not None else None,
             buffer_output=buffer_output,
             inputs=list(inputs) if inputs is not None else None,
+            host_addons=host_addons,
         )
         if result.status != 0:
             host.close_session()
             raise SericiteError.from_result(result)
-        return VMHandle(host, result)
+        return VMHandle(host, result, callbacks)
