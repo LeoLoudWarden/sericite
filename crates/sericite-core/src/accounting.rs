@@ -2880,7 +2880,8 @@ impl<'a> Meter<'a> {
     }
 
     pub fn release(&mut self, handle: Handle) -> Result<(), Error> {
-        if self.deferred.is_some() {
+        if let Some(queue) = &mut self.deferred {
+            queue.object(handle)?;
             return Ok(());
         }
         if matches!(self.heap.object(handle)?, Object::Vm(_) | Object::Home(_)) {

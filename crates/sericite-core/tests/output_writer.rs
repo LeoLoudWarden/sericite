@@ -222,7 +222,7 @@ fn writer_text_and_frames_survive_collection_at_every_slice() {
 
 #[test]
 fn disposal_during_output_or_writer_execution_releases_every_object() {
-    let source = "def writer(text):\n    print(text)\nvm = VM(\"print('abcdef', end='')\\nprint('next')\", output_writer=writer)\nvm.run()\n";
+    let source = "def writer(text):\n    i = 0\n    while i < 3:\n        i += 1\n    print(text, end='')\nvm = VM(\"print('abcdef', end='')\\nprint('next')\", output_writer=writer)\nvm.run()\n";
     for slices in 0..256 {
         let mut session = HostSession::new(
             source,

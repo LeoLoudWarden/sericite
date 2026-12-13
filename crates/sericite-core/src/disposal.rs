@@ -11,7 +11,6 @@ use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::module::ModuleEnvironment;
 use crate::output::VirtualStdout;
-use crate::trace::Trace;
 use crate::vm::{PendingOperation, RegisterVm};
 
 #[derive(Debug, Default)]
@@ -104,7 +103,7 @@ impl DisposalQueue {
         Ok(())
     }
 
-    fn object(&mut self, handle: Handle) -> Result<(), EngineError> {
+    pub(crate) fn object(&mut self, handle: Handle) -> Result<(), EngineError> {
         self.push_part(DisposalPart::Object(handle))
     }
 
@@ -130,24 +129,6 @@ impl DisposalQueue {
 
     fn retire(&mut self, account: AccountId) -> Result<(), EngineError> {
         self.push_part(DisposalPart::Retire(account))
-    }
-
-    fn trace_with(
-        &mut self,
-        trace: impl FnOnce(&mut dyn FnMut(Handle)),
-    ) -> Result<(), EngineError> {
-        let mut failure = None;
-        trace(&mut |handle| {
-            if failure.is_none()
-                && let Err(error) = self.object(handle)
-            {
-                failure = Some(error);
-            }
-        });
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        Ok(())
     }
 }
 
@@ -239,8 +220,6 @@ impl DisposalJob {
     }
 
     fn disassemble_next(&mut self, job: NextJob, meter: &mut Meter<'_>) -> Result<(), EngineError> {
-        self.queue
-            .trace_with(|visitor| job.trace_handles(visitor))?;
         let queue = &mut self.queue;
         job.abort(&mut Meter::new_deferred(
             &mut *meter.ledger,
@@ -259,8 +238,6 @@ impl DisposalJob {
     ) -> Result<(), EngineError> {
         match pending {
             PendingOperation::Arithmetic(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -272,8 +249,6 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::Concat(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -284,13 +259,7 @@ impl DisposalJob {
                 ))?;
                 self.queue.take_failure()?;
             }
-            PendingOperation::Compare(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
-            }
             PendingOperation::Deep(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -302,8 +271,6 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::Contains(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -323,8 +290,6 @@ impl DisposalJob {
                         self.queue.defer_receipt(receipt);
                     }
                 }
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_for_disposal(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -335,10 +300,6 @@ impl DisposalJob {
                 ))?;
                 self.queue.take_failure()?;
             }
-            PendingOperation::Numeric(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
-            }
             PendingOperation::Sequence(mut pending) => {
                 if let Some(created) = pending.job.take_created() {
                     for handle in created.handles {
@@ -348,8 +309,6 @@ impl DisposalJob {
                         self.queue.defer_receipt(receipt);
                     }
                 }
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -361,8 +320,6 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::FunctionBuild(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -374,8 +331,6 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::SchemaBuild(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -387,8 +342,6 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::Attribute(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -400,10 +353,6 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::Contract(pending) => {
-                self.queue.trace_with(|visitor| {
-                    pending.job.trace_handles(visitor);
-                    pending.value.trace_handles(visitor);
-                })?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -415,8 +364,6 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::Call(job) => {
-                self.queue
-                    .trace_with(|visitor| job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -428,8 +375,6 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::FrameReturn(job) => {
-                self.queue
-                    .trace_with(|visitor| job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -441,8 +386,6 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::ListAppend(job) => {
-                self.queue
-                    .trace_with(|visitor| job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -453,13 +396,7 @@ impl DisposalJob {
                 ))?;
                 self.queue.take_failure()?;
             }
-            PendingOperation::Index(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
-            }
             PendingOperation::DictAccess(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -471,8 +408,6 @@ impl DisposalJob {
                 self.queue.take_failure()?;
             }
             PendingOperation::DictBuild(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -490,8 +425,6 @@ impl DisposalJob {
                 self.disassemble_next(pending.job, meter)?;
             }
             PendingOperation::Print(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -502,14 +435,13 @@ impl DisposalJob {
                 ))?;
                 self.queue.take_failure()?;
             }
-            PendingOperation::Raise(job) => {
-                self.queue
-                    .trace_with(|visitor| job.trace_handles(visitor))?;
-            }
-            PendingOperation::BareRaise(_) | PendingOperation::Capture(_) => {}
+            PendingOperation::Compare(_)
+            | PendingOperation::Numeric(_)
+            | PendingOperation::Index(_)
+            | PendingOperation::Raise(_)
+            | PendingOperation::BareRaise(_)
+            | PendingOperation::Capture(_) => {}
             PendingOperation::ExceptionRecord(pending) => {
-                self.queue
-                    .trace_with(|visitor| pending.job.trace_handles(visitor))?;
                 let queue = &mut self.queue;
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
@@ -555,8 +487,6 @@ impl DisposalJob {
             DisposalPart::Execution(mut execution) => {
                 if let Some(writer) = execution.take_output_writer() {
                     self.queue.execution(execution)?;
-                    self.queue
-                        .trace_with(|visitor| writer.trace_handles(visitor))?;
                     let queue = &mut self.queue;
                     writer.abort(&mut Meter::new_deferred(
                         &mut *meter.ledger,

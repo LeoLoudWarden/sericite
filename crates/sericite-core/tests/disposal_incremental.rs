@@ -1,7 +1,9 @@
 use sericite_core::Kernel;
+use sericite_core::accounting::ResourceLimits;
 use sericite_core::compiler::CompileLimits;
 use sericite_core::engine::{EngineError, EngineRoots};
 use sericite_core::job::Progress;
+use sericite_core::session::HostSession;
 use sericite_core::vm::RegisterVm;
 
 fn nested_source(depth: usize) -> String {
@@ -127,4 +129,37 @@ fn pending_sequence_conversion_in_running_vm_cleans_every_created_object() {
     program.dispose(&mut meter).unwrap();
     assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
     assert_eq!(kernel.account(root).unwrap().live_descendants(), 0);
+}
+
+#[test]
+fn pending_jobs_do_not_release_borrowed_program_constants() {
+    let sources = [
+        "left = 18446744073709551616\nright = 18446744073709551617\nresult = left < right\n",
+        "print('borrowed', end='')\n",
+        "def writer(text):\n    i = 0\n    while i < 3:\n        i += 1\n    print(text, end='')\nvm = VM(\"print('abcdef', end='')\\nprint('next')\", output_writer=writer)\nvm.run()\n",
+    ];
+    for source in sources {
+        for slices in 0..256 {
+            let mut session = HostSession::new(
+                source,
+                ResourceLimits::default(),
+                CompileLimits::default(),
+                false,
+            )
+            .unwrap();
+            for _ in 0..slices {
+                if session.view().unwrap().done {
+                    break;
+                }
+                session.step().unwrap();
+            }
+            let disposed = session
+                .dispose()
+                .unwrap_or_else(|error| panic!("source {source:?}, slice {slices}: {error:?}"));
+            assert_eq!(
+                disposed.live_heap_bytes, 0,
+                "source {source:?}, slice {slices}"
+            );
+        }
+    }
 }

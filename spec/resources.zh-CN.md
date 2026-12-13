@@ -82,6 +82,7 @@ VM 树创建先检查全部祖先的相对嵌套深度和当前后代数量，�
 - `MeteredVec<T>` 将 Vec 与收据一起移交，不能只丢弃缓冲而保留孤立收据。
 - 原生 Job 创建的一批对象通过 `CreatedObjects`/`CreatedBatch` 原样移交 VM，不额外复制 Handle 清单。接管失败释放整批新对象和收据。
 - VM 的显式分配清单只负责清理，不冒充 GC root。批次逆序销毁；空批次的自身容量收据保留到最终释放。
+- `Trace` 只表达 GC 可达性，不表达销毁所有权。Job 的 abort 只释放自身创建的输出、快照、临时容器和收据；操作数、程序常量、定义 Home 等借用引用不得因此进入释放队列。deferred Meter 将 abort 明确请求的 release 逐对象排入 DisposalQueue，与直接释放使用同一所有权语义。
 
 ## 编译配额
 
