@@ -13,7 +13,7 @@
 - **CompileSession**：一次源码编译的局部预算、用量和临时对象，不等同于任何 VM 的执行会话。
 - **Job**：编译、执行、回收或长原生操作的可续跑任务。一次内部调度片只完成有界工作。
 - **EngineLedger**：引擎自身图遍历、GC 和销毁的独立 work/scratch 账，不属于任何脚本 VM。
-- **Home**：一个 VM 会话持续拥有的执行世界，是有明确 AllocationReceipt 的共享堆对象。它保存 Account、当前 CodeIdentity、ModuleEnvironment、addon 表、input、stdout 和 VFS；执行器及调用帧通过同一句柄访问它。授予函数保留定义 Home，跨 Home 调用建立 caller/home/祖先联合路由，返回、异常和销毁恢复或释放对应现场。
+- **Home**：一个 VM 会话持续拥有的执行世界，是有明确 AllocationReceipt 的共享堆对象。它保存 Account、当前 CodeIdentity、ModuleEnvironment、addon 表、output writer、input、stdout 和 VFS；执行器及调用帧通过同一句柄访问它。授予函数保留定义 Home，跨 Home 调用建立 caller/home/祖先联合路由，返回、异常和销毁恢复或释放对应现场。
 - **ModuleEnvironment**：Home 持续拥有的命名模块绑定及其收据；root 停止后接管这些绑定，不与某次 root frame 的临时寄存器混同。addon VM 在首次授予时启用命名环境，root 写入同步到该环境，外来函数按名字读写定义 Home。
 - **CodeIdentity**：编译产物在一个 Engine 内的稳定身份。函数值和逻辑帧用它解析定义方代码，禁止把旧 definition 下标静默解释到其他 CompiledProgram。
 - **ProgramStore / ProgramContext**：Kernel 集中保存编译程序，持久结构只保存 ProgramId。单次执行的 ProgramContext 提供当前程序及调用祖先的只读重入视图；不在上下文中的程序才从 Store 独占借出，使用后立即归还，不以共享 `Rc` 管理代码生命周期。
@@ -128,6 +128,9 @@ VM 树创建先检查全部祖先的相对嵌套深度和当前后代数量，�
 - 喂输入只更新队列和状态，不隐式驱动 VM。输入行在完整消费后释放 live 字节，队列容量和未消费行由终止后的销毁或 GC 释放。
 - stdout 的 work 与 output octets 在同一 AccountRoute 原子收费；被拒绝的字节不写入，已提交前缀和费用保留。累计输出不因 VM 或临时缓冲销毁而退款。
 - 每台 VM 的 `buffer_output` 默认 true。false 只禁止保留输出文本，仍按相同路由累计 work 和 output octets；run/exec/stdout 因此返回空串，配置在投递后保持不变。
+- `output_writer` 缺省或显式 `None` 表示不转发，否则只接受可授予的函数。writer 不被后代隐式继承，安装后归目标 Home 持有并跨 exec 保留；其定义环境、闭包和 caller/home/祖先联合路由与 addon 一致。
+- 配置 writer 的 `print` 先完整生成包含分隔符和 end 的本段文本，再逐字节提交 stdout，最后同步调用 writer 并忽略返回值。输出被拒绝时不调用 writer；writer 失败不回滚已提交输出，错误在目标 print 处传播并可以由目标捕获。writer 试图等待 input 时产生 `runtime_error`，不得把原 print 留成可重复执行的等待现场。
+- writer 可以保存收到的文本，也可以经定义 Home 的 print 继续向上转发。嵌套调用保存独立的文本、continuation、调用深度和临时收据；返回、异常越过 writer 帧和销毁都恢复或清理对应层级。
 - `stdout()` 不执行目标。它按调用方 AccountRoute 分配并逐块复制当前保留输出，不增加 output octets，也不向目标账户收 work；完成、失败和 abort 都恢复原输出块。Terminated 的 run 同样返回保留输出。
 - `run(inputs)` 只接受 list/tuple。元素类型先由调用方逐项检查；各行复制和临时存储沿输入路由完成后，整批一次入队。失败不留下已入队前缀，已消耗 work 不退款。空批合法；随后仍按普通 run 的可驱动状态和输出规则执行。
 - 通用 `print` 先增量收集并校验全部实参，再开始输出，后续非法实参不得留下半个输出。
@@ -136,7 +139,7 @@ HostSession 是同一执行会话的持久宿主封装。完成后的重复恢�
 
 ## 对象图、GC 与销毁
 
-`Trace` 枚举逻辑引用边。root 包括宿主值、程序常量、Home、命名变量、活性临时寄存器、pending continuation 和嵌套 VM 现场；`RegisterVm::owned` 不是可达性依据。Home 独立枚举模块绑定和工作区，循环和共享引用按 Handle 身份去重，失效 root 是 `InvalidGraph`。
+`Trace` 枚举逻辑引用边。root 包括宿主值、程序常量、Home、addon/output writer、命名变量、活性临时寄存器、pending continuation 和嵌套 VM 现场；`RegisterVm::owned` 不是可达性依据。Home 独立枚举模块绑定和工作区，循环和共享引用按 Handle 身份去重，失效 root 是 `InvalidGraph`。
 
 编译器通过向后数据流活性分析确定临时寄存器在各 pc 的存活集合。命名变量始终保留，正在执行的 continuation 另行追踪；超过 64 个寄存器时使用多 word 位图。
 
@@ -152,7 +155,7 @@ CollectionJob 的 root 发现、标记和清扫均分片推进，费用只进入
 
 CollectionPolicy 的 `min_allocation_bytes` 默认关闭。有限阈值下，只有出现新的累计分配且达到阈值才请求收集；阈值 0 也要求新增分配。宿主通过安全点的 `should_collect`/`maybe_collect` 驱动。
 
-DisposalJob 将对象、Home、program、execution、模块环境、stdout 块、scratch、输入和账户注销拆成显式单元。正在运行的子 VM 先归还暂时移出的现场再拆解；pending Job 的释放进入同一增量队列，不在一个宿主调用中递归销毁整棵子树。
+DisposalJob 将对象、Home、program、execution、模块环境、addon/output writer、writer 调用层、stdout 块、scratch、输入和账户注销拆成显式单元。正在运行的子 VM 先归还暂时移出的现场再拆解；pending Job 的释放进入同一增量队列，不在一个宿主调用中递归销毁整棵子树。
 
 Engine scratch 与 work 分开计量。收据绑定实际预留容量并在 drop 时归还；图遍历、CollectionJob 和 DisposalQueue 的临时数组均受此上限约束。预算或 scratch 拒绝必须发生在相应动作前，已完成动作保留。
 

@@ -673,6 +673,25 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             }
                         }
                         3 => {
+                            let value = home.output_writer.map(|writer| {
+                                if current.cursor == 0 {
+                                    writer.function
+                                } else {
+                                    writer.name
+                                }
+                            });
+                            if current.cursor < 2
+                                && let Some(value) = value
+                            {
+                                kernel.engine.work(1)?;
+                                self.current.as_mut().unwrap().cursor += 1;
+                                self.mark(kernel, value)?;
+                            } else {
+                                self.current.as_mut().unwrap().part = 4;
+                                self.current.as_mut().unwrap().cursor = 0;
+                            }
+                        }
+                        4 => {
                             if let Some(function) =
                                 home.owned_functions.get(current.cursor).copied()
                             {
@@ -680,7 +699,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 self.current.as_mut().unwrap().cursor += 1;
                                 self.mark(kernel, function)?;
                             } else {
-                                self.current.as_mut().unwrap().part = 4;
+                                self.current.as_mut().unwrap().part = 5;
                             }
                         }
                         _ => {
@@ -803,9 +822,28 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             self.mark_value(kernel, value)?;
                         } else {
                             self.current.as_mut().unwrap().part = 6;
+                            self.current.as_mut().unwrap().cursor = 0;
                         }
                     }
                     6 => {
+                        let value = vm.output_writer.map(|writer| {
+                            if current.cursor == 0 {
+                                writer.function
+                            } else {
+                                writer.name
+                            }
+                        });
+                        if current.cursor < 2
+                            && let Some(value) = value
+                        {
+                            kernel.engine.work(1)?;
+                            self.current.as_mut().unwrap().cursor += 1;
+                            self.mark(kernel, value)?;
+                        } else {
+                            self.current.as_mut().unwrap().part = 7;
+                        }
+                    }
+                    7 => {
                         kernel.engine.work(1)?;
                         if let Some(workspace) = vm.workspace {
                             self.mark(kernel, workspace)?;

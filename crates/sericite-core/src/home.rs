@@ -13,6 +13,12 @@ use crate::value::Value;
 
 pub const HOME_OVERHEAD_BYTES: u64 = 64;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OutputWriter {
+    pub(crate) function: Handle,
+    pub(crate) name: Handle,
+}
+
 #[derive(Debug)]
 pub(crate) struct Home {
     pub(crate) account: AccountId,
@@ -20,6 +26,7 @@ pub(crate) struct Home {
     pub(crate) program: Option<ProgramId>,
     pub(crate) module: ModuleEnvironment,
     pub(crate) addons: MeteredVec<(Handle, Value)>,
+    pub(crate) output_writer: Option<OutputWriter>,
     pub(crate) owned_functions: MeteredVec<Handle>,
     pub(crate) input: VirtualInput,
     pub(crate) stdout: VirtualStdout,
@@ -42,6 +49,7 @@ impl Home {
             program,
             module: ModuleEnvironment::new(code),
             addons: MeteredVec::default(),
+            output_writer: None,
             owned_functions: MeteredVec::default(),
             input: VirtualInput::default(),
             stdout: VirtualStdout::default(),
@@ -99,6 +107,10 @@ impl HomeObject {
             name.trace_handles(visitor);
             value.trace_handles(visitor);
         }
+        if let Some(writer) = home.output_writer {
+            writer.function.trace_handles(visitor);
+            writer.name.trace_handles(visitor);
+        }
         for function in home.owned_functions.iter() {
             function.trace_handles(visitor);
         }
@@ -113,6 +125,10 @@ impl Trace for HomeObject {
         for (name, value) in home.addons.iter() {
             name.trace_handles(visitor);
             value.trace_handles(visitor);
+        }
+        if let Some(writer) = home.output_writer {
+            writer.function.trace_handles(visitor);
+            writer.name.trace_handles(visitor);
         }
         for function in home.owned_functions.iter() {
             function.trace_handles(visitor);

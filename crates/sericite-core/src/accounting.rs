@@ -82,6 +82,7 @@ impl ResourceLimits {
         "max_workspace_file_octets",
         "max_workspace_octets",
         "addons",
+        "output_writer",
     ];
     pub const VM_FIRST_LIMIT_OPTION: usize = 4;
     pub const VM_LIMIT_OPTION_END: usize = 19;
@@ -735,6 +736,11 @@ impl Ledger {
     }
 }
 
+pub(crate) struct VmGrants {
+    pub(crate) addons: crate::metered::MeteredVec<(Handle, Value)>,
+    pub(crate) output_writer: Option<crate::home::OutputWriter>,
+}
+
 pub(crate) struct VmRunParts {
     pub(crate) program: ProgramId,
     pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
@@ -743,10 +749,12 @@ pub(crate) struct VmRunParts {
     pub(crate) route: AccountRoute,
     pub(crate) buffer_output: bool,
     pub(crate) addons: crate::metered::MeteredVec<(Handle, crate::value::Value)>,
+    pub(crate) output_writer: Option<crate::home::OutputWriter>,
 }
 
 pub(crate) struct HomeDisposalParts {
     pub(crate) addon_values: Vec<(Handle, Value)>,
+    pub(crate) output_writer: Option<crate::home::OutputWriter>,
     pub(crate) owned_functions: Vec<Handle>,
     pub(crate) module: crate::module::ModuleEnvironment,
     pub(crate) input: crate::input::VirtualInput,
@@ -757,6 +765,7 @@ pub(crate) struct HomeDisposalParts {
 
 pub(crate) struct VmDisposalParts {
     pub(crate) addon_values: Vec<(Handle, Value)>,
+    pub(crate) output_writer: Option<crate::home::OutputWriter>,
     pub(crate) program: Option<ProgramId>,
     pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
     pub(crate) input: crate::input::VirtualInput,
@@ -2353,6 +2362,7 @@ impl<'a> Meter<'a> {
         }
         Ok(HomeDisposalParts {
             addon_values,
+            output_writer: state.output_writer.take(),
             owned_functions,
             module: std::mem::replace(
                 &mut state.module,
@@ -2383,6 +2393,7 @@ impl<'a> Meter<'a> {
             workspace: None,
             buffer_output: true,
             addons: crate::metered::MeteredVec::default(),
+            output_writer: None,
         };
         if vm.source.bytes.try_reserve_exact(source_capacity).is_err() {
             self.ledger.rollback(&self.route, requested);
@@ -2440,6 +2451,15 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    pub(crate) fn set_vm_output_writer(
+        &mut self,
+        handle: Handle,
+        writer: Option<crate::home::OutputWriter>,
+    ) -> Result<(), Error> {
+        self.heap.vm_with_receipt_mut(handle)?.0.output_writer = writer;
+        Ok(())
+    }
+
     pub(crate) fn take_vm_stdout(
         &mut self,
         handle: Handle,
@@ -2486,14 +2506,14 @@ impl<'a> Meter<'a> {
         Ok(std::mem::take(self.vm_source_mut(handle)?))
     }
 
-    pub fn complete_vm_create(
+    pub(crate) fn complete_vm_create(
         &mut self,
         handle: Handle,
         source: StringValue,
         child: AccountId,
         program: crate::compiler::CompiledProgram,
         detached_workspace: Option<Handle>,
-        addons: crate::metered::MeteredVec<(Handle, crate::value::Value)>,
+        grants: VmGrants,
     ) -> Result<(), Error> {
         let workspace = match detached_workspace {
             Some(workspace) => self.consume_workspace_for_vm(workspace, child),
@@ -2520,7 +2540,8 @@ impl<'a> Meter<'a> {
         vm.child_account = Some(child);
         vm.program = Some(program);
         vm.workspace = Some(workspace);
-        vm.addons = addons;
+        vm.addons = grants.addons;
+        vm.output_writer = grants.output_writer;
         vm.state = VmState::Ready;
         Ok(())
     }
@@ -2653,6 +2674,7 @@ impl<'a> Meter<'a> {
             route,
             buffer_output: vm.buffer_output,
             addons: std::mem::take(&mut vm.addons),
+            output_writer: vm.output_writer,
         })
     }
 
@@ -2759,6 +2781,7 @@ impl<'a> Meter<'a> {
         receipt.bytes = VM_OVERHEAD_BYTES;
         Ok(VmDisposalParts {
             addon_values,
+            output_writer: vm.output_writer.take(),
             program: vm.program.take(),
             execution: vm.execution.take(),
             input: std::mem::take(&mut vm.input),

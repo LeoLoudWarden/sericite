@@ -174,6 +174,10 @@ impl DisposalJob {
                     self.queue.object(handle)?;
                 }
             }
+            if let Some(writer) = parts.output_writer {
+                self.queue.object(writer.function)?;
+                self.queue.object(writer.name)?;
+            }
             for function in parts.owned_functions {
                 self.queue.object(function)?;
             }
@@ -200,6 +204,10 @@ impl DisposalJob {
                     if let Some(handle) = value.as_handle() {
                         self.queue.object(handle)?;
                     }
+                }
+                if let Some(writer) = parts.output_writer {
+                    self.queue.object(writer.function)?;
+                    self.queue.object(writer.name)?;
                 }
                 if let Some(program) = parts.program {
                     self.queue.program(meter.take_program(program)?)?;
@@ -545,7 +553,20 @@ impl DisposalJob {
                 }
             }
             DisposalPart::Execution(mut execution) => {
-                if let Some(pending) = execution.take_pending() {
+                if let Some(writer) = execution.take_output_writer() {
+                    self.queue.execution(execution)?;
+                    self.queue
+                        .trace_with(|visitor| writer.trace_handles(visitor))?;
+                    let queue = &mut self.queue;
+                    writer.abort(&mut Meter::new_deferred(
+                        &mut *meter.ledger,
+                        &mut *meter.heap,
+                        &mut *meter.programs,
+                        meter.route.clone(),
+                        queue,
+                    ))?;
+                    self.queue.take_failure()?;
+                } else if let Some(pending) = execution.take_pending() {
                     self.queue.execution(execution)?;
                     self.disassemble_pending(pending, meter)?;
                 } else if let Some(job) = execution.take_unwind_discard() {
@@ -620,7 +641,7 @@ impl DisposalJob {
                 Ok(crate::heap::Object::Home(home)) => {
                     let home = home.state();
                     let home = home.borrow();
-                    6 + home.owned_functions.len() + home.addons.len()
+                    8 + home.owned_functions.len() + home.addons.len()
                 }
                 Ok(crate::heap::Object::Vm(vm)) => 4 + vm.addons.len(),
                 _ => 4,

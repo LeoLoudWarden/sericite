@@ -1107,6 +1107,7 @@ enum CallPrintPhase {
     Value,
     Separator,
     End,
+    Commit,
     Done,
 }
 
@@ -1123,6 +1124,20 @@ impl CallPrintText {
             handle,
             static_bytes,
             position: 0,
+        }
+    }
+}
+
+enum CallPrintSink<'a> {
+    Stdout(&'a mut VirtualStdout),
+    Capture(&'a mut TextRenderSink),
+}
+
+impl RenderSink for CallPrintSink<'_> {
+    fn write(&mut self, meter: &mut Meter<'_>, byte: u8) -> Result<(), Error> {
+        match self {
+            Self::Stdout(stdout) => stdout.write(meter, byte),
+            Self::Capture(capture) => capture.write(meter, byte),
         }
     }
 }
@@ -1148,6 +1163,9 @@ pub struct PrintCallJob {
     phase: CallPrintPhase,
     pending: Option<PrintJob>,
     text: Option<CallPrintText>,
+    capture: Option<TextRenderSink>,
+    callback_text: Option<Handle>,
+    commit_position: usize,
     finished: bool,
 }
 
@@ -1155,14 +1173,29 @@ impl PrintCallJob {
     pub fn new(
         operands_start: u32,
         operands_len: u32,
+        capture_output: bool,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         let positionals = meter.allocate_sequence(SequenceKind::List, operands_len as usize)?;
+        let capture = if capture_output {
+            match TextRenderSink::new(meter) {
+                Ok(sink) => Some(sink),
+                Err(error) => {
+                    meter.release(positionals)?;
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         let mut created = Vec::new();
         if created
             .try_reserve_exact(operands_len as usize + 4)
             .is_err()
         {
+            if let Some(capture) = capture {
+                capture.abort(meter)?;
+            }
             meter.release(positionals)?;
             return Err(Error::internal("print ownership allocation failed"));
         }
@@ -1186,6 +1219,9 @@ impl PrintCallJob {
             phase: CallPrintPhase::Collect,
             pending: None,
             text: None,
+            capture,
+            callback_text: None,
+            commit_position: 0,
             finished: false,
         })
     }
@@ -1352,6 +1388,12 @@ impl PrintCallJob {
         for handle in self.created.drain(..) {
             meter.release(handle)?;
         }
+        if let Some(capture) = self.capture.take() {
+            capture.abort(meter)?;
+        }
+        if let Some(text) = self.callback_text.take() {
+            meter.release(text)?;
+        }
         if self.positionals_released {
             Ok(())
         } else {
@@ -1365,7 +1407,7 @@ impl PrintCallJob {
         registers: &[Option<Value>],
         operands: &[CallOperand],
         meter: &mut Meter<'_>,
-    ) -> Result<Progress<()>, Error> {
+    ) -> Result<Progress<Option<Handle>>, Error> {
         if self.finished {
             return Err(Error::internal("print call job has already finished"));
         }
@@ -1374,7 +1416,11 @@ impl PrintCallJob {
             return Ok(Progress::Continue);
         }
         if let Some(job) = &mut self.pending {
-            if let Progress::Done(()) = job.step(stdout, meter)? {
+            let mut sink = match &mut self.capture {
+                Some(capture) => CallPrintSink::Capture(capture),
+                None => CallPrintSink::Stdout(stdout),
+            };
+            if let Progress::Done(()) = job.step(&mut sink, meter)? {
                 self.pending = None;
                 self.phase =
                     if (self.index as usize) < meter.sequence(self.positionals)?.elements.len() {
@@ -1404,7 +1450,11 @@ impl PrintCallJob {
                     text.position + 1 == length,
                 )
             };
-            stdout.write(meter, byte)?;
+            let mut sink = match &mut self.capture {
+                Some(capture) => CallPrintSink::Capture(capture),
+                None => CallPrintSink::Stdout(stdout),
+            };
+            sink.write(meter, byte)?;
             text.position += 1;
             if done {
                 self.text = None;
@@ -1435,6 +1485,20 @@ impl PrintCallJob {
                 self.phase = CallPrintPhase::Done;
                 Ok(Progress::Continue)
             }
+            CallPrintPhase::Commit => {
+                let text = self
+                    .callback_text
+                    .ok_or_else(|| Error::internal("output writer text is missing"))?;
+                let bytes = &meter.string(text)?.bytes;
+                if self.commit_position < bytes.len() {
+                    let byte = bytes[self.commit_position];
+                    stdout.write(meter, byte)?;
+                    self.commit_position += 1;
+                    return Ok(Progress::Continue);
+                }
+                self.finished = true;
+                Ok(Progress::Done(self.callback_text))
+            }
             CallPrintPhase::Done => {
                 if let Some(handle) = self.created.pop() {
                     meter.release(handle)?;
@@ -1445,8 +1509,13 @@ impl PrintCallJob {
                     self.positionals_released = true;
                     return Ok(Progress::Continue);
                 }
+                if let Some(capture) = &mut self.capture {
+                    self.callback_text = Some(capture.take_output()?);
+                    self.phase = CallPrintPhase::Commit;
+                    return Ok(Progress::Continue);
+                }
                 self.finished = true;
-                Ok(Progress::Done(()))
+                Ok(Progress::Done(None))
             }
         }
     }
@@ -1469,6 +1538,8 @@ impl crate::trace::Trace for PrintCallJob {
         if let Some(handle) = self.text.as_ref().and_then(|text| text.handle) {
             handle.trace_handles(visitor);
         }
+        self.capture.trace_handles(visitor);
+        self.callback_text.trace_handles(visitor);
     }
 }
 

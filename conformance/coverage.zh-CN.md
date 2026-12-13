@@ -23,8 +23,8 @@
 | 函数与闭包 | `functions_basic`、`functions_and_closures` | 参数绑定、显式帧栈、默认值、捕获、递归和每片 GC | 共享 JSON 尚未覆盖旧函数测试的全部边界 |
 | record / schema / 契约 | `records` | 结构契约、宽度检查、诊断标签、构造中止和回收 | 诊断与跨层行为的共享覆盖仍需扩充 |
 | 错误与异常 | `errors` | 静态过滤、跨帧展开、异常 record、finally、资源来源和清理 | 旧异常矩阵尚未全部迁入共享 JSON |
-| print / input / stdout | `output`、`input`、`session_io` | 输出配额、参数预检、等待恢复、非缓冲输出、stdout 复制、批量输入原子性和逐片副作用 | output writer |
-| 嵌套 VM | `native_vm_handles`、`nested_vm`、`nested_vm_state`、`vm_and_vfs` 中的基础、复杂 `exec` 与授予函数用例 | 编译归属、祖先配额、输入、销毁、后代槽、全部自定义子限额及收紧规则、编译初始化失败回滚、共享 Home 及其跨 exec 身份、旧模块收据释放、混合 home、失败恢复、长代码历史、授予闭包、caller/home 联合路由和每片 GC | output writer 与调试接口 |
+| print / input / stdout | `output`、`input`、`session_io` 中的 writer 转发与异常用例 | 输出配额、参数预检、等待恢复、非缓冲输出、stdout 复制、批量输入原子性、writer 完整文本/同步限制/精确 work 和逐片副作用 | 宿主 output 回调接口 |
+| 嵌套 VM | `native_vm_handles`、`nested_vm`、`nested_vm_state`、`vm_and_vfs` 中的基础、复杂 `exec` 与授予函数用例，以及 `session_io` 的 writer 用例 | 编译归属、祖先配额、输入、销毁、后代槽、全部自定义子限额及收紧规则、编译初始化失败回滚、共享 Home 及其跨 exec 身份、旧模块收据释放、混合 home、失败恢复、长代码历史、授予闭包、caller/home 联合路由、writer 生命周期和每片 GC | 调试接口 |
 | 文件、目录和分离 VFS | `vfs_*` 系列 | 准备—提交、递归操作、失败所有权、账户净迁移和每片 GC | 宿主侧完整 VFS 句柄 API 不在当前共享语料中 |
 | 模块与包 | `modules` 中 3 个用例均明确未支持 | 尚无可据此宣称模块已实现的证据 | 文件/包解析、相对导入、缓存、失败恢复 |
 | 通用内建和值方法 | 构造、转换、`str/repr` 等部分覆盖 | 对应长操作和错误路径有 Rust 测试 | `range` 及封闭方法集合尚未补齐 |

@@ -146,6 +146,7 @@ pub struct VmObject {
     pub(crate) workspace: Option<Handle>,
     pub(crate) buffer_output: bool,
     pub(crate) addons: MeteredVec<(Handle, Value)>,
+    pub(crate) output_writer: Option<crate::home::OutputWriter>,
 }
 
 impl VmObject {
@@ -353,6 +354,10 @@ impl VmObject {
             name.trace_handles(visitor);
             value.trace_handles(visitor);
         }
+        if let Some(writer) = self.output_writer {
+            writer.function.trace_handles(visitor);
+            writer.name.trace_handles(visitor);
+        }
         if let Some(id) = self.program
             && programs.contains(id)
         {
@@ -375,6 +380,10 @@ impl Trace for VmObject {
         for (name, value) in self.addons.iter() {
             name.trace_handles(visitor);
             value.trace_handles(visitor);
+        }
+        if let Some(writer) = self.output_writer {
+            writer.function.trace_handles(visitor);
+            writer.name.trace_handles(visitor);
         }
         self.execution.trace_handles(visitor);
     }

@@ -137,6 +137,8 @@
     "run_accepts_list_and_tuple_input_batches",
     "run_empty_batch_and_resumes_waiting_input",
     "run_invalid_batch_is_rejected_without_queueing_prefix",
+    "output_writer_forwards_complete_prints_and_survives_exec",
+    "output_writer_error_is_caught_by_triggering_print",
     "input_single_value_strips_lf",
     "input_strips_crlf",
     "input_preserves_empty_line",

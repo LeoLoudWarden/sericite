@@ -355,7 +355,11 @@ ExceptionRecordJob 复用普通 Schema、Record、String、List 和 BigInt 分�
 
 其中 `B` 是包含符号与换行的实际输出字节数；VM 指令分发和初始化另计。浮点渲染入口可兼作打印原生入口，不重复收费。
 
-通用 print 先增量收集并校验参数。参数列表、迭代快照和展开产生的字符串按普通对象成本入账；渲染、分隔符和结束符逐字节输出。output writer 不属于当前公式。
+通用 print 先增量收集并校验参数。参数列表、迭代快照和展开产生的字符串按普通对象成本入账；渲染、分隔符和结束符逐字节输出。
+
+未配置 output writer 时沿用上述直接输出路径。配置后，print 先把完整文本写入独立 String：每个文本字节按普通渲染缓冲规则计 work 1并持实际容量收据，随后提交 stdout 时每个字节再计 work 1和 output 1。文本在所有 stdout 字节提交后作为唯一位置实参调用 writer；函数准备、参数容器、帧、指令、异常和返回沿用普通调用公式，返回值被忽略。writer 保留文本时沿用普通对象图和 GC 规则，不在返回时强制释放仍可达对象。
+
+VM 构造检查 output writer 入口计 work 1；诊断名 `output_writer` 按实际字符串分配和 13 个 UTF-8 字节入账，函数复用授予成本。每层嵌套 writer 调用按 `size_of::<OutputWriterState>()` 持有 VM scratch，保存文本、原 print continuation、调用深度、函数调用和链式前驱；正常返回、异常越过边界和 abort 都释放该层收据。
 
 宿主读取、复制 stdout 和十六进制调试结果不是脚本原语；WASM 的固定观察缓冲也不是语言输出上限。
 

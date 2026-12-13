@@ -133,6 +133,41 @@ pub(crate) struct PendingPrint {
 }
 
 #[derive(Debug)]
+pub(crate) struct OutputWriterState {
+    text: Handle,
+    continuation: CallContinuation,
+    depth: u32,
+    call: Option<Box<FunctionCallJob>>,
+    receipt: Option<AllocationReceipt>,
+    previous: Option<Box<OutputWriterState>>,
+}
+
+impl OutputWriterState {
+    pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let call = if let Some(call) = self.call.take() {
+            call.abort(meter)
+        } else {
+            Ok(())
+        };
+        if let Some(receipt) = self.receipt.take() {
+            meter.release_scratch(receipt);
+        }
+        call
+    }
+}
+
+impl Trace for OutputWriterState {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        let mut current = Some(self);
+        while let Some(state) = current {
+            state.text.trace_handles(visitor);
+            state.call.trace_handles(visitor);
+            current = state.previous.as_deref();
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct PendingIteration {
     pub(crate) job: NextJob,
     continuation: CallContinuation,
@@ -367,6 +402,7 @@ pub struct RegisterVm {
     owned: Option<Box<CreatedBatch>>,
     pc: usize,
     pending: Option<PendingOperation>,
+    output_writer: Option<Box<OutputWriterState>>,
     iterators: Vec<Option<NextJob>>,
     cells: Vec<Handle>,
     errors: Vec<Option<Error>>,
@@ -499,6 +535,7 @@ impl RegisterVm {
             owned,
             pc: 0,
             pending: None,
+            output_writer: None,
             iterators: root.iterators,
             cells: root.cells,
             errors: root.errors,
@@ -595,6 +632,10 @@ impl RegisterVm {
             .borrow_mut()
             .stdout
             .set_buffer_output(buffer_output);
+    }
+
+    pub(crate) fn install_output_writer(&mut self, writer: Option<crate::home::OutputWriter>) {
+        self.home().state.borrow_mut().output_writer = writer;
     }
 
     pub(crate) fn install_addons(
@@ -1052,6 +1093,7 @@ impl RegisterVm {
         programs: &ProgramStore,
         visitor: &mut dyn FnMut(Handle),
     ) {
+        self.output_writer.trace_handles(visitor);
         self.home
             .as_ref()
             .map(|home| home.handle)
@@ -1289,6 +1331,156 @@ impl RegisterVm {
         Err(Error::internal("persistent global binding is missing"))
     }
 
+    fn output_writer_boundary(&self) -> bool {
+        self.output_writer
+            .as_ref()
+            .is_some_and(|state| state.depth == self.frame_depth)
+    }
+
+    fn start_output_writer(
+        &mut self,
+        text: Handle,
+        continuation: CallContinuation,
+        current: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let writer = self
+            .home()
+            .state
+            .borrow()
+            .output_writer
+            .ok_or_else(|| Error::internal("output writer configuration is missing"))?;
+        let spec = FunctionCallSpec {
+            caller_home: self.home_handle(),
+            continuation,
+            diagnostic_label: None,
+            operands_start: 0,
+            operands_len: 1,
+            depth: self.frame_depth + 1,
+        };
+        let call = match FunctionCallJob::new_output_writer(
+            writer.function,
+            text,
+            spec,
+            current,
+            context,
+            meter,
+        ) {
+            Ok(call) => call,
+            Err(error) => {
+                meter.release(text)?;
+                return Err(error);
+            }
+        };
+        let receipt = match meter.allocate_scratch(size_of::<OutputWriterState>() as u64) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                let aborted = call.abort(meter);
+                let released = meter.release(text);
+                aborted.and(released)?;
+                return Err(error);
+            }
+        };
+        if let Err(error) = own_handle(&mut self.owned, text, meter) {
+            let aborted = call.abort(meter);
+            let released = meter.release(text);
+            meter.release_scratch(receipt);
+            aborted.and(released)?;
+            return Err(error);
+        }
+        let state = Box::new(OutputWriterState {
+            text,
+            continuation,
+            depth: self.frame_depth,
+            call: Some(Box::new(call)),
+            receipt: Some(receipt),
+            previous: self.output_writer.take(),
+        });
+        self.output_writer = Some(state);
+        Ok(())
+    }
+
+    fn finish_output_writer(
+        &mut self,
+        code: &crate::isa::CodeUnit,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let mut state = self
+            .output_writer
+            .take()
+            .ok_or_else(|| Error::internal("output writer state is missing"))?;
+        self.output_writer = state.previous.take();
+        let continuation = state.continuation;
+        state.abort(meter)?;
+        self.complete_outcome(
+            code,
+            ReturnPayload::Value(Value::None),
+            continuation,
+            false,
+            meter,
+        )
+    }
+
+    fn abort_output_writer(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let mut state = self
+            .output_writer
+            .take()
+            .ok_or_else(|| Error::internal("output writer state is missing"))?;
+        self.output_writer = state.previous.take();
+        state.abort(meter)
+    }
+
+    fn step_output_writer(
+        &mut self,
+        code: &crate::isa::CodeUnit,
+        current: &CompiledProgram,
+        active: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let completion = {
+            let state = self
+                .output_writer
+                .as_deref_mut()
+                .ok_or_else(|| Error::internal("output writer state is missing"))?;
+            let call = state
+                .call
+                .as_deref_mut()
+                .ok_or_else(|| Error::internal("output writer call is missing"))?;
+            call.step_with(code, &self.registers, current, active, context, meter)?
+        };
+        match completion {
+            Progress::Continue => Ok(()),
+            Progress::Done(CallCompletion::Frame(prepared)) => {
+                let state = self.output_writer.as_deref_mut().unwrap();
+                state.call = None;
+                adopt_created(
+                    &mut self.owned,
+                    CreatedObjects {
+                        handles: prepared.created,
+                        receipt: None,
+                    },
+                    meter,
+                )?;
+                self.push_frame(*prepared.frame, meter)
+            }
+            Progress::Done(CallCompletion::Value { created, .. }) => {
+                let state = self.output_writer.as_deref_mut().unwrap();
+                state.call = None;
+                adopt_created(
+                    &mut self.owned,
+                    CreatedObjects {
+                        handles: created,
+                        receipt: None,
+                    },
+                    meter,
+                )?;
+                self.finish_output_writer(code, meter)
+            }
+        }
+    }
+
     fn start_numeric(
         &mut self,
         dst: u32,
@@ -1509,6 +1701,9 @@ impl RegisterVm {
             }
             self.unwinding = Some(job);
             return Ok(None);
+        }
+        if self.output_writer_boundary() {
+            self.abort_output_writer(meter)?;
         }
         let code = self.active_code(program)?;
         if let Some(handler) = code.handlers.get(job.next_handler).copied() {
@@ -1753,6 +1948,10 @@ impl RegisterVm {
                 )?
             };
         }
+        if self.pending.is_none() && self.output_writer_boundary() {
+            self.step_output_writer(code, current, active_program, context, meter)?;
+            return Ok(Progress::Continue);
+        }
         if let Some(pending) = &mut self.pending {
             match pending {
                 PendingOperation::Arithmetic(pending) => match pending.job.step(meter)? {
@@ -1827,6 +2026,13 @@ impl RegisterVm {
                     home.borrow_mut().input = input;
                     let progress = progress?;
                     if pending.job.waiting_input() {
+                        if self.output_writer.is_some() {
+                            self.waiting_input = false;
+                            return Err(Error::new(
+                                ErrorKind::RuntimeError,
+                                "output writer cannot wait for input",
+                            ));
+                        }
                         self.waiting_input = true;
                         return Ok(Progress::Continue);
                     }
@@ -2079,7 +2285,11 @@ impl RegisterVm {
                             let continuation = job.continuation();
                             self.pending = None;
                             self.instructions_retired += 1;
-                            self.complete_outcome(code, payload, continuation, false, meter)?;
+                            if self.output_writer_boundary() {
+                                self.finish_output_writer(code, meter)?;
+                            } else {
+                                self.complete_outcome(code, payload, continuation, false, meter)?;
+                            }
                             return Ok(Progress::Continue);
                         }
                     }
@@ -2204,16 +2414,26 @@ impl RegisterVm {
                     home.borrow_mut().stdout = stdout;
                     match progress? {
                         Progress::Continue => return Ok(Progress::Continue),
-                        Progress::Done(()) => {
+                        Progress::Done(text) => {
                             let continuation = pending.continuation;
                             self.pending = None;
-                            self.complete_outcome(
-                                code,
-                                ReturnPayload::Value(Value::None),
-                                continuation,
-                                false,
-                                meter,
-                            )?;
+                            if let Some(text) = text {
+                                self.start_output_writer(
+                                    text,
+                                    continuation,
+                                    current,
+                                    context,
+                                    meter,
+                                )?;
+                            } else {
+                                self.complete_outcome(
+                                    code,
+                                    ReturnPayload::Value(Value::None),
+                                    continuation,
+                                    false,
+                                    meter,
+                                )?;
+                            }
                             return Ok(Progress::Continue);
                         }
                     }
@@ -2904,7 +3124,8 @@ impl RegisterVm {
                 operands_start,
                 operands_len,
             } => {
-                let job = PrintCallJob::new(operands_start, operands_len, meter)?;
+                let capture_output = home.borrow().output_writer.is_some();
+                let job = PrintCallJob::new(operands_start, operands_len, capture_output, meter)?;
                 self.pending = Some(PendingOperation::Print(PendingPrint { job, continuation }));
             }
             Instruction::Raise {
@@ -3018,6 +3239,12 @@ impl RegisterVm {
             Some(PendingOperation::ExceptionRecord(pending)) => pending.job.created_len(),
             _ => 0,
         }
+    }
+
+    pub(crate) fn take_output_writer(&mut self) -> Option<Box<OutputWriterState>> {
+        let mut state = self.output_writer.take()?;
+        self.output_writer = state.previous.take();
+        Some(state)
     }
 
     pub(crate) fn take_pending(&mut self) -> Option<PendingOperation> {
@@ -3162,6 +3389,9 @@ impl RegisterVm {
                 meter.release_scratch(receipt);
             }
         }
+        while self.output_writer.is_some() {
+            self.abort_output_writer(meter)?;
+        }
         release_owned(self.owned.take(), meter)?;
         release_receipts(std::mem::take(&mut self.receipts), meter)?;
         self.home.take();
@@ -3191,6 +3421,7 @@ impl Trace for RegisterVm {
         }
         self.callers.trace_handles(visitor);
         self.root_frame.trace_handles(visitor);
+        self.output_writer.trace_handles(visitor);
         if let Some(pending) = &self.pending {
             match pending {
                 PendingOperation::Arithmetic(pending) => pending.job.trace_handles(visitor),

@@ -25,6 +25,16 @@
       "name": "run_invalid_batch_is_rejected_without_queueing_prefix",
       "source": "vm = VM('value = input()\\nprint(value)')\nfor inputs in [['ok', 1], ('also', None)]:\n    try:\n        vm.run(inputs)\n    except runtime_error:\n        print('invalid')\nvm.feed_input('after')\nprint(vm.run(), end='')\n",
       "expected": {"state": "done", "stdout": "invalid\ninvalid\nafter\n"}
+    },
+    {
+      "name": "output_writer_forwards_complete_prints_and_survives_exec",
+      "source": "def forward(text):\n    print(text, end='')\nvm = VM(\"print('a', end='')\\nprint('b')\", output_writer=forward)\nprint(vm.run(), end='')\nprint(vm.exec(\"print('c')\"), end='')\n",
+      "expected": {"state": "done", "stdout": "ab\nab\nc\nc\n"}
+    },
+    {
+      "name": "output_writer_error_is_caught_by_triggering_print",
+      "source": "def forward(text):\n    if text == 'bad\\n':\n        raise 'boom'\nvm = VM(\"try:\\n    print('bad')\\nexcept raise_error:\\n    print('caught')\", output_writer=forward)\nprint(vm.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "bad\ncaught\n"}
     }
   ]
 }

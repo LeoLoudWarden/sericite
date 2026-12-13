@@ -1,11 +1,12 @@
 use crate::accounting::{
-    AccountRoute, AllocationReceipt, Meter, ResourceLimits, ScratchMeter, VmLimitRequest,
+    AccountRoute, AllocationReceipt, Meter, ResourceLimits, ScratchMeter, VmGrants, VmLimitRequest,
 };
 use crate::compiler::{CompileLimits, CompiledProgram};
 use crate::conversion::{ConversionJob, ConversionKind};
 use crate::dict::DictBuildJob;
 use crate::error::{Error, ErrorKind};
 use crate::heap::{Handle, StringValue, VmState};
+use crate::home::OutputWriter;
 use crate::input::{FeedBatchJob, FeedInputJob, InputJob, VirtualInput};
 use crate::isa::{NATIVE_MISSING_ARGUMENT, NativeFunction, NativeMethod};
 use crate::job::Progress;
@@ -298,6 +299,7 @@ impl VmRunJob {
         let workspace = parts.workspace;
         let buffer_output = parts.buffer_output;
         let addons = parts.addons;
+        let output_writer = parts.output_writer;
         let mut route = parts.route;
         let mut execution = match execution {
             Some(mut execution) => {
@@ -335,6 +337,13 @@ impl VmRunJob {
                 .as_deref_mut()
                 .ok_or_else(|| Error::internal("VM execution is missing"))?
                 .install_addons(addons, meter)?;
+        }
+        if let Some(writer) = output_writer {
+            execution
+                .as_deref_mut()
+                .ok_or_else(|| Error::internal("VM execution is missing"))?
+                .install_output_writer(Some(writer));
+            meter.set_vm_output_writer(target, None)?;
         }
         Ok(Self {
             target,
@@ -677,6 +686,10 @@ impl VmExecJob {
         if parts.addons.has_receipt() || !parts.addons.is_empty() {
             execution.install_addons(parts.addons, meter)?;
         }
+        if let Some(writer) = parts.output_writer {
+            execution.install_output_writer(Some(writer));
+            meter.set_vm_output_writer(self.target, None)?;
+        }
         if let Some(old_execution) = old_execution {
             old_execution.dispose(meter)?;
         }
@@ -893,6 +906,7 @@ enum NativePhase {
         release_source: bool,
         resource_limits: ResourceLimits,
         addons: MeteredVec<(Handle, Value)>,
+        output_writer: Option<OutputWriter>,
     },
     ReadVmEntry {
         job: WorkspaceQueryJob,
@@ -900,6 +914,7 @@ enum NativePhase {
         buffer_output: bool,
         resource_limits: ResourceLimits,
         addons: MeteredVec<(Handle, Value)>,
+        output_writer: Option<OutputWriter>,
     },
     CompileVm {
         source: StringValue,
@@ -907,6 +922,7 @@ enum NativePhase {
         detached_workspace: Option<Handle>,
         resource_limits: ResourceLimits,
         addons: MeteredVec<(Handle, Value)>,
+        output_writer: Option<OutputWriter>,
     },
     RunVm(VmRunJob),
     RunVmInputs(VmRunInputsJob),
@@ -1031,6 +1047,89 @@ impl NativeCallJob {
         addons.release(meter);
     }
 
+    fn release_output_writer(writer: &mut Option<OutputWriter>, meter: &mut Meter<'_>) {
+        if let Some(writer) = writer.take() {
+            let function = meter.release(writer.function);
+            let name = meter.release(writer.name);
+            let _ = function.and(name);
+        }
+    }
+
+    fn prepare_grant(
+        function: Handle,
+        home: Option<(
+            &crate::home::HomeReference,
+            &CompiledProgram,
+            &[Option<Value>],
+        )>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let source_home = meter.function(function)?.home_ref.clone();
+        if source_home.state.borrow().module_shared {
+            return Ok(());
+        }
+        let Some((calling_home, program, root_registers)) = home else {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "grant definition home is not available",
+            ));
+        };
+        if source_home.handle != calling_home.handle || !source_home.state.borrow().alive {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "grant definition home is not available",
+            ));
+        }
+        let environment = {
+            let state = source_home.state.borrow();
+            ModuleEnvironment::prepare_exec(
+                Some((program, &state.module, root_registers)),
+                program,
+                meter,
+            )?
+        };
+        let mut state = source_home.state.borrow_mut();
+        let mut previous = std::mem::replace(&mut state.module, environment);
+        previous.release_unused(meter);
+        state.module_shared = true;
+        Ok(())
+    }
+
+    fn output_writer(
+        arguments: &[u32],
+        registers: &[Option<Value>],
+        home: Option<(
+            &crate::home::HomeReference,
+            &CompiledProgram,
+            &[Option<Value>],
+        )>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<OutputWriter>, Error> {
+        let Some(value) = Self::optional_argument(arguments, registers, 20)? else {
+            return Ok(None);
+        };
+        meter.work(1)?;
+        if matches!(value, Value::None) {
+            return Ok(None);
+        }
+        let function = value
+            .as_function()
+            .ok_or_else(|| Error::type_error("VM output_writer must be a function"))?;
+        Self::prepare_grant(function, home, meter)?;
+        let name = meter.allocate_string(13)?;
+        let result = (|| {
+            for &byte in b"output_writer" {
+                meter.write_render_byte(name, byte)?;
+            }
+            let function = meter.grant_function(function, Some(name))?;
+            Ok(Some(OutputWriter { function, name }))
+        })();
+        if result.is_err() {
+            let _ = meter.release(name);
+        }
+        result
+    }
+
     fn addons(
         arguments: &[u32],
         registers: &[Option<Value>],
@@ -1072,35 +1171,7 @@ impl NativeCallJob {
                 let function = target
                     .as_function()
                     .ok_or_else(|| Error::type_error("VM addons must contain functions"))?;
-                let source_home = meter.function(function)?.home_ref.clone();
-                if !source_home.state.borrow().module_shared {
-                    let Some((calling_home, program, root_registers)) = home else {
-                        return Err(Error::new(
-                            ErrorKind::RuntimeError,
-                            "addon definition home is not available",
-                        ));
-                    };
-                    if source_home.handle != calling_home.handle
-                        || !source_home.state.borrow().alive
-                    {
-                        return Err(Error::new(
-                            ErrorKind::RuntimeError,
-                            "addon definition home is not available",
-                        ));
-                    }
-                    let environment = {
-                        let state = source_home.state.borrow();
-                        ModuleEnvironment::prepare_exec(
-                            Some((program, &state.module, root_registers)),
-                            program,
-                            meter,
-                        )?
-                    };
-                    let mut state = source_home.state.borrow_mut();
-                    let mut previous = std::mem::replace(&mut state.module, environment);
-                    previous.release_unused(meter);
-                    state.module_shared = true;
-                }
+                Self::prepare_grant(function, home, meter)?;
                 let granted = meter.grant_function(function, Some(name_handle))?;
                 exports.push((name_handle, Value::Function(granted)), meter)?;
             }
@@ -1175,6 +1246,14 @@ impl NativeCallJob {
                     .unwrap_or(true);
                 let resource_limits = Self::vm_limits(arguments, registers, meter)?;
                 let mut addons = Self::addons(arguments, registers, home, meter)?;
+                let mut output_writer = match Self::output_writer(arguments, registers, home, meter)
+                {
+                    Ok(writer) => writer,
+                    Err(error) => {
+                        Self::release_addons(&mut addons, meter);
+                        return Err(error);
+                    }
+                };
                 let prepared = (|| {
                     if source.is_some() == entry_file.is_some() {
                         return Err(Error::type_error(
@@ -1219,6 +1298,7 @@ impl NativeCallJob {
                                 release_source: false,
                                 resource_limits,
                                 addons: std::mem::take(&mut addons),
+                                output_writer,
                             },
                             finished: false,
                             waiting_input: false,
@@ -1240,6 +1320,7 @@ impl NativeCallJob {
                                 buffer_output,
                                 resource_limits,
                                 addons: std::mem::take(&mut addons),
+                                output_writer,
                             },
                             finished: false,
                             waiting_input: false,
@@ -1249,6 +1330,7 @@ impl NativeCallJob {
                 })();
                 if prepared.is_err() {
                     Self::release_addons(&mut addons, meter);
+                    Self::release_output_writer(&mut output_writer, meter);
                 }
                 prepared
             }
@@ -1709,32 +1791,47 @@ impl NativeCallJob {
                 output,
                 detached_workspace,
                 addons,
+                output_writer,
                 ..
             } => {
                 source.trace_handles(visitor);
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
                 trace_addons(addons, visitor);
+                if let Some(writer) = output_writer {
+                    writer.function.trace_handles(visitor);
+                    writer.name.trace_handles(visitor);
+                }
             }
             NativePhase::ReadVmEntry {
                 job,
                 workspace,
                 addons,
+                output_writer,
                 ..
             } => {
                 job.trace_handles(visitor);
                 workspace.trace_handles(visitor);
                 trace_addons(addons, visitor);
+                if let Some(writer) = output_writer {
+                    writer.function.trace_handles(visitor);
+                    writer.name.trace_handles(visitor);
+                }
             }
             NativePhase::CompileVm {
                 output,
                 detached_workspace,
                 addons,
+                output_writer,
                 ..
             } => {
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
                 trace_addons(addons, visitor);
+                if let Some(writer) = output_writer {
+                    writer.function.trace_handles(visitor);
+                    writer.name.trace_handles(visitor);
+                }
             }
             NativePhase::RunVm(job) => job.target.trace_handles(visitor),
             NativePhase::RunVmInputs(job) => job.trace_handles(visitor),
@@ -1770,10 +1867,12 @@ impl NativeCallJob {
                 output,
                 release_source,
                 mut addons,
+                mut output_writer,
                 ..
             } => {
                 let result = meter.release(output);
                 Self::release_addons(&mut addons, meter);
+                Self::release_output_writer(&mut output_writer, meter);
                 if release_source {
                     result.and(meter.release(source))
                 } else {
@@ -1781,17 +1880,25 @@ impl NativeCallJob {
                 }
             }
             NativePhase::ReadVmEntry {
-                job, mut addons, ..
+                job,
+                mut addons,
+                mut output_writer,
+                ..
             } => {
                 let result = job.abort(meter);
                 Self::release_addons(&mut addons, meter);
+                Self::release_output_writer(&mut output_writer, meter);
                 result
             }
             NativePhase::CompileVm {
-                output, mut addons, ..
+                output,
+                mut addons,
+                mut output_writer,
+                ..
             } => {
                 let result = meter.release(output);
                 Self::release_addons(&mut addons, meter);
+                Self::release_output_writer(&mut output_writer, meter);
                 result
             }
             NativePhase::RunVm(job) => job.abort(meter),
@@ -1867,6 +1974,7 @@ impl NativeCallJob {
                 release_source,
                 resource_limits,
                 ref mut addons,
+                output_writer,
             } => {
                 let prepared = {
                     let source = meter.string(source)?;
@@ -1887,6 +1995,7 @@ impl NativeCallJob {
                         detached_workspace,
                         resource_limits,
                         addons: std::mem::take(addons),
+                        output_writer,
                     };
                     return Ok(Progress::Continue);
                 };
@@ -1903,6 +2012,7 @@ impl NativeCallJob {
                     release_source,
                     resource_limits,
                     addons: std::mem::take(addons),
+                    output_writer,
                 };
                 Ok(Progress::Continue)
             }
@@ -1912,6 +2022,7 @@ impl NativeCallJob {
                 buffer_output,
                 resource_limits,
                 ref mut addons,
+                output_writer,
             } => match job.step(detached_workspace, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(Value::String(source)) => {
@@ -1930,6 +2041,7 @@ impl NativeCallJob {
                         release_source: true,
                         resource_limits,
                         addons: std::mem::take(addons),
+                        output_writer,
                     };
                     Ok(Progress::Continue)
                 }
@@ -1941,6 +2053,7 @@ impl NativeCallJob {
                 detached_workspace,
                 resource_limits,
                 ref mut addons,
+                output_writer,
             } => {
                 let text = std::str::from_utf8(&source.bytes)
                     .map_err(|_| Error::internal("VM source is not valid UTF-8"))?;
@@ -1953,7 +2066,10 @@ impl NativeCallJob {
                     child,
                     program,
                     detached_workspace,
-                    std::mem::take(addons),
+                    VmGrants {
+                        addons: std::mem::take(addons),
+                        output_writer,
+                    },
                 )?;
                 self.phase = NativePhase::Ready(Value::Vm(output));
                 Ok(Progress::Continue)
@@ -2143,32 +2259,47 @@ impl NativeCallJob {
                 output,
                 detached_workspace,
                 addons,
+                output_writer,
                 ..
             } => {
                 source.trace_handles(visitor);
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
                 trace_addons(addons, visitor);
+                if let Some(writer) = output_writer {
+                    writer.function.trace_handles(visitor);
+                    writer.name.trace_handles(visitor);
+                }
             }
             NativePhase::ReadVmEntry {
                 job,
                 workspace,
                 addons,
+                output_writer,
                 ..
             } => {
                 job.trace_handles(visitor);
                 workspace.trace_handles(visitor);
                 trace_addons(addons, visitor);
+                if let Some(writer) = output_writer {
+                    writer.function.trace_handles(visitor);
+                    writer.name.trace_handles(visitor);
+                }
             }
             NativePhase::CompileVm {
                 output,
                 detached_workspace,
                 addons,
+                output_writer,
                 ..
             } => {
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
                 trace_addons(addons, visitor);
+                if let Some(writer) = output_writer {
+                    writer.function.trace_handles(visitor);
+                    writer.name.trace_handles(visitor);
+                }
             }
             NativePhase::RunVm(job) => job.trace_with(programs, visitor),
             NativePhase::RunVmInputs(job) => job.trace_with(programs, visitor),

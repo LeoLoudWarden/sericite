@@ -370,6 +370,7 @@ pub(crate) struct FunctionCallJob {
     continuation: CallContinuation,
     operands_start: u32,
     operands_len: usize,
+    direct_argument: Option<Value>,
     phase: CallPhase,
     positionals: Handle,
     keywords: Handle,
@@ -552,6 +553,7 @@ impl FunctionCallJob {
             continuation,
             operands_start,
             operands_len,
+            direct_argument: None,
             phase: CallPhase::InitializeBindings,
             positionals,
             keywords,
@@ -579,6 +581,19 @@ impl FunctionCallJob {
             capture_index: 0,
             parameter_index: 0,
         })
+    }
+
+    pub(crate) fn new_output_writer(
+        target: Handle,
+        text: Handle,
+        spec: FunctionCallSpec,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        let mut job = Self::new(Value::Function(target), spec, program, context, meter)?;
+        job.direct_argument = Some(Value::String(text));
+        Ok(job)
     }
 
     pub(crate) fn continuation(&self) -> CallContinuation {
@@ -626,6 +641,11 @@ impl FunctionCallJob {
         index: usize,
         meter: &mut Meter<'_>,
     ) -> Result<(CallArgumentKind, Value), Error> {
+        if index == 0
+            && let Some(value) = self.direct_argument
+        {
+            return Ok((CallArgumentKind::Positional, value));
+        }
         let operand = unit
             .call_operands
             .get(start as usize + index)
@@ -1251,6 +1271,7 @@ impl Trace for FunctionCallJob {
         self.expansion.trace_handles(visitor);
         self.pending_expanded.trace_handles(visitor);
         self.contract_value.trace_handles(visitor);
+        self.direct_argument.trace_handles(visitor);
         self.contract_check.trace_handles(visitor);
         self.record.trace_handles(visitor);
         self.append.trace_handles(visitor);
