@@ -11,7 +11,7 @@
 | 编译与寄存器执行 | 自有 lexer/parser、CodeUnit、显式 continuation、函数帧和异常展开已接入 | 条件表达式、模块和部分内建尚未接入；嵌套编译可计费中止，但尚未提升为外部可恢复 continuation |
 | 数值与文本 | 任意精度整数、binary64、自有解析/渲染、基础 Unicode 字符串已接入 | 完整字符串方法和格式化尚未接入 |
 | 容器与深语义 | list/tuple/dict、迭代、解构、推导式、深比较和安全渲染已接入 | `range`、封闭值方法集合及 NaN dict 键身份边界尚未收口 |
-| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；跨模块缓存尚未接入 |
+| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；模块值与独立环境底座已接入，文件模块加载与缓存尚未接入 |
 | 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入 | Home 与 output writer 跨 exec 保持；调试尚未接入 |
 | IO 与工作区 | 虚拟输入/输出、脚本 output writer、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | input/stdout/writer/VFS 已归共享 Home 持有；宿主 output 回调和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、共享 Home、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
@@ -39,6 +39,14 @@
 | 自定义子限额选项 | 已接入 | 15 个资源字段均可按名覆盖；只能收紧，三个累计字段接受 `-1`；内联源码与 `entry_file` 共用同一配置 |
 | `addons` | 已接入 | 支持 `from __addon__ import`、别名、闭包与定义环境共享、重复授予、caller/home 联合限额、跨 exec 保留及诊断脱敏 |
 | `output_writer` | 已接入 | 接受函数或 None；每次 print 提交完整文本后同步调用，支持闭包、addon、嵌套转发、异常传播和跨 exec 保留，不被后代隐式继承；宿主回调接口尚未提供 |
+
+## 模块底座
+
+已接入 `ModuleMetadata`、`ModuleObject`、`ModuleReference` 和 `Value::Module`。`CompiledProgram` 可携带逻辑路径、规范模块全名和 package；普通主源码使用不分配模块身份的 `<sericite>` 回退元数据。`Home` 保存默认 `/` 的 module_root 和导入模块注册表。
+
+注册模块区分 `Loading` 与 `Loaded`，持有独立 ModuleEnvironment、可选 ProgramId 和父包引用。主模块及其 exec 历史继续使用主环境，注册模块按 CodeIdentity 使用各自环境；账户、IO、stdout、addon 和 VFS 仍由同一会话 Home 共享。重复代码名或模块名注册会被拒绝。
+
+`import`、文件/包查找、缓存和相对导入尚未接入；当前底座不构成模块加载功能。
 
 ## 脚本 VFS 接口矩阵
 

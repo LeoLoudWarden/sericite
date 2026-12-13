@@ -74,6 +74,7 @@ pub enum Value {
     Function(Handle),
     Schema(Handle),
     Record(Handle),
+    Module(Handle),
     Vm(Handle),
     Vfs(Handle),
 }
@@ -95,6 +96,7 @@ impl Value {
             | Self::Function(handle)
             | Self::Schema(handle)
             | Self::Record(handle)
+            | Self::Module(handle)
             | Self::Vm(handle)
             | Self::Vfs(handle) => Some(handle),
             Self::None | Self::Bool(_) | Self::Float(_) => None,
@@ -161,6 +163,13 @@ impl Value {
     pub const fn as_vm(self) -> Option<Handle> {
         match self {
             Self::Vm(handle) => Some(handle),
+            _ => None,
+        }
+    }
+
+    pub const fn as_module(self) -> Option<Handle> {
+        match self {
+            Self::Module(handle) => Some(handle),
             _ => None,
         }
     }

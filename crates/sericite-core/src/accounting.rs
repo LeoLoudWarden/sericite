@@ -8,7 +8,10 @@ use crate::heap::{
     StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
 };
 use crate::home::{HOME_OVERHEAD_BYTES, Home, HomeObject, HomeReference};
-use crate::module::CodeIdentity;
+use crate::module::{
+    CodeIdentity, MODULE_OVERHEAD_BYTES, ModuleHeapObject, ModuleLoadState, ModuleMetadata,
+    ModuleReference,
+};
 use crate::output::VirtualStdout;
 use crate::program::{ProgramId, ProgramStore};
 use crate::value::{SequenceKind, Value};
@@ -757,9 +760,18 @@ pub(crate) struct HomeDisposalParts {
     pub(crate) output_writer: Option<crate::home::OutputWriter>,
     pub(crate) owned_functions: Vec<Handle>,
     pub(crate) module: crate::module::ModuleEnvironment,
+    pub(crate) modules: Vec<crate::module::ModuleReference>,
+    pub(crate) module_root_receipt: Option<AllocationReceipt>,
     pub(crate) input: crate::input::VirtualInput,
     pub(crate) stdout: crate::output::VirtualStdout,
     pub(crate) workspace: Option<Handle>,
+    pub(crate) released_bytes: u64,
+}
+
+pub(crate) struct ModuleDisposalParts {
+    pub(crate) environment: crate::module::ModuleEnvironment,
+    pub(crate) program: Option<ProgramId>,
+    pub(crate) parent: Option<Handle>,
     pub(crate) released_bytes: u64,
 }
 
@@ -2311,12 +2323,17 @@ impl<'a> Meter<'a> {
         workspace: Option<Handle>,
     ) -> Result<HomeReference, Error> {
         let account = self.current_account();
+        let root_receipt = self.allocate_scratch(1)?;
         let requested = Charge::allocation(HOME_OVERHEAD_BYTES, 1);
-        self.ledger.charge(&self.route, requested)?;
+        if let Err(error) = self.ledger.charge(&self.route, requested) {
+            self.release_scratch(root_receipt);
+            return Err(error);
+        }
         let index = match self.heap.reserve_slot() {
             Ok(index) => index,
             Err(error) => {
                 self.ledger.rollback(&self.route, requested);
+                self.release_scratch(root_receipt);
                 return Err(error);
             }
         };
@@ -2326,7 +2343,11 @@ impl<'a> Meter<'a> {
             objects: 1,
         };
         let state = std::rc::Rc::new(std::cell::RefCell::new(Home::new(
-            account, code, program, workspace,
+            account,
+            code,
+            program,
+            workspace,
+            Some(root_receipt),
         )));
         let handle = self.heap.insert(
             index,
@@ -2357,7 +2378,11 @@ impl<'a> Meter<'a> {
         let code = state.code;
         let (addon_values, addon_receipt) = std::mem::take(&mut state.addons).into_parts();
         let (owned_functions, receipt) = std::mem::take(&mut state.owned_functions).into_parts();
-        for receipt in [addon_receipt, receipt].into_iter().flatten() {
+        let (modules, modules_receipt) = std::mem::take(&mut state.modules).into_parts();
+        for receipt in [addon_receipt, receipt, modules_receipt]
+            .into_iter()
+            .flatten()
+        {
             self.release_scratch(receipt);
         }
         Ok(HomeDisposalParts {
@@ -2368,9 +2393,101 @@ impl<'a> Meter<'a> {
                 &mut state.module,
                 crate::module::ModuleEnvironment::new(code),
             ),
+            modules,
+            module_root_receipt: state.module_root_receipt.take(),
             input: std::mem::take(&mut state.input),
             stdout: std::mem::take(&mut state.stdout),
             workspace: state.workspace.take(),
+            released_bytes: object.receipt.bytes,
+        })
+    }
+
+    pub fn allocate_module(
+        &mut self,
+        metadata: ModuleMetadata,
+        code: CodeIdentity,
+        program: Option<ProgramId>,
+        parent: Option<Handle>,
+        state: ModuleLoadState,
+    ) -> Result<ModuleReference, Error> {
+        let requested_bytes = MODULE_OVERHEAD_BYTES
+            .checked_add(metadata.storage_bytes())
+            .ok_or_else(|| Error::internal("module allocation size overflow"))?;
+        let requested = Charge::allocation(requested_bytes, 1);
+        self.ledger.charge(&self.route, requested)?;
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: requested_bytes,
+            objects: 1,
+        };
+        let state = std::rc::Rc::new(std::cell::RefCell::new(crate::module::ModuleObject::new(
+            metadata, code, program, parent, state,
+        )));
+        let handle = self.heap.insert(
+            index,
+            Object::Module(ModuleHeapObject::new(std::rc::Rc::clone(&state))),
+            receipt,
+        );
+        Ok(ModuleReference { handle, state })
+    }
+
+    pub fn register_module(
+        &mut self,
+        home_handle: Handle,
+        module: ModuleReference,
+    ) -> Result<(), Error> {
+        let home = self.heap.home(home_handle)?.state();
+        let code = module.state.borrow().code();
+        let full_name = module
+            .state
+            .borrow()
+            .metadata()
+            .full_name()
+            .map(str::to_owned);
+        {
+            let home = home.borrow();
+            if home.code == code || home.module(code).is_some() {
+                return Err(Error::internal("module code is already registered"));
+            }
+            if let Some(full_name) = &full_name
+                && home.module_named(full_name).is_some()
+            {
+                return Err(Error::internal("module name is already registered"));
+            }
+        }
+        home.borrow_mut().modules.push(module, self)
+    }
+
+    pub fn module(&self, handle: Handle) -> Result<ModuleReference, Error> {
+        Ok(ModuleReference {
+            handle,
+            state: self.heap.module(handle)?.state(),
+        })
+    }
+
+    pub(crate) fn detach_module(&mut self, handle: Handle) -> Result<ModuleDisposalParts, Error> {
+        let object = self.heap.remove(handle)?;
+        let Object::Module(module) = object.object else {
+            return Err(Error::internal("heap handle is not a module"));
+        };
+        self.ledger.release(&object.receipt);
+        let state = module.state();
+        let mut state = state.borrow_mut();
+        let code = state.code();
+        Ok(ModuleDisposalParts {
+            environment: std::mem::replace(
+                &mut state.environment,
+                crate::module::ModuleEnvironment::new(code),
+            ),
+            program: state.program.take(),
+            parent: state.parent.take(),
             released_bytes: object.receipt.bytes,
         })
     }
@@ -2884,7 +3001,10 @@ impl<'a> Meter<'a> {
             queue.object(handle)?;
             return Ok(());
         }
-        if matches!(self.heap.object(handle)?, Object::Vm(_) | Object::Home(_)) {
+        if matches!(
+            self.heap.object(handle)?,
+            Object::Vm(_) | Object::Home(_) | Object::Module(_)
+        ) {
             return DisposalJob::new(handle, false).run(self).map(|_| ());
         }
         let object = self.heap.remove(handle)?;

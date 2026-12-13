@@ -68,7 +68,9 @@ size_of::<CodeUnit>()
 
 VM 寄存器槽按 `size_of::<Option<Value>>()` 计，自有结果 Handle 槽按 `size_of::<Handle>()` 计，寄存器初始化每槽计 work 1。
 
-每个 Home 对象的固定逻辑字节为 64，模块绑定、输入、stdout 和工作区另按各自公式入账。执行器只保存 Home 句柄和共享状态引用，不重复计算同一份会话状态。
+每个 Home 对象的固定逻辑字节为 64，模块绑定、导入注册表、module_root、输入、stdout 和工作区另按各自公式入账。执行器只保存 Home 句柄和共享状态引用，不重复计算同一份会话状态。
+
+每个模块对象的固定逻辑字节为 64，加逻辑路径、模块全名和 package 的实际字符串容量。CompiledProgram 的同类元数据字符串容量随程序收据保留；默认主源码的 `<sericite>` 回退标签不分配堆字符串。模块环境、ProgramId、父包和注册表容量分别进入 Trace 与增量销毁，Loading 与 Loaded 使用同一回收路径。
 
 每个活跃函数帧的逻辑字节为固定 64，加实际寄存器、内部迭代器、Cell Handle 和异常槽容量。调用者帧链式保存，根帧单独保存；所有挂起帧、返回清理帧和 pending continuation 都进入 Trace/销毁。
 

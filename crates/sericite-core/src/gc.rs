@@ -399,7 +399,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 part: 0,
                             });
                         }
-                        Object::Vm(_) | Object::Home(_) => {
+                        Object::Vm(_) | Object::Home(_) | Object::Module(_) => {
                             self.current = Some(ObjectCursor {
                                 handle,
                                 cursor: 0,
@@ -700,12 +700,73 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 self.mark(kernel, function)?;
                             } else {
                                 self.current.as_mut().unwrap().part = 5;
+                                self.current.as_mut().unwrap().cursor = 0;
+                            }
+                        }
+                        5 => {
+                            if let Some(module) = home.modules.get(current.cursor) {
+                                kernel.engine.work(1)?;
+                                self.current.as_mut().unwrap().cursor += 1;
+                                self.mark(kernel, module.handle)?;
+                            } else {
+                                self.current.as_mut().unwrap().part = 6;
                             }
                         }
                         _ => {
                             if let Some(workspace) = home.workspace {
                                 kernel.engine.work(1)?;
                                 self.mark(kernel, workspace)?;
+                            }
+                            self.current = None;
+                        }
+                    }
+                    return Ok(Progress::Continue);
+                }
+                if matches!(kernel.heap.object(current.handle), Ok(Object::Module(_))) {
+                    let module = kernel
+                        .heap
+                        .module(current.handle)
+                        .map_err(EngineError::InvalidGraph)?
+                        .state();
+                    let module = module.borrow();
+                    match current.part {
+                        0 => {
+                            let value = module.environment.gc_binding(current.cursor);
+                            if let Some(value) = value {
+                                kernel.engine.work(1)?;
+                                self.current.as_mut().unwrap().cursor += 1;
+                                if let Some(value) = value {
+                                    self.mark_value(kernel, value)?;
+                                }
+                            } else {
+                                self.current.as_mut().unwrap().part = 1;
+                                self.current.as_mut().unwrap().cursor = 0;
+                            }
+                        }
+                        1 => {
+                            let value = module.program.and_then(|id| {
+                                if kernel.programs.contains(id) {
+                                    kernel.programs.gc_constant(id, current.cursor)
+                                } else {
+                                    kernel
+                                        .programs
+                                        .get(id)
+                                        .ok()
+                                        .and_then(|program| program.gc_constant(current.cursor))
+                                }
+                            });
+                            if let Some(value) = value {
+                                kernel.engine.work(1)?;
+                                self.current.as_mut().unwrap().cursor += 1;
+                                self.mark_value(kernel, value)?;
+                            } else {
+                                self.current.as_mut().unwrap().part = 2;
+                            }
+                        }
+                        _ => {
+                            if let Some(parent) = module.parent {
+                                kernel.engine.work(1)?;
+                                self.mark(kernel, parent)?;
                             }
                             self.current = None;
                         }
@@ -793,10 +854,9 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         self.current.as_mut().unwrap().part = 4;
                     }
                     4 => {
-                        let value = vm
-                            .execution
-                            .as_deref()
-                            .and_then(|execution| execution.gc_module_binding(current.cursor));
+                        let value = vm.execution.as_deref().and_then(|execution| {
+                            execution.gc_module_binding(&kernel.programs, current.cursor)
+                        });
                         if let Some(value) = value {
                             kernel.engine.work(1)?;
                             self.current.as_mut().unwrap().cursor += 1;

@@ -39,6 +39,9 @@ pub mod vm;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
+#[cfg(test)]
+mod module_registry_test;
+
 use accounting::{Account, AccountId, AccountRoute, Ledger, Meter, ResourceLimits};
 use engine::EngineLedger;
 use error::Error;

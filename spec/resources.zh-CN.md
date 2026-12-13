@@ -13,8 +13,9 @@
 - **CompileSession**：一次源码编译的局部预算、用量和临时对象，不等同于任何 VM 的执行会话。
 - **Job**：编译、执行、回收或长原生操作的可续跑任务。一次内部调度片只完成有界工作。
 - **EngineLedger**：引擎自身图遍历、GC 和销毁的独立 work/scratch 账，不属于任何脚本 VM。
-- **Home**：一个 VM 会话持续拥有的执行世界，是有明确 AllocationReceipt 的共享堆对象。它保存 Account、当前 CodeIdentity、ModuleEnvironment、addon 表、output writer、input、stdout 和 VFS；执行器及调用帧通过同一句柄访问它。授予函数保留定义 Home，跨 Home 调用建立 caller/home/祖先联合路由，返回、异常和销毁恢复或释放对应现场。
-- **ModuleEnvironment**：Home 持续拥有的命名模块绑定及其收据；root 停止后接管这些绑定，不与某次 root frame 的临时寄存器混同。addon VM 在首次授予时启用命名环境，root 写入同步到该环境，外来函数按名字读写定义 Home。
+- **Home**：一个 VM 会话持续拥有的执行世界，是有明确 AllocationReceipt 的共享堆对象。它保存 Account、当前 CodeIdentity、主 ModuleEnvironment、导入模块注册表、module_root、addon 表、output writer、input、stdout 和 VFS；执行器及调用帧通过同一句柄访问它。授予函数保留定义 Home，跨 Home 调用建立 caller/home/祖先联合路由，返回、异常和销毁恢复或释放对应现场。
+- **ModuleMetadata / ModuleObject / ModuleLoadState**：程序与模块的来源元数据，包括逻辑路径、规范全名和 package；模块对象持有独立环境、代码身份、可选 ProgramId 和父包引用，并区分 Loading 与 Loaded。`Value::Module` 保持句柄身份，注册表只进入当前 Home，不复制会话 IO、stdout 或 VFS。
+- **ModuleEnvironment**：Home 持续拥有的命名模块绑定及其收据；root 停止后接管这些绑定，不与某次 root frame 的临时寄存器混同。addon VM 在首次授予时启用命名环境，root 写入同步到该环境，外来函数按名字读写定义 Home。主模块及其 exec 历史使用 Home 的主环境，注册模块按 CodeIdentity 使用各自环境；带模块名但未注册的环境解析必须失败。
 - **CodeIdentity**：编译产物在一个 Engine 内的稳定身份。函数值和逻辑帧用它解析定义方代码，禁止把旧 definition 下标静默解释到其他 CompiledProgram。
 - **ProgramStore / ProgramContext**：Kernel 集中保存编译程序，持久结构只保存 ProgramId。单次执行的 ProgramContext 提供当前程序及调用祖先的只读重入视图；不在上下文中的程序才从 Store 独占借出，使用后立即归还，不以共享 `Rc` 管理代码生命周期。
 
@@ -156,7 +157,7 @@ CollectionJob 的 root 发现、标记和清扫均分片推进，费用只进入
 
 CollectionPolicy 的 `min_allocation_bytes` 默认关闭。有限阈值下，只有出现新的累计分配且达到阈值才请求收集；阈值 0 也要求新增分配。宿主通过安全点的 `should_collect`/`maybe_collect` 驱动。
 
-DisposalJob 将对象、Home、program、execution、模块环境、addon/output writer、writer 调用层、stdout 块、scratch、输入和账户注销拆成显式单元。正在运行的子 VM 先归还暂时移出的现场再拆解；pending Job 的释放进入同一增量队列，不在一个宿主调用中递归销毁整棵子树。
+DisposalJob 将对象、Home、program、execution、模块环境、addon/output writer、writer 调用层、stdout 块、scratch、输入和账户注销拆成显式单元。正在运行的子 VM 先归还暂时移出的现场再拆解；pending Job 的释放进入同一增量队列，不在一个宿主调用中递归销毁整棵子树。Home 的导入注册表逐项移交模块对象，模块对象再移交独立环境、可选 ProgramId 和父包引用，Loading 与 Loaded 不得走不同的泄漏路径。
 
 Engine scratch 与 work 分开计量。收据绑定实际预留容量并在 drop 时归还；图遍历、CollectionJob 和 DisposalQueue 的临时数组均受此上限约束。预算或 scratch 拒绝必须发生在相应动作前，已完成动作保留。
 

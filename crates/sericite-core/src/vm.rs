@@ -681,7 +681,7 @@ impl RegisterVm {
         meter: &mut dyn crate::accounting::ScratchContext,
     ) -> Result<ModuleEnvironment, Error> {
         let home = self.home().state.borrow();
-        let root = self.root_registers();
+        let root = self.root_registers()?;
         ModuleEnvironment::prepare_exec(Some((old_program, &home.module, &root)), program, meter)
     }
 
@@ -751,19 +751,23 @@ impl RegisterVm {
         Ok(())
     }
 
-    fn root_registers(&self) -> RootRegisters<'_> {
+    fn root_registers(&self) -> Result<RootRegisters<'_>, Error> {
         if self.done {
-            return RootRegisters::Home(self.home().state.borrow());
+            let home = self.home().state.borrow();
+            if home.code == self.code.home() {
+                return Ok(RootRegisters::Home(home));
+            }
+            return Ok(RootRegisters::Frame(&[]));
         }
         if matches!(self.code, FrameCode::Root(_)) {
-            RootRegisters::Frame(&self.registers)
+            Ok(RootRegisters::Frame(&self.registers))
         } else {
-            RootRegisters::Frame(
+            Ok(RootRegisters::Frame(
                 self.root_frame
                     .as_deref()
                     .map(|frame| frame.registers.as_slice())
                     .unwrap_or(&[]),
-            )
+            ))
         }
     }
 
@@ -962,7 +966,12 @@ impl RegisterVm {
 
     pub fn register(&self, program: &CompiledProgram, name: &str) -> Option<Value> {
         match program.variable(name) {
-            Some(index) => self.root_registers().get(index as usize).copied().flatten(),
+            Some(index) => self
+                .root_registers()
+                .ok()?
+                .get(index as usize)
+                .copied()
+                .flatten(),
             None => self.home().state.borrow().module.named_binding(name),
         }
     }
@@ -1055,8 +1064,20 @@ impl RegisterVm {
         None
     }
 
-    pub(crate) fn gc_module_binding(&self, index: usize) -> Option<Option<Value>> {
-        self.home().state.borrow().module.gc_binding(index)
+    pub(crate) fn gc_module_binding(
+        &self,
+        programs: &ProgramStore,
+        index: usize,
+    ) -> Option<Option<Value>> {
+        let home = self.home().state.borrow();
+        let code = self.code.home();
+        match Self::is_home_module(&home, code, programs) {
+            Ok(true) => home.module.gc_binding(index),
+            Ok(false) => home
+                .module(code)
+                .and_then(|module| module.state.borrow().environment().gc_binding(index)),
+            Err(_) => None,
+        }
     }
 
     pub(crate) fn trace_for_program(
@@ -1165,11 +1186,7 @@ impl RegisterVm {
                 .variables
                 .get(destination as usize)
                 .ok_or_else(|| Error::internal("module variable name is missing"))?;
-            if !home
-                .borrow_mut()
-                .module
-                .set_named_binding(name, value, meter)?
-            {
+            if !Self::set_named_global_binding(home, frame.home(), name, value, meter)? {
                 return Err(Error::internal("module binding is missing"));
             }
         }
@@ -1220,18 +1237,84 @@ impl RegisterVm {
         self.home_handle() != self.session_home
     }
 
+    fn is_home_module(
+        home: &Home,
+        code: crate::module::CodeIdentity,
+        programs: &ProgramStore,
+    ) -> Result<bool, Error> {
+        if home.code == code {
+            return Ok(true);
+        }
+        if home.module(code).is_some() {
+            return Ok(false);
+        }
+        if let Ok(program) = programs.get(code)
+            && program.metadata().full_name().is_some()
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn named_global_binding(
+        home: &std::rc::Rc<std::cell::RefCell<Home>>,
+        code: crate::module::CodeIdentity,
+        name: &str,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Value>, Error> {
+        if Self::is_home_module(&home.borrow(), code, meter.programs)? {
+            return home.borrow().module.named_binding_metered(name, meter);
+        }
+        let module = home
+            .borrow()
+            .module(code)
+            .ok_or_else(|| Error::internal("global module environment is unavailable"))?;
+        module
+            .state
+            .borrow()
+            .environment()
+            .named_binding_metered(name, meter)
+    }
+
+    pub(crate) fn set_named_global_binding(
+        home: &std::rc::Rc<std::cell::RefCell<Home>>,
+        code: crate::module::CodeIdentity,
+        name: &str,
+        value: Value,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, Error> {
+        if Self::is_home_module(&home.borrow(), code, meter.programs)? {
+            return home
+                .borrow_mut()
+                .module
+                .set_named_binding(name, value, meter);
+        }
+        let module = home
+            .borrow()
+            .module(code)
+            .ok_or_else(|| Error::internal("global module environment is unavailable"))?;
+        module
+            .state
+            .borrow_mut()
+            .environment_mut()
+            .set_named_binding(name, value, meter)
+    }
+
     fn store_home_global(
         &mut self,
+        code: crate::module::CodeIdentity,
         name: &str,
         value: Value,
         dirty: bool,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        let mut home = self.home().state.borrow_mut();
-        if !home.module.set_named_binding(name, value, meter)? {
+        let home = self.home().state.clone();
+        if !Self::set_named_global_binding(&home, code, name, value, meter)? {
             return Err(Error::internal("persistent global binding is missing"));
         }
-        home.module_dirty |= dirty;
+        if Self::is_home_module(&home.borrow(), code, meter.programs)? {
+            home.borrow_mut().module_dirty |= dirty;
+        }
         Ok(())
     }
 
@@ -1245,37 +1328,33 @@ impl RegisterVm {
         let shared = self.home().state.borrow().module_shared;
         if shared && self.foreign() {
             let name = Self::global_name(active, source)?;
-            return self
-                .home()
-                .state
-                .borrow()
-                .module
-                .named_binding_metered(name, meter)?
+            return Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
                 .ok_or_else(|| Error::name("undefined global name at runtime"));
         }
         if active.identity() == current.identity() {
-            return self
-                .root_registers()
+            if let Some(value) = self
+                .root_registers()?
                 .get(source as usize)
                 .copied()
                 .flatten()
+            {
+                return Ok(value);
+            }
+            let name = Self::global_name(active, source)?;
+            return Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
                 .ok_or_else(|| Error::name("undefined global name at runtime"));
         }
         let name = Self::global_name(active, source)?;
         if let Some(register) = Self::current_global_register(current, name, meter)?
             && let Some(value) = self
-                .root_registers()
+                .root_registers()?
                 .get(register as usize)
                 .copied()
                 .flatten()
         {
             return Ok(value);
         }
-        self.home()
-            .state
-            .borrow()
-            .module
-            .named_binding_metered(name, meter)?
+        Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
             .ok_or_else(|| Error::name("undefined global name at runtime"))
     }
 
@@ -1290,7 +1369,7 @@ impl RegisterVm {
         let shared = self.home().state.borrow().module_shared;
         if shared && self.foreign() {
             let name = Self::global_name(active, target)?;
-            return self.store_home_global(name, value, true, meter);
+            return self.store_home_global(active.identity(), name, value, true, meter);
         }
         if active.identity() == current.identity() {
             let slot = self
@@ -1300,7 +1379,7 @@ impl RegisterVm {
             *slot = Some(value);
             if shared {
                 let name = Self::global_name(active, target)?;
-                self.store_home_global(name, value, false, meter)?;
+                self.store_home_global(active.identity(), name, value, false, meter)?;
             }
             return Ok(());
         }
@@ -1312,20 +1391,20 @@ impl RegisterVm {
                 .ok_or_else(|| Error::internal("global target register is out of bounds"))?;
             *slot = Some(value);
             if shared {
-                self.store_home_global(name, value, false, meter)?;
+                self.store_home_global(active.identity(), name, value, false, meter)?;
             }
             return Ok(());
         }
         if shared {
-            return self.store_home_global(name, value, false, meter);
+            return self.store_home_global(active.identity(), name, value, false, meter);
         }
-        if self
-            .home()
-            .state
-            .borrow_mut()
-            .module
-            .set_named_binding(name, value, meter)?
-        {
+        if Self::set_named_global_binding(
+            &self.home().state,
+            active.identity(),
+            name,
+            value,
+            meter,
+        )? {
             return Ok(());
         }
         Err(Error::internal("persistent global binding is missing"))
@@ -1521,6 +1600,7 @@ impl RegisterVm {
             Value::Function(_)
             | Value::Schema(_)
             | Value::Record(_)
+            | Value::Module(_)
             | Value::Vm(_)
             | Value::Vfs(_) => Ok(true),
         }
@@ -3010,7 +3090,7 @@ impl RegisterVm {
             } => {
                 let arguments = Self::native_arguments(code, arguments_start, arguments_len)?;
                 let calling_home = self.home().clone();
-                let root = self.root_registers();
+                let root = self.root_registers()?;
                 let job = NativeCallJob::call_with_home(
                     function,
                     diagnostic_label,

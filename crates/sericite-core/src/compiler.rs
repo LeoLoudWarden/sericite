@@ -16,7 +16,7 @@ use crate::isa::{
 };
 use crate::job::Progress;
 use crate::metered::MeteredVec;
-use crate::module::CodeIdentity;
+use crate::module::{CodeIdentity, ModuleMetadata};
 use crate::trace::Trace;
 use crate::value::{ContractTag, SequenceKind, Value};
 
@@ -48,6 +48,7 @@ pub struct CompileSession<'a> {
     meter: Meter<'a>,
     owner: AccountId,
     identity: CodeIdentity,
+    metadata: ModuleMetadata,
     limits: CompileLimits,
     work_used: u64,
     emitted_instructions: u64,
@@ -78,6 +79,7 @@ impl<'a> CompileSession<'a> {
             meter,
             owner,
             identity,
+            metadata: ModuleMetadata::default(),
             limits,
             work_used: 0,
             emitted_instructions: 0,
@@ -107,6 +109,10 @@ impl<'a> CompileSession<'a> {
 
     pub fn work_used(&self) -> u64 {
         self.work_used
+    }
+
+    pub(crate) fn set_metadata(&mut self, metadata: ModuleMetadata) {
+        self.metadata = metadata;
     }
 
     fn intern_diagnostic_label(&mut self, name: &str) -> Result<u32, Error> {
@@ -5540,6 +5546,7 @@ pub struct DiagnosticLabel {
 #[derive(Debug)]
 pub struct CompiledProgram {
     identity: CodeIdentity,
+    metadata: ModuleMetadata,
     pub code: CodeUnit,
     pub functions: Vec<FunctionDefinition>,
     diagnostic_names: Vec<DiagnosticLabel>,
@@ -5565,6 +5572,10 @@ impl Trace for CompiledProgram {
 impl CompiledProgram {
     pub fn identity(&self) -> CodeIdentity {
         self.identity
+    }
+
+    pub fn metadata(&self) -> &ModuleMetadata {
+        &self.metadata
     }
 
     pub(crate) fn history_id(&self) -> Option<CodeIdentity> {
@@ -6262,6 +6273,11 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         generator.emit(Instruction::Stop)?;
         let receipt = compute_liveness(&mut generator.code, generator.session)?;
         generator.receipts.push(receipt);
+        let metadata_bytes = generator.session.metadata.storage_bytes();
+        if metadata_bytes != 0 {
+            let receipt = generator.session.allocate_persistent(metadata_bytes)?;
+            generator.receipts.push(receipt);
+        }
         Ok(())
     })();
     if let Err(error) = generated {
@@ -6288,6 +6304,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         .append(&mut generator.session.diagnostic_receipts);
     Ok(CompiledProgram {
         identity: generator.session.identity,
+        metadata: std::mem::take(&mut generator.session.metadata),
         code: generator.code,
         functions: std::mem::take(&mut generator.session.functions),
         diagnostic_names: std::mem::take(&mut generator.session.diagnostic_names),
@@ -6369,10 +6386,21 @@ impl Kernel {
         source: &str,
         limits: CompileLimits,
     ) -> Result<CompiledProgram, Error> {
+        self.compile_root_with_metadata(account, source, ModuleMetadata::default(), limits)
+    }
+
+    pub fn compile_root_with_metadata(
+        &mut self,
+        account: AccountId,
+        source: &str,
+        metadata: ModuleMetadata,
+        limits: CompileLimits,
+    ) -> Result<CompiledProgram, Error> {
         let route: AccountRoute = self.route(&[account])?;
         let mut meter = self.meter(route);
         let identity = meter.next_code_identity();
         let mut session = CompileSession::new(meter, account, identity, limits, source.len())?;
+        session.set_metadata(metadata);
         match compile_inner(source, &mut session) {
             Ok(program) => Ok(program),
             Err(error) => {

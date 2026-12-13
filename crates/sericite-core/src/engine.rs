@@ -352,6 +352,7 @@ impl Kernel {
             match object {
                 Object::Vm(vm) => vm.trace_handles_with(programs, &mut visit),
                 Object::Home(home) => home.trace_handles_with(programs, &mut visit),
+                Object::Module(module) => module.trace_handles_with(programs, &mut visit),
                 _ => object.trace_handles(&mut visit),
             }
             if let Some(error) = walk.failure.take() {

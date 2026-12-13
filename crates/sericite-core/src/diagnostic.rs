@@ -95,6 +95,7 @@ pub(crate) fn value_type(value: Value) -> &'static str {
         Value::Function(_) => "function",
         Value::Schema(_) => "schema",
         Value::Record(_) => "record",
+        Value::Module(_) => "module",
         Value::Vm(_) => "VM",
         Value::Vfs(_) => "VFS",
     }

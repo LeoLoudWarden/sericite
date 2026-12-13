@@ -1,9 +1,15 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use crate::accounting::{AllocationReceipt, Meter, ScratchContext};
 use crate::compiler::CompiledProgram;
 use crate::error::{Error, ResourceKind};
 use crate::isa::CodeUnit;
+use crate::program::ProgramId;
 use crate::trace::Trace;
 use crate::value::Value;
+
+pub const MODULE_OVERHEAD_BYTES: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CodeIdentity(pub(crate) u64);
@@ -321,5 +327,161 @@ impl Trace for ModuleEnvironment {
         for value in self.bindings.iter().flatten() {
             value.trace_handles(visitor);
         }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ModuleMetadata {
+    logical_path: Option<String>,
+    full_name: Option<String>,
+    package: Option<String>,
+}
+
+impl ModuleMetadata {
+    pub fn new(logical_path: String, full_name: String, package: String) -> Self {
+        Self {
+            logical_path: Some(logical_path),
+            full_name: Some(full_name),
+            package: Some(package),
+        }
+    }
+
+    pub fn logical_path(&self) -> &str {
+        self.logical_path.as_deref().unwrap_or("<sericite>")
+    }
+
+    pub fn full_name(&self) -> Option<&str> {
+        self.full_name.as_deref()
+    }
+
+    pub fn package(&self) -> &str {
+        self.package.as_deref().unwrap_or("")
+    }
+
+    pub(crate) fn storage_bytes(&self) -> u64 {
+        (self.logical_path.as_ref().map_or(0, String::capacity)
+            + self.full_name.as_ref().map_or(0, String::capacity)
+            + self.package.as_ref().map_or(0, String::capacity)) as u64
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleLoadState {
+    Loading,
+    Loaded,
+}
+
+#[derive(Debug)]
+pub struct ModuleObject {
+    metadata: ModuleMetadata,
+    code: CodeIdentity,
+    pub(crate) program: Option<ProgramId>,
+    pub(crate) parent: Option<crate::heap::Handle>,
+    state: ModuleLoadState,
+    pub(crate) environment: ModuleEnvironment,
+}
+
+impl ModuleObject {
+    pub(crate) fn new(
+        metadata: ModuleMetadata,
+        code: CodeIdentity,
+        program: Option<ProgramId>,
+        parent: Option<crate::heap::Handle>,
+        state: ModuleLoadState,
+    ) -> Self {
+        Self {
+            metadata,
+            code,
+            program,
+            parent,
+            state,
+            environment: ModuleEnvironment::new(code),
+        }
+    }
+
+    pub fn metadata(&self) -> &ModuleMetadata {
+        &self.metadata
+    }
+
+    pub fn code(&self) -> CodeIdentity {
+        self.code
+    }
+
+    pub fn state(&self) -> ModuleLoadState {
+        self.state
+    }
+
+    pub fn parent(&self) -> Option<crate::heap::Handle> {
+        self.parent
+    }
+
+    pub fn environment(&self) -> &ModuleEnvironment {
+        &self.environment
+    }
+
+    pub(crate) fn environment_mut(&mut self) -> &mut ModuleEnvironment {
+        &mut self.environment
+    }
+
+    pub(crate) fn trace_handles_with(
+        &self,
+        programs: &crate::program::ProgramStore,
+        visitor: &mut dyn FnMut(crate::heap::Handle),
+    ) {
+        if let Some(id) = self.program
+            && programs.contains(id)
+        {
+            let _ = programs.trace(id, visitor);
+        }
+        self.environment.trace_handles(visitor);
+        self.parent.trace_handles(visitor);
+    }
+}
+
+impl Trace for ModuleObject {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(crate::heap::Handle)) {
+        self.environment.trace_handles(visitor);
+        self.parent.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ModuleReference {
+    pub(crate) handle: crate::heap::Handle,
+    pub(crate) state: Rc<RefCell<ModuleObject>>,
+}
+
+impl Trace for ModuleReference {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(crate::heap::Handle)) {
+        visitor(self.handle);
+    }
+}
+
+#[derive(Debug)]
+pub struct ModuleHeapObject {
+    state: Rc<RefCell<ModuleObject>>,
+}
+
+impl ModuleHeapObject {
+    pub(crate) fn new(state: Rc<RefCell<ModuleObject>>) -> Self {
+        Self { state }
+    }
+
+    pub(crate) fn state(&self) -> Rc<RefCell<ModuleObject>> {
+        Rc::clone(&self.state)
+    }
+
+    pub(crate) fn trace_handles_with(
+        &self,
+        programs: &crate::program::ProgramStore,
+        visitor: &mut dyn FnMut(crate::heap::Handle),
+    ) {
+        self.state.borrow().trace_handles_with(programs, visitor);
+    }
+}
+
+impl Trace for ModuleHeapObject {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(crate::heap::Handle)) {
+        self.state.borrow().trace_handles(visitor);
     }
 }

@@ -226,6 +226,7 @@ impl ConversionJob {
                     Value::Function(_)
                     | Value::Schema(_)
                     | Value::Record(_)
+                    | Value::Module(_)
                     | Value::Vm(_)
                     | Value::Vfs(_),
                 ) => true,

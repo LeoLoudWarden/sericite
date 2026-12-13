@@ -3,7 +3,7 @@ use crate::error::Error;
 use crate::home::{HomeObject, HomeReference};
 use crate::input::VirtualInput;
 use crate::metered::MeteredVec;
-use crate::module::CodeIdentity;
+use crate::module::{CodeIdentity, ModuleHeapObject};
 use crate::program::{ProgramId, ProgramStore};
 use crate::trace::Trace;
 use crate::value::{Contract, SequenceKind, Value};
@@ -339,6 +339,7 @@ pub enum Object {
     Cell(CellValue),
     Schema(SchemaValue),
     Record(RecordValue),
+    Module(ModuleHeapObject),
     Vm(VmObject),
     Vfs(VirtualFileSystem),
     Home(HomeObject),
@@ -435,6 +436,7 @@ impl Trace for Object {
                 }
             }
             Self::Vm(vm) => vm.trace_handles(visitor),
+            Self::Module(module) => module.trace_handles(visitor),
         }
     }
 }
@@ -753,6 +755,13 @@ impl Heap {
         match &mut object.object {
             Object::Vfs(vfs) => Ok((vfs, &mut object.receipt)),
             _ => Err(Error::internal("heap handle is not a VFS")),
+        }
+    }
+
+    pub(crate) fn module(&self, handle: Handle) -> Result<&ModuleHeapObject, Error> {
+        match self.object(handle)? {
+            Object::Module(module) => Ok(module),
+            _ => Err(Error::internal("heap handle is not a module")),
         }
     }
 

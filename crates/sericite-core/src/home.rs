@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::accounting::AccountId;
+use crate::accounting::{AccountId, AllocationReceipt};
 use crate::heap::Handle;
 use crate::input::VirtualInput;
 use crate::metered::MeteredVec;
-use crate::module::{CodeIdentity, ModuleEnvironment};
+use crate::module::{CodeIdentity, ModuleEnvironment, ModuleReference};
 use crate::output::VirtualStdout;
 use crate::program::{ProgramId, ProgramStore};
 use crate::trace::Trace;
@@ -25,6 +25,9 @@ pub(crate) struct Home {
     pub(crate) code: CodeIdentity,
     pub(crate) program: Option<ProgramId>,
     pub(crate) module: ModuleEnvironment,
+    pub(crate) modules: MeteredVec<ModuleReference>,
+    pub(crate) module_root: String,
+    pub(crate) module_root_receipt: Option<AllocationReceipt>,
     pub(crate) addons: MeteredVec<(Handle, Value)>,
     pub(crate) output_writer: Option<OutputWriter>,
     pub(crate) owned_functions: MeteredVec<Handle>,
@@ -42,12 +45,16 @@ impl Home {
         code: CodeIdentity,
         program: Option<ProgramId>,
         workspace: Option<Handle>,
+        module_root_receipt: Option<AllocationReceipt>,
     ) -> Self {
         Self {
             account,
             code,
             program,
             module: ModuleEnvironment::new(code),
+            modules: MeteredVec::default(),
+            module_root: "/".to_owned(),
+            module_root_receipt,
             addons: MeteredVec::default(),
             output_writer: None,
             owned_functions: MeteredVec::default(),
@@ -58,6 +65,24 @@ impl Home {
             module_shared: false,
             module_dirty: false,
         }
+    }
+
+    pub(crate) fn module(&self, code: CodeIdentity) -> Option<ModuleReference> {
+        self.modules
+            .iter()
+            .find(|module| module.state.borrow().code() == code)
+            .cloned()
+    }
+
+    pub(crate) fn module_named(&self, full_name: &str) -> Option<ModuleReference> {
+        self.modules
+            .iter()
+            .find(|module| module.state.borrow().metadata().full_name() == Some(full_name))
+            .cloned()
+    }
+
+    pub(crate) fn module_root(&self) -> &str {
+        &self.module_root
     }
 }
 
@@ -85,6 +110,10 @@ impl HomeObject {
         Self { state }
     }
 
+    pub fn module_root(&self) -> String {
+        self.state.borrow().module_root().to_owned()
+    }
+
     pub(crate) fn state(&self) -> Rc<RefCell<Home>> {
         Rc::clone(&self.state)
     }
@@ -103,6 +132,10 @@ impl HomeObject {
             }
         }
         home.module.trace_handles(visitor);
+        for module in home.modules.iter() {
+            module.trace_handles(visitor);
+            module.state.borrow().trace_handles_with(programs, visitor);
+        }
         for (name, value) in home.addons.iter() {
             name.trace_handles(visitor);
             value.trace_handles(visitor);
@@ -122,6 +155,9 @@ impl Trace for HomeObject {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         let home = self.state.borrow();
         home.module.trace_handles(visitor);
+        for module in home.modules.iter() {
+            module.trace_handles(visitor);
+        }
         for (name, value) in home.addons.iter() {
             name.trace_handles(visitor);
             value.trace_handles(visitor);

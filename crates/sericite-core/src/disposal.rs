@@ -162,11 +162,30 @@ impl DisposalJob {
             for function in parts.owned_functions {
                 self.queue.object(function)?;
             }
+            for module in parts.modules {
+                self.queue.object(module.handle)?;
+            }
+            if let Some(receipt) = parts.module_root_receipt {
+                self.queue.defer_receipt(receipt);
+            }
             self.queue.module(parts.module)?;
             self.queue.input(parts.input)?;
             self.queue.stdout(parts.stdout)?;
             if let Some(workspace) = parts.workspace {
                 self.queue.object(workspace)?;
+            }
+            return Ok(());
+        }
+        if matches!(meter.heap.object(handle)?, crate::heap::Object::Module(_)) {
+            let parts = meter.detach_module(handle)?;
+            self.report.bytes += parts.released_bytes;
+            self.report.objects += 1;
+            self.queue.module(parts.environment)?;
+            if let Some(program) = parts.program {
+                self.queue.program(meter.take_program(program)?)?;
+            }
+            if let Some(parent) = parts.parent {
+                self.queue.object(parent)?;
             }
             return Ok(());
         }
@@ -571,8 +590,9 @@ impl DisposalJob {
                 Ok(crate::heap::Object::Home(home)) => {
                     let home = home.state();
                     let home = home.borrow();
-                    8 + home.owned_functions.len() + home.addons.len()
+                    8 + home.owned_functions.len() + home.addons.len() + home.modules.len()
                 }
+                Ok(crate::heap::Object::Module(_)) => 4,
                 Ok(crate::heap::Object::Vm(vm)) => 4 + vm.addons.len(),
                 _ => 4,
             },
