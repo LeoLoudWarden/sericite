@@ -132,6 +132,7 @@ impl ModuleImportJob {
         workspace: Handle,
         continuation: CallContinuation,
         allow_loading: bool,
+        circular_chain: Option<String>,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         let (cached, parent, root) = {
@@ -145,8 +146,9 @@ impl ModuleImportJob {
         };
         if let Some(cached) = cached {
             if cached.state.borrow().state() == ModuleLoadState::Loading && !allow_loading {
+                let chain = circular_chain.unwrap_or(name);
                 return Err(Error::new(ErrorKind::ImportError, "circular module import")
-                    .with_diagnostic(format!("circular import: {name}")));
+                    .with_diagnostic(format!("circular import: {chain}")));
             }
             let cached_parent = parent.flatten().map(|module| module.handle);
             if let Some(parent_handle) = cached_parent {
@@ -251,6 +253,10 @@ impl ModuleImportJob {
             frame: None,
             retired: Vec::new(),
         })
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
 
     pub(crate) fn code(&self) -> Option<CodeIdentity> {

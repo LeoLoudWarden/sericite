@@ -28,7 +28,7 @@ use crate::isa::{
 use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
 use crate::metered::{CreatedBatch, CreatedObjects, MeteredVec};
-use crate::module::ModuleEnvironment;
+use crate::module::{ModuleEnvironment, ModuleLoadState};
 use crate::native::NativeCallJob;
 use crate::output::{PrintCallJob, VirtualStdout};
 use crate::program::{ProgramContext, ProgramId, ProgramStore};
@@ -1235,6 +1235,55 @@ impl RegisterVm {
         Ok(())
     }
 
+    fn append_import_frame(frame: &Frame, names: &mut Vec<String>) {
+        if let Some(caller) = &frame.caller {
+            Self::append_import_frame(caller, names);
+        }
+        if let Some(job) = &frame.module_import {
+            names.push(job.name().to_owned());
+        }
+    }
+
+    fn circular_import_chain(
+        &self,
+        name: &str,
+        allow_loading: bool,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<String>, Error> {
+        if allow_loading {
+            return Ok(None);
+        }
+        let circular = self
+            .home()
+            .state
+            .borrow()
+            .module_named(name)
+            .is_some_and(|module| module.state.borrow().state() == ModuleLoadState::Loading);
+        if !circular {
+            return Ok(None);
+        }
+        let mut names = Vec::new();
+        if let Some(frame) = self.root_frame.as_deref() {
+            Self::append_import_frame(frame, &mut names);
+        }
+        if let Some(frame) = self.callers.as_deref() {
+            Self::append_import_frame(frame, &mut names);
+        }
+        if let Some(job) = &self.module_import {
+            names.push(job.name().to_owned());
+        }
+        names.push(name.to_owned());
+        let mut chain = String::new();
+        for name in names {
+            meter.work(name.len() as u64 + 4)?;
+            if !chain.is_empty() {
+                chain.push_str(" -> ");
+            }
+            chain.push_str(&name);
+        }
+        Ok(Some(chain))
+    }
+
     fn operand(&self, index: u32) -> Result<Value, Error> {
         self.registers
             .get(index as usize)
@@ -1742,7 +1791,11 @@ impl RegisterVm {
         Ok(())
     }
 
-    fn abort_pending(pending: PendingOperation, meter: &mut Meter<'_>) -> Result<(), Error> {
+    fn abort_pending(
+        &mut self,
+        pending: PendingOperation,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
         match pending {
             PendingOperation::Arithmetic(pending) => pending.job.abort(meter)?,
             PendingOperation::Concat(pending) => pending.job.abort(meter)?,
@@ -1750,7 +1803,17 @@ impl RegisterVm {
             PendingOperation::Deep(pending) => pending.job.abort(meter)?,
             PendingOperation::Contains(pending) => pending.job.abort(meter)?,
             PendingOperation::Native(pending) => pending.job.abort(meter)?,
-            PendingOperation::Import(mut pending) => pending.job.abort(meter)?,
+            PendingOperation::Import(mut pending) => {
+                pending.job.abort(meter)?;
+                for retired in pending.job.take_retired() {
+                    let receipt = meter.allocate_scratch(size_of::<(
+                        Option<Handle>,
+                        Option<crate::program::ProgramId>,
+                    )>() as u64)?;
+                    self.receipts.push(receipt, meter)?;
+                    self.retired_imports.push(retired);
+                }
+            }
             PendingOperation::ModuleAttribute(_) => {}
             PendingOperation::Numeric(_) => {}
             PendingOperation::Sequence(pending) => pending.job.abort(meter)?,
@@ -1800,7 +1863,7 @@ impl RegisterVm {
             _ => None,
         };
         if let Some(pending) = self.pending.take() {
-            Self::abort_pending(pending, meter)?;
+            self.abort_pending(pending, meter)?;
         }
         if error.trace_captured {
             self.unwinding = Some(UnwindJob::new(UnwindReason::Error(error)));
@@ -2237,6 +2300,10 @@ impl RegisterVm {
                     }
                     crate::import::ModuleImportProgress::Running => {}
                     crate::import::ModuleImportProgress::Frame(frame) => {
+                        if let Err(error) = meter.check_frames(self.frame_depth + 1) {
+                            frame.abort(meter)?;
+                            return Err(error);
+                        }
                         let Some(PendingOperation::Import(pending)) = self.pending.take() else {
                             return Err(Error::internal(
                                 "module import pending state is corrupted",
@@ -2715,6 +2782,7 @@ impl RegisterVm {
                     .to_owned();
                 let allow_loading = level != 0 && name.is_empty();
                 let name = resolve_module_name(active.metadata(), &name, level, meter)?;
+                let circular_chain = self.circular_import_chain(&name, allow_loading, meter)?;
                 let workspace = self
                     .home()
                     .state
@@ -2727,6 +2795,7 @@ impl RegisterVm {
                     workspace,
                     continuation,
                     allow_loading,
+                    circular_chain,
                     meter,
                 )?;
                 self.pending = Some(PendingOperation::Import(Box::new(PendingImport { job })));
@@ -2781,12 +2850,15 @@ impl RegisterVm {
                         .borrow()
                         .workspace
                         .ok_or_else(|| Error::internal("VM workspace is missing"))?;
+                    let child_name = format!("{full_name}.{name}");
+                    let circular_chain = self.circular_import_chain(&child_name, false, meter)?;
                     let job = ModuleImportJob::new(
-                        format!("{full_name}.{name}"),
+                        child_name,
                         self.home_handle(),
                         workspace,
                         continuation,
                         false,
+                        circular_chain,
                         meter,
                     )?;
                     self.pending = Some(PendingOperation::Import(Box::new(PendingImport { job })));
@@ -3718,7 +3790,7 @@ impl RegisterVm {
             }
         });
         if let Some(pending) = self.pending.take() {
-            Self::abort_pending(pending, meter)?;
+            self.abort_pending(pending, meter)?;
         }
         if let Some(mut unwinding) = self.unwinding.take()
             && let Some(job) = unwinding.discard.take()

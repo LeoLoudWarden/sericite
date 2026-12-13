@@ -310,6 +310,14 @@ impl DisposalJob {
                     queue,
                 ))?;
                 self.queue.take_failure()?;
+                for (handle, program) in pending.job.take_retired() {
+                    if let Some(handle) = handle {
+                        self.queue.object(handle)?;
+                    }
+                    if let Some(program) = program {
+                        self.queue.program(meter.take_program(program)?)?;
+                    }
+                }
             }
             PendingOperation::ModuleAttribute(_) => {}
             PendingOperation::Native(mut pending) => {

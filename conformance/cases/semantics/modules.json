@@ -8,6 +8,22 @@
       "expected": {"state": "done", "stdout": "load\n42\n"}
     },
     {
+      "name": "circular_import_reports_full_chain",
+      "source": "try:\n    import a\nexcept import_error as e:\n    print(e.message)\n",
+      "files": {"/a.sericite": "import b\n", "/b.sericite": "import a\n"},
+      "expected": {"state": "done", "stdout": "circular import: a -> b -> a\n"}
+    },
+    {
+      "name": "package_circular_import_reports_qualified_chain",
+      "source": "try:\n    import pkg.a\nexcept import_error as e:\n    print(e.message)\n",
+      "files": {
+        "/pkg/__init__.sericite": "",
+        "/pkg/a.sericite": "from . import b\n",
+        "/pkg/b.sericite": "from . import a\n"
+      },
+      "expected": {"state": "done", "stdout": "circular import: pkg.a -> pkg.b -> pkg.a\n"}
+    },
+    {
       "name": "package_relative_import_uses_definition_module",
       "entry_file": "/app/main.sericite",
       "files": {

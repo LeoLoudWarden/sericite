@@ -199,6 +199,8 @@
     "vfs_values_have_handle_identity_truthiness_and_stable_rendering",
     "granted_function_retains_definition_environment",
     "successful_module_is_cached_per_vm",
+    "circular_import_reports_full_chain",
+    "package_circular_import_reports_qualified_chain",
     "package_and_file_with_same_name_are_rejected",
     "package_relative_import_uses_definition_module"
   ],
