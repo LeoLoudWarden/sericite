@@ -1,9 +1,10 @@
 use crate::Kernel;
 use crate::accounting::{AccountId, Meter, ResourceLimits};
-use crate::compiler::{CompileLimits, CompiledProgram};
+use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::job::Progress;
+use crate::program::ProgramId;
 use crate::value::Value;
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
 use crate::vfs::{WorkspaceQueryJob, WorkspaceQueryKind};
@@ -13,7 +14,7 @@ use crate::vm::RegisterVm;
 pub struct HostSession {
     kernel: Kernel,
     account: AccountId,
-    program: Option<CompiledProgram>,
+    program: Option<ProgramId>,
     execution: Option<RegisterVm>,
     compile_work: u64,
     debug_result: bool,
@@ -177,6 +178,7 @@ impl HostSession {
             Ok(execution) => (Some(execution), None),
             Err(error) => (None, Some(error)),
         };
+        let program = meter.insert_program(program);
         Ok(Self {
             kernel,
             account,
@@ -244,6 +246,7 @@ impl HostSession {
                     (None, Some(error))
                 }
             };
+        let program = meter.insert_program(program);
         Ok(Self {
             kernel,
             account,
@@ -299,15 +302,17 @@ impl HostSession {
         let route = self.kernel.route(&[self.account])?;
         let mut meter = self.kernel.meter(route);
         let result = {
-            let program = self
+            let id = self
                 .program
-                .as_ref()
                 .ok_or_else(|| Error::internal("host session program is missing"))?;
             let execution = self
                 .execution
                 .as_mut()
                 .ok_or_else(|| Error::internal("host session execution is missing"))?;
-            execution.step(program, &mut meter)
+            let program = meter.take_program(id)?;
+            let result = execution.step(&program, &mut meter);
+            meter.restore_program(program);
+            result
         };
         if result.is_err() {
             self.failed = true;
@@ -336,8 +341,8 @@ impl HostSession {
         }
         let program = self
             .program
-            .as_ref()
             .ok_or_else(|| Error::internal("host session program is missing"))?;
+        let program = self.kernel.programs.get(program)?;
         let execution = self
             .execution
             .as_ref()
@@ -374,7 +379,7 @@ impl HostSession {
             execution.dispose(&mut meter)?;
         }
         if let Some(program) = self.program.take() {
-            program.dispose(&mut meter)?;
+            meter.take_program(program)?.dispose(&mut meter)?;
         }
         drop(meter);
         self.view()

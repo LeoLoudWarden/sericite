@@ -189,7 +189,7 @@ impl DisposalJob {
                     self.queue.retire(account)?;
                 }
                 if let Some(program) = parts.program {
-                    self.queue.program(program)?;
+                    self.queue.program(meter.take_program(program)?)?;
                 }
                 self.queue.input(parts.input)?;
                 if let Some(workspace) = parts.workspace {
@@ -224,6 +224,7 @@ impl DisposalJob {
         job.abort(&mut Meter::new_deferred(
             &mut *meter.ledger,
             &mut *meter.heap,
+            &mut *meter.programs,
             meter.route.clone(),
             queue,
         ))?;
@@ -243,6 +244,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -255,6 +257,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -271,6 +274,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -283,6 +287,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -303,6 +308,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -327,6 +333,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -339,6 +346,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -351,6 +359,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -363,6 +372,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -377,6 +387,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ));
@@ -389,6 +400,7 @@ impl DisposalJob {
                 job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -401,6 +413,7 @@ impl DisposalJob {
                 job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -413,6 +426,7 @@ impl DisposalJob {
                 job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -429,6 +443,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -441,6 +456,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -459,6 +475,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -476,6 +493,7 @@ impl DisposalJob {
                 pending.job.abort(&mut Meter::new_deferred(
                     &mut *meter.ledger,
                     &mut *meter.heap,
+                    &mut *meter.programs,
                     meter.route.clone(),
                     queue,
                 ))?;
@@ -537,6 +555,7 @@ impl DisposalJob {
                     frame.abort(&mut Meter::new_deferred(
                         &mut *meter.ledger,
                         &mut *meter.heap,
+                        &mut *meter.programs,
                         meter.route.clone(),
                         queue,
                     ))?;
@@ -604,7 +623,12 @@ impl DisposalJob {
         self.queue.ensure_spare(spare)?;
         let root = kernel.root();
         let route = kernel.ledger.route(&[root])?;
-        let mut meter = Meter::new(&mut kernel.ledger, &mut kernel.heap, route);
+        let mut meter = Meter::new(
+            &mut kernel.ledger,
+            &mut kernel.heap,
+            &mut kernel.programs,
+            route,
+        );
         self.step(&mut meter)
     }
 

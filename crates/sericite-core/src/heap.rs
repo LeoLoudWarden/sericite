@@ -1,9 +1,9 @@
 use crate::accounting::{AccountId, AccountRoute, AllocationReceipt};
-use crate::compiler::CompiledProgram;
 use crate::error::Error;
 use crate::home::HomeObject;
 use crate::input::VirtualInput;
 use crate::module::CodeIdentity;
+use crate::program::{ProgramId, ProgramStore};
 use crate::trace::Trace;
 use crate::value::{Contract, SequenceKind, Value};
 use crate::vfs::VirtualFileSystem;
@@ -139,7 +139,7 @@ pub struct VmObject {
     pub(crate) source: StringValue,
     pub(crate) state: VmState,
     pub(crate) child_account: Option<AccountId>,
-    pub(crate) program: Option<Box<CompiledProgram>>,
+    pub(crate) program: Option<ProgramId>,
     pub(crate) execution: Option<Box<RegisterVm>>,
     pub(crate) input: VirtualInput,
     pub(crate) workspace: Option<Handle>,
@@ -339,16 +339,27 @@ pub enum Object {
     Home(HomeObject),
 }
 
+impl VmObject {
+    pub(crate) fn trace_handles_with(
+        &self,
+        programs: &ProgramStore,
+        visitor: &mut dyn FnMut(Handle),
+    ) {
+        if let Some(program) = self.program.and_then(|id| programs.get(id).ok()) {
+            program.trace_handles(visitor);
+            if let Some(execution) = &self.execution {
+                execution.trace_for_program(program, programs, visitor);
+                self.workspace.trace_handles(visitor);
+                return;
+            }
+        }
+        self.trace_handles(visitor);
+    }
+}
+
 impl Trace for VmObject {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        self.program.trace_handles(visitor);
         self.workspace.trace_handles(visitor);
-        if let Some(program) = &self.program
-            && let Some(execution) = &self.execution
-        {
-            execution.trace_for_program(program, visitor);
-            return;
-        }
         self.execution.trace_handles(visitor);
     }
 }

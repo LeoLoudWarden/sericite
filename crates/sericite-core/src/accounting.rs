@@ -10,6 +10,7 @@ use crate::heap::{
 use crate::home::{HOME_OVERHEAD_BYTES, Home, HomeObject, HomeReference};
 use crate::module::CodeIdentity;
 use crate::output::VirtualStdout;
+use crate::program::{ProgramId, ProgramStore};
 use crate::value::{SequenceKind, Value};
 #[cfg(test)]
 use crate::vfs::WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES;
@@ -733,7 +734,7 @@ impl Ledger {
 }
 
 pub(crate) struct VmRunParts {
-    pub(crate) program: Box<crate::compiler::CompiledProgram>,
+    pub(crate) program: ProgramId,
     pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
     pub(crate) input: crate::input::VirtualInput,
     pub(crate) workspace: Handle,
@@ -750,7 +751,7 @@ pub(crate) struct HomeDisposalParts {
 }
 
 pub(crate) struct VmDisposalParts {
-    pub(crate) program: Option<Box<crate::compiler::CompiledProgram>>,
+    pub(crate) program: Option<ProgramId>,
     pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
     pub(crate) input: crate::input::VirtualInput,
     pub(crate) workspace: Option<Handle>,
@@ -823,15 +824,22 @@ impl ScratchContext for ScratchMeter<'_> {
 pub struct Meter<'a> {
     pub(crate) ledger: &'a mut Ledger,
     pub(crate) heap: &'a mut Heap,
+    pub(crate) programs: &'a mut ProgramStore,
     pub(crate) route: AccountRoute,
     pub(crate) deferred: Option<&'a mut DisposalQueue>,
 }
 
 impl<'a> Meter<'a> {
-    pub(crate) fn new(ledger: &'a mut Ledger, heap: &'a mut Heap, route: AccountRoute) -> Self {
+    pub(crate) fn new(
+        ledger: &'a mut Ledger,
+        heap: &'a mut Heap,
+        programs: &'a mut ProgramStore,
+        route: AccountRoute,
+    ) -> Self {
         Self {
             ledger,
             heap,
+            programs,
             route,
             deferred: None,
         }
@@ -840,12 +848,14 @@ impl<'a> Meter<'a> {
     pub(crate) fn new_deferred(
         ledger: &'a mut Ledger,
         heap: &'a mut Heap,
+        programs: &'a mut ProgramStore,
         route: AccountRoute,
         deferred: &'a mut DisposalQueue,
     ) -> Self {
         Self {
             ledger,
             heap,
+            programs,
             route,
             deferred: Some(deferred),
         }
@@ -857,7 +867,30 @@ impl<'a> Meter<'a> {
 
     pub(crate) fn reborrow(&mut self) -> Meter<'_> {
         debug_assert!(self.deferred.is_none());
-        Meter::new(&mut *self.ledger, &mut *self.heap, self.route.clone())
+        Meter::new(
+            &mut *self.ledger,
+            &mut *self.heap,
+            &mut *self.programs,
+            self.route.clone(),
+        )
+    }
+
+    pub(crate) fn insert_program(
+        &mut self,
+        program: crate::compiler::CompiledProgram,
+    ) -> ProgramId {
+        self.programs.insert(program)
+    }
+
+    pub(crate) fn take_program(
+        &mut self,
+        id: ProgramId,
+    ) -> Result<Box<crate::compiler::CompiledProgram>, Error> {
+        self.programs.take(id)
+    }
+
+    pub(crate) fn restore_program(&mut self, program: Box<crate::compiler::CompiledProgram>) {
+        self.programs.restore(program);
     }
 
     pub(crate) fn swap_route(&mut self, route: &mut AccountRoute) {
@@ -2263,13 +2296,13 @@ impl<'a> Meter<'a> {
 
     pub fn vm_register(&self, handle: Handle, name: &str) -> Result<Option<Value>, Error> {
         let vm = self.heap.vm(handle)?;
-        let Some(program) = vm.program.as_deref() else {
+        let Some(program) = vm.program else {
             return Ok(None);
         };
         let Some(execution) = vm.execution.as_deref() else {
             return Ok(None);
         };
-        Ok(execution.register(program, name))
+        Ok(execution.register(self.programs.get(program)?, name))
     }
 
     pub(crate) fn set_vm_buffer_output(
@@ -2332,7 +2365,7 @@ impl<'a> Meter<'a> {
         handle: Handle,
         source: StringValue,
         child: AccountId,
-        program: Box<crate::compiler::CompiledProgram>,
+        program: crate::compiler::CompiledProgram,
         detached_workspace: Option<Handle>,
     ) -> Result<(), Error> {
         let workspace = match detached_workspace {
@@ -2354,6 +2387,7 @@ impl<'a> Meter<'a> {
                 return Err(error);
             }
         };
+        let program = self.programs.insert(program);
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         vm.source = source;
         vm.child_account = Some(child);
@@ -2496,7 +2530,7 @@ impl<'a> Meter<'a> {
     pub fn finish_vm_run(
         &mut self,
         handle: Handle,
-        program: Box<crate::compiler::CompiledProgram>,
+        program: ProgramId,
         mut execution: Option<Box<crate::vm::RegisterVm>>,
         workspace: Handle,
         state: VmState,

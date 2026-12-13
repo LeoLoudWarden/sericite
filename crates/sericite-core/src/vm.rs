@@ -30,6 +30,7 @@ use crate::metered::{CreatedBatch, CreatedObjects, MeteredVec};
 use crate::module::ModuleEnvironment;
 use crate::native::NativeCallJob;
 use crate::output::{PrintCallJob, VirtualStdout};
+use crate::program::ProgramStore;
 use crate::record::{AttributeJob, ContractCheckJob, SchemaBuildJob, resolve_contract};
 use crate::sequence::{IndexJob, ListAppendJob, SequenceJob, set_index};
 use crate::text::StringConcatJob;
@@ -896,6 +897,7 @@ impl RegisterVm {
     pub(crate) fn trace_for_program(
         &self,
         program: &CompiledProgram,
+        programs: &ProgramStore,
         visitor: &mut dyn FnMut(Handle),
     ) {
         self.home
@@ -954,10 +956,14 @@ impl RegisterVm {
         }
         self.finally_exit.trace_handles(visitor);
         self.unwinding.trace_handles(visitor);
-        self.trace_gc_pending(visitor);
+        self.trace_gc_pending(programs, visitor);
     }
 
-    pub(crate) fn trace_gc_pending(&self, visitor: &mut dyn FnMut(Handle)) {
+    pub(crate) fn trace_gc_pending(
+        &self,
+        programs: &ProgramStore,
+        visitor: &mut dyn FnMut(Handle),
+    ) {
         self.home
             .as_ref()
             .map(|home| home.handle)
@@ -969,7 +975,9 @@ impl RegisterVm {
                 PendingOperation::Compare(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Deep(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Contains(pending) => pending.job.trace_handles(visitor),
-                PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Native(pending) => {
+                    pending.job.trace_with_programs(programs, visitor)
+                }
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::FunctionBuild(pending) => pending.job.trace_handles(visitor),

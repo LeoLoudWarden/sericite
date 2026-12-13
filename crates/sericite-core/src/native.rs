@@ -12,6 +12,7 @@ use crate::job::Progress;
 use crate::metered::CreatedObjects;
 use crate::module::ModuleEnvironment;
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
+use crate::program::{ProgramId, ProgramStore};
 use crate::record::{UnwrapJob, WrapJob};
 use crate::trace::Trace;
 use crate::value::{ReturnPayload, SequenceKind, Value};
@@ -147,9 +148,9 @@ impl VmDriveJob {
         }
     }
 
-    fn trace(&self, visitor: &mut dyn FnMut(Handle)) {
+    fn trace_with(&self, programs: Option<&ProgramStore>, visitor: &mut dyn FnMut(Handle)) {
         match self {
-            Self::Run(job) => job.trace_handles(visitor),
+            Self::Run(job) => job.trace_with(programs, visitor),
             Self::Stdout(job) => job.trace_handles(visitor),
         }
     }
@@ -248,16 +249,22 @@ impl VmRunInputsJob {
     }
 }
 
-impl Trace for VmRunInputsJob {
-    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+impl VmRunInputsJob {
+    fn trace_with(&self, programs: Option<&ProgramStore>, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
         self.source.trace_handles(visitor);
         if let Some(batch) = &self.batch {
             batch.trace_handles(visitor);
         }
         if let Some(drive) = &self.drive {
-            drive.trace(visitor);
+            drive.trace_with(programs, visitor);
         }
+    }
+}
+
+impl Trace for VmRunInputsJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.trace_with(None, visitor);
     }
 }
 
@@ -265,7 +272,7 @@ impl Trace for VmRunInputsJob {
 struct VmRunJob {
     target: Handle,
     route: AccountRoute,
-    program: Option<Box<CompiledProgram>>,
+    program: Option<ProgramId>,
     execution: Option<Box<RegisterVm>>,
     workspace: Handle,
     reader: Option<StdoutReader>,
@@ -291,7 +298,9 @@ impl VmRunJob {
             }
             None => {
                 meter.swap_route(&mut route);
-                let created = RegisterVm::with_workspace(&program, workspace, meter);
+                let code = meter.take_program(program)?;
+                let created = RegisterVm::with_workspace(&code, workspace, meter);
+                meter.restore_program(code);
                 meter.swap_route(&mut route);
                 match created {
                     Ok(mut execution) => {
@@ -328,7 +337,7 @@ impl VmRunJob {
     fn from_exec(
         target: Handle,
         route: AccountRoute,
-        program: Box<CompiledProgram>,
+        program: ProgramId,
         execution: Box<RegisterVm>,
         workspace: Handle,
         output_offset: usize,
@@ -457,15 +466,17 @@ impl VmRunJob {
         }
         meter.swap_route(&mut self.route);
         let progress = {
-            let program = self
+            let id = self
                 .program
-                .as_ref()
                 .ok_or_else(|| Error::internal("VM run program is missing"))?;
             let execution = self
                 .execution
                 .as_mut()
                 .ok_or_else(|| Error::internal("VM execution is missing"))?;
-            execution.step(program, meter)
+            let program = meter.take_program(id)?;
+            let progress = execution.step(&program, meter);
+            meter.restore_program(program);
+            progress
         };
         meter.swap_route(&mut self.route);
         match progress {
@@ -524,7 +535,7 @@ struct VmExecJob {
     source_copy: Option<StringValue>,
     source_receipt: Option<AllocationReceipt>,
     source_position: usize,
-    program: Option<Box<CompiledProgram>>,
+    program: Option<ProgramId>,
     execution: Option<Box<RegisterVm>>,
     output_offset: usize,
     run: Option<VmRunJob>,
@@ -577,16 +588,17 @@ impl VmExecJob {
             let mut environment = {
                 let route = meter.route.clone();
                 let heap = &*meter.heap;
+                let programs = &*meter.programs;
                 let ledger = &mut *meter.ledger;
                 let vm = heap.vm(self.target)?;
                 let old_program = vm
                     .program
-                    .as_deref()
                     .ok_or_else(|| Error::internal("VM program is missing"))?;
                 let program = self
                     .program
-                    .as_deref()
                     .ok_or_else(|| Error::internal("exec program is missing"))?;
+                let old_program = programs.get(old_program)?;
+                let program = programs.get(program)?;
                 let mut scratch = ScratchMeter::new(ledger, route);
                 match vm.execution.as_deref() {
                     Some(execution) => {
@@ -595,11 +607,13 @@ impl VmExecJob {
                     None => ModuleEnvironment::prepare_exec(None, program, &mut scratch)?,
                 }
             };
-            let program = self
+            let id = self
                 .program
-                .as_deref()
                 .ok_or_else(|| Error::internal("exec program is missing"))?;
-            let mut execution = match RegisterVm::prepare_exec(program, meter) {
+            let program = meter.take_program(id)?;
+            let created = RegisterVm::prepare_exec(&program, meter);
+            meter.restore_program(program);
+            let mut execution = match created {
                 Ok(execution) => execution,
                 Err(error) => {
                     environment.release_unused(meter);
@@ -617,11 +631,12 @@ impl VmExecJob {
     fn commit(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         let mut route = meter.vm_target_route(self.target)?;
         meter.swap_route(&mut route);
-        let reserved = self
+        let id = self
             .program
-            .as_deref_mut()
-            .ok_or_else(|| Error::internal("exec program is missing"))?
-            .reserve_history(meter);
+            .ok_or_else(|| Error::internal("exec program is missing"))?;
+        let mut program = meter.take_program(id)?;
+        let reserved = program.reserve_history(meter);
+        meter.restore_program(program);
         meter.swap_route(&mut route);
         reserved?;
         let parts = meter.begin_vm_exec(self.target)?;
@@ -639,15 +654,18 @@ impl VmExecJob {
         if let Some(old_execution) = old_execution {
             old_execution.dispose(meter)?;
         }
-        let mut program = self
+        let id = self
             .program
             .take()
             .ok_or_else(|| Error::internal("exec program is missing"))?;
-        program.push_history_reserved(parts.program);
+        let old_program = meter.take_program(parts.program)?;
+        let mut program = meter.take_program(id)?;
+        program.push_history_reserved(old_program);
+        meter.restore_program(program);
         self.run = Some(VmRunJob::from_exec(
             self.target,
             parts.route,
-            program,
+            id,
             execution,
             parts.workspace,
             self.output_offset,
@@ -726,7 +744,7 @@ impl VmExecJob {
                 .map_err(|_| Error::internal("VM exec source is not valid UTF-8"))?;
             let compiled = meter.compile_exec(self.target, text, CompileLimits::default());
             meter.release_scratch(receipt);
-            self.program = Some(Box::new(compiled?));
+            self.program = Some(meter.insert_program(compiled?));
             return Ok(Progress::Continue);
         }
         if self.execution.is_none() {
@@ -746,7 +764,7 @@ impl VmExecJob {
             None => Ok(()),
         };
         let program = match self.program.take() {
-            Some(program) => program.dispose(meter),
+            Some(program) => meter.take_program(program)?.dispose(meter),
             None => Ok(()),
         };
         if let Some(receipt) = self.source_receipt.take() {
@@ -756,20 +774,30 @@ impl VmExecJob {
     }
 }
 
-impl Trace for VmExecJob {
-    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+impl VmExecJob {
+    fn trace_with(&self, programs: Option<&ProgramStore>, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
         self.source.trace_handles(visitor);
         if let Some(run) = &self.run {
-            run.trace_handles(visitor);
+            run.trace_with(programs, visitor);
             return;
         }
-        self.program.trace_handles(visitor);
-        if let (Some(program), Some(execution)) = (&self.program, &self.execution) {
-            execution.trace_for_program(program, visitor);
-        } else {
-            self.execution.trace_handles(visitor);
+        if let (Some(programs), Some(id)) = (programs, self.program)
+            && let Ok(program) = programs.get(id)
+        {
+            program.trace_handles(visitor);
+            if let Some(execution) = &self.execution {
+                execution.trace_for_program(program, programs, visitor);
+                return;
+            }
         }
+        self.execution.trace_handles(visitor);
+    }
+}
+
+impl Trace for VmExecJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.trace_with(None, visitor);
     }
 }
 
@@ -1708,13 +1736,7 @@ impl NativeCallJob {
                 let (child, program) =
                     meter.compile_nested(text, CompileLimits::default(), resource_limits)?;
                 let source = std::mem::take(source);
-                meter.complete_vm_create(
-                    output,
-                    source,
-                    child,
-                    Box::new(program),
-                    detached_workspace,
-                )?;
+                meter.complete_vm_create(output, source, child, program, detached_workspace)?;
                 self.phase = NativePhase::Ready(Value::Vm(output));
                 Ok(Progress::Continue)
             }
@@ -1858,21 +1880,40 @@ impl NativeCallJob {
     }
 }
 
-impl Trace for VmRunJob {
-    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+impl VmRunJob {
+    fn trace_with(&self, programs: Option<&ProgramStore>, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
-        self.program.trace_handles(visitor);
-        if let (Some(program), Some(execution)) = (&self.program, &self.execution) {
-            execution.trace_for_program(program, visitor);
-        } else {
-            self.execution.trace_handles(visitor);
+        if let (Some(programs), Some(id)) = (programs, self.program)
+            && let Ok(program) = programs.get(id)
+        {
+            program.trace_handles(visitor);
+            if let Some(execution) = &self.execution {
+                execution.trace_for_program(program, programs, visitor);
+                self.output.trace_handles(visitor);
+                return;
+            }
         }
+        self.execution.trace_handles(visitor);
         self.output.trace_handles(visitor);
     }
 }
 
-impl Trace for NativeCallJob {
+impl Trace for VmRunJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.trace_with(None, visitor);
+    }
+}
+
+impl NativeCallJob {
+    pub(crate) fn trace_with_programs(
+        &self,
+        programs: &ProgramStore,
+        visitor: &mut dyn FnMut(Handle),
+    ) {
+        self.trace_with(Some(programs), visitor);
+    }
+
+    fn trace_with(&self, programs: Option<&ProgramStore>, visitor: &mut dyn FnMut(Handle)) {
         match &self.phase {
             NativePhase::Input(job) => job.trace_handles(visitor),
             NativePhase::CreateVm {
@@ -1897,10 +1938,10 @@ impl Trace for NativeCallJob {
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
             }
-            NativePhase::RunVm(job) => job.trace_handles(visitor),
-            NativePhase::RunVmInputs(job) => job.trace_handles(visitor),
+            NativePhase::RunVm(job) => job.trace_with(programs, visitor),
+            NativePhase::RunVmInputs(job) => job.trace_with(programs, visitor),
             NativePhase::ReadVmStdout(job) => job.trace_handles(visitor),
-            NativePhase::ExecVm(job) => job.trace_handles(visitor),
+            NativePhase::ExecVm(job) => job.trace_with(programs, visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),
             NativePhase::MakeDir(job) => job.trace_handles(visitor),
@@ -1921,5 +1962,11 @@ impl Trace for NativeCallJob {
             NativePhase::Ready(value) => value.trace_handles(visitor),
         }
         self.workspace_override.trace_handles(visitor);
+    }
+}
+
+impl Trace for NativeCallJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.trace_with(None, visitor);
     }
 }

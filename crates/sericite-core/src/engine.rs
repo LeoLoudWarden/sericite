@@ -4,7 +4,7 @@ use std::rc::Rc;
 use crate::Kernel;
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
-use crate::heap::Handle;
+use crate::heap::{Handle, Object};
 use crate::trace::Trace;
 use crate::value::Value;
 use crate::vm::RegisterVm;
@@ -136,10 +136,15 @@ pub struct RootSession<'a> {
     pub(crate) execution: &'a RegisterVm,
 }
 
-impl Trace for RootSession<'_> {
-    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+impl RootSession<'_> {
+    fn trace_with_programs(
+        &self,
+        programs: &crate::program::ProgramStore,
+        visitor: &mut dyn FnMut(Handle),
+    ) {
         self.program.trace_handles(visitor);
-        self.execution.trace_for_program(self.program, visitor);
+        self.execution
+            .trace_for_program(self.program, programs, visitor);
     }
 }
 
@@ -202,6 +207,7 @@ struct GraphScratch {
 
 struct GraphWalk<'a> {
     heap: &'a crate::heap::Heap,
+    programs: &'a crate::program::ProgramStore,
     engine: &'a mut EngineLedger,
     seen: Vec<u64>,
     pending: Vec<Handle>,
@@ -212,7 +218,11 @@ struct GraphWalk<'a> {
 }
 
 impl<'a> GraphWalk<'a> {
-    fn new(heap: &'a crate::heap::Heap, engine: &'a mut EngineLedger) -> Result<Self, EngineError> {
+    fn new(
+        heap: &'a crate::heap::Heap,
+        programs: &'a crate::program::ProgramStore,
+        engine: &'a mut EngineLedger,
+    ) -> Result<Self, EngineError> {
         let objects = heap.slot_count();
         let mut seen = Vec::new();
         let mut pending = Vec::new();
@@ -243,6 +253,7 @@ impl<'a> GraphWalk<'a> {
         }
         Ok(Self {
             heap,
+            programs,
             engine,
             seen,
             pending,
@@ -305,7 +316,7 @@ impl Kernel {
     pub fn inspect_graph(&mut self, roots: &EngineRoots<'_>) -> Result<GraphReport, EngineError> {
         let work_before = self.engine.work_used();
         let mut heap_objects = 0;
-        let mut walk = GraphWalk::new(&self.heap, &mut self.engine)?;
+        let mut walk = GraphWalk::new(&self.heap, &self.programs, &mut self.engine)?;
         for slot in 0..self.heap.slot_count() {
             walk.engine.work(1)?;
             if self.heap.slot_handle(slot).is_some() {
@@ -317,8 +328,9 @@ impl Kernel {
             value.trace_handles(&mut visit);
         }
         for session in &roots.sessions {
+            let programs = walk.programs;
             let mut visit = |handle| walk.visit(handle);
-            session.trace_handles(&mut visit);
+            session.trace_with_programs(programs, &mut visit);
         }
         if let Some(error) = walk.failure.take() {
             return Err(error);
@@ -331,8 +343,13 @@ impl Kernel {
                 .heap
                 .object(handle)
                 .map_err(EngineError::InvalidGraph)?;
+            let programs = walk.programs;
             let mut visit = |edge| walk.visit(edge);
-            object.trace_handles(&mut visit);
+            if let Object::Vm(vm) = object {
+                vm.trace_handles_with(programs, &mut visit);
+            } else {
+                object.trace_handles(&mut visit);
+            }
             if let Some(error) = walk.failure.take() {
                 return Err(error);
             }

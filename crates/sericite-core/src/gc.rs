@@ -209,17 +209,28 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
     fn step_pending(
         &mut self,
         heap: &crate::heap::Heap,
+        programs: &crate::program::ProgramStore,
         engine: &mut crate::engine::EngineLedger,
         execution: Option<&crate::vm::RegisterVm>,
     ) -> Result<(), EngineError> {
-        struct PendingTrace<'b>(&'b crate::vm::RegisterVm);
+        struct PendingTrace<'b> {
+            execution: &'b crate::vm::RegisterVm,
+            programs: &'b crate::program::ProgramStore,
+        }
         impl Trace for PendingTrace<'_> {
             fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-                self.0.trace_gc_pending(visitor);
+                self.execution.trace_gc_pending(self.programs, visitor);
             }
         }
         if let Some(execution) = execution {
-            self.trace_pending(heap, engine, &PendingTrace(execution))?;
+            self.trace_pending(
+                heap,
+                engine,
+                &PendingTrace {
+                    execution,
+                    programs,
+                },
+            )?;
         }
         Ok(())
     }
@@ -339,6 +350,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                     3 => {
                         self.step_pending(
                             &kernel.heap,
+                            &kernel.programs,
                             &mut kernel.engine,
                             Some(session.execution),
                         )?;
@@ -612,7 +624,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                     0 => {
                         let value = vm
                             .program
-                            .as_ref()
+                            .and_then(|id| kernel.programs.get(id).ok())
                             .and_then(|program| program.gc_constant(current.cursor));
                         if let Some(value) = value {
                             kernel.engine.work(1)?;
@@ -624,9 +636,14 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         }
                     }
                     1 => {
-                        let value = vm.execution.as_ref().zip(vm.program.as_ref()).and_then(
-                            |(execution, program)| execution.gc_variable(program, current.cursor),
-                        );
+                        let value = vm
+                            .program
+                            .and_then(|id| kernel.programs.get(id).ok())
+                            .and_then(|program| {
+                                vm.execution.as_ref().and_then(|execution| {
+                                    execution.gc_variable(program, current.cursor)
+                                })
+                            });
                         if let Some(value) = value {
                             kernel.engine.work(1)?;
                             self.current.as_mut().unwrap().cursor += 1;
@@ -639,9 +656,14 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         }
                     }
                     2 => {
-                        let slot = vm.execution.as_ref().zip(vm.program.as_ref()).and_then(
-                            |(execution, program)| execution.gc_live_slot(program, current.cursor),
-                        );
+                        let slot = vm
+                            .program
+                            .and_then(|id| kernel.programs.get(id).ok())
+                            .and_then(|program| {
+                                vm.execution.as_ref().and_then(|execution| {
+                                    execution.gc_live_slot(program, current.cursor)
+                                })
+                            });
                         if let Some((live, value)) = slot {
                             kernel.engine.work(1)?;
                             self.current.as_mut().unwrap().cursor += 1;
@@ -660,7 +682,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             .map_err(EngineError::InvalidGraph)?
                             .execution
                             .as_deref();
-                        self.step_pending(heap, &mut kernel.engine, execution)?;
+                        self.step_pending(heap, &kernel.programs, &mut kernel.engine, execution)?;
                         self.current.as_mut().unwrap().part = 4;
                     }
                     4 => {

@@ -26,6 +26,7 @@ pub mod metered;
 pub mod module;
 pub mod native;
 pub mod output;
+pub mod program;
 pub mod record;
 pub mod sequence;
 pub mod session;
@@ -43,11 +44,13 @@ use engine::EngineLedger;
 use error::Error;
 use gc::CollectionPolicy;
 use heap::{BigInt, Handle, Heap, Object, StringValue};
+use program::ProgramStore;
 
 #[derive(Debug)]
 pub struct Kernel {
     ledger: Ledger,
     heap: Heap,
+    programs: ProgramStore,
     engine: EngineLedger,
     collection_policy: CollectionPolicy,
     last_collection_allocation: u64,
@@ -64,6 +67,7 @@ impl Kernel {
         Self {
             ledger: Ledger::new(limits),
             heap: Heap::default(),
+            programs: ProgramStore::default(),
             engine: EngineLedger::default(),
             collection_policy: CollectionPolicy::default(),
             last_collection_allocation: 0,
@@ -91,7 +95,7 @@ impl Kernel {
     }
 
     pub fn meter(&mut self, route: AccountRoute) -> Meter<'_> {
-        Meter::new(&mut self.ledger, &mut self.heap, route)
+        Meter::new(&mut self.ledger, &mut self.heap, &mut self.programs, route)
     }
 
     pub fn object(&self, handle: Handle) -> Result<&Object, Error> {
