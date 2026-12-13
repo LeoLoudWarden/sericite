@@ -289,6 +289,7 @@ pub struct AllocationReceipt {
 pub struct Ledger {
     accounts: Vec<Account>,
     next_code_identity: u64,
+    pending_retirements: Vec<AccountId>,
 }
 
 impl Ledger {
@@ -307,6 +308,7 @@ impl Ledger {
                 live: true,
             }],
             next_code_identity: 0,
+            pending_retirements: Vec::new(),
         }
     }
 
@@ -402,6 +404,31 @@ impl Ledger {
             current = account.parent;
         }
         Ok(())
+    }
+
+    fn defer_retirement(&mut self, id: AccountId) {
+        if !self.pending_retirements.contains(&id) {
+            self.pending_retirements.push(id);
+        }
+    }
+
+    pub(crate) fn process_pending_retirements(&mut self) {
+        let mut pending = std::mem::take(&mut self.pending_retirements);
+        pending.retain(|&id| {
+            let account = &self.accounts[id];
+            if !account.live {
+                return false;
+            }
+            if account.live_heap_bytes == 0
+                && account.heap_objects == 0
+                && account.live_descendants == 0
+            {
+                self.retire_account(id).is_ok()
+            } else {
+                true
+            }
+        });
+        self.pending_retirements = pending;
     }
 
     pub fn account(&self, id: AccountId) -> Result<&Account, Error> {
@@ -970,6 +997,14 @@ impl<'a> Meter<'a> {
 
     pub(crate) fn retire_nested_target(&mut self, account: AccountId) -> Result<(), Error> {
         self.ledger.retire_account(account)
+    }
+
+    pub(crate) fn defer_nested_retirement(&mut self, account: AccountId) {
+        self.ledger.defer_retirement(account);
+    }
+
+    pub(crate) fn process_pending_retirements(&mut self) {
+        self.ledger.process_pending_retirements();
     }
 
     pub(crate) fn next_code_identity(&mut self) -> CodeIdentity {

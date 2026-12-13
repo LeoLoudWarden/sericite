@@ -1008,7 +1008,10 @@ impl Kernel {
         loop {
             match job.step(self)? {
                 Progress::Continue => {}
-                Progress::Done(report) => return Ok(report),
+                Progress::Done(report) => {
+                    self.ledger.process_pending_retirements();
+                    return Ok(report);
+                }
             }
         }
     }

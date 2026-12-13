@@ -501,6 +501,7 @@ impl DisposalJob {
             return Ok(Progress::Continue);
         }
         let Some(part) = self.queue.parts.pop() else {
+            meter.process_pending_retirements();
             return Ok(Progress::Done(self.report));
         };
         match part {
@@ -604,7 +605,7 @@ impl DisposalJob {
                 }
             }
             DisposalPart::Scratch(receipt) => self.release_receipt(receipt, meter),
-            DisposalPart::Retire(account) => meter.retire_nested_target(account)?,
+            DisposalPart::Retire(account) => meter.defer_nested_retirement(account),
         }
         Ok(Progress::Continue)
     }

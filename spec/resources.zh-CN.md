@@ -16,7 +16,11 @@
 - **Home**：一个 VM 会话持续拥有的执行世界，是有明确 AllocationReceipt 的共享堆对象。它保存 Account、当前 CodeIdentity、主 ModuleEnvironment、导入模块注册表、module_root、addon 表、output writer、input、stdout 和 VFS；执行器及调用帧通过同一句柄访问它。授予函数保留定义 Home，跨 Home 调用建立 caller/home/祖先联合路由，返回、异常和销毁恢复或释放对应现场。
 - **ModuleMetadata / ModuleObject / ModuleLoadState**：程序与模块的来源元数据，包括逻辑路径、规范全名和 package；模块对象持有独立环境、代码身份、可选 ProgramId 和父包引用，并区分 Loading 与 Loaded。`Value::Module` 保持句柄身份，注册表只进入当前 Home，不复制会话 IO、stdout 或 VFS。entry_file 主程序保存规范化逻辑路径，Home 创建时从其父目录派生 module_root，并在 exec 更换程序时保留该根。
 - **ModuleEnvironment**：Home 持续拥有的命名模块绑定及其收据；root 停止后接管这些绑定，不与某次 root frame 的临时寄存器混同。addon VM 在首次授予时启用命名环境，root 写入同步到该环境，外来函数按名字读写定义 Home。主模块及其 exec 历史使用 Home 的主环境，注册模块按 CodeIdentity 使用各自环境；带模块名但未注册的环境解析必须失败。
-- **ModuleImportJob**：绝对或相对文件/包导入的可续跑加载任务。相对名按当前定义程序的 package 和层级解析为规范全名；`from . import ...` 可以复用正在初始化的当前包，其他 Loading 重入仍按循环导入拒绝。首次加载依次探测文件与包候选、读取选中文件、编译、注册 Loading、准备根帧，随后在当前 RegisterVm 的帧栈上执行。根帧持有自己的导入 Job，模块内部的 print、函数调用和异常不会覆盖它。正常 Stop 采用模块环境、挂接父包属性后才提交 Loaded 并经 FrameReturn 返回模块值；错误离开根帧前注销 Loading，父包引用不作为失败子模块的销毁所有权。循环错误按实际模块帧栈生成完整规范名链。失败父包解除其子模块父引用，后续缓存命中时重新挂接，避免过期句柄进入对象图。模块根帧安装前检查 frame 限额；准备帧在拒绝时立即 abort，模块 ProgramId 在展开或销毁清理完成后经 retired 清单释放，宿主直接销毁与增量销毁都消费该清单。
+- **ModuleImportJob**：绝对或相对文件/包导入的可续跑加载任务，复用当前 RegisterVm 的帧栈。
+  - 名称与缓存：相对名按当前定义程序的 package 和层级解析为规范全名；`from . import ...` 可以复用正在初始化的当前包，其他 Loading 重入仍按循环导入拒绝。
+  - 执行与提交：首次加载依次探测文件与包候选、读取选中文件、编译、注册 Loading 并准备根帧。根帧持有自己的导入 Job，模块内部的 print、函数调用和异常不会覆盖它。正常 Stop 采用模块环境、挂接父包属性后才提交 Loaded，再经 FrameReturn 返回模块值。
+  - 失败与跨 VM：错误离开根帧前注销 Loading，父包引用不作为失败子模块的销毁所有权。循环错误按实际模块帧栈生成完整规范名链；foreign 帧中的 `ImportError` 统一为 `module import failed`，不暴露 Home 内部名称。失败父包解除其子模块父引用，后续缓存命中时重新挂接，避免过期句柄进入对象图。
+  - 资源释放：模块根帧安装前检查 frame 限额，被拒绝的准备帧立即 abort。模块 ProgramId 在展开或销毁清理完成后经 retired 清单释放，宿主直接销毁与增量销毁都消费该清单。
 - **CodeIdentity**：编译产物在一个 Engine 内的稳定身份。函数值和逻辑帧用它解析定义方代码，禁止把旧 definition 下标静默解释到其他 CompiledProgram。
 - **ProgramStore / ProgramContext**：Kernel 集中保存编译程序，持久结构只保存 ProgramId。单次执行的 ProgramContext 提供当前程序及调用祖先的只读重入视图；不在上下文中的程序才从 Store 独占借出，使用后立即归还，不以共享 `Rc` 管理代码生命周期。
 
@@ -56,6 +60,7 @@
 
 - 后代的 work、累计分配、输出和 VM 创建消耗计入所有相关祖先。
 - 共享祖先在一次路由中只计一次；兄弟 VM 之间不做差值镜像。
+- 导入使用定义 Home 的文件、缓存和模块根，编译、执行与分配沿 caller/home/祖先联合路由计费并检查所有相关限额，sibling caller 不能绕过 Home 配额。执行器长期持有的调用轨迹容量归执行会话账户，不归某个临时 caller/home 帧，避免账户先于该收据退休。
 - 单值和结构性限制按本次操作的 caller/home/target 有效配置共同检查。
 - 调试、销毁、快照和控制操作由相应控制方及目标的因果规则收费，不能形成免费管理通道。
 - 缺失记账祖先或无法确定资源所有者属于 `internal_error`，不能默认为免费。
@@ -125,7 +130,7 @@ VM 树创建先检查全部祖先的相对嵌套深度和当前后代数量，�
 - 函数与帧按 home 在当前程序历史中找代码。新旧函数可以交替调用；旧函数的全局访问按名字解析到当前 root 或持久尾槽，不使用旧寄存器编号误读新布局。参数、返回契约和诊断标签分别使用定义方或调用方 home 的元数据。
 - Running、Terminated、Disposed、Allocated 和没有附加 VFS 的 VM 在编译前拒绝 exec；普通 run 的可驱动状态不因 exec 扩展而放宽。
 - `exec` 只返回本次新增 stdout，后续 `run()` 仍返回完整保留输出。偏移读取按输出块跳过旧前缀，不复制或重收旧输出字节。
-- 子 Account 只有在 live heap、堆对象数和存活后代都归零后才能注销；注销沿祖先各减一个后代。已经消耗的 work、累计分配和 output 不退款。子 Account 创建后，无论 CompileSession 初始化、语法分析还是后续创建提交在哪一步失败，都必须在错误离开创建路径前释放临时资源并注销该 Account，不能遗留后代槽位。
+- 子 Account 只有在 live heap、堆对象数和存活后代都归零后才能注销；注销沿祖先各减一个后代。VM 句柄销毁时若共享 Home、函数、模块或其他资源仍存活，账户先进入待退休队列，在销毁队列和整次 GC 完成后重试，不把共享引用当作销毁所有权，也不因提前退休失败而误删对象。已经消耗的 work、累计分配和 output 不退款。子 Account 创建后，无论 CompileSession 初始化、语法分析还是后续创建提交在哪一步失败，都必须在错误离开创建路径前释放临时资源并注销该 Account，不能遗留后代槽位。
 - Terminated 只是状态，不释放程序、账户或后代槽位。dispose 不执行目标脚本 finalizer。
 - 每个 VM 的输入独立。无可用行时保留 NativeCall continuation 并进入 waiting_input，不退休调用、不重复入口收费，也不触发异常或 finally。
 - 喂输入只更新队列和状态，不隐式驱动 VM。输入行在完整消费后释放 live 字节，队列容量和未消费行由终止后的销毁或 GC 释放。
@@ -158,7 +163,7 @@ CollectionJob 的 root 发现、标记和清扫均分片推进，费用只进入
 
 CollectionPolicy 的 `min_allocation_bytes` 默认关闭。有限阈值下，只有出现新的累计分配且达到阈值才请求收集；阈值 0 也要求新增分配。宿主通过安全点的 `should_collect`/`maybe_collect` 驱动。
 
-DisposalJob 将对象、Home、program、execution、模块环境、addon/output writer、writer 调用层、stdout 块、scratch、输入和账户注销拆成显式单元。正在运行的子 VM 先归还暂时移出的现场再拆解；pending Job 的释放进入同一增量队列，不在一个宿主调用中递归销毁整棵子树。Home 的导入注册表逐项移交模块对象，模块对象再移交独立环境、可选 ProgramId 和父包引用，Loading 与 Loaded 不得走不同的泄漏路径。
+DisposalJob 将对象、Home、program、execution、模块环境、addon/output writer、writer 调用层、stdout 块、scratch、输入和账户注销拆成显式单元。正在运行的子 VM 先归还暂时移出的现场再拆解；pending Job 的释放进入同一增量队列，不在一个宿主调用中递归销毁整棵子树。Home 的导入注册表逐项移交模块对象，模块对象再移交独立环境、可选 ProgramId 和父包引用，Loading 与 Loaded 不得走不同的泄漏路径。Program 由 VM 句柄或运行任务统一释放，执行器不另持第二份所有权；Program 常量与对象图重复相遇时按存活状态去重。账户退休进入独立待处理队列，在对象处理完成后尝试，不能在尚有共享资源时提前注销。
 
 Engine scratch 与 work 分开计量。收据绑定实际预留容量并在 drop 时归还；图遍历、CollectionJob 和 DisposalQueue 的临时数组均受此上限约束。预算或 scratch 拒绝必须发生在相应动作前，已完成动作保留。
 

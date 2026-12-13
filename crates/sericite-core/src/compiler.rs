@@ -5907,10 +5907,22 @@ impl CompiledProgram {
 
     pub(crate) fn dispose_owned(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         for value in self.code.constants.drain(..) {
+            if value
+                .as_handle()
+                .is_some_and(|handle| !meter.is_live(handle))
+            {
+                continue;
+            }
             meter.release_value(value)?;
         }
         for function in &mut self.functions {
             for value in function.code.constants.drain(..) {
+                if value
+                    .as_handle()
+                    .is_some_and(|handle| !meter.is_live(handle))
+                {
+                    continue;
+                }
                 meter.release_value(value)?;
             }
         }

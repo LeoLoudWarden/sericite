@@ -741,6 +741,7 @@ impl RegisterVm {
                 state.input = input;
                 state.workspace = Some(workspace);
             }
+            self.session_home = old_home.handle;
             self.home = Some(old_home);
             if meter.is_live(prepared_home.handle) {
                 meter.release(prepared_home.handle)?;
@@ -847,17 +848,15 @@ impl RegisterVm {
         let additional =
             (self.trace.capacity() - old_capacity) as u64 * size_of::<TraceFrame>() as u64;
         if additional != 0 {
-            match meter.allocate_scratch(additional) {
-                Ok(receipt) => {
-                    if let Err(error) = self.receipts.push(receipt, meter) {
-                        self.trace.shrink_to(old_capacity);
-                        return Err(error);
-                    }
-                }
-                Err(error) => {
-                    self.trace.shrink_to(old_capacity);
-                    return Err(error);
-                }
+            let session_account = meter.heap.home(self.session_home)?.state().borrow().account;
+            let mut session_route = meter.ledger.route(&[session_account])?;
+            meter.swap_route(&mut session_route);
+            let allocated = meter.allocate_scratch(additional);
+            let pushed = allocated.and_then(|receipt| self.receipts.push(receipt, meter));
+            meter.swap_route(&mut session_route);
+            if let Err(error) = pushed {
+                self.trace.shrink_to(old_capacity);
+                return Err(error);
             }
         }
         let register_count = self.registers.len();
@@ -1843,6 +1842,13 @@ impl RegisterVm {
         error: Error,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<()>, Error> {
+        let error = if error.kind == ErrorKind::ImportError
+            && self.trace.last().is_some_and(|frame| frame.foreign)
+        {
+            Error::new(ErrorKind::ImportError, "module import failed")
+        } else {
+            error
+        };
         let own_resource = error.kind == ErrorKind::ResourceExhausted
             && error
                 .account
@@ -3835,6 +3841,7 @@ impl RegisterVm {
                 meter.release(home)?;
             }
         }
+        meter.process_pending_retirements();
         Ok(())
     }
 }

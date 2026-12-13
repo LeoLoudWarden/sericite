@@ -24,6 +24,20 @@
       "expected": {"state": "done", "stdout": "circular import: pkg.a -> pkg.b -> pkg.a\n"}
     },
     {
+      "name": "granted_module_function_uses_definition_home",
+      "source": "from util import read_other\nfs = VFS()\nfs.write_file('/other.sericite', \"value = 'caller'\\n\")\nsub = VM('from __addon__ import read_other\\nprint(read_other())', addons={'read_other': read_other}, fs=fs)\nprint(sub.run(), end='')\n",
+      "files": {
+        "/util.sericite": "def read_other():\n    import other\n    return other.value\n",
+        "/other.sericite": "value = 'home'\n"
+      },
+      "expected": {"state": "done", "stdout": "home\n"}
+    },
+    {
+      "name": "foreign_import_hides_home_module_name",
+      "source": "def load():\n    import private_helper\nsub = VM('from __addon__ import load\\nload()', addons={'load': load})\ntry:\n    sub.run()\nexcept import_error as e:\n    print(e.message)\n",
+      "expected": {"state": "done", "stdout": "module import failed\n"}
+    },
+    {
       "name": "package_relative_import_uses_definition_module",
       "entry_file": "/app/main.sericite",
       "files": {

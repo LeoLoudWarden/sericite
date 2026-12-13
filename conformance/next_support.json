@@ -201,6 +201,8 @@
     "successful_module_is_cached_per_vm",
     "circular_import_reports_full_chain",
     "package_circular_import_reports_qualified_chain",
+    "granted_module_function_uses_definition_home",
+    "foreign_import_hides_home_module_name",
     "package_and_file_with_same_name_are_rejected",
     "package_relative_import_uses_definition_module"
   ],
