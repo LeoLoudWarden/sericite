@@ -541,7 +541,7 @@ impl DisposalJob {
                     }
                 } else if let Some(history) = program.pop_program() {
                     self.queue.program(program)?;
-                    self.queue.program(history)?;
+                    self.queue.program(meter.take_program(history)?)?;
                 }
             }
             DisposalPart::Execution(mut execution) => {

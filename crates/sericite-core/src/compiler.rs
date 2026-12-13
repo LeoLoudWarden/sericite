@@ -5544,27 +5544,20 @@ pub struct CompiledProgram {
     pub functions: Vec<FunctionDefinition>,
     diagnostic_names: Vec<DiagnosticLabel>,
     receipts: Vec<AllocationReceipt>,
-    history: MeteredVec<Box<CompiledProgram>>,
+    history: MeteredVec<CodeIdentity>,
     compile_work: u64,
     constant_unit: usize,
 }
 
 impl Trace for CompiledProgram {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        let mut current = self;
-        loop {
-            for value in &current.code.constants {
+        for value in &self.code.constants {
+            value.trace_handles(visitor);
+        }
+        for function in &self.functions {
+            for value in &function.code.constants {
                 value.trace_handles(visitor);
             }
-            for function in &current.functions {
-                for value in &function.code.constants {
-                    value.trace_handles(visitor);
-                }
-            }
-            let Some(next) = current.history.first() else {
-                break;
-            };
-            current = next;
         }
     }
 }
@@ -5574,14 +5567,8 @@ impl CompiledProgram {
         self.identity
     }
 
-    pub(crate) fn program_for(&self, home: CodeIdentity) -> Option<&CompiledProgram> {
-        let mut current = self;
-        loop {
-            if current.identity == home {
-                return Some(current);
-            }
-            current = current.history.first()?;
-        }
+    pub(crate) fn history_id(&self) -> Option<CodeIdentity> {
+        self.history.first().copied()
     }
 
     pub(crate) fn reserve_history(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -5589,11 +5576,11 @@ impl CompiledProgram {
         self.history.try_reserve(1, meter)
     }
 
-    pub(crate) fn push_history_reserved(&mut self, program: Box<CompiledProgram>) {
+    pub(crate) fn push_history_reserved(&mut self, program: CodeIdentity) {
         self.history.push_reserved(program);
     }
 
-    pub(crate) fn pop_program(&mut self) -> Option<Box<CompiledProgram>> {
+    pub(crate) fn pop_program(&mut self) -> Option<CodeIdentity> {
         self.history.pop()
     }
 
@@ -5635,29 +5622,28 @@ impl CompiledProgram {
             .ok_or_else(|| Error::internal("function definition is out of bounds"))
     }
 
-    pub(crate) fn gc_constant(&self, index: usize) -> Option<Value> {
-        let mut remaining = index;
-        let mut current = self;
-        loop {
-            let root_len = current.code.constants.len();
-            if remaining < root_len {
-                return current.code.constants.get(remaining).copied();
-            }
-            remaining -= root_len;
-            let mut function_constant = None;
-            for function in &current.functions {
-                if remaining < function.code.constants.len() {
-                    function_constant = function.code.constants.get(remaining).copied();
-                    break;
-                }
-                remaining -= function.code.constants.len();
-            }
-            if function_constant.is_some() {
-                return function_constant;
-            }
-            let next = current.history.first()?;
-            current = next;
+    pub(crate) fn gc_constant(&self, mut remaining: usize) -> Option<Value> {
+        let root_len = self.code.constants.len();
+        if remaining < root_len {
+            return self.code.constants.get(remaining).copied();
         }
+        remaining -= root_len;
+        for function in &self.functions {
+            if remaining < function.code.constants.len() {
+                return function.code.constants.get(remaining).copied();
+            }
+            remaining -= function.code.constants.len();
+        }
+        None
+    }
+
+    pub(crate) fn constant_count(&self) -> usize {
+        self.code.constants.len()
+            + self
+                .functions
+                .iter()
+                .map(|function| function.code.constants.len())
+                .sum::<usize>()
     }
 
     pub fn variable(&self, name: &str) -> Option<u32> {
@@ -5704,29 +5690,31 @@ impl CompiledProgram {
                 .any(|function| !function.code.constants.is_empty())
     }
 
-    pub fn dispose(self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        let mut current = self;
-        loop {
-            for value in current.code.constants.drain(..) {
+    pub(crate) fn dispose_owned(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        for value in self.code.constants.drain(..) {
+            meter.release_value(value)?;
+        }
+        for function in &mut self.functions {
+            for value in function.code.constants.drain(..) {
                 meter.release_value(value)?;
             }
-            for function in &mut current.functions {
-                for value in function.code.constants.drain(..) {
-                    meter.release_value(value)?;
-                }
-            }
-            for receipt in current.receipts.drain(..) {
-                meter.release_scratch(receipt);
-            }
-            if let Some(receipt) = current.history.take_receipt() {
-                meter.release_scratch(receipt);
-            }
-            let next = current.history.pop().map(|program| *program);
-            let Some(next) = next else {
-                return Ok(());
-            };
-            current = next;
         }
+        for receipt in self.receipts.drain(..) {
+            meter.release_scratch(receipt);
+        }
+        if let Some(receipt) = self.history.take_receipt() {
+            meter.release_scratch(receipt);
+        }
+        Ok(())
+    }
+
+    pub fn dispose(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if self.has_history() {
+            return Err(Error::internal(
+                "program history must be disposed through the program store",
+            ));
+        }
+        self.dispose_owned(meter)
     }
 }
 

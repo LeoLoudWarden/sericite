@@ -310,7 +310,14 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                 };
                 match self.session_part {
                     0 => {
-                        if let Some(value) = session.program.gc_constant(self.cursor) {
+                        let value = if kernel.programs.contains(session.program.identity()) {
+                            kernel
+                                .programs
+                                .gc_constant(session.program.identity(), self.cursor)
+                        } else {
+                            session.program.gc_constant(self.cursor)
+                        };
+                        if let Some(value) = value {
                             kernel.engine.work(1)?;
                             self.cursor += 1;
                             self.mark_value(kernel, value)?;
@@ -628,10 +635,17 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             }
                         }
                         1 => {
-                            let value = home
-                                .program
-                                .and_then(|id| kernel.programs.get(id).ok())
-                                .and_then(|program| program.gc_constant(current.cursor));
+                            let value = home.program.and_then(|id| {
+                                if kernel.programs.contains(id) {
+                                    kernel.programs.gc_constant(id, current.cursor)
+                                } else {
+                                    kernel
+                                        .programs
+                                        .get(id)
+                                        .ok()
+                                        .and_then(|program| program.gc_constant(current.cursor))
+                                }
+                            });
                             if let Some(value) = value {
                                 kernel.engine.work(1)?;
                                 self.current.as_mut().unwrap().cursor += 1;
@@ -685,10 +699,17 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                     .map_err(EngineError::InvalidGraph)?;
                 match current.part {
                     0 => {
-                        let value = vm
-                            .program
-                            .and_then(|id| kernel.programs.get(id).ok())
-                            .and_then(|program| program.gc_constant(current.cursor));
+                        let value = vm.program.and_then(|id| {
+                            if kernel.programs.contains(id) {
+                                kernel.programs.gc_constant(id, current.cursor)
+                            } else {
+                                kernel
+                                    .programs
+                                    .get(id)
+                                    .ok()
+                                    .and_then(|program| program.gc_constant(current.cursor))
+                            }
+                        });
                         if let Some(value) = value {
                             kernel.engine.work(1)?;
                             self.current.as_mut().unwrap().cursor += 1;

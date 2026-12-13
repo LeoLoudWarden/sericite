@@ -361,7 +361,6 @@ pub(crate) struct FunctionCallSpec {
 #[derive(Debug)]
 pub(crate) struct FunctionCallJob {
     target: Handle,
-    home_program: Option<ProgramId>,
     definition: u32,
     schema: Option<Handle>,
     diagnostic_label: Option<u32>,
@@ -424,9 +423,7 @@ impl FunctionCallJob {
             Value::Function(handle) | Value::Schema(handle) => handle,
             _ => return Err(Error::type_error("value is not callable")),
         };
-        let home_program = if schema.is_some() {
-            None
-        } else {
+        if schema.is_none() {
             let function = meter.function(target)?;
             let home = function.home_ref.state.borrow();
             if !home.alive {
@@ -435,8 +432,7 @@ impl FunctionCallJob {
                     "VM home has been disposed",
                 ));
             }
-            home.program
-        };
+        }
         let diagnostic_label =
             if schema.is_none() && meter.function(target)?.home_ref.handle != caller_home {
                 None
@@ -447,17 +443,16 @@ impl FunctionCallJob {
             (u32::MAX, meter.schema(schema)?.fields.len(), false)
         } else {
             let home = meter.function(target)?.home;
-            let root = home_program.unwrap_or_else(|| program.identity());
-            let program = if root == program.identity() {
+            let program = if home == program.identity() {
                 program
-            } else if let Some(program) = context.get(root) {
+            } else if let Some(program) = context.get(home) {
                 program
             } else {
-                meter.programs.get(root)?
+                meter.programs.get(home)?
             };
-            let program = program
-                .program_for(home)
-                .ok_or_else(|| Error::internal("function home program is unavailable"))?;
+            if program.identity() != home {
+                return Err(Error::internal("function home program is unavailable"));
+            }
             let definition_index = meter.function(target)?.definition;
             let definition = program.function_definition(definition_index)?;
             (
@@ -548,7 +543,6 @@ impl FunctionCallJob {
         }
         Ok(Self {
             target,
-            home_program,
             definition: definition_index,
             schema,
             diagnostic_label,
@@ -711,7 +705,12 @@ impl FunctionCallJob {
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<CallCompletion>, Error> {
-        let Some(id) = self.home_program.filter(|_| self.schema.is_none()) else {
+        let id = if self.schema.is_some() {
+            None
+        } else {
+            Some(meter.function(self.target)?.home)
+        };
+        let Some(id) = id else {
             return self.step_with_resolved(unit, registers, program, call_site, meter);
         };
         if id == program.identity() {
@@ -741,9 +740,10 @@ impl FunctionCallJob {
             program
         } else {
             let home = meter.function(self.target)?.home;
+            if program.identity() != home {
+                return Err(Error::internal("function home program is unavailable"));
+            }
             program
-                .program_for(home)
-                .ok_or_else(|| Error::internal("function home program is unavailable"))?
         };
         let definition = if self.schema.is_some() {
             None
@@ -1309,9 +1309,7 @@ impl FrameReturnJob {
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<ReturnPayload>, Error> {
-        let Some(id) = self.frame.program else {
-            return self.step_with_resolved(program, meter);
-        };
+        let id = self.frame.code.home();
         if id == program.identity() {
             return self.step_with_resolved(program, meter);
         }
@@ -1338,9 +1336,9 @@ impl FrameReturnJob {
                             "return contract is attached to a root frame",
                         ));
                     };
-                    let program = program
-                        .program_for(home)
-                        .ok_or_else(|| Error::internal("function home program is unavailable"))?;
+                    if program.identity() != home {
+                        return Err(Error::internal("function home program is unavailable"));
+                    }
                     let definition = program.function_definition(definition)?;
                     let contract = self.frame.return_contract.unwrap();
                     let label = definition.return_label;

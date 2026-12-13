@@ -899,6 +899,18 @@ impl<'a> Meter<'a> {
         self.programs.restore(program);
     }
 
+    pub(crate) fn dispose_program(&mut self, mut id: ProgramId) -> Result<(), Error> {
+        loop {
+            let program = self.take_program(id)?;
+            let history = program.history_id();
+            program.dispose_owned(self)?;
+            let Some(history) = history else {
+                return Ok(());
+            };
+            id = history;
+        }
+    }
+
     pub(crate) fn swap_route(&mut self, route: &mut AccountRoute) {
         std::mem::swap(&mut self.route, route);
     }

@@ -87,8 +87,12 @@ impl HomeObject {
         visitor: &mut dyn FnMut(Handle),
     ) {
         let home = self.state.borrow();
-        if let Some(program) = home.program.and_then(|id| programs.get(id).ok()) {
-            program.trace_handles(visitor);
+        if let Some(id) = home.program {
+            if programs.contains(id) {
+                let _ = programs.trace(id, visitor);
+            } else if let Ok(program) = programs.get(id) {
+                program.trace_handles(visitor);
+            }
         }
         home.module.trace_handles(visitor);
         for (name, value) in home.addons.iter() {

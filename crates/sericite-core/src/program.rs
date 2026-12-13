@@ -2,7 +2,10 @@ use std::collections::HashMap;
 
 use crate::compiler::CompiledProgram;
 use crate::error::Error;
+use crate::heap::Handle;
 use crate::module::CodeIdentity;
+use crate::trace::Trace;
+use crate::value::Value;
 
 pub type ProgramId = CodeIdentity;
 
@@ -42,11 +45,41 @@ impl ProgramStore {
         id
     }
 
+    pub(crate) fn contains(&self, id: ProgramId) -> bool {
+        self.programs.contains_key(&id)
+    }
+
     pub(crate) fn get(&self, id: ProgramId) -> Result<&CompiledProgram, Error> {
         self.programs
             .get(&id)
             .map(Box::as_ref)
             .ok_or_else(|| Error::internal("program is not available in the program store"))
+    }
+
+    pub(crate) fn trace(
+        &self,
+        mut id: ProgramId,
+        visitor: &mut dyn FnMut(Handle),
+    ) -> Result<(), Error> {
+        loop {
+            let program = self.get(id)?;
+            program.trace_handles(visitor);
+            let Some(history) = program.history_id() else {
+                return Ok(());
+            };
+            id = history;
+        }
+    }
+
+    pub(crate) fn gc_constant(&self, mut id: ProgramId, mut remaining: usize) -> Option<Value> {
+        loop {
+            let program = self.get(id).ok()?;
+            if let Some(value) = program.gc_constant(remaining) {
+                return Some(value);
+            }
+            remaining = remaining.checked_sub(program.constant_count())?;
+            id = program.history_id()?;
+        }
     }
 
     pub(crate) fn take(&mut self, id: ProgramId) -> Result<Box<CompiledProgram>, Error> {

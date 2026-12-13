@@ -321,7 +321,6 @@ pub(crate) enum PendingOperation {
 pub(crate) struct TraceFrame {
     code: FrameCode,
     pc: usize,
-    program: Option<ProgramId>,
     foreign: bool,
     display_name: Option<Handle>,
 }
@@ -474,7 +473,6 @@ impl RegisterVm {
         trace.push(TraceFrame {
             code: FrameCode::Root(program.identity()),
             pc: 0,
-            program: Some(program.identity()),
             foreign: false,
             display_name: None,
         });
@@ -743,10 +741,9 @@ impl RegisterVm {
         program: &CompiledProgram,
         code: FrameCode,
     ) -> Result<&crate::isa::CodeUnit, Error> {
-        let home = code.home();
-        let program = program
-            .program_for(home)
-            .ok_or_else(|| Error::internal("frame home program is unavailable"))?;
+        if program.identity() != code.home() {
+            return Err(Error::internal("frame home program is unavailable"));
+        }
         match code {
             FrameCode::Root(_) => program.code_unit(None),
             FrameCode::Function { definition, .. } => program.code_unit(Some(definition)),
@@ -762,11 +759,10 @@ impl RegisterVm {
 
     fn gc_code_for<'a>(
         fallback: &'a CompiledProgram,
-        id: Option<ProgramId>,
         code: FrameCode,
         programs: &'a ProgramStore,
     ) -> Result<&'a crate::isa::CodeUnit, Error> {
-        let id = id.unwrap_or_else(|| fallback.identity());
+        let id = code.home();
         let program = if id == fallback.identity() {
             fallback
         } else {
@@ -853,7 +849,6 @@ impl RegisterVm {
         self.trace.push(TraceFrame {
             code: self.code,
             pc: self.pc,
-            program: self.program,
             foreign: frame.foreign,
             display_name: frame.display_name,
         });
@@ -938,7 +933,7 @@ impl RegisterVm {
         index: usize,
     ) -> Option<Option<Value>> {
         let mut remaining = index;
-        let mut code = Self::gc_code_for(program, self.program, self.code, programs).ok()?;
+        let mut code = Self::gc_code_for(program, self.code, programs).ok()?;
         if self.done {
             if remaining < code.variable_registers.len() {
                 let register = code.variable_registers[remaining];
@@ -953,7 +948,7 @@ impl RegisterVm {
         remaining -= code.variable_registers.len();
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
-            code = Self::gc_code_for(program, frame.program, frame.code, programs).ok()?;
+            code = Self::gc_code_for(program, frame.code, programs).ok()?;
             if remaining < code.variable_registers.len() {
                 let register = code.variable_registers[remaining] as usize;
                 return frame.registers.get(register).copied();
@@ -962,7 +957,7 @@ impl RegisterVm {
             caller = frame.caller.as_deref();
         }
         let root = self.root_frame.as_deref()?;
-        let code = Self::gc_code_for(program, root.program, root.code, programs).ok()?;
+        let code = Self::gc_code_for(program, root.code, programs).ok()?;
         if remaining < code.variable_registers.len() {
             let register = code.variable_registers[remaining] as usize;
             return root.registers.get(register).copied();
@@ -994,7 +989,7 @@ impl RegisterVm {
         index: usize,
     ) -> Option<(bool, Option<Value>)> {
         let mut remaining = index;
-        let mut code = Self::gc_code_for(program, self.program, self.code, programs).ok()?;
+        let mut code = Self::gc_code_for(program, self.code, programs).ok()?;
         if self.done {
             return None;
         }
@@ -1004,7 +999,7 @@ impl RegisterVm {
         remaining -= self.registers.len();
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
-            code = Self::gc_code_for(program, frame.program, frame.code, programs).ok()?;
+            code = Self::gc_code_for(program, frame.code, programs).ok()?;
             if remaining < frame.registers.len() {
                 return Self::frame_live_slot(code, &frame.registers, frame.pc, remaining);
             }
@@ -1012,7 +1007,7 @@ impl RegisterVm {
             caller = frame.caller.as_deref();
         }
         let root = self.root_frame.as_deref()?;
-        let code = Self::gc_code_for(program, root.program, root.code, programs).ok()?;
+        let code = Self::gc_code_for(program, root.code, programs).ok()?;
         if remaining < root.registers.len() {
             return Self::frame_live_slot(code, &root.registers, root.pc, remaining);
         }
@@ -1348,7 +1343,7 @@ impl RegisterVm {
     ) -> Result<(), Error> {
         meter.work(1)?;
         let code = frame.code;
-        let root = frame.program.unwrap_or_else(|| fallback.identity());
+        let root = code.home();
         let program = if root == fallback.identity() {
             fallback
         } else if let Some(program) = context.get(root) {
@@ -1356,9 +1351,9 @@ impl RegisterVm {
         } else {
             meter.programs.get(root)?
         };
-        let program = program
-            .program_for(code.home())
-            .ok_or_else(|| Error::internal("frame home program is unavailable"))?;
+        if program.identity() != code.home() {
+            return Err(Error::internal("frame home program is unavailable"));
+        }
         let unit = match code {
             FrameCode::Root(_) => program.code_unit(None)?,
             FrameCode::Function {
@@ -1466,7 +1461,6 @@ impl RegisterVm {
                 Some(TraceFrame {
                     code: frame.code,
                     pc: frame.pc,
-                    program: frame.program,
                     foreign: frame.foreign,
                     display_name: frame.display_name,
                 })
@@ -1650,26 +1644,44 @@ impl RegisterVm {
         meter: &mut Meter<'_>,
     ) -> Result<Progress<()>, Error> {
         let caller = ProgramContext::new(program, parent);
-        let Some(id) = self.program else {
-            return self.step_resolved(program, &caller, meter);
+        let current_id = self.program.unwrap_or_else(|| program.identity());
+        let active_id = self.code.home();
+        let mut current_owned = None;
+        let current = if current_id == program.identity() {
+            program
+        } else if let Some(current) = caller.get(current_id) {
+            current
+        } else {
+            current_owned = Some(meter.take_program(current_id)?);
+            current_owned.as_deref().unwrap()
         };
-        if id == program.identity() {
-            return self.step_resolved(program, &caller, meter);
+        let mut active_owned = None;
+        let active = if active_id == current_id {
+            current
+        } else if active_id == program.identity() {
+            program
+        } else if let Some(active) = caller.get(active_id) {
+            active
+        } else {
+            active_owned = Some(meter.take_program(active_id)?);
+            active_owned.as_deref().unwrap()
+        };
+        let current_context = ProgramContext::new(current, Some(&caller));
+        let context = ProgramContext::new(active, Some(&current_context));
+        let result = self.step_resolved(current, active, &context, meter);
+        if let Some(active) = active_owned {
+            meter.restore_program(active);
         }
-        if let Some(active) = caller.get(id) {
-            let context = ProgramContext::new(active, Some(&caller));
-            return self.step_resolved(active, &context, meter);
+        if let Some(current) = current_owned {
+            meter.restore_program(current);
         }
-        let active = meter.take_program(id)?;
-        let context = ProgramContext::new(&active, Some(&caller));
-        let result = self.step_resolved(&active, &context, meter);
-        meter.restore_program(active);
         result
     }
 
     fn step_resolved(
         &mut self,
-        program: &CompiledProgram,
+        current: &CompiledProgram,
+        active: &CompiledProgram,
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<()>, Error> {
@@ -1682,26 +1694,25 @@ impl RegisterVm {
                 "VM home has been disposed",
             ));
         }
-        self.sync_dirty_home(program, meter)?;
+        self.sync_dirty_home(current, meter)?;
         let foreign = self.trace.last().is_some_and(|frame| frame.foreign);
         let display_name = self.trace.last().and_then(|frame| frame.display_name);
         if let Some(frame) = self.trace.last_mut() {
             *frame = TraceFrame {
                 code: self.code,
                 pc: self.pc,
-                program: self.program,
                 foreign,
                 display_name,
             };
         }
         if let Some(job) = self.unwinding.take() {
-            return match self.advance_unwind(job, program, context, meter) {
+            return match self.advance_unwind(job, active, context, meter) {
                 Ok(Some(error)) => Err(error),
                 Ok(None) => Ok(Progress::Continue),
                 Err(error) => self.handle_runtime_error(error, meter),
             };
         }
-        match self.step_instruction(program, context, meter) {
+        match self.step_instruction(current, active, context, meter) {
             Err(error) => self.handle_runtime_error(error, meter),
             result => result,
         }
@@ -1709,17 +1720,19 @@ impl RegisterVm {
 
     fn step_instruction(
         &mut self,
-        program: &CompiledProgram,
+        current: &CompiledProgram,
+        active: &CompiledProgram,
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<()>, Error> {
         if self.done {
             return Ok(Progress::Done(()));
         }
-        let code = self.active_code(program)?;
-        let active_program = program
-            .program_for(self.code.home())
-            .ok_or_else(|| Error::internal("frame home program is unavailable"))?;
+        let code = self.active_code(active)?;
+        if active.identity() != self.code.home() {
+            return Err(Error::internal("frame home program is unavailable"));
+        }
+        let active_program = active;
         let workspace = self
             .home()
             .state
@@ -2017,7 +2030,7 @@ impl RegisterVm {
                     match job.step_with(
                         code,
                         &self.registers,
-                        program,
+                        current,
                         active_program,
                         context,
                         meter,
@@ -2060,7 +2073,7 @@ impl RegisterVm {
                     }
                 }
                 PendingOperation::FrameReturn(job) => {
-                    match job.step_with(program, context, meter)? {
+                    match job.step_with(active, context, meter)? {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(payload) => {
                             let continuation = job.continuation();
@@ -2142,7 +2155,7 @@ impl RegisterVm {
                     }
                 }
                 PendingOperation::Capture(_) => {
-                    self.advance_capture(program, context, meter)?;
+                    self.advance_capture(active, context, meter)?;
                     return Ok(Progress::Continue);
                 }
                 PendingOperation::ExceptionRecord(pending) => match pending.job.step(meter)? {
@@ -2172,7 +2185,7 @@ impl RegisterVm {
                                 meter.cell_mut(cell)?.value = Some(value);
                             }
                             ExceptionBinding::Global(register) => {
-                                self.store_global(program, active_program, register, value, meter)?;
+                                self.store_global(current, active_program, register, value, meter)?;
                             }
                         }
                         self.pc += 1;
@@ -2385,14 +2398,14 @@ impl RegisterVm {
                 self.instructions_retired += 1;
             }
             Instruction::LoadGlobal { dst, source } => {
-                let value = self.load_global(program, active_program, source, meter)?;
+                let value = self.load_global(current, active_program, source, meter)?;
                 write_register!(dst, value);
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
             Instruction::StoreGlobal { target, src } => {
                 let value = self.operand(src)?;
-                self.store_global(program, active_program, target, value, meter)?;
+                self.store_global(current, active_program, target, value, meter)?;
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -2784,7 +2797,7 @@ impl RegisterVm {
                     arguments,
                     &self.registers,
                     arguments_valid,
-                    Some((&calling_home, program, &root)),
+                    Some((&calling_home, current, &root)),
                     meter,
                 )?;
                 drop(root);
@@ -2811,7 +2824,7 @@ impl RegisterVm {
                         operands_len: arguments_len as usize,
                         depth: self.frame_depth + 1,
                     },
-                    program,
+                    current,
                     context,
                     meter,
                 )?;

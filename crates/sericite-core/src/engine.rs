@@ -142,7 +142,11 @@ impl RootSession<'_> {
         programs: &crate::program::ProgramStore,
         visitor: &mut dyn FnMut(Handle),
     ) {
-        self.program.trace_handles(visitor);
+        if programs.contains(self.program.identity()) {
+            let _ = programs.trace(self.program.identity(), visitor);
+        } else {
+            self.program.trace_handles(visitor);
+        }
         self.execution
             .trace_for_program(self.program, programs, visitor);
     }

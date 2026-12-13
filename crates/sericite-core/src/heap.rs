@@ -353,13 +353,17 @@ impl VmObject {
             name.trace_handles(visitor);
             value.trace_handles(visitor);
         }
-        if let Some(program) = self.program.and_then(|id| programs.get(id).ok()) {
-            program.trace_handles(visitor);
-            if let Some(execution) = &self.execution {
-                execution.trace_for_program(program, programs, visitor);
-                self.workspace.trace_handles(visitor);
-                return;
-            }
+        if let Some(id) = self.program
+            && programs.contains(id)
+        {
+            let _ = programs.trace(id, visitor);
+        }
+        if let Some(program) = self.program.and_then(|id| programs.get(id).ok())
+            && let Some(execution) = &self.execution
+        {
+            execution.trace_for_program(program, programs, visitor);
+            self.workspace.trace_handles(visitor);
+            return;
         }
         self.trace_handles(visitor);
     }

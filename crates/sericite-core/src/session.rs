@@ -379,7 +379,7 @@ impl HostSession {
             execution.dispose(&mut meter)?;
         }
         if let Some(program) = self.program.take() {
-            meter.take_program(program)?.dispose(&mut meter)?;
+            meter.dispose_program(program)?;
         }
         drop(meter);
         self.view()

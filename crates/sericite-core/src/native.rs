@@ -684,9 +684,8 @@ impl VmExecJob {
             .program
             .take()
             .ok_or_else(|| Error::internal("exec program is missing"))?;
-        let old_program = meter.take_program(parts.program)?;
         let mut program = meter.take_program(id)?;
-        program.push_history_reserved(old_program);
+        program.push_history_reserved(parts.program);
         meter.restore_program(program);
         self.run = Some(VmRunJob::from_exec(
             self.target,
@@ -794,7 +793,7 @@ impl VmExecJob {
             None => Ok(()),
         };
         let program = match self.program.take() {
-            Some(program) => meter.take_program(program)?.dispose(meter),
+            Some(program) => meter.dispose_program(program),
             None => Ok(()),
         };
         if let Some(receipt) = self.source_receipt.take() {
@@ -815,7 +814,11 @@ impl VmExecJob {
         if let (Some(programs), Some(id)) = (programs, self.program)
             && let Ok(program) = programs.get(id)
         {
-            program.trace_handles(visitor);
+            if programs.contains(id) {
+                let _ = programs.trace(id, visitor);
+            } else {
+                program.trace_handles(visitor);
+            }
             if let Some(execution) = &self.execution {
                 execution.trace_for_program(program, programs, visitor);
                 return;
@@ -2101,7 +2104,11 @@ impl VmRunJob {
         if let (Some(programs), Some(id)) = (programs, self.program)
             && let Ok(program) = programs.get(id)
         {
-            program.trace_handles(visitor);
+            if programs.contains(id) {
+                let _ = programs.trace(id, visitor);
+            } else {
+                program.trace_handles(visitor);
+            }
             if let Some(execution) = &self.execution {
                 execution.trace_for_program(program, programs, visitor);
                 self.output.trace_handles(visitor);
