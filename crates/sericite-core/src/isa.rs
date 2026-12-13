@@ -174,6 +174,11 @@ pub enum Instruction {
         continuation: CallContinuation,
         name: u32,
     },
+    ImportFrom {
+        continuation: CallContinuation,
+        module: u32,
+        name: u32,
+    },
     Move {
         dst: u32,
         src: u32,

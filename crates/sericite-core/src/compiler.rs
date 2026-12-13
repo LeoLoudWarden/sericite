@@ -974,6 +974,11 @@ enum StatementKind {
     ImportModule {
         source: String,
         local: String,
+        aliased: bool,
+    },
+    ImportFrom {
+        source: String,
+        bindings: Vec<(String, String)>,
     },
     Assignment {
         target: Target,
@@ -2444,19 +2449,35 @@ impl Parser<'_, '_, '_, '_> {
         Ok(Statement { kind, line })
     }
 
+    fn parse_module_path(&mut self) -> Result<String, Error> {
+        let mut source = String::new();
+        loop {
+            let segment = self.token();
+            if segment.kind != TokenKind::Name {
+                return Err(Error::syntax("expected a module name segment"));
+            }
+            let segment = self.text(segment);
+            if !Self::target_name_allowed(segment) {
+                return Err(Error::syntax("invalid module name"));
+            }
+            source.push_str(segment);
+            self.advance();
+            if self.token().kind != TokenKind::Dot {
+                break;
+            }
+            self.advance();
+            source.push('.');
+        }
+        Ok(source)
+    }
+
     fn parse_absolute_import(&mut self) -> Result<StatementKind, Error> {
         self.advance();
-        let source = self.token();
-        if source.kind != TokenKind::Name {
-            return Err(Error::syntax("expected a module name after import"));
-        }
-        let source = self.text(source).to_owned();
-        if !Self::target_name_allowed(&source) {
-            return Err(Error::syntax("invalid module name"));
-        }
-        self.advance();
-        let mut local = source.clone();
+        let source = self.parse_module_path()?;
+        let mut local = source.split('.').next().unwrap_or(&source).to_owned();
+        let mut aliased = false;
         if self.keyword("as") {
+            aliased = true;
             self.advance();
             if self.token().kind != TokenKind::Name {
                 return Err(Error::syntax("expected a module import alias"));
@@ -2467,12 +2488,63 @@ impl Parser<'_, '_, '_, '_> {
             }
             self.advance();
         }
+        self.finish_statement()?;
+        self.allocate_node(0)?;
+        Ok(StatementKind::ImportModule {
+            source,
+            local,
+            aliased,
+        })
+    }
+
+    fn parse_from_import(&mut self) -> Result<StatementKind, Error> {
+        if self
+            .tokens
+            .get(self.position + 1)
+            .is_some_and(|token| token.kind == TokenKind::Name && self.text(*token) == "__addon__")
+        {
+            return self.parse_addon_import();
+        }
+        self.advance();
         if self.token().kind == TokenKind::Dot {
-            return Err(Error::syntax("dotted module imports are not implemented"));
+            return Err(Error::syntax("relative module imports are not implemented"));
+        }
+        let source = self.parse_module_path()?;
+        if !self.keyword("import") {
+            return Err(Error::syntax("expected import after a module name"));
+        }
+        self.advance();
+        let mut bindings = Vec::new();
+        loop {
+            if self.token().kind != TokenKind::Name {
+                return Err(Error::syntax("expected a module export name"));
+            }
+            let exported = self.text(self.token()).to_owned();
+            if !Self::target_name_allowed(&exported) {
+                return Err(Error::syntax("invalid module export name"));
+            }
+            self.advance();
+            let mut local = exported.clone();
+            if self.keyword("as") {
+                self.advance();
+                if self.token().kind != TokenKind::Name {
+                    return Err(Error::syntax("expected a module import alias"));
+                }
+                local = self.text(self.token()).to_owned();
+                if !Self::target_name_allowed(&local) {
+                    return Err(Error::syntax("invalid module import alias"));
+                }
+                self.advance();
+            }
+            bindings.push((exported, local));
+            if self.token().kind != TokenKind::Comma {
+                break;
+            }
+            self.advance();
         }
         self.finish_statement()?;
         self.allocate_node(0)?;
-        Ok(StatementKind::ImportModule { source, local })
+        Ok(StatementKind::ImportFrom { source, bindings })
     }
 
     fn parse_addon_import(&mut self) -> Result<StatementKind, Error> {
@@ -2537,7 +2609,7 @@ impl Parser<'_, '_, '_, '_> {
             return Err(Error::syntax("expected a statement"));
         }
         if self.keyword("from") {
-            return self.parse_addon_import();
+            return self.parse_from_import();
         }
         if self.keyword("import") {
             return self.parse_absolute_import();
@@ -3395,6 +3467,11 @@ impl CodeGenerator<'_, '_> {
                 StatementKind::ImportModule { local, .. } => {
                     self.scope_write(usage, local)?;
                 }
+                StatementKind::ImportFrom { bindings, .. } => {
+                    for (_, local) in bindings {
+                        self.scope_write(usage, local)?;
+                    }
+                }
                 StatementKind::Assignment { target, value } => {
                     self.scope_expression(usage, value)?;
                     self.scope_target(usage, target)?;
@@ -3687,6 +3764,11 @@ impl CodeGenerator<'_, '_> {
                 }
                 StatementKind::ImportModule { local, .. } => {
                     self.declare_variable(local)?;
+                }
+                StatementKind::ImportFrom { bindings, .. } => {
+                    for (_, local) in bindings {
+                        self.declare_variable(local)?;
+                    }
                 }
                 StatementKind::Assignment { target, .. } => self.predeclare_target(target)?,
                 StatementKind::Function { name, .. } | StatementKind::Schema { name, .. } => {
@@ -5102,6 +5184,29 @@ impl CodeGenerator<'_, '_> {
         Ok(())
     }
 
+    fn import_chain(&mut self, source: &str, bind_root: bool) -> Result<(Option<u32>, u32), Error> {
+        let segments = source.split('.').collect::<Vec<_>>();
+        let mut prefix = String::new();
+        let mut root = None;
+        let mut target = None;
+        for (index, segment) in segments.iter().enumerate() {
+            if index != 0 {
+                prefix.push('.');
+            }
+            prefix.push_str(segment);
+            let dst = self.temporary()?;
+            if index == 0 && bind_root {
+                root = Some(dst);
+            }
+            let continuation = self.ordinary_continuation(dst)?;
+            let name = self.addon_name_constant(&prefix)?;
+            self.emit(Instruction::ImportModule { continuation, name })?;
+            target = Some(dst);
+        }
+        let target = target.ok_or_else(|| Error::internal("module import chain is empty"))?;
+        Ok((root, target))
+    }
+
     fn statement(&mut self, statement: &Statement) -> Result<(), Error> {
         self.current_line = statement.line;
         match &statement.kind {
@@ -5114,13 +5219,32 @@ impl CodeGenerator<'_, '_> {
                     self.emit(Instruction::ImportAddon { dst, name })?;
                 }
             }
-            StatementKind::ImportModule { source, local } => {
-                let dst = self
-                    .variable(local)?
-                    .ok_or_else(|| Error::internal("module import destination is missing"))?;
-                let continuation = self.ordinary_continuation(dst)?;
-                let name = self.addon_name_constant(source)?;
-                self.emit(Instruction::ImportModule { continuation, name })?;
+            StatementKind::ImportModule {
+                source,
+                local,
+                aliased,
+            } => {
+                let (root, target) = self.import_chain(source, !*aliased)?;
+                let value = if *aliased {
+                    target
+                } else {
+                    root.ok_or_else(|| Error::internal("module import root is missing"))?
+                };
+                self.store_name(local, value, false)?;
+            }
+            StatementKind::ImportFrom { source, bindings } => {
+                let (_, module) = self.import_chain(source, false)?;
+                for (exported, local) in bindings {
+                    let value = self.temporary()?;
+                    let continuation = self.ordinary_continuation(value)?;
+                    let name = self.addon_name_constant(exported)?;
+                    self.emit(Instruction::ImportFrom {
+                        continuation,
+                        module,
+                        name,
+                    })?;
+                    self.store_name(local, value, false)?;
+                }
             }
             StatementKind::Assignment { target, value } => {
                 let label = self.expression_label(value)?;
@@ -5816,7 +5940,9 @@ fn for_each_read(
                 visit(*source)?;
             }
         }
-        Instruction::IterNext { source, .. } | Instruction::Unpack { source, .. } => {
+        Instruction::IterNext { source, .. }
+        | Instruction::Unpack { source, .. }
+        | Instruction::ImportFrom { module: source, .. } => {
             visit(*source)?;
         }
         Instruction::Move { src, .. }
@@ -6046,6 +6172,7 @@ fn for_each_definition(
         | Instruction::Contains { dst, .. } => visit(*dst)?,
         Instruction::NativeCall { continuation, .. }
         | Instruction::ImportModule { continuation, .. }
+        | Instruction::ImportFrom { continuation, .. }
         | Instruction::Print { continuation, .. }
         | Instruction::CheckContract { continuation, .. }
         | Instruction::NativeMethodCall { continuation, .. }

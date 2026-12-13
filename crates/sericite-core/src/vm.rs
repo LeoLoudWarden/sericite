@@ -343,7 +343,7 @@ pub(crate) enum PendingOperation {
     Deep(PendingDeep),
     Contains(PendingContains),
     Native(PendingNative),
-    Import(PendingImport),
+    Import(Box<PendingImport>),
     ModuleAttribute(PendingModuleAttribute),
     Numeric(PendingNumeric),
     Sequence(PendingSequence),
@@ -2712,7 +2712,67 @@ impl RegisterVm {
                     .ok_or_else(|| Error::internal("VM workspace is missing"))?;
                 let job =
                     ModuleImportJob::new(name, self.home_handle(), workspace, continuation, meter)?;
-                self.pending = Some(PendingOperation::Import(PendingImport { job }));
+                self.pending = Some(PendingOperation::Import(Box::new(PendingImport { job })));
+            }
+            Instruction::ImportFrom {
+                continuation,
+                module,
+                name,
+            } => {
+                let module = self
+                    .operand(module)?
+                    .as_module()
+                    .ok_or_else(|| Error::internal("from import target is not a module"))?;
+                let name = code
+                    .constants
+                    .get(name as usize)
+                    .and_then(|value| value.as_string())
+                    .ok_or_else(|| Error::internal("from import name is not a string"))?;
+                let name = std::str::from_utf8(&meter.string(name)?.bytes)
+                    .map_err(|_| Error::internal("from import name is not valid UTF-8"))?
+                    .to_owned();
+                let module = meter.module(module)?;
+                let (existing, full_name, is_package) = {
+                    let state = module.state.borrow();
+                    let existing = state.environment().named_binding_metered(&name, meter)?;
+                    let full_name = state
+                        .metadata()
+                        .full_name()
+                        .ok_or_else(|| Error::internal("imported module has no full name"))?
+                        .to_owned();
+                    (existing, full_name, state.is_package())
+                };
+                if let Some(value) = existing {
+                    self.complete_outcome(
+                        code,
+                        ReturnPayload::Value(value),
+                        continuation,
+                        false,
+                        meter,
+                    )?;
+                } else {
+                    if !is_package {
+                        return Err(Error::new(
+                            ErrorKind::ImportError,
+                            "module export is not defined",
+                        )
+                        .with_diagnostic(format!("cannot import name '{name}'")));
+                    }
+                    let workspace = self
+                        .home()
+                        .state
+                        .borrow()
+                        .workspace
+                        .ok_or_else(|| Error::internal("VM workspace is missing"))?;
+                    let job = ModuleImportJob::new(
+                        format!("{full_name}.{name}"),
+                        self.home_handle(),
+                        workspace,
+                        continuation,
+                        meter,
+                    )?;
+                    self.pending = Some(PendingOperation::Import(Box::new(PendingImport { job })));
+                }
             }
             Instruction::LoadConst { dst, constant } => {
                 let value = *code
@@ -3468,10 +3528,12 @@ impl RegisterVm {
                             &mut self.frame_receipts,
                             meter,
                         )?;
-                    let mut pending = self.module_import.take().ok_or_else(|| {
-                        Error::internal("module import pending state is corrupted")
-                    })?;
-                    let handle = pending.complete(meter)?;
+                    let handle = self
+                        .module_import
+                        .as_mut()
+                        .ok_or_else(|| Error::internal("module import pending state is corrupted"))?
+                        .complete(meter)?;
+                    self.module_import.take();
                     let job =
                         self.begin_return(ReturnPayload::Value(Value::Module(handle)), meter)?;
                     self.pending = Some(PendingOperation::FrameReturn(job));

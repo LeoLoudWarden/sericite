@@ -795,6 +795,7 @@ pub(crate) trait ScratchContext {
         receipt: &mut AllocationReceipt,
         additional: u64,
     ) -> Result<(), Error>;
+    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64);
     fn release_scratch(&mut self, receipt: AllocationReceipt);
 }
 
@@ -841,6 +842,14 @@ impl ScratchContext for ScratchMeter<'_> {
             .charge(&receipt.route, Charge::allocation(additional, 0))?;
         receipt.bytes = bytes;
         Ok(())
+    }
+
+    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64) {
+        receipt.bytes = receipt
+            .bytes
+            .checked_sub(bytes)
+            .expect("scratch receipt is smaller than the released allocation");
+        self.ledger.release_bytes(&receipt.route, bytes);
     }
 
     fn release_scratch(&mut self, receipt: AllocationReceipt) {
@@ -3051,6 +3060,10 @@ impl ScratchContext for Meter<'_> {
         additional: u64,
     ) -> Result<(), Error> {
         Meter::grow_scratch(self, receipt, additional)
+    }
+
+    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64) {
+        Meter::release_scratch_bytes(self, receipt, bytes);
     }
 
     fn release_scratch(&mut self, receipt: AllocationReceipt) {

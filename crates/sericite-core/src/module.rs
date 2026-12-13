@@ -93,6 +93,72 @@ impl ModuleEnvironment {
         Ok(false)
     }
 
+    pub(crate) fn attach_named_binding(
+        &mut self,
+        name: &str,
+        value: Value,
+        meter: &mut dyn ScratchContext,
+    ) -> Result<bool, Error> {
+        if self.set_named_binding(name, value, meter)? {
+            return Ok(true);
+        }
+        if self.names.is_none() {
+            return Ok(false);
+        }
+        self.reserve_named_growth(meter)?;
+        self.append_named(name, Some(value), meter)?;
+        Ok(true)
+    }
+
+    fn reserve_named_growth(&mut self, meter: &mut dyn ScratchContext) -> Result<(), Error> {
+        let name_slots = {
+            let names = self
+                .names
+                .as_ref()
+                .ok_or_else(|| Error::internal("named module storage is missing"))?;
+            usize::from(names.len() == names.capacity())
+        };
+        let binding_slots = usize::from(self.bindings.len() == self.bindings.capacity());
+        if name_slots == 0 && binding_slots == 0 {
+            return Ok(());
+        }
+        let requested = (name_slots as u64 * size_of::<String>() as u64)
+            .saturating_add(binding_slots as u64 * size_of::<Option<Value>>() as u64);
+        self.grow_storage(requested, meter)?;
+        let names = self.names.as_mut().unwrap();
+        let old_name_capacity = names.capacity();
+        let old_binding_capacity = self.bindings.capacity();
+        let names_result = names.try_reserve(1);
+        let bindings_result = self.bindings.try_reserve(1);
+        if names_result.is_err() || bindings_result.is_err() {
+            names.shrink_to(old_name_capacity);
+            self.bindings.shrink_to(old_binding_capacity);
+            let storage = self.storage.as_mut().unwrap();
+            meter.release_scratch_bytes(storage, requested);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                meter.current_account(),
+                "module environment allocation failed",
+            ));
+        }
+        let actual = ((names.capacity() - old_name_capacity) as u64 * size_of::<String>() as u64)
+            .saturating_add(
+                (self.bindings.capacity() - old_binding_capacity) as u64
+                    * size_of::<Option<Value>>() as u64,
+            );
+        if actual > requested
+            && let Err(error) =
+                meter.grow_scratch(self.storage.as_mut().unwrap(), actual - requested)
+        {
+            names.shrink_to(old_name_capacity);
+            self.bindings.shrink_to(old_binding_capacity);
+            let storage = self.storage.as_mut().unwrap();
+            meter.release_scratch_bytes(storage, requested);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(crate) fn bindings(&self) -> &[Option<Value>] {
         &self.bindings
     }
@@ -409,6 +475,12 @@ impl ModuleObject {
 
     pub fn state(&self) -> ModuleLoadState {
         self.state
+    }
+
+    pub(crate) fn is_package(&self) -> bool {
+        self.metadata
+            .full_name()
+            .is_some_and(|full_name| !full_name.is_empty() && self.metadata.package() == full_name)
     }
 
     pub(crate) fn mark_loaded(&mut self) {
