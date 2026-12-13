@@ -18,6 +18,7 @@ pub mod function;
 pub mod gc;
 pub mod heap;
 pub mod home;
+pub mod import;
 pub mod input;
 pub mod isa;
 pub mod iteration;
@@ -39,6 +40,8 @@ pub mod vm;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
+#[cfg(test)]
+mod import_test;
 #[cfg(test)]
 mod module_registry_test;
 

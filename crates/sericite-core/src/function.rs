@@ -54,6 +54,7 @@ pub(crate) struct Frame {
     pub(crate) iterator_count: usize,
     pub(crate) receipts: Vec<AllocationReceipt>,
     pub(crate) continuation: Option<CallContinuation>,
+    pub(crate) module_import: Option<Box<crate::import::ModuleImportJob>>,
     pub(crate) return_contract: Option<Contract>,
     pub(crate) caller: Option<Box<Frame>>,
 }
@@ -123,6 +124,7 @@ impl Frame {
             iterator_count,
             receipts,
             continuation,
+            module_import: None,
             return_contract,
             caller: None,
         })
@@ -148,6 +150,9 @@ impl Frame {
     }
 
     pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(mut import) = self.module_import.take() {
+            import.abort(meter)?;
+        }
         for job in self.iterators.drain(..).flatten() {
             job.abort(meter)?;
         }
@@ -174,6 +179,7 @@ impl Trace for Frame {
         if let Some(contract) = self.return_contract {
             contract.trace_handles(visitor);
         }
+        self.module_import.trace_handles(visitor);
         self.finally_exit.trace_handles(visitor);
         if let Some(caller) = &self.caller {
             caller.trace_handles(visitor);

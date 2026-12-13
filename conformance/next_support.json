@@ -197,7 +197,8 @@
     "take_fs_requires_terminal_state_and_preserves_failure_ownership",
     "vfs_and_vm_validate_closed_arguments_without_consuming",
     "vfs_values_have_handle_identity_truthiness_and_stable_rendering",
-    "granted_function_retains_definition_environment"
+    "granted_function_retains_definition_environment",
+    "successful_module_is_cached_per_vm"
   ],
   "unsupported": {
     "comprehension_scope_does_not_replace_outer_name": "missing_ranges",
@@ -208,7 +209,6 @@
     "dict_views_preserve_insertion_order": "missing_builtin_methods",
     "list_and_tuple_structural_search": "missing_builtin_methods",
     "default_argument_is_evaluated_once": "missing_builtin_methods",
-    "successful_module_is_cached_per_vm": "missing_modules",
     "package_relative_import_uses_definition_module": "missing_modules",
     "package_and_file_with_same_name_are_rejected": "missing_modules",
     "unwrap_is_a_shallow_copy": "missing_builtin_methods"

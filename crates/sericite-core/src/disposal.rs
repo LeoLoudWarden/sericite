@@ -300,6 +300,18 @@ impl DisposalJob {
                 ))?;
                 self.queue.take_failure()?;
             }
+            PendingOperation::Import(mut pending) => {
+                let queue = &mut self.queue;
+                pending.job.abort(&mut Meter::new_deferred(
+                    &mut *meter.ledger,
+                    &mut *meter.heap,
+                    &mut *meter.programs,
+                    meter.route.clone(),
+                    queue,
+                ))?;
+                self.queue.take_failure()?;
+            }
+            PendingOperation::ModuleAttribute(_) => {}
             PendingOperation::Native(mut pending) => {
                 if let Some(created) = pending.job.take_created() {
                     for handle in created.handles {
@@ -515,6 +527,14 @@ impl DisposalJob {
                         queue,
                     ))?;
                     self.queue.take_failure()?;
+                } else if let Some((handle, program)) = execution.pop_retired_import() {
+                    self.queue.execution(execution)?;
+                    if let Some(handle) = handle {
+                        self.queue.object(handle)?;
+                    }
+                    if let Some(program) = program {
+                        self.queue.program(meter.take_program(program)?)?;
+                    }
                 } else if let Some(pending) = execution.take_pending() {
                     self.queue.execution(execution)?;
                     self.disassemble_pending(pending, meter)?;

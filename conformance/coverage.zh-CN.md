@@ -26,7 +26,7 @@
 | print / input / stdout | `output`、`input`、`session_io` 中的 writer 转发与异常用例 | 输出配额、参数预检、等待恢复、非缓冲输出、stdout 复制、批量输入原子性、writer 完整文本/同步限制/精确 work 和逐片副作用 | 宿主 output 回调接口 |
 | 嵌套 VM | `native_vm_handles`、`nested_vm`、`nested_vm_state`、`vm_and_vfs` 中的基础、复杂 `exec` 与授予函数用例，以及 `session_io` 的 writer 用例 | 编译归属、祖先配额、输入、销毁、后代槽、全部自定义子限额及收紧规则、编译初始化失败回滚、共享 Home 及其跨 exec 身份、旧模块收据释放、混合 home、失败恢复、长代码历史、授予闭包、caller/home 联合路由、writer 生命周期和每片 GC | 调试接口 |
 | 文件、目录和分离 VFS | `vfs_*` 系列 | 准备—提交、递归操作、失败所有权、账户净迁移和每片 GC | 宿主侧完整 VFS 句柄 API 不在当前共享语料中 |
-| 模块与包 | `modules` 中 3 个用例均明确未支持 | `module_registry_test` 覆盖元数据、独立环境、重复注册、父子模块 GC 和增量销毁 | 文件/包解析、相对导入、缓存、失败恢复 |
+| 模块与包 | `modules` 中 1 个用例已支持，其余 2 个明确未支持 | `absolute_imports` 覆盖基础缓存、别名和独立 globals；`import_test` 覆盖语法/运行/循环失败重试、Loaded 提交和逐片 GC | 包、点号与 from 导入、相对导入、entry_file 模块根及完整失败矩阵 |
 | 通用内建和值方法 | 构造、转换、`str/repr` 等部分覆盖 | 对应长操作和错误路径有 Rust 测试 | `range` 及封闭方法集合尚未补齐 |
 | f-string 与格式化 | 尚无共享 JSON 覆盖 | 不以数值渲染测试代替格式化语言证据 | 插值、转换符、动态格式说明符及格式化语法 |
 | 单步、断点、快照与观察 | 尚无共享 JSON 覆盖 | 现有 GC/销毁测试不等于调试接口证据 | 公开调试与观察语义尚未实现 |

@@ -971,6 +971,10 @@ struct ExceptClause {
 #[derive(Debug)]
 enum StatementKind {
     ImportAddon(Vec<(String, String)>),
+    ImportModule {
+        source: String,
+        local: String,
+    },
     Assignment {
         target: Target,
         value: Expression,
@@ -2440,6 +2444,37 @@ impl Parser<'_, '_, '_, '_> {
         Ok(Statement { kind, line })
     }
 
+    fn parse_absolute_import(&mut self) -> Result<StatementKind, Error> {
+        self.advance();
+        let source = self.token();
+        if source.kind != TokenKind::Name {
+            return Err(Error::syntax("expected a module name after import"));
+        }
+        let source = self.text(source).to_owned();
+        if !Self::target_name_allowed(&source) {
+            return Err(Error::syntax("invalid module name"));
+        }
+        self.advance();
+        let mut local = source.clone();
+        if self.keyword("as") {
+            self.advance();
+            if self.token().kind != TokenKind::Name {
+                return Err(Error::syntax("expected a module import alias"));
+            }
+            local = self.text(self.token()).to_owned();
+            if !Self::target_name_allowed(&local) {
+                return Err(Error::syntax("invalid module import alias"));
+            }
+            self.advance();
+        }
+        if self.token().kind == TokenKind::Dot {
+            return Err(Error::syntax("dotted module imports are not implemented"));
+        }
+        self.finish_statement()?;
+        self.allocate_node(0)?;
+        Ok(StatementKind::ImportModule { source, local })
+    }
+
     fn parse_addon_import(&mut self) -> Result<StatementKind, Error> {
         self.advance();
         if !self.keyword("__addon__") {
@@ -2503,6 +2538,9 @@ impl Parser<'_, '_, '_, '_> {
         }
         if self.keyword("from") {
             return self.parse_addon_import();
+        }
+        if self.keyword("import") {
+            return self.parse_absolute_import();
         }
         if self.keyword("def") {
             return self.parse_def(Vec::new());
@@ -3354,6 +3392,9 @@ impl CodeGenerator<'_, '_> {
                         self.scope_write(usage, local)?;
                     }
                 }
+                StatementKind::ImportModule { local, .. } => {
+                    self.scope_write(usage, local)?;
+                }
                 StatementKind::Assignment { target, value } => {
                     self.scope_expression(usage, value)?;
                     self.scope_target(usage, target)?;
@@ -3643,6 +3684,9 @@ impl CodeGenerator<'_, '_> {
                     for (_, local) in bindings {
                         self.declare_variable(local)?;
                     }
+                }
+                StatementKind::ImportModule { local, .. } => {
+                    self.declare_variable(local)?;
                 }
                 StatementKind::Assignment { target, .. } => self.predeclare_target(target)?,
                 StatementKind::Function { name, .. } | StatementKind::Schema { name, .. } => {
@@ -5070,6 +5114,14 @@ impl CodeGenerator<'_, '_> {
                     self.emit(Instruction::ImportAddon { dst, name })?;
                 }
             }
+            StatementKind::ImportModule { source, local } => {
+                let dst = self
+                    .variable(local)?
+                    .ok_or_else(|| Error::internal("module import destination is missing"))?;
+                let continuation = self.ordinary_continuation(dst)?;
+                let name = self.addon_name_constant(source)?;
+                self.emit(Instruction::ImportModule { continuation, name })?;
+            }
             StatementKind::Assignment { target, value } => {
                 let label = self.expression_label(value)?;
                 let value = self.expression(value)?;
@@ -5741,6 +5793,7 @@ fn for_each_read(
     match instruction {
         Instruction::LoadConst { .. }
         | Instruction::ImportAddon { .. }
+        | Instruction::ImportModule { .. }
         | Instruction::LoadCell { .. }
         | Instruction::LoadGlobal { .. }
         | Instruction::Jump { .. }
@@ -5992,6 +6045,7 @@ fn for_each_definition(
         | Instruction::Compare { dst, .. }
         | Instruction::Contains { dst, .. } => visit(*dst)?,
         Instruction::NativeCall { continuation, .. }
+        | Instruction::ImportModule { continuation, .. }
         | Instruction::Print { continuation, .. }
         | Instruction::CheckContract { continuation, .. }
         | Instruction::NativeMethodCall { continuation, .. }
@@ -6093,6 +6147,7 @@ fn compute_liveness(
                     add_successor(pc + 1)?;
                 }
                 Instruction::NativeCall { continuation, .. }
+                | Instruction::ImportModule { continuation, .. }
                 | Instruction::Print { continuation, .. }
                 | Instruction::CheckContract { continuation, .. }
                 | Instruction::NativeMethodCall { continuation, .. }
@@ -6316,6 +6371,34 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
 }
 
 impl Meter<'_> {
+    pub fn compile_module(
+        &mut self,
+        source: &str,
+        metadata: crate::module::ModuleMetadata,
+        limits: CompileLimits,
+    ) -> Result<CompiledProgram, Error> {
+        let owner = self.current_account();
+        let persistent_route = self.route.clone();
+        let mut meter = self.reborrow();
+        let identity = meter.next_code_identity();
+        let mut session = CompileSession::nested(
+            meter,
+            owner,
+            identity,
+            limits,
+            source.len(),
+            persistent_route,
+        )?;
+        session.set_metadata(metadata);
+        match compile_inner(source, &mut session) {
+            Ok(program) => Ok(program),
+            Err(error) => {
+                session.release_temporary();
+                Err(error)
+            }
+        }
+    }
+
     pub fn compile_nested(
         &mut self,
         source: &str,

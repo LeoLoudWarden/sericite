@@ -89,6 +89,10 @@ impl<T> MeteredVec<T> {
         self.values.pop()
     }
 
+    pub fn remove(&mut self, index: usize) -> T {
+        self.values.remove(index)
+    }
+
     pub(crate) fn push_reserved(&mut self, value: T) {
         assert!(self.values.len() < self.values.capacity());
         self.values.push(value);

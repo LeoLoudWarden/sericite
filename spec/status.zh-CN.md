@@ -11,7 +11,7 @@
 | 编译与寄存器执行 | 自有 lexer/parser、CodeUnit、显式 continuation、函数帧和异常展开已接入 | 条件表达式、模块和部分内建尚未接入；嵌套编译可计费中止，但尚未提升为外部可恢复 continuation |
 | 数值与文本 | 任意精度整数、binary64、自有解析/渲染、基础 Unicode 字符串已接入 | 完整字符串方法和格式化尚未接入 |
 | 容器与深语义 | list/tuple/dict、迭代、解构、推导式、深比较和安全渲染已接入 | `range`、封闭值方法集合及 NaN dict 键身份边界尚未收口 |
-| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；模块值与独立环境底座已接入，文件模块加载与缓存尚未接入 |
+| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；单文件绝对导入、独立环境与成功缓存已接入；包和相对导入尚未接入 |
 | 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入 | Home 与 output writer 跨 exec 保持；调试尚未接入 |
 | IO 与工作区 | 虚拟输入/输出、脚本 output writer、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | input/stdout/writer/VFS 已归共享 Home 持有；宿主 output 回调和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、共享 Home、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
@@ -48,6 +48,12 @@
 
 `import`、文件/包查找、缓存和相对导入尚未接入；当前底座不构成模块加载功能。
 
+已接入 `import util` 和 `import util as u`。首次导入从当前 Home 的 VFS 根读取 `/util.sericite`，经独立 CompileSession 编译并注册 Loading，随后在当前执行器的帧栈上运行模块根帧。只有正常返回模块值才提交 Loaded；后续同名导入直接返回同一 ModuleObject，不重复读取或执行。
+
+模块拥有独立 globals，函数按定义代码身份读取自己的环境；账户、IO、stdout、addon 和 VFS 继续共享。属性按名称只读查找，写入被拒绝。读取、编译或执行失败不会留下 Loaded 缓存；Loading 在错误离开当前导入前移除，修复文件后可以重试。ProgramStore 借出的程序在展开清理帧完成后才释放，避免重复销毁。
+
+包、点号导入、`from ... import ...`、相对导入、entry_file 模块根和失败诊断的完整矩阵尚未接入。
+
 ## 脚本 VFS 接口矩阵
 
 | 接口 | 依附工作区 | 分离 `VFS()` 句柄 |
@@ -66,7 +72,7 @@
 
 按后续实现顺序，优先处理：
 
-1. 模块、包、缓存和相对导入；
+1. 包、点号与 from 导入、相对导入及 entry_file 模块根；
 2. `range`、条件表达式、封闭值方法和完整格式化；
 3. 单步、断点、快照与观察；
 4. 宿主 output 回调等完整嵌入接口。

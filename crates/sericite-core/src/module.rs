@@ -411,6 +411,10 @@ impl ModuleObject {
         self.state
     }
 
+    pub(crate) fn mark_loaded(&mut self) {
+        self.state = ModuleLoadState::Loaded;
+    }
+
     pub fn parent(&self) -> Option<crate::heap::Handle> {
         self.parent
     }

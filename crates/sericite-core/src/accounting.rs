@@ -2465,6 +2465,25 @@ impl<'a> Meter<'a> {
         home.borrow_mut().modules.push(module, self)
     }
 
+    pub(crate) fn unregister_module(
+        &mut self,
+        home_handle: Handle,
+        code: CodeIdentity,
+    ) -> Result<ModuleDisposalParts, Error> {
+        let home = self.heap.home(home_handle)?.state();
+        let index = {
+            let home = home.borrow();
+            home.modules
+                .iter()
+                .position(|module| module.state.borrow().code() == code)
+        };
+        let Some(index) = index else {
+            return Err(Error::internal("module is not registered"));
+        };
+        let module = home.borrow_mut().modules.remove(index);
+        self.detach_module(module.handle)
+    }
+
     pub fn module(&self, handle: Handle) -> Result<ModuleReference, Error> {
         Ok(ModuleReference {
             handle,

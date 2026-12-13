@@ -20,6 +20,7 @@ use crate::function::{
 };
 use crate::heap::Handle;
 use crate::home::{Home, HomeReference};
+use crate::import::ModuleImportJob;
 use crate::input::VirtualInput;
 use crate::isa::{
     CallContinuation, ExceptionBinding, ExceptionFilter, ExitAction, Instruction, VacuumAction,
@@ -124,6 +125,17 @@ pub(crate) struct PendingConcat {
 pub(crate) struct PendingNative {
     pub(crate) job: NativeCallJob,
     continuation: CallContinuation,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingImport {
+    pub(crate) job: ModuleImportJob,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingModuleAttribute {
+    pub(crate) job: crate::import::ModuleAttributeJob,
+    pub(crate) dst: u32,
 }
 
 #[derive(Debug)]
@@ -331,6 +343,8 @@ pub(crate) enum PendingOperation {
     Deep(PendingDeep),
     Contains(PendingContains),
     Native(PendingNative),
+    Import(PendingImport),
+    ModuleAttribute(PendingModuleAttribute),
     Numeric(PendingNumeric),
     Sequence(PendingSequence),
     FunctionBuild(PendingFunctionBuild),
@@ -409,6 +423,8 @@ pub struct RegisterVm {
     finally_exit: Option<FinallyExit>,
     unwinding: Option<UnwindJob>,
     continuation: Option<CallContinuation>,
+    module_import: Option<Box<ModuleImportJob>>,
+    retired_imports: Vec<(Option<Handle>, Option<crate::program::ProgramId>)>,
     return_contract: Option<Contract>,
     frame_receipts: Vec<AllocationReceipt>,
     root_frame: Option<Box<Frame>>,
@@ -542,6 +558,8 @@ impl RegisterVm {
             finally_exit: None,
             unwinding: None,
             continuation: None,
+            module_import: None,
+            retired_imports: Vec::new(),
             return_contract: None,
             frame_receipts: root.receipts,
             root_frame: None,
@@ -856,6 +874,7 @@ impl RegisterVm {
             iterator_count,
             receipts: std::mem::take(&mut self.frame_receipts),
             continuation: self.continuation.take(),
+            module_import: self.module_import.take(),
             return_contract: self.return_contract,
             caller: self.callers.take(),
         };
@@ -889,6 +908,7 @@ impl RegisterVm {
         self.finally_exit = frame.finally_exit.take();
         self.frame_receipts = std::mem::take(&mut frame.receipts);
         self.continuation = frame.continuation.take();
+        self.module_import = frame.module_import;
         self.return_contract = frame.return_contract;
         self.frame_depth += 1;
         self.trace.push(TraceFrame {
@@ -920,6 +940,7 @@ impl RegisterVm {
             iterator_count,
             receipts: std::mem::take(&mut self.frame_receipts),
             continuation: self.continuation.take(),
+            module_import: self.module_import.take(),
             return_contract: self.return_contract,
             caller: None,
         };
@@ -945,6 +966,7 @@ impl RegisterVm {
         self.finally_exit = caller.finally_exit.take();
         self.frame_receipts = std::mem::take(&mut caller.receipts);
         self.continuation = caller.continuation.take();
+        self.module_import = caller.module_import;
         self.return_contract = caller.return_contract;
         self.callers = caller.caller.take();
         self.frame_depth -= 1;
@@ -1096,6 +1118,10 @@ impl RegisterVm {
         if let Some(contract) = self.return_contract {
             contract.trace_handles(visitor);
         }
+        self.module_import.trace_handles(visitor);
+        for (handle, _) in &self.retired_imports {
+            handle.trace_handles(visitor);
+        }
         for handle in &self.cells {
             handle.trace_handles(visitor);
         }
@@ -1129,6 +1155,8 @@ impl RegisterVm {
                 PendingOperation::Native(pending) => {
                     pending.job.trace_with_programs(programs, visitor)
                 }
+                PendingOperation::Import(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::ModuleAttribute(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::FunctionBuild(pending) => pending.job.trace_handles(visitor),
@@ -1161,6 +1189,10 @@ impl RegisterVm {
         if let Some(contract) = self.return_contract {
             contract.trace_handles(visitor);
         }
+        self.module_import.trace_handles(visitor);
+        for (handle, _) in &self.retired_imports {
+            handle.trace_handles(visitor);
+        }
         for handle in &self.cells {
             handle.trace_handles(visitor);
         }
@@ -1177,7 +1209,8 @@ impl RegisterVm {
         value: Value,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        let shared = home.borrow().module_shared;
+        let shared = home.borrow().module_shared
+            || !Self::is_home_module(&home.borrow(), frame.home(), meter.programs)?;
         if shared
             && matches!(frame, FrameCode::Root(_))
             && (destination as usize) < code.variable_registers.len()
@@ -1325,8 +1358,23 @@ impl RegisterVm {
         source: u32,
         meter: &mut Meter<'_>,
     ) -> Result<Value, Error> {
-        let shared = self.home().state.borrow().module_shared;
+        let shared = self.home().state.borrow().module_shared
+            || !Self::is_home_module(
+                &self.home().state.borrow(),
+                active.identity(),
+                meter.programs,
+            )?;
         if shared && self.foreign() {
+            let name = Self::global_name(active, source)?;
+            return Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
+                .ok_or_else(|| Error::name("undefined global name at runtime"));
+        }
+        if !Self::is_home_module(
+            &self.home().state.borrow(),
+            active.identity(),
+            meter.programs,
+        )? && !matches!(self.code, FrameCode::Root(_))
+        {
             let name = Self::global_name(active, source)?;
             return Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
                 .ok_or_else(|| Error::name("undefined global name at runtime"));
@@ -1366,7 +1414,12 @@ impl RegisterVm {
         value: Value,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        let shared = self.home().state.borrow().module_shared;
+        let shared = self.home().state.borrow().module_shared
+            || !Self::is_home_module(
+                &self.home().state.borrow(),
+                active.identity(),
+                meter.programs,
+            )?;
         if shared && self.foreign() {
             let name = Self::global_name(active, target)?;
             return self.store_home_global(active.identity(), name, value, true, meter);
@@ -1692,6 +1745,8 @@ impl RegisterVm {
             PendingOperation::Deep(pending) => pending.job.abort(meter)?,
             PendingOperation::Contains(pending) => pending.job.abort(meter)?,
             PendingOperation::Native(pending) => pending.job.abort(meter)?,
+            PendingOperation::Import(mut pending) => pending.job.abort(meter)?,
+            PendingOperation::ModuleAttribute(_) => {}
             PendingOperation::Numeric(_) => {}
             PendingOperation::Sequence(pending) => pending.job.abort(meter)?,
             PendingOperation::FunctionBuild(pending) => pending.job.abort(meter)?,
@@ -1834,6 +1889,28 @@ impl RegisterVm {
         match job.reason {
             UnwindReason::Error(error) => {
                 if matches!(self.code, FrameCode::Root(_)) {
+                    if self.module_import.is_some() {
+                        let mut pending = self.module_import.take().ok_or_else(|| {
+                            Error::internal("module import pending state is corrupted")
+                        })?;
+                        pending.abort(meter)?;
+                        for (handle, program) in pending.take_retired() {
+                            let receipt = meter.allocate_scratch(size_of::<(
+                                Option<Handle>,
+                                Option<crate::program::ProgramId>,
+                            )>()
+                                as u64)?;
+                            self.receipts.push(receipt, meter)?;
+                            self.retired_imports.push((handle, program));
+                        }
+                        let frame = self.detach_active_frame(meter)?;
+                        job.reason = UnwindReason::Error(error);
+                        job.discard = Some(FrameReturnJob::discard(frame));
+                        job.next_handler = 0;
+                        job.best = None;
+                        self.unwinding = Some(job);
+                        return Ok(None);
+                    }
                     return Ok(Some(error));
                 }
                 let frame = self.detach_active_frame(meter)?;
@@ -1912,6 +1989,25 @@ impl RegisterVm {
         self.step_with_context(program, None, meter)
     }
 
+    fn release_retired_imports(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if self
+            .unwinding
+            .as_ref()
+            .is_some_and(|job| job.discard.is_some())
+        {
+            return Ok(());
+        }
+        for (handle, program) in self.retired_imports.drain(..) {
+            if let Some(handle) = handle {
+                meter.release(handle)?;
+            }
+            if let Some(program) = program {
+                meter.dispose_program(program)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn step_with_context(
         &mut self,
         program: &CompiledProgram,
@@ -1950,6 +2046,7 @@ impl RegisterVm {
         if let Some(current) = current_owned {
             meter.restore_program(current);
         }
+        self.release_retired_imports(meter)?;
         result
     }
 
@@ -2129,6 +2226,45 @@ impl RegisterVm {
                         }
                     }
                 }
+                PendingOperation::Import(pending) => match pending.job.step(meter)? {
+                    crate::import::ModuleImportProgress::Continue => {
+                        return Ok(Progress::Continue);
+                    }
+                    crate::import::ModuleImportProgress::Running => {}
+                    crate::import::ModuleImportProgress::Frame(frame) => {
+                        let Some(PendingOperation::Import(pending)) = self.pending.take() else {
+                            return Err(Error::internal(
+                                "module import pending state is corrupted",
+                            ));
+                        };
+                        let mut frame = frame;
+                        frame.module_import = Some(Box::new(pending.job));
+                        self.push_frame(*frame, meter)?;
+                        return Ok(Progress::Continue);
+                    }
+                    crate::import::ModuleImportProgress::Done(value) => {
+                        let continuation = pending.job.continuation();
+                        self.pending = None;
+                        self.complete_outcome(
+                            code,
+                            ReturnPayload::Value(value),
+                            continuation,
+                            false,
+                            meter,
+                        )?;
+                        return Ok(Progress::Continue);
+                    }
+                },
+                PendingOperation::ModuleAttribute(pending) => match pending.job.step(meter)? {
+                    Progress::Continue => return Ok(Progress::Continue),
+                    Progress::Done(value) => {
+                        write_register!(pending.dst, value);
+                        self.pending = None;
+                        self.pc += 1;
+                        self.instructions_retired += 1;
+                        return Ok(Progress::Continue);
+                    }
+                },
                 PendingOperation::Iteration(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(outcome) => {
@@ -2559,6 +2695,25 @@ impl RegisterVm {
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
+            Instruction::ImportModule { continuation, name } => {
+                let name = code
+                    .constants
+                    .get(name as usize)
+                    .and_then(|value| value.as_string())
+                    .ok_or_else(|| Error::internal("module import name is not a string"))?;
+                let name = std::str::from_utf8(&meter.string(name)?.bytes)
+                    .map_err(|_| Error::internal("module import name is not valid UTF-8"))?
+                    .to_owned();
+                let workspace = self
+                    .home()
+                    .state
+                    .borrow()
+                    .workspace
+                    .ok_or_else(|| Error::internal("VM workspace is missing"))?;
+                let job =
+                    ModuleImportJob::new(name, self.home_handle(), workspace, continuation, meter)?;
+                self.pending = Some(PendingOperation::Import(PendingImport { job }));
+            }
             Instruction::LoadConst { dst, constant } => {
                 let value = *code
                     .constants
@@ -2648,6 +2803,14 @@ impl RegisterVm {
                     .call_keywords
                     .get(attribute as usize)
                     .ok_or_else(|| Error::internal("attribute name is out of bounds"))?;
+                if let Some(module) = target.as_module() {
+                    self.pending =
+                        Some(PendingOperation::ModuleAttribute(PendingModuleAttribute {
+                            job: crate::import::ModuleAttributeJob::new(module, name),
+                            dst,
+                        }));
+                    return Ok(Progress::Continue);
+                }
                 let job = AttributeJob::new(target, name, None, diagnostic_label)?;
                 self.pending = Some(PendingOperation::Attribute(PendingAttribute {
                     job,
@@ -2666,6 +2829,9 @@ impl RegisterVm {
                     .call_keywords
                     .get(attribute as usize)
                     .ok_or_else(|| Error::internal("attribute name is out of bounds"))?;
+                if target.as_module().is_some() {
+                    return Err(Error::attribute("module attributes are read-only"));
+                }
                 let job = AttributeJob::new(target, name, Some(value), diagnostic_label)?;
                 self.pending = Some(PendingOperation::Attribute(PendingAttribute {
                     job,
@@ -3284,6 +3450,33 @@ impl RegisterVm {
             }
             Instruction::Stop => {
                 let home = std::rc::Rc::clone(&self.home().state);
+                if let Some(module) = home.borrow().module(self.code.home()) {
+                    let is_pending_import = self
+                        .module_import
+                        .as_ref()
+                        .is_some_and(|pending| pending.code() == Some(self.code.home()));
+                    if !is_pending_import {
+                        return Err(Error::internal("module import pending state is missing"));
+                    }
+                    module
+                        .state
+                        .borrow_mut()
+                        .environment_mut()
+                        .adopt_stopped_root(
+                            code,
+                            &mut self.registers,
+                            &mut self.frame_receipts,
+                            meter,
+                        )?;
+                    let mut pending = self.module_import.take().ok_or_else(|| {
+                        Error::internal("module import pending state is corrupted")
+                    })?;
+                    let handle = pending.complete(meter)?;
+                    let job =
+                        self.begin_return(ReturnPayload::Value(Value::Module(handle)), meter)?;
+                    self.pending = Some(PendingOperation::FrameReturn(job));
+                    return Ok(Progress::Continue);
+                }
                 home.borrow_mut().module.adopt_stopped_root(
                     code,
                     &mut self.registers,
@@ -3329,6 +3522,12 @@ impl RegisterVm {
 
     pub(crate) fn take_pending(&mut self) -> Option<PendingOperation> {
         self.pending.take()
+    }
+
+    pub(crate) fn pop_retired_import(
+        &mut self,
+    ) -> Option<(Option<Handle>, Option<crate::program::ProgramId>)> {
+        self.retired_imports.pop()
     }
 
     pub(crate) fn take_unwind_discard(&mut self) -> Option<FrameReturnJob> {
@@ -3472,6 +3671,10 @@ impl RegisterVm {
         while self.output_writer.is_some() {
             self.abort_output_writer(meter)?;
         }
+        if let Some(mut import) = self.module_import.take() {
+            import.abort(meter)?;
+        }
+        self.release_retired_imports(meter)?;
         release_owned(self.owned.take(), meter)?;
         release_receipts(std::mem::take(&mut self.receipts), meter)?;
         self.home.take();
@@ -3496,6 +3699,10 @@ impl Trace for RegisterVm {
         if let Some(contract) = self.return_contract {
             contract.trace_handles(visitor);
         }
+        self.module_import.trace_handles(visitor);
+        for (handle, _) in &self.retired_imports {
+            handle.trace_handles(visitor);
+        }
         for handle in &self.cells {
             handle.trace_handles(visitor);
         }
@@ -3510,6 +3717,8 @@ impl Trace for RegisterVm {
                 PendingOperation::Deep(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Contains(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Import(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::ModuleAttribute(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Sequence(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::FunctionBuild(pending) => pending.job.trace_handles(visitor),
