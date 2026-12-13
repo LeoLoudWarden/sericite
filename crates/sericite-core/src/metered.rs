@@ -98,6 +98,10 @@ impl<T> MeteredVec<T> {
         self.values.len()
     }
 
+    pub(crate) fn get(&self, index: usize) -> Option<&T> {
+        self.values.get(index)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }

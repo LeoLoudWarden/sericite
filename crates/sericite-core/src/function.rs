@@ -1,13 +1,15 @@
-use crate::accounting::{AllocationReceipt, Meter};
+use crate::accounting::{AccountRoute, AllocationReceipt, Meter};
 use crate::compiler::CompiledProgram;
 use crate::diagnostic::{contract_violation, string_text};
 use crate::dict::DictAccessJob;
 use crate::error::Error;
 use crate::heap::Handle;
+use crate::home::HomeReference;
 use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit, ContractOperand};
 use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::module::CodeIdentity;
+use crate::program::{ProgramContext, ProgramId};
 use crate::record::{ContractCheckJob, resolve_contract};
 use crate::sequence::ListAppendJob;
 use crate::trace::Trace;
@@ -36,6 +38,11 @@ impl FrameCode {
 
 #[derive(Debug)]
 pub(crate) struct Frame {
+    pub(crate) home: Option<HomeReference>,
+    pub(crate) program: Option<ProgramId>,
+    pub(crate) route: Option<AccountRoute>,
+    pub(crate) foreign: bool,
+    pub(crate) display_name: Option<Handle>,
     pub(crate) code: FrameCode,
     pub(crate) registers: Vec<Option<Value>>,
     pub(crate) pc: usize,
@@ -58,6 +65,7 @@ impl Frame {
         continuation: Option<CallContinuation>,
         return_contract: Option<Contract>,
         cell_count: usize,
+        home: Option<HomeReference>,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         let register_count = unit.register_count as usize;
@@ -97,7 +105,13 @@ impl Frame {
                 }
             }
         }
+        let program = home.as_ref().and_then(|home| home.state.borrow().program);
         Ok(Self {
+            home,
+            program,
+            route: None,
+            foreign: false,
+            display_name: None,
             code,
             registers,
             pc: 0,
@@ -146,6 +160,8 @@ impl Frame {
 
 impl Trace for Frame {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.home.trace_handles(visitor);
+        self.display_name.trace_handles(visitor);
         for value in self.registers.iter().flatten() {
             value.trace_handles(visitor);
         }
@@ -191,6 +207,7 @@ pub(crate) struct FunctionBuildJob {
 impl FunctionBuildJob {
     pub(crate) fn new(
         home: CodeIdentity,
+        home_ref: HomeReference,
         definition: u32,
         operands: FunctionOperands,
         meter: &mut Meter<'_>,
@@ -198,6 +215,7 @@ impl FunctionBuildJob {
         meter.work(1)?;
         let output = meter.allocate_function(
             home,
+            home_ref,
             definition,
             operands.defaults_len,
             operands.captures_len,
@@ -332,6 +350,7 @@ pub(crate) enum CallCompletion {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FunctionCallSpec {
+    pub(crate) caller_home: Handle,
     pub(crate) continuation: CallContinuation,
     pub(crate) diagnostic_label: Option<u32>,
     pub(crate) operands_start: u32,
@@ -342,6 +361,7 @@ pub(crate) struct FunctionCallSpec {
 #[derive(Debug)]
 pub(crate) struct FunctionCallJob {
     target: Handle,
+    home_program: Option<ProgramId>,
     definition: u32,
     schema: Option<Handle>,
     diagnostic_label: Option<u32>,
@@ -384,9 +404,11 @@ impl FunctionCallJob {
         target: Value,
         spec: FunctionCallSpec,
         program: &CompiledProgram,
+        context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         let FunctionCallSpec {
+            caller_home,
             continuation,
             diagnostic_label,
             operands_start,
@@ -402,10 +424,37 @@ impl FunctionCallJob {
             Value::Function(handle) | Value::Schema(handle) => handle,
             _ => return Err(Error::type_error("value is not callable")),
         };
+        let home_program = if schema.is_some() {
+            None
+        } else {
+            let function = meter.function(target)?;
+            let home = function.home_ref.state.borrow();
+            if !home.alive {
+                return Err(Error::new(
+                    crate::error::ErrorKind::RuntimeError,
+                    "VM home has been disposed",
+                ));
+            }
+            home.program
+        };
+        let diagnostic_label =
+            if schema.is_none() && meter.function(target)?.home_ref.handle != caller_home {
+                None
+            } else {
+                diagnostic_label
+            };
         let (definition_index, parameter_count, has_kwargs) = if let Some(schema) = schema {
             (u32::MAX, meter.schema(schema)?.fields.len(), false)
         } else {
             let home = meter.function(target)?.home;
+            let root = home_program.unwrap_or_else(|| program.identity());
+            let program = if root == program.identity() {
+                program
+            } else if let Some(program) = context.get(root) {
+                program
+            } else {
+                meter.programs.get(root)?
+            };
             let program = program
                 .program_for(home)
                 .ok_or_else(|| Error::internal("function home program is unavailable"))?;
@@ -499,6 +548,7 @@ impl FunctionCallJob {
         }
         Ok(Self {
             target,
+            home_program,
             definition: definition_index,
             schema,
             diagnostic_label,
@@ -575,21 +625,37 @@ impl FunctionCallJob {
     }
 
     fn operand(
+        &mut self,
         unit: &CodeUnit,
         registers: &[Option<Value>],
         start: u32,
         index: usize,
+        meter: &mut Meter<'_>,
     ) -> Result<(CallArgumentKind, Value), Error> {
         let operand = unit
             .call_operands
             .get(start as usize + index)
             .copied()
             .ok_or_else(|| Error::internal("call operand is out of bounds"))?;
-        let value = registers
+        let mut value = registers
             .get(operand.register as usize)
             .copied()
             .flatten()
             .ok_or_else(|| Error::name("undefined call argument at runtime"))?;
+        if let Value::Function(handle) = value
+            && self.schema.is_none()
+        {
+            let (home, granted_name) = {
+                let function = meter.function(handle)?;
+                (function.home_ref.handle, function.granted_name)
+            };
+            let target_home = meter.function(self.target)?.home_ref.clone();
+            if home != target_home.handle {
+                let cloned = meter.grant_function_for_home(handle, granted_name, &target_home)?;
+                meter.own_home_function(&target_home, cloned)?;
+                value = Value::Function(cloned);
+            }
+        }
         Ok((operand.kind, value))
     }
 
@@ -637,6 +703,30 @@ impl FunctionCallJob {
     }
 
     pub(crate) fn step_with(
+        &mut self,
+        unit: &CodeUnit,
+        registers: &[Option<Value>],
+        program: &CompiledProgram,
+        call_site: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<CallCompletion>, Error> {
+        let Some(id) = self.home_program.filter(|_| self.schema.is_none()) else {
+            return self.step_with_resolved(unit, registers, program, call_site, meter);
+        };
+        if id == program.identity() {
+            return self.step_with_resolved(unit, registers, program, call_site, meter);
+        }
+        if let Some(home) = context.get(id) {
+            return self.step_with_resolved(unit, registers, home, call_site, meter);
+        }
+        let home = meter.take_program(id)?;
+        let result = self.step_with_resolved(unit, registers, &home, call_site, meter);
+        meter.restore_program(home);
+        result
+    }
+
+    fn step_with_resolved(
         &mut self,
         unit: &CodeUnit,
         registers: &[Option<Value>],
@@ -772,8 +862,13 @@ impl FunctionCallJob {
                     self.phase = CallPhase::BindPositionals;
                     return Ok(Progress::Continue);
                 }
-                let (kind, value) =
-                    Self::operand(unit, registers, self.operands_start, self.argument_index)?;
+                let (kind, value) = self.operand(
+                    unit,
+                    registers,
+                    self.operands_start,
+                    self.argument_index,
+                    meter,
+                )?;
                 match kind {
                     CallArgumentKind::Positional => {
                         self.append_expanded = false;
@@ -1031,8 +1126,11 @@ impl FunctionCallJob {
                     Some(self.continuation),
                     meter.function(self.target)?.return_contract,
                     cell_count,
+                    Some(meter.function(self.target)?.home_ref.clone()),
                     meter,
                 )?);
+                self.frame.as_mut().unwrap().display_name =
+                    meter.function(self.target)?.granted_name;
                 self.phase = CallPhase::InitializeFrame;
             }
             CallPhase::InitializeFrame => {
@@ -1206,6 +1304,27 @@ impl FrameReturnJob {
     }
 
     pub(crate) fn step_with(
+        &mut self,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<ReturnPayload>, Error> {
+        let Some(id) = self.frame.program else {
+            return self.step_with_resolved(program, meter);
+        };
+        if id == program.identity() {
+            return self.step_with_resolved(program, meter);
+        }
+        if let Some(home) = context.get(id) {
+            return self.step_with_resolved(home, meter);
+        }
+        let home = meter.take_program(id)?;
+        let result = self.step_with_resolved(&home, meter);
+        meter.restore_program(home);
+        result
+    }
+
+    fn step_with_resolved(
         &mut self,
         program: &CompiledProgram,
         meter: &mut Meter<'_>,

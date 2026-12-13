@@ -345,10 +345,10 @@ impl Kernel {
                 .map_err(EngineError::InvalidGraph)?;
             let programs = walk.programs;
             let mut visit = |edge| walk.visit(edge);
-            if let Object::Vm(vm) = object {
-                vm.trace_handles_with(programs, &mut visit);
-            } else {
-                object.trace_handles(&mut visit);
+            match object {
+                Object::Vm(vm) => vm.trace_handles_with(programs, &mut visit),
+                Object::Home(home) => home.trace_handles_with(programs, &mut visit),
+                _ => object.trace_handles(&mut visit),
             }
             if let Some(error) = walk.failure.take() {
                 return Err(error);

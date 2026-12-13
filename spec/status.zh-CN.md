@@ -11,8 +11,8 @@
 | 编译与寄存器执行 | 自有 lexer/parser、CodeUnit、显式 continuation、函数帧和异常展开已接入 | 条件表达式、模块和部分内建尚未接入；嵌套编译可计费中止，但尚未提升为外部可恢复 continuation |
 | 数值与文本 | 任意精度整数、binary64、自有解析/渲染、基础 Unicode 字符串已接入 | 完整字符串方法和格式化尚未接入 |
 | 容器与深语义 | list/tuple/dict、迭代、解构、推导式、深比较和安全渲染已接入 | `range`、封闭值方法集合及 NaN dict 键身份边界尚未收口 |
-| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home 与混合代码帧已接入；共享 Home 基座已建立，跨模块缓存及授予函数的 caller/home 路由尚未接入 |
-| 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入 | Home 跨 exec 保持身份；output writer、addon 和调试尚未接入 |
+| 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；跨模块缓存尚未接入 |
+| 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入 | Home 跨 exec 保持身份；output writer 和调试尚未接入 |
 | IO 与工作区 | 虚拟输入/输出、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | input/stdout/VFS 已归共享 Home 持有；output writer 和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、共享 Home、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
 | 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入和关闭；Python 通过 Wasmtime 执行同一构件 | 尚无稳定 Python 包、CLI 或 JS 宿主接口 |
@@ -37,7 +37,7 @@
 | `snapshot()` / 断点接口 | 未接入 | 安全快照与断点尚未接入 |
 | `buffer_output` | 已接入 | 默认 true；false 时仍计 output octets，但不保留文本，run/exec/stdout 返回空串，配置跨 exec 保留 |
 | 自定义子限额选项 | 已接入 | 15 个资源字段均可按名覆盖；只能收紧，三个累计字段接受 `-1`；内联源码与 `entry_file` 共用同一配置 |
-| `addons` | 未接入 | 函数授予和 caller/home 路由尚未建立 |
+| `addons` | 已接入 | 支持 `from __addon__ import`、别名、闭包与定义环境共享、重复授予、caller/home 联合限额、跨 exec 保留及诊断脱敏 |
 | `output_writer` | 未接入 | 等待授予函数与输出回调语义 |
 
 ## 脚本 VFS 接口矩阵
@@ -58,7 +58,7 @@
 
 按后续实现顺序，优先处理：
 
-1. addon、定义方 home、调用方路由和 output writer；
+1. output writer 与输出回调；
 2. 模块、包、缓存和相对导入；
 3. `range`、条件表达式、封闭值方法和完整格式化；
 4. 单步、断点、快照与观察。

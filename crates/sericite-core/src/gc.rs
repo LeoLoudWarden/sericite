@@ -320,9 +320,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         }
                     }
                     1 => {
-                        if let Some(value) =
-                            session.execution.gc_variable(session.program, self.cursor)
-                        {
+                        if let Some(value) = session.execution.gc_variable(
+                            session.program,
+                            &kernel.programs,
+                            self.cursor,
+                        ) {
                             kernel.engine.work(1)?;
                             self.cursor += 1;
                             if let Some(value) = value {
@@ -334,9 +336,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         }
                     }
                     2 => {
-                        if let Some((live, value)) =
-                            session.execution.gc_live_slot(session.program, self.cursor)
-                        {
+                        if let Some((live, value)) = session.execution.gc_live_slot(
+                            session.program,
+                            &kernel.programs,
+                            self.cursor,
+                        ) {
                             kernel.engine.work(1)?;
                             self.cursor += 1;
                             if live && let Some(value) = value {
@@ -557,6 +561,22 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                     self.current.as_mut().unwrap().part = 3;
                                 }
                             }
+                            3 => {
+                                kernel.engine.work(1)?;
+                                let function = kernel
+                                    .heap
+                                    .function(current.handle)
+                                    .map_err(EngineError::InvalidGraph)?;
+                                let home = function.home_ref.clone();
+                                let granted_name = function.granted_name;
+                                if home.state.borrow().alive {
+                                    self.mark(kernel, home.handle)?;
+                                }
+                                if let Some(name) = granted_name {
+                                    self.mark(kernel, name)?;
+                                }
+                                self.current.as_mut().unwrap().part = 4;
+                            }
                             _ => {
                                 kernel.engine.work(1)?;
                                 if let Some(crate::value::Contract::Schema(handle)) = kernel
@@ -604,6 +624,49 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 }
                             } else {
                                 self.current.as_mut().unwrap().part = 1;
+                                self.current.as_mut().unwrap().cursor = 0;
+                            }
+                        }
+                        1 => {
+                            let value = home
+                                .program
+                                .and_then(|id| kernel.programs.get(id).ok())
+                                .and_then(|program| program.gc_constant(current.cursor));
+                            if let Some(value) = value {
+                                kernel.engine.work(1)?;
+                                self.current.as_mut().unwrap().cursor += 1;
+                                self.mark_value(kernel, value)?;
+                            } else {
+                                self.current.as_mut().unwrap().part = 2;
+                                self.current.as_mut().unwrap().cursor = 0;
+                            }
+                        }
+                        2 => {
+                            let entry = home.addons.get(current.cursor / 2).map(|(name, value)| {
+                                if current.cursor.is_multiple_of(2) {
+                                    Value::String(*name)
+                                } else {
+                                    *value
+                                }
+                            });
+                            if let Some(value) = entry {
+                                kernel.engine.work(1)?;
+                                self.current.as_mut().unwrap().cursor += 1;
+                                self.mark_value(kernel, value)?;
+                            } else {
+                                self.current.as_mut().unwrap().part = 3;
+                                self.current.as_mut().unwrap().cursor = 0;
+                            }
+                        }
+                        3 => {
+                            if let Some(function) =
+                                home.owned_functions.get(current.cursor).copied()
+                            {
+                                kernel.engine.work(1)?;
+                                self.current.as_mut().unwrap().cursor += 1;
+                                self.mark(kernel, function)?;
+                            } else {
+                                self.current.as_mut().unwrap().part = 4;
                             }
                         }
                         _ => {
@@ -641,7 +704,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             .and_then(|id| kernel.programs.get(id).ok())
                             .and_then(|program| {
                                 vm.execution.as_ref().and_then(|execution| {
-                                    execution.gc_variable(program, current.cursor)
+                                    execution.gc_variable(program, &kernel.programs, current.cursor)
                                 })
                             });
                         if let Some(value) = value {
@@ -661,7 +724,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             .and_then(|id| kernel.programs.get(id).ok())
                             .and_then(|program| {
                                 vm.execution.as_ref().and_then(|execution| {
-                                    execution.gc_live_slot(program, current.cursor)
+                                    execution.gc_live_slot(
+                                        program,
+                                        &kernel.programs,
+                                        current.cursor,
+                                    )
                                 })
                             });
                         if let Some((live, value)) = slot {
@@ -697,8 +764,24 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 self.mark_value(kernel, value)?;
                             }
                         } else {
-                            self.current.as_mut().unwrap().part = 6;
+                            self.current.as_mut().unwrap().part = 5;
                             self.current.as_mut().unwrap().cursor = 0;
+                        }
+                    }
+                    5 => {
+                        let entry = vm.addons.get(current.cursor / 2).map(|(name, value)| {
+                            if current.cursor.is_multiple_of(2) {
+                                Value::String(*name)
+                            } else {
+                                *value
+                            }
+                        });
+                        if let Some(value) = entry {
+                            kernel.engine.work(1)?;
+                            self.current.as_mut().unwrap().cursor += 1;
+                            self.mark_value(kernel, value)?;
+                        } else {
+                            self.current.as_mut().unwrap().part = 6;
                         }
                     }
                     6 => {

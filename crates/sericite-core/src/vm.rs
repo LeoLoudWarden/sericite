@@ -1,7 +1,7 @@
 use std::cell::Ref;
 use std::ops::Deref;
 
-use crate::accounting::{AllocationReceipt, Meter};
+use crate::accounting::{AccountRoute, AllocationReceipt, Meter};
 pub use crate::arithmetic::BigIntAddJob;
 use crate::arithmetic::{
     BigIntDivModJob, BigIntJob, BigIntMultiplyJob, BigIntNegateJob, BigIntPowerJob, DivModKind,
@@ -30,7 +30,7 @@ use crate::metered::{CreatedBatch, CreatedObjects, MeteredVec};
 use crate::module::ModuleEnvironment;
 use crate::native::NativeCallJob;
 use crate::output::{PrintCallJob, VirtualStdout};
-use crate::program::ProgramStore;
+use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::record::{AttributeJob, ContractCheckJob, SchemaBuildJob, resolve_contract};
 use crate::sequence::{IndexJob, ListAppendJob, SequenceJob, set_index};
 use crate::text::StringConcatJob;
@@ -321,6 +321,15 @@ pub(crate) enum PendingOperation {
 pub(crate) struct TraceFrame {
     code: FrameCode,
     pc: usize,
+    program: Option<ProgramId>,
+    foreign: bool,
+    display_name: Option<Handle>,
+}
+
+impl Trace for TraceFrame {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.display_name.trace_handles(visitor);
+    }
 }
 
 #[derive(Debug)]
@@ -350,6 +359,10 @@ impl Deref for RootRegisters<'_> {
 #[derive(Debug)]
 pub struct RegisterVm {
     home: Option<HomeReference>,
+    session_home: Handle,
+    preserved_home: Option<Handle>,
+    program: Option<ProgramId>,
+    route: Option<AccountRoute>,
     code: FrameCode,
     registers: Vec<Option<Value>>,
     owned: Option<Box<CreatedBatch>>,
@@ -414,6 +427,7 @@ impl RegisterVm {
             None,
             None,
             0,
+            None,
             meter,
         )?;
         loop {
@@ -460,18 +474,28 @@ impl RegisterVm {
         trace.push(TraceFrame {
             code: FrameCode::Root(program.identity()),
             pc: 0,
+            program: Some(program.identity()),
+            foreign: false,
+            display_name: None,
         });
-        let home = match meter.allocate_home(program.identity(), workspace) {
-            Ok(home) => home,
-            Err(error) => {
-                release_owned(owned, meter)?;
-                release_receipts(receipts, meter)?;
-                root.abort(meter)?;
-                return Err(error);
-            }
-        };
+        let home =
+            match meter.allocate_home(program.identity(), Some(program.identity()), workspace) {
+                Ok(home) => home,
+                Err(error) => {
+                    release_owned(owned, meter)?;
+                    release_receipts(receipts, meter)?;
+                    root.abort(meter)?;
+                    return Err(error);
+                }
+            };
+        root.home = Some(home.clone());
+        root.program = home.state.borrow().program;
         Ok(Self {
+            session_home: home.handle,
+            preserved_home: None,
             home: Some(home),
+            program: root.program,
+            route: None,
             code: FrameCode::Root(program.identity()),
             registers: root.registers,
             owned,
@@ -575,6 +599,30 @@ impl RegisterVm {
             .set_buffer_output(buffer_output);
     }
 
+    pub(crate) fn install_addons(
+        &mut self,
+        addons: MeteredVec<(Handle, Value)>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let prepare = {
+            let home = self.home().state.borrow();
+            home.addons.is_empty() && home.module.bindings().is_empty()
+        };
+        if prepare {
+            let id = self
+                .program
+                .ok_or_else(|| Error::internal("VM program is missing"))?;
+            let program = meter.take_program(id)?;
+            let module = ModuleEnvironment::prepare_exec(None, &program, meter);
+            meter.restore_program(program);
+            self.home().state.borrow_mut().module = module?;
+        }
+        let mut home = self.home().state.borrow_mut();
+        home.addons = addons;
+        home.module_shared = true;
+        Ok(())
+    }
+
     pub(crate) fn install_exec_module(&mut self, module: ModuleEnvironment) {
         for (index, slot) in self.registers.iter_mut().enumerate() {
             if index >= module.bindings().len() {
@@ -609,10 +657,12 @@ impl RegisterVm {
             self.owned = old.owned.take();
             let old_home = old.home.take();
             let old_home = old_home.ok_or_else(|| Error::internal("exec home is missing"))?;
+            old.preserved_home = Some(old_home.handle);
             let prepared_home = self.home.take();
             let prepared_home =
                 prepared_home.ok_or_else(|| Error::internal("prepared exec home is missing"))?;
             let code = prepared_home.state.borrow().code;
+            let program = prepared_home.state.borrow().program;
             let module = std::mem::replace(
                 &mut prepared_home.state.borrow_mut().module,
                 ModuleEnvironment::new(code),
@@ -623,6 +673,7 @@ impl RegisterVm {
                 let old_workspace = state.workspace.take();
                 debug_assert_eq!(old_workspace, Some(workspace));
                 state.code = code;
+                state.program = program;
                 let mut previous = std::mem::replace(&mut state.module, module);
                 previous.release_unused(meter);
                 state.input = input;
@@ -637,6 +688,27 @@ impl RegisterVm {
             home.input = input;
             home.workspace = Some(workspace);
         }
+        Ok(())
+    }
+
+    fn sync_dirty_home(
+        &mut self,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        if !self.home().state.borrow().module_dirty {
+            return Ok(());
+        }
+        for (index, name) in program.code.variables.iter().enumerate() {
+            let value = self
+                .home()
+                .state
+                .borrow()
+                .module
+                .named_binding_metered(name, meter)?;
+            self.root_registers_mut()[index] = value;
+        }
+        self.home().state.borrow_mut().module_dirty = false;
         Ok(())
     }
 
@@ -688,6 +760,21 @@ impl RegisterVm {
         Self::code_for(program, self.code)
     }
 
+    fn gc_code_for<'a>(
+        fallback: &'a CompiledProgram,
+        id: Option<ProgramId>,
+        code: FrameCode,
+        programs: &'a ProgramStore,
+    ) -> Result<&'a crate::isa::CodeUnit, Error> {
+        let id = id.unwrap_or_else(|| fallback.identity());
+        let program = if id == fallback.identity() {
+            fallback
+        } else {
+            programs.get(id)?
+        };
+        Self::code_for(program, code)
+    }
+
     fn push_frame(&mut self, mut frame: Frame, meter: &mut Meter<'_>) -> Result<(), Error> {
         let old_capacity = self.trace.capacity();
         if self.trace.try_reserve_exact(1).is_err() {
@@ -712,6 +799,11 @@ impl RegisterVm {
         let register_count = self.registers.len();
         let iterator_count = self.iterators.len();
         let mut caller = Frame {
+            home: self.home.clone(),
+            program: self.program,
+            route: self.route.take(),
+            foreign: self.trace.last().is_some_and(|frame| frame.foreign),
+            display_name: self.trace.last().and_then(|frame| frame.display_name),
             code: self.code,
             registers: std::mem::take(&mut self.registers),
             pc: self.pc,
@@ -726,12 +818,27 @@ impl RegisterVm {
             return_contract: self.return_contract,
             caller: self.callers.take(),
         };
+        frame.foreign = frame
+            .home
+            .as_ref()
+            .is_some_and(|home| home.handle != self.home_handle());
+        let home_account = frame
+            .home
+            .as_ref()
+            .map(|home| home.state.borrow().account)
+            .ok_or_else(|| Error::internal("call frame home is missing"))?;
+        let mut route = meter.route_with_home(home_account)?;
+        std::mem::swap(&mut meter.route, &mut route);
+        caller.route = Some(route);
         if matches!(self.code, FrameCode::Root(_)) {
             caller.caller = None;
             self.root_frame = Some(Box::new(caller));
         } else {
             self.callers = Some(Box::new(caller));
         }
+        self.route = Some(meter.route.clone());
+        self.home = frame.home;
+        self.program = frame.program;
         self.code = frame.code;
         self.registers = std::mem::take(&mut frame.registers);
         self.pc = frame.pc;
@@ -746,14 +853,22 @@ impl RegisterVm {
         self.trace.push(TraceFrame {
             code: self.code,
             pc: self.pc,
+            program: self.program,
+            foreign: frame.foreign,
+            display_name: frame.display_name,
         });
         Ok(())
     }
 
-    fn detach_active_frame(&mut self) -> Result<Frame, Error> {
+    fn detach_active_frame(&mut self, meter: &mut Meter<'_>) -> Result<Frame, Error> {
         let register_count = self.registers.len();
         let iterator_count = self.iterators.len();
         let frame = Frame {
+            home: self.home.clone(),
+            program: self.program,
+            route: self.route.take(),
+            foreign: self.trace.last().is_some_and(|frame| frame.foreign),
+            display_name: self.trace.last().and_then(|frame| frame.display_name),
             code: self.code,
             registers: std::mem::take(&mut self.registers),
             pc: self.pc,
@@ -773,6 +888,14 @@ impl RegisterVm {
             .take()
             .or_else(|| self.root_frame.take())
             .ok_or_else(|| Error::internal("caller frame is missing"))?;
+        let route = caller
+            .route
+            .take()
+            .ok_or_else(|| Error::internal("caller account route is missing"))?;
+        meter.route = route.clone();
+        self.route = Some(route);
+        self.home = caller.home;
+        self.program = caller.program;
         self.code = caller.code;
         self.registers = std::mem::take(&mut caller.registers);
         self.pc = caller.pc;
@@ -789,11 +912,15 @@ impl RegisterVm {
         Ok(frame)
     }
 
-    fn begin_return(&mut self, payload: ReturnPayload) -> Result<FrameReturnJob, Error> {
+    fn begin_return(
+        &mut self,
+        payload: ReturnPayload,
+        meter: &mut Meter<'_>,
+    ) -> Result<FrameReturnJob, Error> {
         if self.continuation.is_none() {
             return Err(Error::internal("return used in the root frame"));
         }
-        let frame = self.detach_active_frame()?;
+        let frame = self.detach_active_frame(meter)?;
         Ok(FrameReturnJob::new(frame, payload))
     }
 
@@ -807,10 +934,11 @@ impl RegisterVm {
     pub(crate) fn gc_variable(
         &self,
         program: &CompiledProgram,
+        programs: &ProgramStore,
         index: usize,
     ) -> Option<Option<Value>> {
         let mut remaining = index;
-        let mut code = self.active_code(program).ok()?;
+        let mut code = Self::gc_code_for(program, self.program, self.code, programs).ok()?;
         if self.done {
             if remaining < code.variable_registers.len() {
                 let register = code.variable_registers[remaining];
@@ -825,7 +953,7 @@ impl RegisterVm {
         remaining -= code.variable_registers.len();
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
-            code = Self::code_for(program, frame.code).ok()?;
+            code = Self::gc_code_for(program, frame.program, frame.code, programs).ok()?;
             if remaining < code.variable_registers.len() {
                 let register = code.variable_registers[remaining] as usize;
                 return frame.registers.get(register).copied();
@@ -834,7 +962,7 @@ impl RegisterVm {
             caller = frame.caller.as_deref();
         }
         let root = self.root_frame.as_deref()?;
-        let code = Self::code_for(program, root.code).ok()?;
+        let code = Self::gc_code_for(program, root.program, root.code, programs).ok()?;
         if remaining < code.variable_registers.len() {
             let register = code.variable_registers[remaining] as usize;
             return root.registers.get(register).copied();
@@ -862,10 +990,11 @@ impl RegisterVm {
     pub(crate) fn gc_live_slot(
         &self,
         program: &CompiledProgram,
+        programs: &ProgramStore,
         index: usize,
     ) -> Option<(bool, Option<Value>)> {
         let mut remaining = index;
-        let mut code = self.active_code(program).ok()?;
+        let mut code = Self::gc_code_for(program, self.program, self.code, programs).ok()?;
         if self.done {
             return None;
         }
@@ -875,7 +1004,7 @@ impl RegisterVm {
         remaining -= self.registers.len();
         let mut caller = self.callers.as_deref();
         while let Some(frame) = caller {
-            code = Self::code_for(program, frame.code).ok()?;
+            code = Self::gc_code_for(program, frame.program, frame.code, programs).ok()?;
             if remaining < frame.registers.len() {
                 return Self::frame_live_slot(code, &frame.registers, frame.pc, remaining);
             }
@@ -883,7 +1012,7 @@ impl RegisterVm {
             caller = frame.caller.as_deref();
         }
         let root = self.root_frame.as_deref()?;
-        let code = Self::code_for(program, root.code).ok()?;
+        let code = Self::gc_code_for(program, root.program, root.code, programs).ok()?;
         if remaining < root.registers.len() {
             return Self::frame_live_slot(code, &root.registers, root.pc, remaining);
         }
@@ -896,7 +1025,7 @@ impl RegisterVm {
 
     pub(crate) fn trace_for_program(
         &self,
-        program: &CompiledProgram,
+        _program: &CompiledProgram,
         programs: &ProgramStore,
         visitor: &mut dyn FnMut(Handle),
     ) {
@@ -904,27 +1033,8 @@ impl RegisterVm {
             .as_ref()
             .map(|home| home.handle)
             .trace_handles(visitor);
-        fn trace_frame(
-            code: &crate::isa::CodeUnit,
-            registers: &[Option<Value>],
-            pc: usize,
-            visitor: &mut dyn FnMut(Handle),
-        ) {
-            for register in &code.variable_registers {
-                if let Some(value) = registers.get(*register as usize).copied().flatten() {
-                    value.trace_handles(visitor);
-                }
-            }
-            for index in 0..registers.len() {
-                if let Some((true, Some(value))) =
-                    RegisterVm::frame_live_slot(code, registers, pc, index)
-                {
-                    value.trace_handles(visitor);
-                }
-            }
-        }
-        if let Ok(code) = self.active_code(program) {
-            trace_frame(code, &self.registers, self.pc, visitor);
+        for value in self.registers.iter().flatten() {
+            value.trace_handles(visitor);
         }
         if let Some(contract) = self.return_contract {
             contract.trace_handles(visitor);
@@ -932,30 +1042,13 @@ impl RegisterVm {
         for handle in &self.cells {
             handle.trace_handles(visitor);
         }
-        let mut caller = self.callers.as_deref();
-        while let Some(frame) = caller {
-            let code = Self::code_for(program, frame.code);
-            if let Ok(code) = code {
-                trace_frame(code, &frame.registers, frame.pc, visitor);
-            }
-            for job in frame.iterators.iter().flatten() {
-                job.trace_handles(visitor);
-            }
-            for handle in &frame.cells {
-                handle.trace_handles(visitor);
-            }
-            caller = frame.caller.as_deref();
-        }
-        if let Some(root) = self.root_frame.as_deref()
-            && let Ok(code) = Self::code_for(program, root.code)
-        {
-            trace_frame(code, &root.registers, root.pc, visitor);
-            for job in root.iterators.iter().flatten() {
-                job.trace_handles(visitor);
-            }
-        }
+        self.callers.trace_handles(visitor);
+        self.root_frame.trace_handles(visitor);
         self.finally_exit.trace_handles(visitor);
         self.unwinding.trace_handles(visitor);
+        for frame in &self.trace {
+            frame.trace_handles(visitor);
+        }
         self.trace_gc_pending(programs, visitor);
     }
 
@@ -1001,6 +1094,9 @@ impl RegisterVm {
                 PendingOperation::ExceptionRecord(pending) => pending.job.trace_handles(visitor),
             }
         }
+        for value in self.registers.iter().flatten() {
+            value.trace_handles(visitor);
+        }
         for job in self.iterators.iter().flatten() {
             job.trace_handles(visitor);
         }
@@ -1010,13 +1106,41 @@ impl RegisterVm {
         for handle in &self.cells {
             handle.trace_handles(visitor);
         }
-        let mut caller = self.callers.as_deref();
-        while let Some(frame) = caller {
-            for handle in &frame.cells {
-                handle.trace_handles(visitor);
+        self.callers.trace_handles(visitor);
+        self.root_frame.trace_handles(visitor);
+    }
+
+    fn write_register_to(
+        registers: &mut [Option<Value>],
+        home: &std::rc::Rc<std::cell::RefCell<Home>>,
+        frame: FrameCode,
+        code: &crate::isa::CodeUnit,
+        destination: u32,
+        value: Value,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let shared = home.borrow().module_shared;
+        if shared
+            && matches!(frame, FrameCode::Root(_))
+            && (destination as usize) < code.variable_registers.len()
+        {
+            let name = code
+                .variables
+                .get(destination as usize)
+                .ok_or_else(|| Error::internal("module variable name is missing"))?;
+            if !home
+                .borrow_mut()
+                .module
+                .set_named_binding(name, value, meter)?
+            {
+                return Err(Error::internal("module binding is missing"));
             }
-            caller = frame.caller.as_deref();
         }
+        let slot = registers
+            .get_mut(destination as usize)
+            .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
+        *slot = Some(value);
+        Ok(())
     }
 
     fn operand(&self, index: u32) -> Result<Value, Error> {
@@ -1055,6 +1179,25 @@ impl RegisterVm {
         Ok(None)
     }
 
+    fn foreign(&self) -> bool {
+        self.home_handle() != self.session_home
+    }
+
+    fn store_home_global(
+        &mut self,
+        name: &str,
+        value: Value,
+        dirty: bool,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let mut home = self.home().state.borrow_mut();
+        if !home.module.set_named_binding(name, value, meter)? {
+            return Err(Error::internal("persistent global binding is missing"));
+        }
+        home.module_dirty |= dirty;
+        Ok(())
+    }
+
     fn load_global(
         &self,
         current: &CompiledProgram,
@@ -1062,6 +1205,17 @@ impl RegisterVm {
         source: u32,
         meter: &mut Meter<'_>,
     ) -> Result<Value, Error> {
+        let shared = self.home().state.borrow().module_shared;
+        if shared && self.foreign() {
+            let name = Self::global_name(active, source)?;
+            return self
+                .home()
+                .state
+                .borrow()
+                .module
+                .named_binding_metered(name, meter)?
+                .ok_or_else(|| Error::name("undefined global name at runtime"));
+        }
         if active.identity() == current.identity() {
             return self
                 .root_registers()
@@ -1096,12 +1250,21 @@ impl RegisterVm {
         value: Value,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
+        let shared = self.home().state.borrow().module_shared;
+        if shared && self.foreign() {
+            let name = Self::global_name(active, target)?;
+            return self.store_home_global(name, value, true, meter);
+        }
         if active.identity() == current.identity() {
             let slot = self
                 .root_registers_mut()
                 .get_mut(target as usize)
                 .ok_or_else(|| Error::internal("global target register is out of bounds"))?;
             *slot = Some(value);
+            if shared {
+                let name = Self::global_name(active, target)?;
+                self.store_home_global(name, value, false, meter)?;
+            }
             return Ok(());
         }
         let name = Self::global_name(active, target)?;
@@ -1111,7 +1274,13 @@ impl RegisterVm {
                 .get_mut(register as usize)
                 .ok_or_else(|| Error::internal("global target register is out of bounds"))?;
             *slot = Some(value);
+            if shared {
+                self.store_home_global(name, value, false, meter)?;
+            }
             return Ok(());
+        }
+        if shared {
+            return self.store_home_global(name, value, false, meter);
         }
         if self
             .home()
@@ -1172,12 +1341,21 @@ impl RegisterVm {
 
     fn capture_frame(
         error: &mut Error,
-        code: FrameCode,
-        pc: usize,
-        program: &CompiledProgram,
+        frame: &TraceFrame,
+        fallback: &CompiledProgram,
+        context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
         meter.work(1)?;
+        let code = frame.code;
+        let root = frame.program.unwrap_or_else(|| fallback.identity());
+        let program = if root == fallback.identity() {
+            fallback
+        } else if let Some(program) = context.get(root) {
+            program
+        } else {
+            meter.programs.get(root)?
+        };
         let program = program
             .program_for(code.home())
             .ok_or_else(|| Error::internal("frame home program is unavailable"))?;
@@ -1187,17 +1365,27 @@ impl RegisterVm {
                 definition: index, ..
             } => program.code_unit(Some(index))?,
         };
-        let function = match code {
-            FrameCode::Root(_) => "<module>".to_owned(),
-            FrameCode::Function {
-                definition: index, ..
-            } => program.function_definition(index)?.name.clone(),
+        let function = if frame.foreign {
+            match frame.display_name {
+                Some(name) => String::from_utf8_lossy(&meter.string(name)?.bytes).into_owned(),
+                None => "function".to_owned(),
+            }
+        } else {
+            match code {
+                FrameCode::Root(_) => "<module>".to_owned(),
+                FrameCode::Function {
+                    definition: index, ..
+                } => program.function_definition(index)?.name.clone(),
+            }
         };
-        let line = unit
-            .source_lines
-            .get(pc)
-            .copied()
-            .and_then(|line| (line != 0).then_some(line));
+        let line = if frame.foreign {
+            None
+        } else {
+            unit.source_lines
+                .get(frame.pc)
+                .copied()
+                .and_then(|line| (line != 0).then_some(line))
+        };
         std::rc::Rc::make_mut(&mut error.frames).push(ErrorFrame { function, line });
         Ok(())
     }
@@ -1205,18 +1393,19 @@ impl RegisterVm {
     fn advance_capture(
         &mut self,
         program: &CompiledProgram,
+        context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
         let Some(PendingOperation::Capture(capture)) = &mut self.pending else {
             return Err(Error::internal("error capture state is missing"));
         };
         if let Some(frame) = self.trace.get(capture.index).copied() {
-            Self::capture_frame(&mut capture.error, frame.code, frame.pc, program, meter)?;
+            Self::capture_frame(&mut capture.error, &frame, program, context, meter)?;
             capture.index += 1;
             return Ok(());
         }
         if let Some(frame) = capture.return_frame.take() {
-            Self::capture_frame(&mut capture.error, frame.code, frame.pc, program, meter)?;
+            Self::capture_frame(&mut capture.error, &frame, program, context, meter)?;
             return Ok(());
         }
         let Some(PendingOperation::Capture(capture)) = self.pending.take() else {
@@ -1277,6 +1466,9 @@ impl RegisterVm {
                 Some(TraceFrame {
                     code: frame.code,
                     pc: frame.pc,
+                    program: frame.program,
+                    foreign: frame.foreign,
+                    display_name: frame.display_name,
                 })
             }
             _ => None,
@@ -1300,10 +1492,11 @@ impl RegisterVm {
         &mut self,
         mut job: UnwindJob,
         program: &CompiledProgram,
+        context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Option<Error>, Error> {
         if let Some(discard) = &mut job.discard {
-            let progress = discard.step_with(program, meter);
+            let progress = discard.step_with(program, context, meter);
             match progress {
                 Ok(Progress::Done(ReturnPayload::Vacuum)) => {
                     job.discard = None;
@@ -1374,7 +1567,7 @@ impl RegisterVm {
                 if matches!(self.code, FrameCode::Root(_)) {
                     return Ok(Some(error));
                 }
-                let frame = self.detach_active_frame()?;
+                let frame = self.detach_active_frame(meter)?;
                 job.reason = UnwindReason::Error(error);
                 job.discard = Some(FrameReturnJob::discard(frame));
                 job.next_handler = 0;
@@ -1382,7 +1575,7 @@ impl RegisterVm {
                 self.unwinding = Some(job);
             }
             UnwindReason::Exit(ExitReason::Return(payload)) => {
-                let pending = self.begin_return(payload)?;
+                let pending = self.begin_return(payload, meter)?;
                 self.pending = Some(PendingOperation::FrameReturn(pending));
             }
             UnwindReason::Exit(ExitReason::Break(target))
@@ -1401,13 +1594,18 @@ impl RegisterVm {
         owns_value: bool,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
+        let home = std::rc::Rc::clone(&self.home().state);
         let next = match outcome {
             ReturnPayload::Value(value) => {
-                let slot = self
-                    .registers
-                    .get_mut(continuation.on_value.destination as usize)
-                    .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
-                *slot = Some(value);
+                Self::write_register_to(
+                    &mut self.registers,
+                    &home,
+                    self.code,
+                    code,
+                    continuation.on_value.destination,
+                    value,
+                    meter,
+                )?;
                 if owns_value && let Some(handle) = value.as_handle() {
                     own_handle(&mut self.owned, handle, meter)?;
                 }
@@ -1415,11 +1613,15 @@ impl RegisterVm {
             }
             ReturnPayload::Vacuum => match continuation.on_vacuum {
                 VacuumAction::MaterializeNone => {
-                    let slot = self
-                        .registers
-                        .get_mut(continuation.on_value.destination as usize)
-                        .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
-                    *slot = Some(Value::None);
+                    Self::write_register_to(
+                        &mut self.registers,
+                        &home,
+                        self.code,
+                        code,
+                        continuation.on_value.destination,
+                        Value::None,
+                        meter,
+                    )?;
                     continuation.on_value.next
                 }
                 VacuumAction::Branch { next } => next,
@@ -1438,23 +1640,68 @@ impl RegisterVm {
         program: &CompiledProgram,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<()>, Error> {
+        self.step_with_context(program, None, meter)
+    }
+
+    pub(crate) fn step_with_context(
+        &mut self,
+        program: &CompiledProgram,
+        parent: Option<&ProgramContext<'_>>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        let caller = ProgramContext::new(program, parent);
+        let Some(id) = self.program else {
+            return self.step_resolved(program, &caller, meter);
+        };
+        if id == program.identity() {
+            return self.step_resolved(program, &caller, meter);
+        }
+        if let Some(active) = caller.get(id) {
+            let context = ProgramContext::new(active, Some(&caller));
+            return self.step_resolved(active, &context, meter);
+        }
+        let active = meter.take_program(id)?;
+        let context = ProgramContext::new(&active, Some(&caller));
+        let result = self.step_resolved(&active, &context, meter);
+        meter.restore_program(active);
+        result
+    }
+
+    fn step_resolved(
+        &mut self,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
         if self.done {
             return Ok(Progress::Done(()));
         }
+        if !self.home().state.borrow().alive {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM home has been disposed",
+            ));
+        }
+        self.sync_dirty_home(program, meter)?;
+        let foreign = self.trace.last().is_some_and(|frame| frame.foreign);
+        let display_name = self.trace.last().and_then(|frame| frame.display_name);
         if let Some(frame) = self.trace.last_mut() {
             *frame = TraceFrame {
                 code: self.code,
                 pc: self.pc,
+                program: self.program,
+                foreign,
+                display_name,
             };
         }
         if let Some(job) = self.unwinding.take() {
-            return match self.advance_unwind(job, program, meter) {
+            return match self.advance_unwind(job, program, context, meter) {
                 Ok(Some(error)) => Err(error),
                 Ok(None) => Ok(Progress::Continue),
                 Err(error) => self.handle_runtime_error(error, meter),
             };
         }
-        match self.step_instruction(program, meter) {
+        match self.step_instruction(program, context, meter) {
             Err(error) => self.handle_runtime_error(error, meter),
             result => result,
         }
@@ -1463,6 +1710,7 @@ impl RegisterVm {
     fn step_instruction(
         &mut self,
         program: &CompiledProgram,
+        context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<()>, Error> {
         if self.done {
@@ -1479,13 +1727,26 @@ impl RegisterVm {
             .workspace
             .ok_or_else(|| Error::internal("VM workspace is missing"))?;
         let home = std::rc::Rc::clone(&self.home().state);
+        macro_rules! write_register {
+            ($destination:expr, $value:expr) => {
+                Self::write_register_to(
+                    &mut self.registers,
+                    &home,
+                    self.code,
+                    code,
+                    $destination,
+                    $value,
+                    meter,
+                )?
+            };
+        }
         if let Some(pending) = &mut self.pending {
             match pending {
                 PendingOperation::Arithmetic(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(handle) => {
-                        let dst = pending.dst as usize;
-                        self.registers[dst] = Some(Value::BigInt(handle));
+                        let dst = pending.dst;
+                        write_register!(dst, Value::BigInt(handle));
                         own_handle(&mut self.owned, handle, meter)?;
                         self.pending = None;
                         self.pc += 1;
@@ -1496,7 +1757,7 @@ impl RegisterVm {
                 PendingOperation::Concat(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(handle) => {
-                        self.registers[pending.dst as usize] = Some(Value::String(handle));
+                        write_register!(pending.dst, Value::String(handle));
                         own_handle(&mut self.owned, handle, meter)?;
                         self.pending = None;
                         self.pc += 1;
@@ -1507,7 +1768,7 @@ impl RegisterVm {
                 PendingOperation::Compare(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(value) => {
-                        self.registers[pending.dst as usize] = Some(Value::Bool(value));
+                        write_register!(pending.dst, Value::Bool(value));
                         self.pending = None;
                         self.pc += 1;
                         self.instructions_retired += 1;
@@ -1528,8 +1789,10 @@ impl RegisterVm {
                 PendingOperation::Contains(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(result) => {
-                        self.registers[pending.dst as usize] =
-                            Some(Value::Bool(if pending.negated { !result } else { result }));
+                        write_register!(
+                            pending.dst,
+                            Value::Bool(if pending.negated { !result } else { result })
+                        );
                         self.pending = None;
                         self.pc += 1;
                         self.instructions_retired += 1;
@@ -1540,12 +1803,16 @@ impl RegisterVm {
                     if pending.job.takes_workspace() {
                         reserve_owned(&mut self.owned, 1, meter)?;
                     }
-                    let progress = pending.job.step_with(
+                    let mut input = std::mem::take(&mut home.borrow_mut().input);
+                    let progress = pending.job.step_with_context(
                         active_program,
-                        &mut home.borrow_mut().input,
+                        context,
+                        &mut input,
                         workspace,
                         meter,
-                    )?;
+                    );
+                    home.borrow_mut().input = input;
+                    let progress = progress?;
                     if pending.job.waiting_input() {
                         self.waiting_input = true;
                         return Ok(Progress::Continue);
@@ -1608,7 +1875,7 @@ impl RegisterVm {
                                         Error::internal("unpack destination is out of bounds")
                                     })?;
                                 let created = pending.job.take_created();
-                                self.registers[destination as usize] = Some(value);
+                                write_register!(destination, value);
                                 if let Some(handle) = created {
                                     own_handle(&mut self.owned, handle, meter)?;
                                 }
@@ -1642,7 +1909,7 @@ impl RegisterVm {
                 PendingOperation::Numeric(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(bits) => {
-                        self.registers[pending.dst as usize] = Some(Value::Float(bits));
+                        write_register!(pending.dst, Value::Float(bits));
                         self.pending = None;
                         self.pc += 1;
                         self.instructions_retired += 1;
@@ -1656,7 +1923,7 @@ impl RegisterVm {
                     {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(value) => {
-                            self.registers[pending.dst as usize] = Some(value);
+                            write_register!(pending.dst, value);
                             if let Some(handle) = value.as_handle() {
                                 own_handle(&mut self.owned, handle, meter)?;
                             }
@@ -1678,7 +1945,7 @@ impl RegisterVm {
                     )? {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(value) => {
-                            self.registers[pending.dst as usize] = Some(value);
+                            write_register!(pending.dst, value);
                             if let Some(handle) = value.as_handle() {
                                 own_handle(&mut self.owned, handle, meter)?;
                             }
@@ -1696,7 +1963,7 @@ impl RegisterVm {
                     {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(value) => {
-                            self.registers[pending.dst as usize] = Some(value);
+                            write_register!(pending.dst, value);
                             if let Some(handle) = value.as_handle() {
                                 own_handle(&mut self.owned, handle, meter)?;
                             }
@@ -1712,7 +1979,7 @@ impl RegisterVm {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(value) => {
                             if let Some(dst) = pending.dst {
-                                self.registers[dst as usize] = Some(value);
+                                write_register!(dst, value);
                             }
                             self.pending = None;
                             self.pc += 1;
@@ -1747,7 +2014,14 @@ impl RegisterVm {
                     }
                 },
                 PendingOperation::Call(job) => {
-                    match job.step_with(code, &self.registers, program, active_program, meter)? {
+                    match job.step_with(
+                        code,
+                        &self.registers,
+                        program,
+                        active_program,
+                        context,
+                        meter,
+                    )? {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(CallCompletion::Frame(prepared)) => {
                             self.pending = None;
@@ -1785,16 +2059,18 @@ impl RegisterVm {
                         }
                     }
                 }
-                PendingOperation::FrameReturn(job) => match job.step_with(program, meter)? {
-                    Progress::Continue => return Ok(Progress::Continue),
-                    Progress::Done(payload) => {
-                        let continuation = job.continuation();
-                        self.pending = None;
-                        self.instructions_retired += 1;
-                        self.complete_outcome(code, payload, continuation, false, meter)?;
-                        return Ok(Progress::Continue);
+                PendingOperation::FrameReturn(job) => {
+                    match job.step_with(program, context, meter)? {
+                        Progress::Continue => return Ok(Progress::Continue),
+                        Progress::Done(payload) => {
+                            let continuation = job.continuation();
+                            self.pending = None;
+                            self.instructions_retired += 1;
+                            self.complete_outcome(code, payload, continuation, false, meter)?;
+                            return Ok(Progress::Continue);
+                        }
                     }
-                },
+                }
                 PendingOperation::ListAppend(job) => match job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(()) => {
@@ -1807,7 +2083,7 @@ impl RegisterVm {
                 PendingOperation::Index(pending) => match pending.job.step(meter)? {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(value) => {
-                        self.registers[pending.dst as usize] = Some(value);
+                        write_register!(pending.dst, value);
                         if pending.job.creates_new_handle()
                             && let Some(handle) = value.as_handle()
                         {
@@ -1823,7 +2099,7 @@ impl RegisterVm {
                     Progress::Continue => return Ok(Progress::Continue),
                     Progress::Done(value) => {
                         if let Some(dst) = pending.dst {
-                            self.registers[dst as usize] = Some(value);
+                            write_register!(dst, value);
                         }
                         self.pending = None;
                         self.pc += 1;
@@ -1838,7 +2114,7 @@ impl RegisterVm {
                     {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(value) => {
-                            self.registers[pending.dst as usize] = Some(value);
+                            write_register!(pending.dst, value);
                             if let Some(handle) = value.as_handle() {
                                 own_handle(&mut self.owned, handle, meter)?;
                             }
@@ -1866,7 +2142,7 @@ impl RegisterVm {
                     }
                 }
                 PendingOperation::Capture(_) => {
-                    self.advance_capture(program, meter)?;
+                    self.advance_capture(program, context, meter)?;
                     return Ok(Progress::Continue);
                 }
                 PendingOperation::ExceptionRecord(pending) => match pending.job.step(meter)? {
@@ -1886,7 +2162,7 @@ impl RegisterVm {
                         let value = Value::Record(record);
                         match binding {
                             ExceptionBinding::Register(register) => {
-                                self.registers[register as usize] = Some(value);
+                                write_register!(register, value);
                             }
                             ExceptionBinding::Cell(cell) => {
                                 let cell =
@@ -1904,26 +2180,31 @@ impl RegisterVm {
                         return Ok(Progress::Continue);
                     }
                 },
-                PendingOperation::Print(pending) => match pending.job.step_with(
-                    &mut home.borrow_mut().stdout,
-                    &self.registers,
-                    &code.call_operands,
-                    meter,
-                )? {
-                    Progress::Continue => return Ok(Progress::Continue),
-                    Progress::Done(()) => {
-                        let continuation = pending.continuation;
-                        self.pending = None;
-                        self.complete_outcome(
-                            code,
-                            ReturnPayload::Value(Value::None),
-                            continuation,
-                            false,
-                            meter,
-                        )?;
-                        return Ok(Progress::Continue);
+                PendingOperation::Print(pending) => {
+                    let mut stdout = std::mem::take(&mut home.borrow_mut().stdout);
+                    let progress = pending.job.step_with(
+                        &mut stdout,
+                        &self.registers,
+                        &code.call_operands,
+                        meter,
+                    );
+                    home.borrow_mut().stdout = stdout;
+                    match progress? {
+                        Progress::Continue => return Ok(Progress::Continue),
+                        Progress::Done(()) => {
+                            let continuation = pending.continuation;
+                            self.pending = None;
+                            self.complete_outcome(
+                                code,
+                                ReturnPayload::Value(Value::None),
+                                continuation,
+                                false,
+                                meter,
+                            )?;
+                            return Ok(Progress::Continue);
+                        }
                     }
-                },
+                }
             }
         }
         let instruction = *code
@@ -1932,16 +2213,53 @@ impl RegisterVm {
             .ok_or_else(|| Error::internal("VM pc is out of bounds"))?;
         meter.work(1)?;
         match instruction {
+            Instruction::ImportAddon { dst, name } => {
+                let name = code
+                    .constants
+                    .get(name as usize)
+                    .and_then(|value| value.as_string())
+                    .ok_or_else(|| Error::internal("addon import name is not a string"))?;
+                let exported = {
+                    let home = self.home().state.borrow();
+                    let mut exported = None;
+                    for (candidate, value) in home.addons.iter() {
+                        meter.work(1)?;
+                        if meter.string(*candidate)?.bytes == meter.string(name)?.bytes {
+                            exported = Some(*value);
+                            break;
+                        }
+                    }
+                    exported
+                };
+                let value = exported.ok_or_else(|| {
+                    Error::new(ErrorKind::ImportError, "addon export is not defined")
+                })?;
+                Self::write_register_to(
+                    &mut self.registers,
+                    &home,
+                    self.code,
+                    code,
+                    dst,
+                    value,
+                    meter,
+                )?;
+                self.pc += 1;
+                self.instructions_retired += 1;
+            }
             Instruction::LoadConst { dst, constant } => {
                 let value = *code
                     .constants
                     .get(constant as usize)
                     .ok_or_else(|| Error::internal("constant index is out of bounds"))?;
-                let slot = self
-                    .registers
-                    .get_mut(dst as usize)
-                    .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
-                *slot = Some(value);
+                Self::write_register_to(
+                    &mut self.registers,
+                    &home,
+                    self.code,
+                    code,
+                    dst,
+                    value,
+                    meter,
+                )?;
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -1957,6 +2275,7 @@ impl RegisterVm {
             } => {
                 let job = FunctionBuildJob::new(
                     self.code.home(),
+                    self.home().clone(),
                     definition,
                     FunctionOperands {
                         defaults_start,
@@ -2050,7 +2369,7 @@ impl RegisterVm {
                     .cell(handle)?
                     .value
                     .ok_or_else(|| Error::name("undefined local name at runtime"))?;
-                self.registers[dst as usize] = Some(value);
+                write_register!(dst, value);
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -2067,7 +2386,7 @@ impl RegisterVm {
             }
             Instruction::LoadGlobal { dst, source } => {
                 let value = self.load_global(program, active_program, source, meter)?;
-                self.registers[dst as usize] = Some(value);
+                write_register!(dst, value);
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -2079,11 +2398,7 @@ impl RegisterVm {
             }
             Instruction::Move { dst, src } => {
                 let value = self.operand(src)?;
-                let slot = self
-                    .registers
-                    .get_mut(dst as usize)
-                    .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
-                *slot = Some(value);
+                write_register!(dst, value);
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -2253,7 +2568,7 @@ impl RegisterVm {
                 Value::Float(bits) => {
                     meter.work(1)?;
                     let value = canonicalize(-from_bits(bits));
-                    self.registers[dst as usize] = Some(Value::Float(value));
+                    write_register!(dst, Value::Float(value));
                     self.pc += 1;
                     self.instructions_retired += 1;
                 }
@@ -2338,11 +2653,7 @@ impl RegisterVm {
                 meter.work(1)?;
                 let value = self.operand(src)?;
                 let truthy = Self::truthy(value, meter)?;
-                let slot = self
-                    .registers
-                    .get_mut(dst as usize)
-                    .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
-                *slot = Some(Value::Bool(!truthy));
+                write_register!(dst, Value::Bool(!truthy));
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
@@ -2372,11 +2683,7 @@ impl RegisterVm {
                     meter.release(output)?;
                     return Err(error);
                 }
-                let slot = self
-                    .registers
-                    .get_mut(dst as usize)
-                    .ok_or_else(|| Error::internal("destination register is out of bounds"))?;
-                *slot = Some(Value::BigInt(output));
+                write_register!(dst, Value::BigInt(output));
                 own_handle(&mut self.owned, output, meter)?;
                 self.pc += 1;
                 self.instructions_retired += 1;
@@ -2469,14 +2776,18 @@ impl RegisterVm {
                 diagnostic_label,
             } => {
                 let arguments = Self::native_arguments(code, arguments_start, arguments_len)?;
-                let job = NativeCallJob::call(
+                let calling_home = self.home().clone();
+                let root = self.root_registers();
+                let job = NativeCallJob::call_with_home(
                     function,
                     diagnostic_label,
                     arguments,
                     &self.registers,
                     arguments_valid,
+                    Some((&calling_home, program, &root)),
                     meter,
                 )?;
+                drop(root);
                 self.pending = Some(PendingOperation::Native(PendingNative {
                     job,
                     continuation,
@@ -2493,6 +2804,7 @@ impl RegisterVm {
                 let job = FunctionCallJob::new(
                     target,
                     FunctionCallSpec {
+                        caller_home: self.home_handle(),
                         continuation,
                         diagnostic_label,
                         operands_start: arguments_start,
@@ -2500,6 +2812,7 @@ impl RegisterVm {
                         depth: self.frame_depth + 1,
                     },
                     program,
+                    context,
                     meter,
                 )?;
                 self.pending = Some(PendingOperation::Call(Box::new(job)));
@@ -2652,7 +2965,7 @@ impl RegisterVm {
                     Some(source) => ReturnPayload::Value(self.operand(source)?),
                     None => ReturnPayload::Vacuum,
                 };
-                let job = self.begin_return(payload)?;
+                let job = self.begin_return(payload, meter)?;
                 self.pending = Some(PendingOperation::FrameReturn(job));
             }
             Instruction::Stop => {
@@ -2797,6 +3110,14 @@ impl RegisterVm {
     }
 
     pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let mut homes = Vec::new();
+        self.trace_handles(&mut |handle| {
+            if matches!(meter.heap.object(handle), Ok(crate::heap::Object::Home(_)))
+                && !homes.contains(&handle)
+            {
+                homes.push(handle);
+            }
+        });
         if let Some(pending) = self.pending.take() {
             Self::abort_pending(pending, meter)?;
         }
@@ -2830,10 +3151,11 @@ impl RegisterVm {
         }
         release_owned(self.owned.take(), meter)?;
         release_receipts(std::mem::take(&mut self.receipts), meter)?;
-        if let Some(home) = self.home.take()
-            && meter.is_live(home.handle)
-        {
-            meter.release(home.handle)?;
+        self.home.take();
+        for home in homes {
+            if self.preserved_home != Some(home) && meter.is_live(home) {
+                meter.release(home)?;
+            }
         }
         Ok(())
     }
@@ -2889,6 +3211,9 @@ impl Trace for RegisterVm {
         }
         self.finally_exit.trace_handles(visitor);
         self.unwinding.trace_handles(visitor);
+        for frame in &self.trace {
+            frame.trace_handles(visitor);
+        }
         for job in self.iterators.iter().flatten() {
             job.trace_handles(visitor);
         }

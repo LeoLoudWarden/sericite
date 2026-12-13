@@ -4,9 +4,12 @@ use std::rc::Rc;
 use crate::accounting::AccountId;
 use crate::heap::Handle;
 use crate::input::VirtualInput;
+use crate::metered::MeteredVec;
 use crate::module::{CodeIdentity, ModuleEnvironment};
 use crate::output::VirtualStdout;
+use crate::program::{ProgramId, ProgramStore};
 use crate::trace::Trace;
+use crate::value::Value;
 
 pub const HOME_OVERHEAD_BYTES: u64 = 64;
 
@@ -14,31 +17,54 @@ pub const HOME_OVERHEAD_BYTES: u64 = 64;
 pub(crate) struct Home {
     pub(crate) account: AccountId,
     pub(crate) code: CodeIdentity,
+    pub(crate) program: Option<ProgramId>,
     pub(crate) module: ModuleEnvironment,
+    pub(crate) addons: MeteredVec<(Handle, Value)>,
+    pub(crate) owned_functions: MeteredVec<Handle>,
     pub(crate) input: VirtualInput,
     pub(crate) stdout: VirtualStdout,
     pub(crate) workspace: Option<Handle>,
     pub(crate) alive: bool,
+    pub(crate) module_shared: bool,
+    pub(crate) module_dirty: bool,
 }
 
 impl Home {
-    pub(crate) fn new(account: AccountId, code: CodeIdentity, workspace: Option<Handle>) -> Self {
+    pub(crate) fn new(
+        account: AccountId,
+        code: CodeIdentity,
+        program: Option<ProgramId>,
+        workspace: Option<Handle>,
+    ) -> Self {
         Self {
             account,
             code,
+            program,
             module: ModuleEnvironment::new(code),
+            addons: MeteredVec::default(),
+            owned_functions: MeteredVec::default(),
             input: VirtualInput::default(),
             stdout: VirtualStdout::default(),
             workspace,
             alive: true,
+            module_shared: false,
+            module_dirty: false,
         }
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct HomeReference {
     pub(crate) handle: Handle,
     pub(crate) state: Rc<RefCell<Home>>,
+}
+
+impl Trace for HomeReference {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        if self.state.borrow().alive {
+            visitor(self.handle);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -54,12 +80,39 @@ impl HomeObject {
     pub(crate) fn state(&self) -> Rc<RefCell<Home>> {
         Rc::clone(&self.state)
     }
+
+    pub(crate) fn trace_handles_with(
+        &self,
+        programs: &ProgramStore,
+        visitor: &mut dyn FnMut(Handle),
+    ) {
+        let home = self.state.borrow();
+        if let Some(program) = home.program.and_then(|id| programs.get(id).ok()) {
+            program.trace_handles(visitor);
+        }
+        home.module.trace_handles(visitor);
+        for (name, value) in home.addons.iter() {
+            name.trace_handles(visitor);
+            value.trace_handles(visitor);
+        }
+        for function in home.owned_functions.iter() {
+            function.trace_handles(visitor);
+        }
+        home.workspace.trace_handles(visitor);
+    }
 }
 
 impl Trace for HomeObject {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         let home = self.state.borrow();
         home.module.trace_handles(visitor);
+        for (name, value) in home.addons.iter() {
+            name.trace_handles(visitor);
+            value.trace_handles(visitor);
+        }
+        for function in home.owned_functions.iter() {
+            function.trace_handles(visitor);
+        }
         home.workspace.trace_handles(visitor);
     }
 }

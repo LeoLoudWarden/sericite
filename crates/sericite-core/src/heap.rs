@@ -1,7 +1,8 @@
 use crate::accounting::{AccountId, AccountRoute, AllocationReceipt};
 use crate::error::Error;
-use crate::home::HomeObject;
+use crate::home::{HomeObject, HomeReference};
 use crate::input::VirtualInput;
+use crate::metered::MeteredVec;
 use crate::module::CodeIdentity;
 use crate::program::{ProgramId, ProgramStore};
 use crate::trace::Trace;
@@ -144,6 +145,7 @@ pub struct VmObject {
     pub(crate) input: VirtualInput,
     pub(crate) workspace: Option<Handle>,
     pub(crate) buffer_output: bool,
+    pub(crate) addons: MeteredVec<(Handle, Value)>,
 }
 
 impl VmObject {
@@ -249,6 +251,8 @@ impl DictValue {
 #[derive(Debug)]
 pub struct FunctionValue {
     pub(crate) home: CodeIdentity,
+    pub(crate) home_ref: HomeReference,
+    pub(crate) granted_name: Option<Handle>,
     pub(crate) definition: u32,
     pub(crate) defaults: Vec<Value>,
     pub(crate) captures: Vec<Handle>,
@@ -345,6 +349,10 @@ impl VmObject {
         programs: &ProgramStore,
         visitor: &mut dyn FnMut(Handle),
     ) {
+        for (name, value) in self.addons.iter() {
+            name.trace_handles(visitor);
+            value.trace_handles(visitor);
+        }
         if let Some(program) = self.program.and_then(|id| programs.get(id).ok()) {
             program.trace_handles(visitor);
             if let Some(execution) = &self.execution {
@@ -360,6 +368,10 @@ impl VmObject {
 impl Trace for VmObject {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.workspace.trace_handles(visitor);
+        for (name, value) in self.addons.iter() {
+            name.trace_handles(visitor);
+            value.trace_handles(visitor);
+        }
         self.execution.trace_handles(visitor);
     }
 }
@@ -381,6 +393,8 @@ impl Trace for Object {
                 }
             }
             Self::Function(function) => {
+                function.home_ref.trace_handles(visitor);
+                function.granted_name.trace_handles(visitor);
                 for value in &function.defaults {
                     value.trace_handles(visitor);
                 }

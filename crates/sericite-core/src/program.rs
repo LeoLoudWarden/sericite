@@ -6,6 +6,29 @@ use crate::module::CodeIdentity;
 
 pub type ProgramId = CodeIdentity;
 
+#[derive(Debug, Clone, Copy)]
+pub struct ProgramContext<'a> {
+    program: &'a CompiledProgram,
+    parent: Option<&'a ProgramContext<'a>>,
+}
+
+impl<'a> ProgramContext<'a> {
+    pub fn new(program: &'a CompiledProgram, parent: Option<&'a ProgramContext<'a>>) -> Self {
+        Self { program, parent }
+    }
+
+    pub fn program(&self) -> &'a CompiledProgram {
+        self.program
+    }
+
+    pub fn get(&self, id: ProgramId) -> Option<&'a CompiledProgram> {
+        if self.program.identity() == id {
+            return Some(self.program);
+        }
+        self.parent?.get(id)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ProgramStore {
     programs: HashMap<ProgramId, Box<CompiledProgram>>,

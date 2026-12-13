@@ -81,8 +81,10 @@ impl ResourceLimits {
         "max_workspace_files",
         "max_workspace_file_octets",
         "max_workspace_octets",
+        "addons",
     ];
     pub const VM_FIRST_LIMIT_OPTION: usize = 4;
+    pub const VM_LIMIT_OPTION_END: usize = 19;
 
     fn tighten(ceiling: u64, requested: VmLimitRequest) -> u64 {
         match requested {
@@ -740,9 +742,12 @@ pub(crate) struct VmRunParts {
     pub(crate) workspace: Handle,
     pub(crate) route: AccountRoute,
     pub(crate) buffer_output: bool,
+    pub(crate) addons: crate::metered::MeteredVec<(Handle, crate::value::Value)>,
 }
 
 pub(crate) struct HomeDisposalParts {
+    pub(crate) addon_values: Vec<(Handle, Value)>,
+    pub(crate) owned_functions: Vec<Handle>,
     pub(crate) module: crate::module::ModuleEnvironment,
     pub(crate) input: crate::input::VirtualInput,
     pub(crate) stdout: crate::output::VirtualStdout,
@@ -751,6 +756,7 @@ pub(crate) struct HomeDisposalParts {
 }
 
 pub(crate) struct VmDisposalParts {
+    pub(crate) addon_values: Vec<(Handle, Value)>,
     pub(crate) program: Option<ProgramId>,
     pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
     pub(crate) input: crate::input::VirtualInput,
@@ -895,6 +901,12 @@ impl<'a> Meter<'a> {
 
     pub(crate) fn swap_route(&mut self, route: &mut AccountRoute) {
         std::mem::swap(&mut self.route, route);
+    }
+
+    pub(crate) fn route_with_home(&self, home: AccountId) -> Result<AccountRoute, Error> {
+        let mut seeds = self.route.accounts.clone();
+        seeds.push(home);
+        self.ledger.route(&seeds)
     }
 
     pub(crate) fn current_limits(&self) -> Result<ResourceLimits, Error> {
@@ -1279,9 +1291,10 @@ impl<'a> Meter<'a> {
         Ok(self.heap.insert(index, Object::Dict(dict), receipt))
     }
 
-    pub fn allocate_function(
+    pub(crate) fn allocate_function(
         &mut self,
         home: CodeIdentity,
+        home_ref: HomeReference,
         definition: u32,
         default_capacity: usize,
         capture_capacity: usize,
@@ -1307,6 +1320,8 @@ impl<'a> Meter<'a> {
         self.ledger.charge(&self.route, requested)?;
         let mut function = FunctionValue {
             home,
+            home_ref,
+            granted_name: None,
             definition,
             defaults: Vec::new(),
             captures: Vec::new(),
@@ -1367,6 +1382,93 @@ impl<'a> Meter<'a> {
             objects: 1,
         };
         Ok(self.heap.insert(index, Object::Function(function), receipt))
+    }
+
+    pub(crate) fn grant_function(
+        &mut self,
+        source: Handle,
+        name: Option<Handle>,
+    ) -> Result<Handle, Error> {
+        let (home, home_ref, definition, defaults, captures, contracts) = {
+            let function = self.function(source)?;
+            (
+                function.home,
+                function.home_ref.clone(),
+                function.definition,
+                function.defaults.len(),
+                function.captures.len(),
+                function.parameter_contracts.len(),
+            )
+        };
+        let output =
+            self.allocate_function(home, home_ref, definition, defaults, captures, contracts)?;
+        let result = (|| {
+            for index in 0..defaults {
+                self.work(1)?;
+                let value = self.function(source)?.defaults[index];
+                self.function_mut(output)?.defaults.push(value);
+            }
+            for index in 0..captures {
+                self.work(1)?;
+                let value = self.function(source)?.captures[index];
+                self.function_mut(output)?.captures.push(value);
+            }
+            for index in 0..contracts {
+                self.work(1)?;
+                let contract = self.function(source)?.parameter_contracts[index];
+                let label = self.function(source)?.parameter_contract_labels[index];
+                let target = self.function_mut(output)?;
+                target.parameter_contracts.push(contract);
+                target.parameter_contract_labels.push(label);
+            }
+            self.work(1)?;
+            let function = self.function(source)?;
+            let return_contract = function.return_contract;
+            let return_label = function.return_contract_label;
+            let target = self.function_mut(output)?;
+            target.return_contract = return_contract;
+            target.return_contract_label = return_label;
+            target.granted_name = name;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.release(output)?;
+            return Err(error);
+        }
+        Ok(output)
+    }
+
+    pub(crate) fn grant_function_for_home(
+        &mut self,
+        source: Handle,
+        name: Option<Handle>,
+        home: &HomeReference,
+    ) -> Result<Handle, Error> {
+        let account = home.state.borrow().account;
+        let mut route = self.ledger.route(&[account])?;
+        self.swap_route(&mut route);
+        let result = self.grant_function(source, name);
+        self.swap_route(&mut route);
+        result
+    }
+
+    pub(crate) fn own_home_function(
+        &mut self,
+        home: &HomeReference,
+        handle: Handle,
+    ) -> Result<(), Error> {
+        if !home.state.borrow().alive {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM home has been disposed",
+            ));
+        }
+        let account = home.state.borrow().account;
+        let mut route = self.ledger.route(&[account])?;
+        self.swap_route(&mut route);
+        let result = home.state.borrow_mut().owned_functions.push(handle, self);
+        self.swap_route(&mut route);
+        result
     }
 
     pub fn allocate_schema(&mut self, field_capacity: usize) -> Result<Handle, Error> {
@@ -2184,6 +2286,7 @@ impl<'a> Meter<'a> {
     pub(crate) fn allocate_home(
         &mut self,
         code: CodeIdentity,
+        program: Option<ProgramId>,
         workspace: Option<Handle>,
     ) -> Result<HomeReference, Error> {
         let account = self.current_account();
@@ -2201,7 +2304,9 @@ impl<'a> Meter<'a> {
             bytes: HOME_OVERHEAD_BYTES,
             objects: 1,
         };
-        let state = std::rc::Rc::new(std::cell::RefCell::new(Home::new(account, code, workspace)));
+        let state = std::rc::Rc::new(std::cell::RefCell::new(Home::new(
+            account, code, program, workspace,
+        )));
         let handle = self.heap.insert(
             index,
             Object::Home(HomeObject::new(std::rc::Rc::clone(&state))),
@@ -2227,8 +2332,16 @@ impl<'a> Meter<'a> {
             return Err(Error::internal("home is already detached"));
         }
         state.alive = false;
+        state.program = None;
         let code = state.code;
+        let (addon_values, addon_receipt) = std::mem::take(&mut state.addons).into_parts();
+        let (owned_functions, receipt) = std::mem::take(&mut state.owned_functions).into_parts();
+        for receipt in [addon_receipt, receipt].into_iter().flatten() {
+            self.release_scratch(receipt);
+        }
         Ok(HomeDisposalParts {
+            addon_values,
+            owned_functions,
             module: std::mem::replace(
                 &mut state.module,
                 crate::module::ModuleEnvironment::new(code),
@@ -2257,6 +2370,7 @@ impl<'a> Meter<'a> {
             input: crate::input::VirtualInput::default(),
             workspace: None,
             buffer_output: true,
+            addons: crate::metered::MeteredVec::default(),
         };
         if vm.source.bytes.try_reserve_exact(source_capacity).is_err() {
             self.ledger.rollback(&self.route, requested);
@@ -2367,6 +2481,7 @@ impl<'a> Meter<'a> {
         child: AccountId,
         program: crate::compiler::CompiledProgram,
         detached_workspace: Option<Handle>,
+        addons: crate::metered::MeteredVec<(Handle, crate::value::Value)>,
     ) -> Result<(), Error> {
         let workspace = match detached_workspace {
             Some(workspace) => self.consume_workspace_for_vm(workspace, child),
@@ -2393,6 +2508,7 @@ impl<'a> Meter<'a> {
         vm.child_account = Some(child);
         vm.program = Some(program);
         vm.workspace = Some(workspace);
+        vm.addons = addons;
         vm.state = VmState::Ready;
         Ok(())
     }
@@ -2524,6 +2640,7 @@ impl<'a> Meter<'a> {
             workspace,
             route,
             buffer_output: vm.buffer_output,
+            addons: std::mem::take(&mut vm.addons),
         })
     }
 
@@ -2609,6 +2726,13 @@ impl<'a> Meter<'a> {
     }
 
     pub(crate) fn detach_vm(&mut self, handle: Handle) -> Result<VmDisposalParts, Error> {
+        let (addon_values, addon_receipt) = {
+            let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+            std::mem::take(&mut vm.addons).into_parts()
+        };
+        if let Some(receipt) = addon_receipt {
+            self.release_scratch(receipt);
+        }
         let (vm, receipt) = self.heap.vm_with_receipt_mut(handle)?;
         if vm.state == VmState::Disposed {
             return Err(Error::internal("VM is already detached"));
@@ -2622,6 +2746,7 @@ impl<'a> Meter<'a> {
         self.ledger.release_bytes(&receipt.route, released_bytes);
         receipt.bytes = VM_OVERHEAD_BYTES;
         Ok(VmDisposalParts {
+            addon_values,
             program: vm.program.take(),
             execution: vm.execution.take(),
             input: std::mem::take(&mut vm.input),

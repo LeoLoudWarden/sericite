@@ -1,0 +1,206 @@
+use sericite_core::Kernel;
+use sericite_core::accounting::ResourceLimits;
+use sericite_core::compiler::CompileLimits;
+use sericite_core::engine::EngineRoots;
+use sericite_core::error::{Error, ErrorKind, ResourceKind};
+use sericite_core::job::Progress;
+use sericite_core::session::{HostSession, SessionView};
+use sericite_core::vm::RegisterVm;
+
+fn execute(source: &str) -> Result<SessionView, Error> {
+    execute_with_limits(source, ResourceLimits::default())
+}
+
+fn execute_with_limits(source: &str, limits: ResourceLimits) -> Result<SessionView, Error> {
+    let mut session = HostSession::new(source, limits, CompileLimits::default(), false)?;
+    let result = session.resume();
+    match result {
+        Ok(()) => session.view(),
+        Err(error) => {
+            let view = session.dispose()?;
+            assert_eq!(
+                view.live_heap_bytes,
+                0,
+                "{error:?}; stdout={:?}",
+                String::from_utf8_lossy(&view.stdout)
+            );
+            Err(error)
+        }
+    }
+}
+
+#[test]
+fn addon_retains_shared_definition_environment() {
+    let view = execute(
+        "count = 0\ndef increment():\n    global count\n    count += 1\n    return count\nvm = VM(\"from __addon__ import increment\\nprint(increment())\\nprint(increment())\", addons={'increment': increment})\nprint(vm.run(), end='')\nprint(count)\n",
+    )
+    .unwrap();
+    assert_eq!(view.stdout, b"1\n2\n2\n");
+}
+
+#[test]
+fn closures_and_regranting_keep_original_home() {
+    let direct = execute("base = 10\ndef make(x):\n    def add(y):\n        return base + x + y\n    return add\nf = make(5)\nprint(f(2))\n").unwrap();
+    assert_eq!(direct.stdout, b"17\n");
+    let child = "from __addon__ import make\nbase = 1000\nf = make(5)\nprint(f(2))\ngrandchild = VM(\"from __addon__ import f\\nprint(f(3))\", addons={'f': f})\nprint(grandchild.run())";
+    let source = format!(
+        "base = 10\ndef make(x):\n    def add(y):\n        return base + x + y\n    return add\nsub = VM({child:?}, addons={{'make': make}})\nprint(sub.run())"
+    );
+    let view = execute(&source).unwrap();
+    assert_eq!(view.stdout, b"17\n18\n\n\n");
+}
+
+#[test]
+fn missing_export_and_invalid_addon_tables_fail_without_leaks() {
+    let error = execute("vm = VM('from __addon__ import missing')\nvm.run()\n").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ImportError);
+    for source in [
+        "vm = VM('', addons=1)\n",
+        "def f():\n    return 1\nvm = VM('', addons={'bad-name': f})\n",
+        "vm = VM('', addons={'value': 1})\n",
+        "def f():\n    return 1\nvm = VM(1, addons={'f': f})\n",
+        "def f():\n    return 1\nvm = VM(addons={'f': f})\n",
+    ] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TypeError);
+    }
+}
+
+fn capture_program(max_work: Option<u64>) -> Result<SessionView, Error> {
+    let source = "box = [None]\ndef capture(value):\n    box[0] = value\na = VM(\"from __addon__ import capture\\ndef f():\\n    return 1\\ncapture(f)\", addons={'capture': capture}, max_work=-1)\na.run()\nbefore_b = True\nb = VM(\"from __addon__ import f\\nprint(f())\", addons={'f': box[0]})\nprint(b.run(), end='')\n";
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_work: None,
+        ..ResourceLimits::default()
+    });
+    let root = kernel.root();
+    let program = kernel.compile_root(root, source, CompileLimits::default())?;
+    let route = kernel.route(&[root])?;
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter)?;
+    while vm.register(&program, "before_b").is_none() {
+        vm.step(&program, &mut meter)?;
+    }
+    let required = meter.account_work(1)?;
+    vm.dispose(&mut meter)?;
+    program.dispose(&mut meter)?;
+    assert_eq!(meter.live_heap_bytes(root)?, 0);
+    drop(meter);
+    if max_work.is_none() {
+        let source = source.replace("before_b = True\n", "");
+        let mut session = HostSession::new(
+            &source,
+            ResourceLimits {
+                max_work: None,
+                ..ResourceLimits::default()
+            },
+            CompileLimits::default(),
+            false,
+        )?;
+        session.resume()?;
+        return session.view();
+    }
+    let source = source.replace("max_work=-1", &format!("max_work={required}"));
+    execute_with_limits(&source, ResourceLimits::default())
+}
+
+#[test]
+fn sibling_home_and_caller_limits_are_independent() {
+    let view = capture_program(None).unwrap();
+    assert_eq!(view.stdout, b"1\n");
+    let error = capture_program(Some(0)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted, "{error:?}");
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    assert_eq!(error.account, Some(1));
+}
+
+#[test]
+fn escaped_function_remains_valid_after_home_dispose() {
+    let source = "box = [None]\ndef capture(value):\n    box[0] = value\na = VM(\"from __addon__ import capture\\ndef f():\\n    return 1\\ncapture(f)\", addons={'capture': capture})\na.run()\na.dispose()\n";
+    let mut session = HostSession::new(
+        source,
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.resume().unwrap();
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn disposed_home_is_rejected_cleanly() {
+    let source = "box = [None]\ndef capture(value):\n    box[0] = value\na = VM(\"from __addon__ import capture\\ndef f():\\n    return 1\\ncapture(f)\", addons={'capture': capture})\na.run()\na.dispose()\nb = VM(\"from __addon__ import f\\nf()\", addons={'f': box[0]})\nb.run()\n";
+    let error = execute(source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::RuntimeError, "{error:?}");
+}
+
+#[test]
+fn foreign_frames_use_grant_name_and_hide_definition_lines() {
+    let view = execute(
+        "def fail():\n    global definition_only_name\n    return definition_only_name\nvm = VM(\"from __addon__ import fail as public\\ntry:\\n    public()\\nexcept name_error as error:\\n    for frame in error.frames:\\n        print(frame.function, frame.line)\", addons={'fail': fail})\nprint(vm.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(view.stdout, b"<module> 3\nfail None\n");
+}
+
+#[test]
+fn addon_table_and_shared_globals_survive_exec() {
+    let view = execute(
+        "count = 0\ndef increment():\n    global count\n    count += 1\n    return count\nvm = VM('from __addon__ import increment', addons={'increment': increment})\nvm.run()\nprint(vm.exec('print(increment())'), end='')\nprint(vm.exec('print(increment())'), end='')\nprint(count)\n",
+    )
+    .unwrap();
+    assert_eq!(view.stdout, b"1\n2\n2\n");
+}
+
+#[test]
+fn addon_frames_and_programs_survive_collection_at_every_slice() {
+    let source = "base = 10\ndef make(x):\n    def add(y):\n        return base + x + y\n    return add\nvm = VM(\"from __addon__ import make\\nf = make(5)\\nprint(f(2))\", addons={'make': make})\nprint(vm.run(), end='')\nprint(vm.exec('print(f(2))'), end='')\n";
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    loop {
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        drop(meter);
+        let mut roots = EngineRoots::default();
+        roots.add_session(&program, &vm);
+        kernel.run_collection(&roots).unwrap();
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(vm.stdout().bytes(), b"17\n17\n");
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn disposing_during_addon_vm_creation_releases_every_wrapper() {
+    let source = "def f():\n    return 1\nvm = VM('pass', addons={'f': f})\n";
+    for slices in 0..64 {
+        let mut session = HostSession::new(
+            source,
+            ResourceLimits::default(),
+            CompileLimits::default(),
+            false,
+        )
+        .unwrap();
+        for _ in 0..slices {
+            if session.view().unwrap().done {
+                break;
+            }
+            session.step().unwrap();
+        }
+        assert_eq!(
+            session.dispose().unwrap().live_heap_bytes,
+            0,
+            "slice {slices}"
+        );
+    }
+}

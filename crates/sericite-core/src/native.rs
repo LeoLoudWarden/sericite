@@ -9,10 +9,10 @@ use crate::heap::{Handle, StringValue, VmState};
 use crate::input::{FeedBatchJob, FeedInputJob, InputJob, VirtualInput};
 use crate::isa::{NATIVE_MISSING_ARGUMENT, NativeFunction, NativeMethod};
 use crate::job::Progress;
-use crate::metered::CreatedObjects;
+use crate::metered::{CreatedObjects, MeteredVec};
 use crate::module::ModuleEnvironment;
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
-use crate::program::{ProgramId, ProgramStore};
+use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::record::{UnwrapJob, WrapJob};
 use crate::trace::Trace;
 use crate::value::{ReturnPayload, SequenceKind, Value};
@@ -134,9 +134,13 @@ impl VmDriveJob {
         }
     }
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+    fn step(
+        &mut self,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
         match self {
-            Self::Run(job) => job.step(meter),
+            Self::Run(job) => job.step(context, meter),
             Self::Stdout(job) => job.step(meter),
         }
     }
@@ -203,9 +207,13 @@ impl VmRunInputsJob {
         Ok(true)
     }
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+    fn step(
+        &mut self,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
         if let Some(drive) = &mut self.drive {
-            let result = drive.step(meter);
+            let result = drive.step(context, meter);
             if result.is_err() {
                 self.drive = None;
             }
@@ -289,8 +297,9 @@ impl VmRunJob {
         let input = parts.input;
         let workspace = parts.workspace;
         let buffer_output = parts.buffer_output;
+        let addons = parts.addons;
         let mut route = parts.route;
-        let execution = match execution {
+        let mut execution = match execution {
             Some(mut execution) => {
                 execution.set_buffer_output(buffer_output);
                 execution.restore_input(input);
@@ -321,6 +330,12 @@ impl VmRunJob {
                 }
             }
         };
+        if addons.has_receipt() || !addons.is_empty() {
+            execution
+                .as_deref_mut()
+                .ok_or_else(|| Error::internal("VM execution is missing"))?
+                .install_addons(addons, meter)?;
+        }
         Ok(Self {
             target,
             route,
@@ -460,7 +475,11 @@ impl VmRunJob {
         result
     }
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+    fn step(
+        &mut self,
+        caller: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
         if self.reader.is_some() {
             return self.step_output(meter);
         }
@@ -473,10 +492,14 @@ impl VmRunJob {
                 .execution
                 .as_mut()
                 .ok_or_else(|| Error::internal("VM execution is missing"))?;
-            let program = meter.take_program(id)?;
-            let progress = execution.step(&program, meter);
-            meter.restore_program(program);
-            progress
+            if let Some(program) = caller.get(id) {
+                execution.step_with_context(program, Some(caller), meter)
+            } else {
+                let program = meter.take_program(id)?;
+                let progress = execution.step_with_context(&program, Some(caller), meter);
+                meter.restore_program(program);
+                progress
+            }
         };
         meter.swap_route(&mut self.route);
         match progress {
@@ -651,6 +674,9 @@ impl VmExecJob {
             parts.workspace,
             meter,
         )?;
+        if parts.addons.has_receipt() || !parts.addons.is_empty() {
+            execution.install_addons(parts.addons, meter)?;
+        }
         if let Some(old_execution) = old_execution {
             old_execution.dispose(meter)?;
         }
@@ -723,9 +749,13 @@ impl VmExecJob {
         Ok(())
     }
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+    fn step(
+        &mut self,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
         if let Some(run) = &mut self.run {
-            let result = run.step(meter);
+            let result = run.step(context, meter);
             if result.is_err() {
                 self.run = None;
             }
@@ -859,18 +889,21 @@ enum NativePhase {
         detached_workspace: Option<Handle>,
         release_source: bool,
         resource_limits: ResourceLimits,
+        addons: MeteredVec<(Handle, Value)>,
     },
     ReadVmEntry {
         job: WorkspaceQueryJob,
         workspace: Handle,
         buffer_output: bool,
         resource_limits: ResourceLimits,
+        addons: MeteredVec<(Handle, Value)>,
     },
     CompileVm {
         source: StringValue,
         output: Handle,
         detached_workspace: Option<Handle>,
         resource_limits: ResourceLimits,
+        addons: MeteredVec<(Handle, Value)>,
     },
     RunVm(VmRunJob),
     RunVmInputs(VmRunInputsJob),
@@ -898,6 +931,13 @@ enum NativePhase {
         target: Handle,
     },
     Ready(Value),
+}
+
+fn trace_addons(addons: &MeteredVec<(Handle, Value)>, visitor: &mut dyn FnMut(Handle)) {
+    for (name, value) in addons.iter() {
+        name.trace_handles(visitor);
+        value.trace_handles(visitor);
+    }
 }
 
 #[derive(Debug)]
@@ -943,7 +983,7 @@ impl NativeCallJob {
         meter: &mut Meter<'_>,
     ) -> Result<ResourceLimits, Error> {
         let mut limits = meter.current_limits()?;
-        for option in ResourceLimits::VM_FIRST_LIMIT_OPTION..ResourceLimits::VM_OPTION_NAMES.len() {
+        for option in ResourceLimits::VM_FIRST_LIMIT_OPTION..ResourceLimits::VM_LIMIT_OPTION_END {
             let Some(value) = Self::optional_argument(arguments, registers, option)? else {
                 continue;
             };
@@ -981,12 +1021,125 @@ impl NativeCallJob {
         Ok(limits)
     }
 
+    fn release_addons(addons: &mut MeteredVec<(Handle, Value)>, meter: &mut Meter<'_>) {
+        for (_, value) in addons.iter() {
+            let _ = meter.release_value(*value);
+        }
+        addons.release(meter);
+    }
+
+    fn addons(
+        arguments: &[u32],
+        registers: &[Option<Value>],
+        home: Option<(
+            &crate::home::HomeReference,
+            &CompiledProgram,
+            &[Option<Value>],
+        )>,
+        meter: &mut Meter<'_>,
+    ) -> Result<MeteredVec<(Handle, Value)>, Error> {
+        let Some(value) = Self::optional_argument(arguments, registers, 19)? else {
+            return Ok(MeteredVec::default());
+        };
+        let source = value
+            .as_dict()
+            .ok_or_else(|| Error::type_error("VM option addons must be a dict"))?;
+        let mut exports = MeteredVec::with_capacity(meter.dict(source)?.entries.len(), meter)?;
+        let result = (|| {
+            for index in 0..meter.dict(source)?.entries.len() {
+                meter.work(1)?;
+                let entry = &meter.dict(source)?.entries[index];
+                let name = entry.key;
+                let target = entry.value;
+                let name_handle = name
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("VM addon names must be strings"))?;
+                let bytes = &meter.string(name_handle)?.bytes;
+                let valid = !bytes.starts_with(b"__")
+                    && bytes
+                        .first()
+                        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+                    && bytes.get(1..).is_some_and(|rest| {
+                        rest.iter()
+                            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                    });
+                if !valid {
+                    return Err(Error::type_error("invalid VM addon name"));
+                }
+                let function = target
+                    .as_function()
+                    .ok_or_else(|| Error::type_error("VM addons must contain functions"))?;
+                let source_home = meter.function(function)?.home_ref.clone();
+                if !source_home.state.borrow().module_shared {
+                    let Some((calling_home, program, root_registers)) = home else {
+                        return Err(Error::new(
+                            ErrorKind::RuntimeError,
+                            "addon definition home is not available",
+                        ));
+                    };
+                    if source_home.handle != calling_home.handle
+                        || !source_home.state.borrow().alive
+                    {
+                        return Err(Error::new(
+                            ErrorKind::RuntimeError,
+                            "addon definition home is not available",
+                        ));
+                    }
+                    let environment = {
+                        let state = source_home.state.borrow();
+                        ModuleEnvironment::prepare_exec(
+                            Some((program, &state.module, root_registers)),
+                            program,
+                            meter,
+                        )?
+                    };
+                    let mut state = source_home.state.borrow_mut();
+                    let mut previous = std::mem::replace(&mut state.module, environment);
+                    previous.release_unused(meter);
+                    state.module_shared = true;
+                }
+                let granted = meter.grant_function(function, Some(name_handle))?;
+                exports.push((name_handle, Value::Function(granted)), meter)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            Self::release_addons(&mut exports, meter);
+            return Err(error);
+        }
+        Ok(exports)
+    }
+
     pub fn call(
         function: NativeFunction,
         diagnostic_label: Option<u32>,
         arguments: &[u32],
         registers: &[Option<Value>],
         arguments_valid: bool,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        Self::call_with_home(
+            function,
+            diagnostic_label,
+            arguments,
+            registers,
+            arguments_valid,
+            None,
+            meter,
+        )
+    }
+
+    pub(crate) fn call_with_home(
+        function: NativeFunction,
+        diagnostic_label: Option<u32>,
+        arguments: &[u32],
+        registers: &[Option<Value>],
+        arguments_valid: bool,
+        home: Option<(
+            &crate::home::HomeReference,
+            &CompiledProgram,
+            &[Option<Value>],
+        )>,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         meter.work(1)?;
@@ -1018,70 +1171,83 @@ impl NativeCallJob {
                     .transpose()?
                     .unwrap_or(true);
                 let resource_limits = Self::vm_limits(arguments, registers, meter)?;
-                if source.is_some() == entry_file.is_some() {
-                    return Err(Error::type_error(
-                        "VM requires exactly one of source and entry_file",
-                    ));
+                let mut addons = Self::addons(arguments, registers, home, meter)?;
+                let prepared = (|| {
+                    if source.is_some() == entry_file.is_some() {
+                        return Err(Error::type_error(
+                            "VM requires exactly one of source and entry_file",
+                        ));
+                    }
+                    if entry_file.is_some() && detached_workspace.is_none() {
+                        return Err(Error::type_error("VM entry_file requires fs"));
+                    }
+                    meter.work(
+                        usize::from(source.is_some()) as u64
+                            + usize::from(entry_file.is_some()) as u64
+                            + usize::from(detached_workspace.is_some()) as u64
+                            + usize::from(buffer_option.is_some()) as u64,
+                    )?;
+                    let detached_workspace = detached_workspace
+                        .map(|value| {
+                            value
+                                .as_vfs()
+                                .ok_or_else(|| Error::type_error("VM fs must be a VFS"))
+                        })
+                        .transpose()?;
+                    if let Some(workspace) = detached_workspace {
+                        meter.require_detached_workspace(workspace)?;
+                    }
+                    if let Some(source) = source {
+                        let source = source
+                            .as_string()
+                            .ok_or_else(|| Error::type_error("VM source must be a string"))?;
+                        let source_value = meter.string(source)?;
+                        let capacity = source_value.bytes.len();
+                        let codepoints = source_value.len();
+                        let output = meter.allocate_vm(capacity)?;
+                        meter.set_vm_buffer_output(output, buffer_output)?;
+                        meter.vm_source_mut(output)?.codepoints = codepoints;
+                        Ok(Self {
+                            phase: NativePhase::CreateVm {
+                                source,
+                                output,
+                                position: 0,
+                                detached_workspace,
+                                release_source: false,
+                                resource_limits,
+                                addons: std::mem::take(&mut addons),
+                            },
+                            finished: false,
+                            waiting_input: false,
+                            workspace_override: None,
+                        })
+                    } else {
+                        let path = entry_file
+                            .expect("entry presence was checked")
+                            .as_string()
+                            .ok_or_else(|| Error::type_error("VM entry_file must be a string"))?;
+                        Ok(Self {
+                            phase: NativePhase::ReadVmEntry {
+                                job: WorkspaceQueryJob::new(
+                                    WorkspaceQueryKind::ReadFile,
+                                    path,
+                                    meter,
+                                )?,
+                                workspace: detached_workspace.expect("entry workspace was checked"),
+                                buffer_output,
+                                resource_limits,
+                                addons: std::mem::take(&mut addons),
+                            },
+                            finished: false,
+                            waiting_input: false,
+                            workspace_override: None,
+                        })
+                    }
+                })();
+                if prepared.is_err() {
+                    Self::release_addons(&mut addons, meter);
                 }
-                if entry_file.is_some() && detached_workspace.is_none() {
-                    return Err(Error::type_error("VM entry_file requires fs"));
-                }
-                meter.work(
-                    usize::from(source.is_some()) as u64
-                        + usize::from(entry_file.is_some()) as u64
-                        + usize::from(detached_workspace.is_some()) as u64
-                        + usize::from(buffer_option.is_some()) as u64,
-                )?;
-                let detached_workspace = detached_workspace
-                    .map(|value| {
-                        value
-                            .as_vfs()
-                            .ok_or_else(|| Error::type_error("VM fs must be a VFS"))
-                    })
-                    .transpose()?;
-                if let Some(workspace) = detached_workspace {
-                    meter.require_detached_workspace(workspace)?;
-                }
-                if let Some(source) = source {
-                    let source = source
-                        .as_string()
-                        .ok_or_else(|| Error::type_error("VM source must be a string"))?;
-                    let source_value = meter.string(source)?;
-                    let capacity = source_value.bytes.len();
-                    let codepoints = source_value.len();
-                    let output = meter.allocate_vm(capacity)?;
-                    meter.set_vm_buffer_output(output, buffer_output)?;
-                    meter.vm_source_mut(output)?.codepoints = codepoints;
-                    Ok(Self {
-                        phase: NativePhase::CreateVm {
-                            source,
-                            output,
-                            position: 0,
-                            detached_workspace,
-                            release_source: false,
-                            resource_limits,
-                        },
-                        finished: false,
-                        waiting_input: false,
-                        workspace_override: None,
-                    })
-                } else {
-                    let path = entry_file
-                        .expect("entry presence was checked")
-                        .as_string()
-                        .ok_or_else(|| Error::type_error("VM entry_file must be a string"))?;
-                    Ok(Self {
-                        phase: NativePhase::ReadVmEntry {
-                            job: WorkspaceQueryJob::new(WorkspaceQueryKind::ReadFile, path, meter)?,
-                            workspace: detached_workspace.expect("entry workspace was checked"),
-                            buffer_output,
-                            resource_limits,
-                        },
-                        finished: false,
-                        waiting_input: false,
-                        workspace_override: None,
-                    })
-                }
+                prepared
             }
             NativeFunction::Vfs => {
                 if !arguments.is_empty() {
@@ -1539,23 +1705,33 @@ impl NativeCallJob {
                 source,
                 output,
                 detached_workspace,
+                addons,
                 ..
             } => {
                 source.trace_handles(visitor);
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
+                trace_addons(addons, visitor);
             }
-            NativePhase::ReadVmEntry { job, workspace, .. } => {
+            NativePhase::ReadVmEntry {
+                job,
+                workspace,
+                addons,
+                ..
+            } => {
                 job.trace_handles(visitor);
                 workspace.trace_handles(visitor);
+                trace_addons(addons, visitor);
             }
             NativePhase::CompileVm {
                 output,
                 detached_workspace,
+                addons,
                 ..
             } => {
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
+                trace_addons(addons, visitor);
             }
             NativePhase::RunVm(job) => job.target.trace_handles(visitor),
             NativePhase::RunVmInputs(job) => job.trace_handles(visitor),
@@ -1590,17 +1766,31 @@ impl NativeCallJob {
                 source,
                 output,
                 release_source,
+                mut addons,
                 ..
             } => {
                 let result = meter.release(output);
+                Self::release_addons(&mut addons, meter);
                 if release_source {
                     result.and(meter.release(source))
                 } else {
                     result
                 }
             }
-            NativePhase::ReadVmEntry { job, .. } => job.abort(meter),
-            NativePhase::CompileVm { output, .. } => meter.release(output),
+            NativePhase::ReadVmEntry {
+                job, mut addons, ..
+            } => {
+                let result = job.abort(meter);
+                Self::release_addons(&mut addons, meter);
+                result
+            }
+            NativePhase::CompileVm {
+                output, mut addons, ..
+            } => {
+                let result = meter.release(output);
+                Self::release_addons(&mut addons, meter);
+                result
+            }
             NativePhase::RunVm(job) => job.abort(meter),
             NativePhase::RunVmInputs(job) => job.abort(meter),
             NativePhase::ReadVmStdout(job) => job.abort(meter),
@@ -1637,6 +1827,18 @@ impl NativeCallJob {
         workspace: Handle,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<ReturnPayload>, Error> {
+        let context = ProgramContext::new(program, None);
+        self.step_with_context(program, &context, input, workspace, meter)
+    }
+
+    pub(crate) fn step_with_context(
+        &mut self,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        input: &mut VirtualInput,
+        workspace: Handle,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<ReturnPayload>, Error> {
         if self.finished {
             return Err(Error::internal("native call job has already finished"));
         }
@@ -1661,6 +1863,7 @@ impl NativeCallJob {
                 detached_workspace,
                 release_source,
                 resource_limits,
+                ref mut addons,
             } => {
                 let prepared = {
                     let source = meter.string(source)?;
@@ -1680,6 +1883,7 @@ impl NativeCallJob {
                         output,
                         detached_workspace,
                         resource_limits,
+                        addons: std::mem::take(addons),
                     };
                     return Ok(Progress::Continue);
                 };
@@ -1695,6 +1899,7 @@ impl NativeCallJob {
                     detached_workspace,
                     release_source,
                     resource_limits,
+                    addons: std::mem::take(addons),
                 };
                 Ok(Progress::Continue)
             }
@@ -1703,6 +1908,7 @@ impl NativeCallJob {
                 workspace: detached_workspace,
                 buffer_output,
                 resource_limits,
+                ref mut addons,
             } => match job.step(detached_workspace, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(Value::String(source)) => {
@@ -1720,6 +1926,7 @@ impl NativeCallJob {
                         detached_workspace: Some(detached_workspace),
                         release_source: true,
                         resource_limits,
+                        addons: std::mem::take(addons),
                     };
                     Ok(Progress::Continue)
                 }
@@ -1730,17 +1937,25 @@ impl NativeCallJob {
                 output,
                 detached_workspace,
                 resource_limits,
+                ref mut addons,
             } => {
                 let text = std::str::from_utf8(&source.bytes)
                     .map_err(|_| Error::internal("VM source is not valid UTF-8"))?;
                 let (child, program) =
                     meter.compile_nested(text, CompileLimits::default(), resource_limits)?;
                 let source = std::mem::take(source);
-                meter.complete_vm_create(output, source, child, program, detached_workspace)?;
+                meter.complete_vm_create(
+                    output,
+                    source,
+                    child,
+                    program,
+                    detached_workspace,
+                    std::mem::take(addons),
+                )?;
                 self.phase = NativePhase::Ready(Value::Vm(output));
                 Ok(Progress::Continue)
             }
-            NativePhase::RunVm(ref mut job) => match job.step(meter) {
+            NativePhase::RunVm(ref mut job) => match job.step(context, meter) {
                 Ok(Progress::Continue) => Ok(Progress::Continue),
                 Ok(Progress::Done(value)) => {
                     self.finished = true;
@@ -1751,7 +1966,7 @@ impl NativeCallJob {
                     Err(error)
                 }
             },
-            NativePhase::RunVmInputs(ref mut job) => match job.step(meter)? {
+            NativePhase::RunVmInputs(ref mut job) => match job.step(context, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
@@ -1765,7 +1980,7 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
-            NativePhase::ExecVm(ref mut job) => match job.step(meter)? {
+            NativePhase::ExecVm(ref mut job) => match job.step(context, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
@@ -1920,23 +2135,33 @@ impl NativeCallJob {
                 source,
                 output,
                 detached_workspace,
+                addons,
                 ..
             } => {
                 source.trace_handles(visitor);
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
+                trace_addons(addons, visitor);
             }
-            NativePhase::ReadVmEntry { job, workspace, .. } => {
+            NativePhase::ReadVmEntry {
+                job,
+                workspace,
+                addons,
+                ..
+            } => {
                 job.trace_handles(visitor);
                 workspace.trace_handles(visitor);
+                trace_addons(addons, visitor);
             }
             NativePhase::CompileVm {
                 output,
                 detached_workspace,
+                addons,
                 ..
             } => {
                 output.trace_handles(visitor);
                 detached_workspace.trace_handles(visitor);
+                trace_addons(addons, visitor);
             }
             NativePhase::RunVm(job) => job.trace_with(programs, visitor),
             NativePhase::RunVmInputs(job) => job.trace_with(programs, visitor),

@@ -169,6 +169,14 @@ impl DisposalJob {
             let parts = meter.detach_home(handle)?;
             self.report.bytes += parts.released_bytes;
             self.report.objects += 1;
+            for (_, value) in parts.addon_values {
+                if let Some(handle) = value.as_handle() {
+                    self.queue.object(handle)?;
+                }
+            }
+            for function in parts.owned_functions {
+                self.queue.object(function)?;
+            }
             self.queue.module(parts.module)?;
             self.queue.input(parts.input)?;
             self.queue.stdout(parts.stdout)?;
@@ -187,6 +195,11 @@ impl DisposalJob {
                 self.report.bytes += parts.released_bytes;
                 if let Some(account) = parts.child_account {
                     self.queue.retire(account)?;
+                }
+                for (_, value) in parts.addon_values {
+                    if let Some(handle) = value.as_handle() {
+                        self.queue.object(handle)?;
+                    }
                 }
                 if let Some(program) = parts.program {
                     self.queue.program(meter.take_program(program)?)?;
@@ -549,8 +562,11 @@ impl DisposalJob {
                         self.release_receipt(receipt, meter);
                     }
                     self.queue.execution(execution)?;
-                } else if let Some(frame) = execution.detach_caller() {
+                } else if let Some(mut frame) = execution.detach_caller() {
                     self.queue.execution(execution)?;
+                    if let Some(home) = frame.home.take() {
+                        self.queue.object(home.handle)?;
+                    }
                     let queue = &mut self.queue;
                     frame.abort(&mut Meter::new_deferred(
                         &mut *meter.ledger,
@@ -595,12 +611,20 @@ impl DisposalJob {
         Ok(Progress::Continue)
     }
 
-    fn required_spare(&self) -> usize {
+    fn required_spare(&self, meter: &Meter<'_>) -> usize {
         if self.initial.is_some() {
             return 4;
         }
         match self.queue.parts.last() {
-            Some(DisposalPart::Object(_)) => 4,
+            Some(DisposalPart::Object(handle)) => match meter.heap.object(*handle) {
+                Ok(crate::heap::Object::Home(home)) => {
+                    let home = home.state();
+                    let home = home.borrow();
+                    6 + home.owned_functions.len() + home.addons.len()
+                }
+                Ok(crate::heap::Object::Vm(vm)) => 4 + vm.addons.len(),
+                _ => 4,
+            },
             Some(DisposalPart::Program(_)) => 2,
             Some(DisposalPart::Execution(execution)) => 64 + execution.disposal_created_hint(),
             Some(
@@ -619,8 +643,6 @@ impl DisposalJob {
         kernel: &mut Kernel,
     ) -> Result<Progress<DisposalReport>, EngineError> {
         self.queue.scratch = Some(Rc::clone(&kernel.engine.scratch));
-        let spare = self.required_spare();
-        self.queue.ensure_spare(spare)?;
         let root = kernel.root();
         let route = kernel.ledger.route(&[root])?;
         let mut meter = Meter::new(
@@ -629,6 +651,8 @@ impl DisposalJob {
             &mut kernel.programs,
             route,
         );
+        let spare = self.required_spare(&meter);
+        self.queue.ensure_spare(spare)?;
         self.step(&mut meter)
     }
 

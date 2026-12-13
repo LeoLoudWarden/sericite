@@ -964,6 +964,7 @@ struct ExceptClause {
 
 #[derive(Debug)]
 enum StatementKind {
+    ImportAddon(Vec<(String, String)>),
     Assignment {
         target: Target,
         value: Expression,
@@ -2433,6 +2434,52 @@ impl Parser<'_, '_, '_, '_> {
         Ok(Statement { kind, line })
     }
 
+    fn parse_addon_import(&mut self) -> Result<StatementKind, Error> {
+        self.advance();
+        if !self.keyword("__addon__") {
+            return Err(Error::syntax("only from __addon__ imports are supported"));
+        }
+        self.advance();
+        if !self.keyword("import") {
+            return Err(Error::syntax("expected import after from __addon__"));
+        }
+        self.advance();
+        let mut bindings = Vec::new();
+        loop {
+            if self.token().kind != TokenKind::Name {
+                return Err(Error::syntax("expected an addon export name"));
+            }
+            let exported = self.text(self.token()).to_owned();
+            if exported.starts_with("__") || !Self::target_name_allowed(&exported) {
+                return Err(Error::syntax("invalid addon export name"));
+            }
+            self.advance();
+            let mut local = exported.clone();
+            if self.keyword("as") {
+                self.advance();
+                if self.token().kind != TokenKind::Name {
+                    return Err(Error::syntax("expected an addon import alias"));
+                }
+                local = self.text(self.token()).to_owned();
+                if !Self::target_name_allowed(&local) {
+                    return Err(Error::syntax("invalid addon import alias"));
+                }
+                self.advance();
+            }
+            bindings.push((exported, local));
+            if self.token().kind != TokenKind::Comma {
+                break;
+            }
+            self.advance();
+        }
+        if bindings.is_empty() {
+            return Err(Error::syntax("addon import requires at least one name"));
+        }
+        self.finish_statement()?;
+        self.allocate_node(0)?;
+        Ok(StatementKind::ImportAddon(bindings))
+    }
+
     fn parse_statement_kind(&mut self) -> Result<StatementKind, Error> {
         let name = self.token();
         if name.kind == TokenKind::At {
@@ -2447,6 +2494,9 @@ impl Parser<'_, '_, '_, '_> {
         }
         if name.kind != TokenKind::Name {
             return Err(Error::syntax("expected a statement"));
+        }
+        if self.keyword("from") {
+            return self.parse_addon_import();
         }
         if self.keyword("def") {
             return self.parse_def(Vec::new());
@@ -3094,6 +3144,11 @@ impl CodeGenerator<'_, '_> {
         self.code.variables.push(name.to_owned());
         self.code.variable_registers.push(index);
         self.labels.push(None);
+        if let Some(globals) = &mut self.globals {
+            self.session
+                .allocate_temporary(size_of::<(String, u32)>() as u64 + name.len() as u64)?;
+            globals.push((name.to_owned(), index, self.labels[index as usize]));
+        }
         let receipt = self.session.allocate_persistent(
             VARIABLE_SLOT_BYTES + VARIABLE_REGISTER_BYTES + name.len() as u64,
         )?;
@@ -3288,6 +3343,11 @@ impl CodeGenerator<'_, '_> {
     ) -> Result<(), Error> {
         for statement in statements {
             match &statement.kind {
+                StatementKind::ImportAddon(bindings) => {
+                    for (_, local) in bindings {
+                        self.scope_write(usage, local)?;
+                    }
+                }
                 StatementKind::Assignment { target, value } => {
                     self.scope_expression(usage, value)?;
                     self.scope_target(usage, target)?;
@@ -3573,6 +3633,11 @@ impl CodeGenerator<'_, '_> {
     fn predeclare_statements(&mut self, statements: &[Statement]) -> Result<(), Error> {
         for statement in statements {
             match &statement.kind {
+                StatementKind::ImportAddon(bindings) => {
+                    for (_, local) in bindings {
+                        self.declare_variable(local)?;
+                    }
+                }
                 StatementKind::Assignment { target, .. } => self.predeclare_target(target)?,
                 StatementKind::Function { name, .. } | StatementKind::Schema { name, .. } => {
                     self.declare_variable(name)?;
@@ -3709,6 +3774,20 @@ impl CodeGenerator<'_, '_> {
                 }
             }
         }
+    }
+
+    fn addon_name_constant(&mut self, name: &str) -> Result<u32, Error> {
+        self.session.work(1)?;
+        let handle = self.session.allocate_string(name.len())?;
+        for &byte in name.as_bytes() {
+            self.session.work(1)?;
+            self.session.string_mut(handle)?.bytes.push(byte);
+        }
+        self.session.string_mut(handle)?.codepoints = name.chars().count() as u64;
+        self.session.work(1)?;
+        let constant = self.code.constants.len() as u32;
+        self.code.constants.push(Value::String(handle));
+        Ok(constant)
     }
 
     fn parse_string_constant(&mut self, text: &str) -> Result<Handle, Error> {
@@ -4593,6 +4672,19 @@ impl CodeGenerator<'_, '_> {
             parameter_labels.push(label);
         }
         let mut globals = Vec::new();
+        if let Some(root_globals) = &self.globals {
+            for (name, register, label) in root_globals {
+                if self.code.variables.contains(name) {
+                    continue;
+                }
+                self.session
+                    .allocate_temporary(size_of::<(String, u32)>() as u64 + name.len() as u64)?;
+                globals
+                    .try_reserve(1)
+                    .map_err(|_| Error::internal("global binding allocation failed"))?;
+                globals.push((name.clone(), *register, *label));
+            }
+        }
         for (index, (name, register)) in self
             .code
             .variables
@@ -4963,6 +5055,15 @@ impl CodeGenerator<'_, '_> {
     fn statement(&mut self, statement: &Statement) -> Result<(), Error> {
         self.current_line = statement.line;
         match &statement.kind {
+            StatementKind::ImportAddon(bindings) => {
+                for (exported, local) in bindings {
+                    let dst = self
+                        .variable(local)?
+                        .ok_or_else(|| Error::internal("addon import destination is missing"))?;
+                    let name = self.addon_name_constant(exported)?;
+                    self.emit(Instruction::ImportAddon { dst, name })?;
+                }
+            }
             StatementKind::Assignment { target, value } => {
                 let label = self.expression_label(value)?;
                 let value = self.expression(value)?;
@@ -5640,6 +5741,7 @@ fn for_each_read(
     };
     match instruction {
         Instruction::LoadConst { .. }
+        | Instruction::ImportAddon { .. }
         | Instruction::LoadCell { .. }
         | Instruction::LoadGlobal { .. }
         | Instruction::Jump { .. }
@@ -5867,6 +5969,7 @@ fn for_each_definition(
 ) -> Result<(), Error> {
     match instruction {
         Instruction::LoadConst { dst, .. }
+        | Instruction::ImportAddon { dst, .. }
         | Instruction::LoadCell { dst, .. }
         | Instruction::LoadGlobal { dst, .. }
         | Instruction::Move { dst, .. }
@@ -6151,7 +6254,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         receipts,
         loops: Vec::new(),
         comprehension_scopes: Vec::new(),
-        globals: None,
+        globals: Some(Vec::new()),
         outer_scopes: Vec::new(),
         global_declarations: Vec::new(),
         nonlocal_declarations: Vec::new(),

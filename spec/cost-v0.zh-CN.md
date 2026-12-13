@@ -391,6 +391,14 @@ VM 对象保存独立源码缓冲，基础逻辑字节为：
 
 显式 dispose 保留固定 64 字节 tombstone，累计分配和 output 不退款。子执行器先于子程序销毁，嵌套 VM 复用同一增量路径。exec 保留原 Home 固定对象，新执行器准备的临时 Home 在提交时释放；旧 ModuleEnvironment 的收据逐张释放，不重复计入新环境。
 
+### addon 与跨 Home 调用
+
+`VM(addons=...)` 每个表项计调用方 work 1 进行名称和值检查。每个授予包装按默认值、捕获 cell、参数契约各计 work 1，返回契约再计 1；函数对象、参数存储和 addon 表容量沿用普通分配与实际容量收据。首次授予定义 Home 的函数时，以当前 root 和既有绑定准备命名环境，名字比较及保存成本复用 ModuleEnvironment 的公式；重复授予不重建该环境。
+
+`from __addon__ import` 除普通指令入口 work 1 外，每个实际检查的授予名计目标 work 1；缺失导出生成 `import_error`。别名只改变本地绑定和外来诊断显示名，不复制定义环境。函数参数或返回值跨 Home 时按上述包装规则复制元数据，保留原 Home 和捕获 cell，包装及表项归接收方所有并由其增量销毁路径释放。
+
+压入外来帧时，以 caller、定义 home 及全部祖先的去重 AccountRoute 计量和检查限额；弹帧、异常展开和销毁恢复相应 caller 现场。跨 home 全局访问按名字查询定义 ModuleEnvironment，每个实际比较计目标 work 1。外来诊断帧显示授予名或匿名并隐藏定义行号，捕获仍按每帧 work 1 计量。代码按 ProgramId 在 ProgramStore 与当前 ProgramContext 中解析，不把定义方程序复制进调用方 exec 历史。
+
 ### 输入
 
 宿主 trusted 预置 root 输入不直接产生脚本 work；脚本输入结果和 `feed_input` 按实际字节增量构造并计 work。

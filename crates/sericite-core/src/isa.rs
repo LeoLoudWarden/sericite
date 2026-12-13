@@ -166,6 +166,10 @@ pub enum Instruction {
         dst: u32,
         constant: u32,
     },
+    ImportAddon {
+        dst: u32,
+        name: u32,
+    },
     Move {
         dst: u32,
         src: u32,
