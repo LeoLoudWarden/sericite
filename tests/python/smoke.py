@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 
-from sericite_host import WasmHost
+from sericite._wasm.host import WasmHost
 
 
 def main() -> None:

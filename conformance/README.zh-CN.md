@@ -18,7 +18,7 @@ python conformance/run_reference.py
 
 ```bash
 cargo build --release --target wasm32-unknown-unknown -p sericite-core --locked
-uv run --project embedding/python --locked python conformance/run_next.py
+uv run --locked python conformance/run_next.py
 python -m unittest discover -s conformance -p 'test_*.py'
 ```
 

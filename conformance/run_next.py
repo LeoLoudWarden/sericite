@@ -159,9 +159,8 @@ def main() -> int:
     except CaseError as exc:
         print(f"case validation failed: {exc}", file=sys.stderr)
         return 2
-    sys.path.insert(0, str(ROOT / "embedding" / "python"))
     try:
-        from sericite_host import WasmHost
+        from sericite._wasm.host import WasmHost
 
         host = WasmHost()
     except Exception as exc:  # noqa: BLE001

@@ -1,5 +1,6 @@
 .idea/
 .venv/
+.package-test/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -8,6 +9,7 @@ __pycache__/
 .env.*
 !.env.example
 target/
+src/sericite/_wasm/artifacts/
 dist/
 build/
 .DS_Store

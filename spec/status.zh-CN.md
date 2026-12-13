@@ -15,7 +15,7 @@
 | 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入 | Home 与 output writer 跨 exec 保持；调试尚未接入 |
 | IO 与工作区 | 虚拟输入/输出、脚本 output writer、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | input/stdout/writer/VFS 已归共享 Home 持有；宿主 output 回调和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、共享 Home、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
-| 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入和关闭；Python 通过 Wasmtime 执行同一构件 | 尚无稳定 Python 包、CLI 或 JS 宿主接口 |
+| 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入和关闭；Python 通过 Wasmtime 执行同一构件；已建立 `src/sericite` 包和 wheel/sdist 构建骨架 | 公开高层 Engine/VM API、Python addon FFI、CLI 和 JS 宿主接口尚未接入 |
 
 精确到 JSON 用例的支持状态由 `conformance/next_support.json` 声明；只有新引擎通过 WASM 实际执行的用例才计为 supported。
 

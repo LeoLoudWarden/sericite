@@ -6,7 +6,7 @@ Sericite 是一门脚本语言及其执行引擎，围绕廉价、可任意嵌�
 
 ## 当前状态
 
-这个 `develop` 工作区用于实验性的自有 0.x 实现，不是稳定版本，也尚不能替代 Python 参考引擎。根目录构建 Rust 核心与 WASM 开发构件，不构建正式安装包。
+这个 `develop` 工作区用于实验性的自有 0.x 实现，不是稳定版本，也尚不能替代 Python 参考引擎。根目录构建 Rust 核心、WASM 和实验性 Python 包，不作为正式发布。
 
 自有核心已经打通编译、寄存器执行、函数与异常、容器、嵌套 VM、虚拟 IO、VFS、增量 GC 和宿主持久会话。完整语言语义仍未完成，具体接口和缺口以[当前实现状态](spec/status.zh-CN.md)为准。
 
@@ -29,9 +29,17 @@ python -m unittest discover -s conformance -p 'test_*.py'
 
 cargo test --workspace --locked
 cargo build --release --target wasm32-unknown-unknown -p sericite-core --locked
-uv run --project embedding/python --locked python embedding/python/smoke.py
-uv run --project embedding/python --locked python conformance/run_next.py
-uv run --project embedding/python --locked python -m unittest discover -s conformance -p 'test_*.py'
+uv run --locked python tests/python/smoke.py
+uv run --locked python conformance/run_next.py
+uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
 ```
 
 Python 宿主通过 `wasmtime` 加载同一份 WASM，不使用 PyO3。核心 Rust 代码没有第三方依赖。
+
+## 构建 Python 包
+
+```bash
+uv build
+```
+
+Hatchling 构建钩子会从当前 Rust 源码生成 WASM，并将它同时打入 wheel 和 sdist。sdist 也携带该构件，因此安装时不必具备 Rust 工具链。当前包名是 `sericite`，版本为 `0.24.0a0`；公开高层 Engine/VM API 和 Python addon FFI 尚未接入。

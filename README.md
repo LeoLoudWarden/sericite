@@ -6,7 +6,7 @@ Sericite is a scripting language and execution engine built around cheap, arbitr
 
 ## Development status
 
-This `develop` workspace contains the experimental, self-owned 0.x implementation. It is not a stable release and is not ready to replace the Python reference engine. The root builds Rust and WASM development artifacts, not a release package.
+This `develop` workspace contains the experimental, self-owned 0.x implementation. It is not a stable release and is not ready to replace the Python reference engine. The root builds the Rust core, WASM, and an experimental Python distribution, not a stable release.
 
 The owned core now covers compilation, register execution, functions and exceptions, containers, nested VMs, virtual IO, VFS, incremental GC, and persistent host sessions. The full language semantics are not complete; see the [current implementation status](spec/status.zh-CN.md) for exact interfaces and gaps. The detailed working specifications are currently maintained in Chinese.
 
@@ -29,9 +29,17 @@ python -m unittest discover -s conformance -p 'test_*.py'
 
 cargo test --workspace --locked
 cargo build --release --target wasm32-unknown-unknown -p sericite-core --locked
-uv run --project embedding/python --locked python embedding/python/smoke.py
-uv run --project embedding/python --locked python conformance/run_next.py
-uv run --project embedding/python --locked python -m unittest discover -s conformance -p 'test_*.py'
+uv run --locked python tests/python/smoke.py
+uv run --locked python conformance/run_next.py
+uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
 ```
 
 The Python host loads the same WASM artifact through `wasmtime`, without PyO3. The Rust core itself has no third-party dependencies.
+
+## Build the Python distribution
+
+```bash
+uv build
+```
+
+The Hatchling build hook generates WASM from the current Rust source and includes it in both the wheel and sdist. The sdist also carries that artifact, so installation does not require a Rust toolchain. The distribution is named `sericite` at version `0.24.0a0`; the high-level Engine/VM API and Python addon FFI are not available yet.

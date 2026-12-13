@@ -5,8 +5,7 @@ from pathlib import Path
 
 from wasmtime import Instance, Module, Store
 
-ROOT = Path(__file__).resolve().parent.parent.parent
-WASM = ROOT / "target" / "wasm32-unknown-unknown" / "release" / "sericite_core.wasm"
+WASM = Path(__file__).resolve().with_name("artifacts") / "sericite_core.wasm"
 BUFFER_CAPACITY = 64 * 1024
 
 
