@@ -38,14 +38,19 @@ jobs:
 
   package:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python-version }}
       - run: uv build --clear
       - run: uvx twine check dist/*
+      - run: python scripts/check_distribution.py
       - run: uv venv .package-test
       - run: uv pip install --python .package-test/bin/python dist/*.whl
       - run: .package-test/bin/python tests/python/smoke.py

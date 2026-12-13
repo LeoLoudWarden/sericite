@@ -15,7 +15,7 @@
 | 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入 | Home 与 output writer 跨 exec 保持；调试尚未接入 |
 | IO 与工作区 | 虚拟输入/输出、脚本 output writer、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | input/stdout/writer/VFS 已归共享 Home 持有；宿主 output 回调和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、共享 Home、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
-| 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入和关闭；动态 ABI v2 使用按需增长的缓冲和完整配置段；`SericiteEngine` 共享 Module，每个 root `VMHandle` 使用独立实例；`SCV1` 值编码和 HostCall 挂起/恢复已接入；Python addon 自动注册、调用、错误映射与生命周期已接入 | 完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入 |
+| 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入和关闭；动态 ABI v2 使用按需增长的缓冲和完整配置段；`SericiteEngine` 共享 Module，每个 root `VMHandle` 使用独立实例；`SCV1` 值编码和 HostCall 挂起/恢复已接入；Python addon 自动注册、调用、错误映射与生命周期已接入；wheel/sdist 内容、构件一致性和多 Python 版本安装均有 CI 验证 | 完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入 |
 
 精确到 JSON 用例的支持状态由 `conformance/next_support.json` 声明；只有新引擎通过 WASM 实际执行的用例才计为 supported。
 
@@ -30,6 +30,7 @@
 | `feed_input(value)` | 已接入 | 排队输入并唤醒等待目标，不隐式执行目标 |
 | `exec(source)` | 已接入 | Ready/WaitingInput/Done/Error/ResourceExhausted 可投递；编译与准备失败保留旧现场；Home 身份不变，更新模块绑定和代码历史，保留 input/stdout/VFS/账户，支持旧函数与闭包，返回本次新增 stdout |
 | `stdout()` | 已接入 | 不驱动目标，按调用方账户复制当前保留输出；Disposed/Running 拒绝 |
+| 宿主 `waiting_host_call` 状态 | 已接入 | Python `VMHandle.state` 可识别等待宿主回调的现场；错误响应或 dispose 可继续处理 |
 | `terminate()` | 已接入 | 可终止 Ready/WaitingInput；终态调用按既有规则处理 |
 | `dispose()` | 已接入 | 增量递归销毁并保留失效句柄语义 |
 | `take_fs()` | 已接入 | 仅从允许的终态排他取回工作区 |

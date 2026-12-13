@@ -56,6 +56,8 @@ class VMHandle:
         return self._state()
 
     def _state(self) -> str:
+        if self._result.status == 26:
+            return "waiting_host_call"
         if self._result.failed:
             if self._result.status == 1:
                 return "resource_exhausted"
@@ -85,8 +87,9 @@ class VMHandle:
         try:
             value = callback(*call.args, **call.kwargs)
         except SericiteError as error:
-            kind = error.kind if error.kind in CONTRACT_ERROR_KINDS else "addon_error"
-            return encode_contract_failure(ContractFailure(kind, error.message))
+            if error.kind not in CONTRACT_ERROR_KINDS:
+                return encode_host_failure(HostFailure("SericiteError"))
+            return encode_contract_failure(ContractFailure(error.kind, error.message))
         except Exception as error:  # noqa: BLE001
             return encode_host_failure(HostFailure(type(error).__name__))
         return encode_response(value)
@@ -96,6 +99,7 @@ class VMHandle:
             result = self._host.resume_session()
             if result.status != 26:
                 return self._update(result)
+            self._result = result
             call = decode_host_call(result.host_call)
             try:
                 response = self._invoke(call)

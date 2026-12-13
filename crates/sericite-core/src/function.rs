@@ -439,6 +439,7 @@ pub(crate) struct FunctionCallJob {
     host_encoder: Option<ValueEncoder>,
     host_decoder: Option<ValueDecoder>,
     host_error: Option<Error>,
+    host_name: Option<String>,
 }
 
 impl FunctionCallJob {
@@ -634,6 +635,7 @@ impl FunctionCallJob {
             host_encoder: None,
             host_decoder: None,
             host_error: None,
+            host_name: None,
         })
     }
 
@@ -728,9 +730,11 @@ impl FunctionCallJob {
                         "host error response has trailing data",
                     ));
                 }
+                let name = self.host_name.as_deref().unwrap_or("addon");
                 self.host_error = Some(
-                    Error::new(ErrorKind::HostError, "host addon failed")
-                        .with_diagnostic(format!("host addon failed with {exception_type}")),
+                    Error::new(ErrorKind::HostError, "host addon failed").with_diagnostic(format!(
+                        "host addon '{name}' failed with {exception_type}"
+                    )),
                 );
             }
             _ => {
@@ -1396,6 +1400,7 @@ impl FunctionCallJob {
                         Some(name) => string_text(name, meter)?,
                         None => "addon".to_owned(),
                     };
+                    self.host_name = Some(name.clone());
                     let mut encoder = ValueEncoder::new(&[
                         Value::List(self.positionals),
                         Value::Dict(self.keywords),

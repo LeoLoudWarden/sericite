@@ -102,7 +102,70 @@ class PythonAddonTests(unittest.TestCase):
         )
         with self.assertRaises(Interrupt):
             vm.run()
+        self.assertEqual(vm.state, "waiting_host_call")
         vm.dispose()
+
+    def test_resource_and_invalid_contract_kinds(self) -> None:
+        engine = SericiteEngine()
+
+        def exhausted():
+            raise SericiteError("budget", kind="resource_exhausted")
+
+        vm = engine.create_root(
+            "from __addon__ import exhausted\nexhausted()\n",
+            addons={"exhausted": exhausted},
+        )
+        with self.assertRaises(SericiteError) as caught:
+            vm.run()
+        self.assertEqual(caught.exception.kind, "resource_exhausted")
+        self.assertEqual(vm.state, "resource_exhausted")
+        vm.dispose()
+
+        for kind in ("file_error", "compile_resource_exhausted", "unknown"):
+            with self.subTest(kind=kind):
+
+                def invalid_kind(kind=kind):
+                    raise SericiteError("invalid", kind=kind)
+
+                vm = engine.create_root(
+                    "from __addon__ import invalid\ninvalid()\n",
+                    addons={"invalid": invalid_kind},
+                )
+                with self.assertRaises(SericiteError) as caught:
+                    vm.run()
+                self.assertEqual(caught.exception.kind, "host_error")
+                vm.dispose()
+
+    def test_host_error_names_addon_without_leaking_exception_text(self) -> None:
+        engine = SericiteEngine()
+
+        def fail():
+            raise ValueError("secret host text")
+
+        vm = engine.create_root(
+            "from __addon__ import fail\nfail()\n", addons={"fail": fail}
+        )
+        with self.assertRaises(SericiteError) as caught:
+            vm.run()
+        self.assertIn("fail", caught.exception.message)
+        self.assertIn("ValueError", caught.exception.message)
+        self.assertNotIn("secret host text", caught.exception.message)
+        vm.dispose()
+
+    def test_other_root_can_run_during_callback(self) -> None:
+        engine = SericiteEngine()
+        other = engine.create_root("print('other')\n")
+
+        def call_other():
+            return other.run()
+
+        vm = engine.create_root(
+            "from __addon__ import call_other\nprint(call_other())\n",
+            addons={"call_other": call_other},
+        )
+        self.assertEqual(vm.run(), "other\n\n")
+        vm.dispose()
+        other.dispose()
 
     def test_same_vm_reentry_is_rejected(self) -> None:
         engine = SericiteEngine()
