@@ -18,6 +18,7 @@ pub mod function;
 pub mod gc;
 pub mod heap;
 pub mod home;
+pub mod host_value;
 pub mod import;
 pub mod input;
 pub mod isa;

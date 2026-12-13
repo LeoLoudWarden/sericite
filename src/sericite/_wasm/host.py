@@ -23,6 +23,7 @@ class Result:
     waiting_input: bool
     failed: bool
     frame_depth: int
+    host_call: bytes | None
 
 
 class WasmModule:
@@ -93,6 +94,11 @@ class WasmHost:
         stdout = self.memory.read(
             self.store, stdout_pointer, stdout_pointer + stdout_length
         ).decode("utf-8")
+        host_call = None
+        if status == 26:
+            pointer = self.exports["sericite_host_call_ptr"](self.store)
+            length = self.exports["sericite_host_call_len"](self.store)
+            host_call = bytes(self.memory.read(self.store, pointer, pointer + length))
         return Result(
             status=status,
             text=output,
@@ -106,6 +112,7 @@ class WasmHost:
             waiting_input=bool(self.exports["sericite_last_waiting_input"](self.store)),
             failed=bool(self.exports["sericite_last_failed"](self.store)),
             frame_depth=self.exports["sericite_last_frame_depth"](self.store),
+            host_call=host_call,
         )
 
     def parse(self, text: str, work: int, bits: int) -> Result:
@@ -186,6 +193,7 @@ class WasmHost:
         debug_result: bool = False,
         buffer_output: bool = True,
         inputs: list[str] | None = None,
+        host_addons: dict[str, int] | None = None,
     ) -> Result:
         configuration = bytearray()
 
@@ -231,6 +239,10 @@ class WasmHost:
             "max_workspace_octets",
         ):
             append_u64(limits[name])
+        for name, callback_id in (host_addons or {}).items():
+            append_u64(callback_id)
+            configuration.extend(len(name.encode("utf-8")).to_bytes(4, "little"))
+            configuration.extend(name.encode("utf-8"))
         input_length, program_kind, file_count = self._write_workspace_request(
             source, entry_file, files, bytes(configuration)
         )
@@ -241,6 +253,7 @@ class WasmHost:
             file_count,
             int(debug_result),
             int(buffer_output),
+            len(host_addons or {}),
         )
         result = self._result(status)
         if status == 0:
@@ -259,6 +272,14 @@ class WasmHost:
 
     def resume_session(self) -> Result:
         status = self.exports["sericite_session_resume"](self.store)
+        return self._result(status)
+
+    def complete_host_call(self, call_id: int, response: bytes) -> Result:
+        input_pointer = self.exports["sericite_input_resize"](self.store, len(response))
+        self.memory.write(self.store, response, input_pointer)
+        status = self.exports["sericite_session_complete_host_call"](
+            self.store, call_id, len(response)
+        )
         return self._result(status)
 
     def close_session(self) -> Result:

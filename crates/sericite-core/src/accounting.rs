@@ -289,6 +289,7 @@ pub struct AllocationReceipt {
 pub struct Ledger {
     accounts: Vec<Account>,
     next_code_identity: u64,
+    next_host_call: u64,
     pending_retirements: Vec<AccountId>,
 }
 
@@ -308,6 +309,7 @@ impl Ledger {
                 live: true,
             }],
             next_code_identity: 0,
+            next_host_call: 0,
             pending_retirements: Vec::new(),
         }
     }
@@ -320,6 +322,12 @@ impl Ledger {
         let identity = CodeIdentity(self.next_code_identity);
         self.next_code_identity += 1;
         identity
+    }
+
+    fn allocate_host_call(&mut self) -> u64 {
+        let id = self.next_host_call;
+        self.next_host_call += 1;
+        id
     }
 
     pub fn create_child(
@@ -1011,6 +1019,10 @@ impl<'a> Meter<'a> {
         self.ledger.allocate_code_identity()
     }
 
+    pub(crate) fn next_host_call_id(&mut self) -> u64 {
+        self.ledger.allocate_host_call()
+    }
+
     pub fn work(&mut self, amount: u64) -> Result<(), Error> {
         self.ledger.charge(&self.route, Charge::work(amount))
     }
@@ -1401,6 +1413,7 @@ impl<'a> Meter<'a> {
         let mut function = FunctionValue {
             home,
             home_ref,
+            host_callback: None,
             granted_name: None,
             definition,
             defaults: Vec::new(),
@@ -1464,6 +1477,17 @@ impl<'a> Meter<'a> {
         Ok(self.heap.insert(index, Object::Function(function), receipt))
     }
 
+    pub(crate) fn allocate_host_function(
+        &mut self,
+        home_ref: HomeReference,
+        callback_id: u64,
+    ) -> Result<Handle, Error> {
+        let home = home_ref.state.borrow().code;
+        let output = self.allocate_function(home, home_ref, 0, 0, 0, 0)?;
+        self.function_mut(output)?.host_callback = Some(callback_id);
+        Ok(output)
+    }
+
     pub(crate) fn grant_function(
         &mut self,
         source: Handle,
@@ -1505,9 +1529,11 @@ impl<'a> Meter<'a> {
             let function = self.function(source)?;
             let return_contract = function.return_contract;
             let return_label = function.return_contract_label;
+            let host_callback = function.host_callback;
             let target = self.function_mut(output)?;
             target.return_contract = return_contract;
             target.return_contract_label = return_label;
+            target.host_callback = host_callback;
             target.granted_name = name;
             Ok(())
         })();

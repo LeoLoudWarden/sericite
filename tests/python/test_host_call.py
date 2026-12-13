@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import struct
+import unittest
+
+from sericite import CompileLimits, SericiteLimits
+from sericite._wasm.codec import (
+    ContractFailure,
+    HostCall,
+    HostFailure,
+    decode_host_call,
+    decode_response,
+    decode_value,
+    encode_contract_failure,
+    encode_host_call,
+    encode_host_failure,
+    encode_response,
+    encode_value,
+)
+from sericite._wasm.host import WasmHost
+
+
+class ValueCodecTests(unittest.TestCase):
+    def test_scalar_container_and_bigint_round_trips(self) -> None:
+        values = [
+            None,
+            False,
+            True,
+            0,
+            42,
+            -(1 << 200),
+            1.5,
+            "绢🙂",
+            [1, (2, "x")],
+            {"a": [1, 2], "nested": (None, True)},
+        ]
+        for value in values:
+            with self.subTest(value=value):
+                self.assertEqual(decode_value(encode_value(value)), value)
+
+    def test_float_bits_are_preserved(self) -> None:
+        value = struct.unpack("<d", bytes.fromhex("010000000000f87f"))[0]
+        encoded = encode_value(value)
+        decoded = decode_value(encoded)
+        self.assertEqual(struct.pack("<d", decoded), struct.pack("<d", value))
+
+    def test_host_call_and_failure_shapes(self) -> None:
+        call = HostCall(3, 7, "double", [21], {"scale": 2})
+        self.assertEqual(decode_host_call(encode_host_call(call)), call)
+        contract = ContractFailure("conversion_error", "invalid")
+        self.assertEqual(decode_response(encode_contract_failure(contract)), contract)
+        failure = HostFailure("ValueError")
+        self.assertEqual(decode_response(encode_host_failure(failure)), failure)
+
+    def test_malformed_values_are_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            decode_value(b"bad")
+        with self.assertRaises(ValueError):
+            decode_value(b"SCV1\x03")
+        with self.assertRaises(ValueError):
+            decode_value(encode_value(1) + b"trailing")
+        with self.assertRaises(ValueError):
+            decode_host_call(encode_host_call(HostCall(0, 0, "x", [], {})) + b"x")
+        with self.assertRaises(ValueError):
+            encode_value(object())
+
+
+class HostCallDriverTests(unittest.TestCase):
+    def open_host(
+        self, source: str, addons: dict[str, int], debug: bool = False
+    ) -> WasmHost:
+        host = WasmHost()
+        result = host.open_root(
+            source,
+            limits=SericiteLimits().to_abi(),
+            compile_limits=CompileLimits().to_abi(),
+            debug_result=debug,
+            host_addons=addons,
+        )
+        self.assertEqual(result.status, 0, result)
+        return host
+
+    def test_numeric_request_response_and_wrong_id(self) -> None:
+        host = self.open_host(
+            "from __addon__ import double\nresult = double(21)\n", {"double": 7}, True
+        )
+        waiting = host.resume_session()
+        self.assertEqual(waiting.status, 26, waiting)
+        call = decode_host_call(waiting.host_call)
+        self.assertEqual(call.args, [21])
+        self.assertEqual(call.kwargs, {})
+        wrong = host.complete_host_call(call.call_id + 1, encode_response(42))
+        self.assertEqual(wrong.status, 8, wrong)
+        self.assertEqual(
+            host.complete_host_call(call.call_id, encode_response(42)).status, 0
+        )
+        resumed = host.resume_session()
+        self.assertEqual(resumed.status, 0, resumed)
+        self.assertEqual(resumed.text, "2a")
+        self.assertTrue(resumed.done)
+        self.assertEqual(host.close_session().status, 0)
+
+    def test_nested_arguments_keywords_and_unicode_response(self) -> None:
+        host = self.open_host(
+            "from __addon__ import transform\nprint(transform({'items': [1, 2]}, scale=3))\n",
+            {"transform": 7},
+        )
+        call = decode_host_call(host.resume_session().host_call)
+        self.assertEqual(call.args, [{"items": [1, 2]}])
+        self.assertEqual(call.kwargs, {"scale": 3})
+        response = {"answer": [42, "绢"]}
+        self.assertEqual(
+            host.complete_host_call(call.call_id, encode_response(response)).status, 0
+        )
+        resumed = host.resume_session()
+        self.assertEqual(resumed.status, 0, resumed)
+        self.assertEqual(resumed.stdout, "{'answer': [42, '绢']}\n")
+        self.assertEqual(host.close_session().status, 0)
+
+    def test_large_argument_and_response_exceed_old_buffer(self) -> None:
+        host = self.open_host(
+            "from __addon__ import identity\nprint(identity('x' * 70000))\n",
+            {"identity": 1},
+        )
+        call = decode_host_call(host.resume_session().host_call)
+        self.assertEqual(call.args, ["x" * 70000])
+        response = "y" * 70000
+        self.assertEqual(
+            host.complete_host_call(call.call_id, encode_response(response)).status, 0
+        )
+        resumed = host.resume_session()
+        self.assertEqual(resumed.status, 0, resumed)
+        self.assertEqual(resumed.stdout, response + "\n")
+        self.assertEqual(host.close_session().status, 0)
+
+    def test_nontransferable_argument_and_malformed_response(self) -> None:
+        host = self.open_host(
+            "from __addon__ import identity\nidentity(VM('x = 1'))\n", {"identity": 1}
+        )
+        rejected = host.resume_session()
+        self.assertEqual(rejected.status, 24, rejected)
+        self.assertEqual(host.close_session().status, 0)
+
+        host = self.open_host(
+            "from __addon__ import identity\nidentity(1)\n", {"identity": 1}
+        )
+        call = decode_host_call(host.resume_session().host_call)
+        self.assertEqual(host.complete_host_call(call.call_id, b"invalid").status, 24)
+        self.assertEqual(host.close_session().status, 0)
+
+    def test_pending_call_closes_without_completing(self) -> None:
+        host = self.open_host(
+            "from __addon__ import identity\nidentity(1)\n", {"identity": 1}
+        )
+        self.assertEqual(host.resume_session().status, 26)
+        self.assertEqual(host.close_session().status, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -253,6 +253,7 @@ impl DictValue {
 pub struct FunctionValue {
     pub(crate) home: CodeIdentity,
     pub(crate) home_ref: HomeReference,
+    pub(crate) host_callback: Option<u64>,
     pub(crate) granted_name: Option<Handle>,
     pub(crate) definition: u32,
     pub(crate) defaults: Vec<Value>,

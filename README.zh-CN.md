@@ -44,4 +44,6 @@ uv build
 
 Hatchling 构建钩子会从当前 Rust 源码生成 WASM，并将它同时打入 wheel 和 sdist。sdist 也携带该构件，因此安装时不必具备 Rust 工具链。当前包名是 `sericite`，版本为 `0.24.0a0`。
 
-已提供实验性 `SericiteEngine` 和 `VMHandle`：共享 Module、每 root 独立实例，支持创建、运行、输入、stdout、状态视图和销毁。ABI 输入与输出缓冲按需增长，不再受 64 KiB 限制。Python addon FFI、完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入。
+已提供实验性 `SericiteEngine` 和 `VMHandle`：共享 Module、每 root 独立实例，支持创建、运行、输入、stdout、状态视图和销毁。ABI 输入与输出缓冲按需增长，不再受 64 KiB 限制。
+
+Rust 核心已支持版本化 `SCV1` 值编码和 HostCall continuation：宿主函数沿用普通 addon 导入与参数收集，请求可挂起，匹配的响应解码后恢复。当前仅开放低层手动请求/响应；自动 Python addon 回调、异常完整映射、完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入。

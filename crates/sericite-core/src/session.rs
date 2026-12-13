@@ -2,7 +2,9 @@ use crate::Kernel;
 use crate::accounting::{AccountId, Meter, ResourceLimits};
 use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
+use crate::function::HostCallView;
 use crate::heap::Handle;
+use crate::home::HomeReference;
 use crate::job::Progress;
 use crate::module::ModuleMetadata;
 use crate::program::ProgramId;
@@ -21,6 +23,7 @@ pub struct HostSession {
     debug_result: bool,
     opening_error: Option<Error>,
     failed: bool,
+    pending_host_call: Option<HostCallView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +38,7 @@ pub struct SessionView {
     pub done: bool,
     pub waiting_input: bool,
     pub failed: bool,
+    pub host_call: Option<HostCallView>,
 }
 
 fn host_string(text: &str, meter: &mut Meter<'_>) -> Result<Handle, Error> {
@@ -211,6 +215,7 @@ impl HostSession {
             debug_result,
             opening_error,
             failed: false,
+            pending_host_call: None,
         })
     }
 
@@ -283,6 +288,7 @@ impl HostSession {
             debug_result,
             opening_error,
             failed: false,
+            pending_host_call: None,
         })
     }
 
@@ -290,6 +296,47 @@ impl HostSession {
         if let Some(execution) = self.execution.as_mut() {
             execution.set_buffer_output(value);
         }
+    }
+
+    pub fn install_host_addon(&mut self, name: &str, callback_id: u64) -> Result<(), Error> {
+        let account = self.account;
+        let route = self.kernel.route(&[account])?;
+        let mut meter = self.kernel.meter(route);
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or_else(|| Error::internal("host session execution is missing"))?;
+        let home_handle = execution.home_handle();
+        let home_state = meter.heap.home(home_handle)?.state();
+        for (existing, _) in home_state.borrow().addons.iter() {
+            if meter.string(*existing)?.bytes == name.as_bytes() {
+                return Err(Error::type_error("duplicate host addon name"));
+            }
+        }
+        let home = HomeReference {
+            handle: home_handle,
+            state: home_state,
+        };
+        let name_handle = host_string(name, &mut meter)?;
+        let function = match meter.allocate_host_function(home.clone(), callback_id) {
+            Ok(function) => function,
+            Err(error) => {
+                meter.release(name_handle)?;
+                return Err(error);
+            }
+        };
+        meter.function_mut(function)?.granted_name = Some(name_handle);
+        let result = home
+            .state
+            .borrow_mut()
+            .addons
+            .push((name_handle, Value::Function(function)), &mut meter);
+        if let Err(error) = result {
+            let _ = meter.release(name_handle);
+            let _ = meter.release(function);
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn view(&self) -> Result<SessionView, Error> {
@@ -313,6 +360,7 @@ impl HostSession {
             done: execution.is_some_and(RegisterVm::is_done),
             waiting_input: execution.is_some_and(RegisterVm::waiting_input),
             failed: self.failed || self.opening_error.is_some(),
+            host_call: self.pending_host_call.clone(),
         })
     }
 
@@ -330,8 +378,15 @@ impl HostSession {
         Ok(())
     }
 
+    pub fn waiting_host_call(&self) -> bool {
+        self.pending_host_call.is_some()
+    }
+
     pub fn step(&mut self) -> Result<Progress<()>, Error> {
         self.take_opening_error()?;
+        if self.pending_host_call.is_some() {
+            return Ok(Progress::Continue);
+        }
         let route = self.kernel.route(&[self.account])?;
         let mut meter = self.kernel.meter(route);
         let result = {
@@ -345,6 +400,9 @@ impl HostSession {
             let program = meter.take_program(id)?;
             let result = execution.step(&program, &mut meter);
             meter.restore_program(program);
+            if let Some(call) = execution.host_call() {
+                self.pending_host_call = Some(call);
+            }
             result
         };
         if result.is_err() {
@@ -355,10 +413,11 @@ impl HostSession {
 
     pub fn resume(&mut self) -> Result<(), Error> {
         self.take_opening_error()?;
-        while self
-            .execution
-            .as_ref()
-            .is_some_and(|execution| !execution.is_done() && !execution.waiting_input())
+        while self.pending_host_call.is_none()
+            && self
+                .execution
+                .as_ref()
+                .is_some_and(|execution| !execution.is_done() && !execution.waiting_input())
         {
             match self.step()? {
                 Progress::Continue => {}
@@ -388,6 +447,26 @@ impl HostSession {
         };
         let value = self.kernel.bigint(result)?;
         Ok(Some((value.to_hex(), value.bit_length())))
+    }
+
+    pub fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
+        let pending = self
+            .pending_host_call
+            .as_ref()
+            .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "no host call is pending"))?;
+        if pending.call_id != call_id {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "host call response does not match the pending call",
+            ));
+        }
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or_else(|| Error::internal("host session execution is missing"))?;
+        execution.complete_host_call(call_id, response)?;
+        self.pending_host_call = None;
+        Ok(())
     }
 
     pub fn feed_input(&mut self, value: &str) -> Result<(), Error> {

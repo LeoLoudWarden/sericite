@@ -16,7 +16,7 @@ use crate::exception::{BareRaiseJob, ExceptionRecordJob, RaiseJob};
 use crate::float::{NumericJob, NumericOperation, canonicalize, from_bits};
 use crate::function::{
     CallCompletion, Frame, FrameCode, FrameReturnJob, FunctionBuildJob, FunctionCallJob,
-    FunctionCallSpec, FunctionOperands,
+    FunctionCallSpec, FunctionOperands, HostCallView,
 };
 use crate::heap::Handle;
 use crate::home::{Home, HomeReference};
@@ -588,6 +588,23 @@ impl RegisterVm {
 
     pub fn has_pending(&self) -> bool {
         self.pending.is_some() || self.unwinding.is_some()
+    }
+
+    pub fn host_call(&self) -> Option<HostCallView> {
+        match &self.pending {
+            Some(PendingOperation::Call(job)) => job.host_call(),
+            _ => None,
+        }
+    }
+
+    pub fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
+        match &mut self.pending {
+            Some(PendingOperation::Call(job)) => job.complete_host_call(call_id, response),
+            _ => Err(Error::new(
+                crate::error::ErrorKind::RuntimeError,
+                "no host call is pending",
+            )),
+        }
     }
 
     pub fn is_done(&self) -> bool {

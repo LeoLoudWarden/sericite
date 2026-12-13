@@ -2,9 +2,10 @@ use crate::accounting::{AccountRoute, AllocationReceipt, Meter};
 use crate::compiler::CompiledProgram;
 use crate::diagnostic::{contract_violation, string_text};
 use crate::dict::DictAccessJob;
-use crate::error::Error;
+use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::home::HomeReference;
+use crate::host_value::{ValueDecoder, ValueEncoder, write_text};
 use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit, ContractOperand};
 use crate::iteration::NextJob;
 use crate::job::Progress;
@@ -339,6 +340,8 @@ enum CallPhase {
     CopyCaptures,
     CopyParameters,
     CheckParameters,
+    HostRequest,
+    HostResponse,
     Done,
 }
 
@@ -362,6 +365,13 @@ pub(crate) struct FunctionCallSpec {
     pub(crate) operands_start: u32,
     pub(crate) operands_len: usize,
     pub(crate) depth: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostCallView {
+    pub call_id: u64,
+    pub callback_id: u64,
+    pub payload: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -403,6 +413,10 @@ pub(crate) struct FunctionCallJob {
     local_cell_index: usize,
     capture_index: usize,
     parameter_index: usize,
+    host_callback: Option<u64>,
+    host_call_id: Option<u64>,
+    host_encoder: Option<ValueEncoder>,
+    host_decoder: Option<ValueDecoder>,
 }
 
 impl FunctionCallJob {
@@ -430,6 +444,11 @@ impl FunctionCallJob {
             Value::Function(handle) | Value::Schema(handle) => handle,
             _ => return Err(Error::type_error("value is not callable")),
         };
+        let host_callback = if schema.is_some() {
+            None
+        } else {
+            meter.function(target)?.host_callback
+        };
         if schema.is_none() {
             let function = meter.function(target)?;
             let home = function.home_ref.state.borrow();
@@ -446,7 +465,9 @@ impl FunctionCallJob {
             } else {
                 diagnostic_label
             };
-        let (definition_index, parameter_count, has_kwargs) = if let Some(schema) = schema {
+        let (definition_index, parameter_count, has_kwargs) = if host_callback.is_some() {
+            (u32::MAX, 0, false)
+        } else if let Some(schema) = schema {
             (u32::MAX, meter.schema(schema)?.fields.len(), false)
         } else {
             let home = meter.function(target)?.home;
@@ -468,7 +489,7 @@ impl FunctionCallJob {
                 definition.kwargs.is_some(),
             )
         };
-        if schema.is_none() {
+        if schema.is_none() && host_callback.is_none() {
             meter.check_frames(depth)?;
         }
         let mut created = Vec::new();
@@ -586,6 +607,10 @@ impl FunctionCallJob {
             local_cell_index: 0,
             capture_index: 0,
             parameter_index: 0,
+            host_callback,
+            host_call_id: None,
+            host_encoder: None,
+            host_decoder: None,
         })
     }
 
@@ -604,6 +629,47 @@ impl FunctionCallJob {
 
     pub(crate) fn continuation(&self) -> CallContinuation {
         self.continuation
+    }
+
+    pub(crate) fn host_call(&self) -> Option<HostCallView> {
+        if self.phase != CallPhase::HostResponse || self.host_decoder.is_some() {
+            return None;
+        }
+        let encoder = self.host_encoder.as_ref()?;
+        Some(HostCallView {
+            call_id: self.host_call_id?,
+            callback_id: self.host_callback?,
+            payload: encoder.output.clone(),
+        })
+    }
+
+    pub(crate) fn complete_host_call(
+        &mut self,
+        call_id: u64,
+        response: &[u8],
+    ) -> Result<(), Error> {
+        if self.phase != CallPhase::HostResponse || self.host_call_id != Some(call_id) {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "host call response does not match the pending call",
+            ));
+        }
+        if self.host_decoder.is_some() {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "host call already has a response",
+            ));
+        }
+        if response.get(4) != Some(&0) {
+            return Err(Error::new(
+                ErrorKind::AddonError,
+                "only successful host call responses are supported",
+            ));
+        }
+        let mut value = response[..4].to_vec();
+        value.extend_from_slice(&response[5..]);
+        self.host_decoder = Some(ValueDecoder::new(&value)?);
+        Ok(())
     }
 
     fn argument_error(&self, message: &'static str) -> Error {
@@ -731,6 +797,9 @@ impl FunctionCallJob {
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<CallCompletion>, Error> {
+        if self.host_callback.is_some() {
+            return self.step_with_resolved(unit, registers, program, call_site, meter);
+        }
         let id = if self.schema.is_some() {
             None
         } else {
@@ -762,7 +831,7 @@ impl FunctionCallJob {
         if self.phase == CallPhase::Done {
             return Err(Error::internal("function call job has already finished"));
         }
-        let definition_program = if self.schema.is_some() {
+        let definition_program = if self.host_callback.is_some() || self.schema.is_some() {
             program
         } else {
             let home = meter.function(self.target)?.home;
@@ -771,15 +840,19 @@ impl FunctionCallJob {
             }
             program
         };
-        let definition = if self.schema.is_some() {
+        let definition = if self.host_callback.is_some() || self.schema.is_some() {
             None
         } else {
             Some(definition_program.function_definition(self.definition)?)
         };
-        let parameter_count = match (definition, self.schema) {
-            (Some(definition), _) => definition.parameters.len(),
-            (None, Some(schema)) => meter.schema(schema)?.fields.len(),
-            _ => return Err(Error::internal("call target metadata is missing")),
+        let parameter_count = if self.host_callback.is_some() {
+            0
+        } else {
+            match (definition, self.schema) {
+                (Some(definition), _) => definition.parameters.len(),
+                (None, Some(schema)) => meter.schema(schema)?.fields.len(),
+                _ => return Err(Error::internal("call target metadata is missing")),
+            }
         };
         if let Some(job) = &mut self.contract_check {
             match job.step(meter)? {
@@ -885,7 +958,11 @@ impl FunctionCallJob {
             }
             CallPhase::Collect => {
                 if self.argument_index == self.operands_len {
-                    self.phase = CallPhase::BindPositionals;
+                    self.phase = if self.host_callback.is_some() {
+                        CallPhase::HostRequest
+                    } else {
+                        CallPhase::BindPositionals
+                    };
                     return Ok(Progress::Continue);
                 }
                 let (kind, value) = self.operand(
@@ -1060,7 +1137,9 @@ impl FunctionCallJob {
             }
             CallPhase::FillDefaults => {
                 if self.default_index == parameter_count {
-                    self.phase = if self.schema.is_some() {
+                    self.phase = if self.host_callback.is_some() {
+                        CallPhase::HostRequest
+                    } else if self.schema.is_some() {
                         CallPhase::AllocateRecord
                     } else if definition.unwrap().varargs.is_some() {
                         CallPhase::PrepareVarargs
@@ -1237,6 +1316,45 @@ impl FunctionCallJob {
                 self.contract_value = Some(value);
                 self.contract_check = Some(ContractCheckJob::new(value, contract));
             }
+            CallPhase::HostRequest => {
+                if self.host_encoder.is_none() {
+                    let call_id = meter.next_host_call_id();
+                    self.host_call_id = Some(call_id);
+                    let callback_id = self.host_callback.unwrap();
+                    let name = match meter.function(self.target)?.granted_name {
+                        Some(name) => string_text(name, meter)?,
+                        None => "addon".to_owned(),
+                    };
+                    let mut encoder = ValueEncoder::new(&[
+                        Value::List(self.positionals),
+                        Value::Dict(self.keywords),
+                    ]);
+                    encoder.output.push(1);
+                    encoder.output.extend_from_slice(&call_id.to_le_bytes());
+                    encoder.output.extend_from_slice(&callback_id.to_le_bytes());
+                    write_text(&mut encoder.output, &name);
+                    self.host_encoder = Some(encoder);
+                }
+                if self.host_encoder.as_mut().unwrap().step(meter)? {
+                    self.phase = CallPhase::HostResponse;
+                    meter.release_scratch(self.bindings_receipt.take().unwrap());
+                }
+            }
+            CallPhase::HostResponse => {
+                let Some(decoder) = &mut self.host_decoder else {
+                    return Ok(Progress::Continue);
+                };
+                if decoder.step(meter)? {
+                    let decoder = self.host_decoder.take().unwrap();
+                    let (value, created) = decoder.finish(meter)?;
+                    self.created.extend(created);
+                    self.phase = CallPhase::Done;
+                    return Ok(Progress::Done(CallCompletion::Value {
+                        value,
+                        created: std::mem::take(&mut self.created),
+                    }));
+                }
+            }
             CallPhase::Done => unreachable!(),
         }
         Ok(Progress::Continue)
@@ -1251,6 +1369,9 @@ impl FunctionCallJob {
         }
         if let Some(job) = self.contract_check.take() {
             job.abort(meter);
+        }
+        if let Some(decoder) = self.host_decoder.take() {
+            decoder.abort(meter)?;
         }
         if let Some(receipt) = self.bindings_receipt {
             meter.release_scratch(receipt);
@@ -1283,6 +1404,8 @@ impl Trace for FunctionCallJob {
         self.append.trace_handles(visitor);
         self.write.trace_handles(visitor);
         self.frame.trace_handles(visitor);
+        self.host_encoder.trace_handles(visitor);
+        self.host_decoder.trace_handles(visitor);
     }
 }
 

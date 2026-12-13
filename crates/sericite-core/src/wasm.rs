@@ -10,6 +10,8 @@ static mut OUTPUT: Vec<u8> = Vec::new();
 static mut OUTPUT_LEN: usize = 0;
 static mut STDOUT: Vec<u8> = Vec::new();
 static mut STDOUT_LEN: usize = 0;
+static mut HOST_CALL: Vec<u8> = Vec::new();
+static mut HOST_CALL_LEN: usize = 0;
 static mut LAST_WORK: u64 = 0;
 static mut LAST_COMPILE_WORK: u64 = 0;
 static mut LAST_RETIRED: u64 = 0;
@@ -61,6 +63,16 @@ pub extern "C" fn sericite_stdout_ptr() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_stdout_len() -> u32 {
     unsafe { std::ptr::addr_of!(STDOUT_LEN).read() as u32 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_host_call_ptr() -> *const u8 {
+    unsafe { (&*std::ptr::addr_of!(HOST_CALL)).as_ptr() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_host_call_len() -> u32 {
+    unsafe { std::ptr::addr_of!(HOST_CALL_LEN).read() as u32 }
 }
 
 #[unsafe(no_mangle)]
@@ -130,7 +142,13 @@ fn set_stdout_bytes(bytes: &[u8]) -> Result<(), Error> {
 
 fn record_session(view: &SessionView) -> Result<(), Error> {
     set_stdout_bytes(&view.stdout)?;
+    let host_call = unsafe { &mut *std::ptr::addr_of_mut!(HOST_CALL) };
+    host_call.clear();
+    if let Some(call) = &view.host_call {
+        host_call.extend_from_slice(&call.payload);
+    }
     unsafe {
+        std::ptr::addr_of_mut!(HOST_CALL_LEN).write(host_call.len());
         std::ptr::addr_of_mut!(LAST_WORK).write(view.work);
         std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(view.compile_work);
         std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(view.output_octets);
@@ -183,6 +201,7 @@ pub extern "C" fn sericite_parse_decimal(
     unsafe {
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
         std::ptr::addr_of_mut!(STDOUT_LEN).write(0);
+        std::ptr::addr_of_mut!(HOST_CALL_LEN).write(0);
         std::ptr::addr_of_mut!(LAST_WORK).write(0);
         std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(0);
         std::ptr::addr_of_mut!(LAST_RETIRED).write(0);
@@ -289,6 +308,7 @@ fn reset_observations() {
     unsafe {
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
         std::ptr::addr_of_mut!(STDOUT_LEN).write(0);
+        std::ptr::addr_of_mut!(HOST_CALL_LEN).write(0);
         std::ptr::addr_of_mut!(LAST_WORK).write(0);
         std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(0);
         std::ptr::addr_of_mut!(LAST_RETIRED).write(0);
@@ -545,6 +565,9 @@ fn drive_session(single_slice: bool) -> u32 {
     if let Err(error) = record_session(&view) {
         return fail(error);
     }
+    if session.waiting_host_call() {
+        return 26;
+    }
     if view.done {
         match session.debug_result() {
             Ok(Some((text, bits))) => {
@@ -608,6 +631,35 @@ pub extern "C" fn sericite_session_feed_input(input_len: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_complete_host_call(call_id: u64, input_len: u32) -> u32 {
+    let response = match input_bytes(input_len) {
+        Ok(response) => response,
+        Err(error) => return fail(error),
+    };
+    let session = unsafe {
+        (&mut *std::ptr::addr_of_mut!(HOST_SESSION))
+            .as_mut()
+            .map(|session| session as &mut HostSession)
+    };
+    let Some(session) = session else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    if let Err(error) = session.complete_host_call(call_id, response) {
+        return fail(error);
+    }
+    match session.view() {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_close() -> u32 {
     let session = unsafe { (&mut *std::ptr::addr_of_mut!(HOST_SESSION)).take() };
     match session {
@@ -650,6 +702,7 @@ pub extern "C" fn sericite_session_open_workspace_v2(
     file_count: u32,
     debug_result: u32,
     buffer_output: u32,
+    host_addon_count: u32,
 ) -> u32 {
     reset_observations();
     let occupied = unsafe { (&*std::ptr::addr_of!(HOST_SESSION)).is_some() };
@@ -688,6 +741,15 @@ pub extern "C" fn sericite_session_open_workspace_v2(
             files.push((path, text));
         }
         let (compile_limits, resource_limits) = request_limits(input, &mut position)?;
+        let mut host_addons = Vec::new();
+        host_addons
+            .try_reserve_exact(host_addon_count as usize)
+            .map_err(|_| Error::type_error("host addon table allocation failed"))?;
+        for _ in 0..host_addon_count {
+            let callback_id = request_u64(input, &mut position)?;
+            let name = request_text(input, &mut position)?;
+            host_addons.push((name, callback_id));
+        }
         if position != input.len() {
             return Err(Error::type_error("workspace request has trailing data"));
         }
@@ -700,6 +762,9 @@ pub extern "C" fn sericite_session_open_workspace_v2(
             debug_result != 0,
         )?;
         session.set_buffer_output(buffer_output != 0);
+        for (name, callback_id) in host_addons {
+            session.install_host_addon(name, callback_id)?;
+        }
         Ok(session)
     })();
     install_session(request)

@@ -44,4 +44,6 @@ uv build
 
 The Hatchling build hook generates WASM from the current Rust source and includes it in both the wheel and sdist. The sdist also carries that artifact, so installation does not require a Rust toolchain. The distribution is named `sericite` at version `0.24.0a0`.
 
-The experimental `SericiteEngine` and `VMHandle` share one module while each root has an independent instance. They support creation, execution, input, stdout, state views, and disposal. ABI input and output buffers grow on demand rather than being limited to 64 KiB. Python addon FFI, complete host VFS handles, a CLI, and a JS host are not available yet.
+The experimental `SericiteEngine` and `VMHandle` share one module while each root has an independent instance. They support creation, execution, input, stdout, state views, and disposal. ABI input and output buffers grow on demand rather than being limited to 64 KiB.
+
+The Rust core now provides versioned `SCV1` value encoding and HostCall continuations. Host functions reuse normal addon imports and argument collection; calls suspend and resume after a matching response is decoded. Only low-level manual request/response driving is currently exposed. Automatic Python addon callbacks, complete exception mapping, complete host VFS handles, a CLI, and a JS host are not available yet.
