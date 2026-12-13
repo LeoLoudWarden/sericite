@@ -42,4 +42,6 @@ Python 宿主通过 `wasmtime` 加载同一份 WASM，不使用 PyO3。核心 Ru
 uv build
 ```
 
-Hatchling 构建钩子会从当前 Rust 源码生成 WASM，并将它同时打入 wheel 和 sdist。sdist 也携带该构件，因此安装时不必具备 Rust 工具链。当前包名是 `sericite`，版本为 `0.24.0a0`；公开高层 Engine/VM API 和 Python addon FFI 尚未接入。
+Hatchling 构建钩子会从当前 Rust 源码生成 WASM，并将它同时打入 wheel 和 sdist。sdist 也携带该构件，因此安装时不必具备 Rust 工具链。当前包名是 `sericite`，版本为 `0.24.0a0`。
+
+已提供实验性 `SericiteEngine` 和 `VMHandle`：共享 Module、每 root 独立实例，支持创建、运行、输入、stdout、状态视图和销毁。ABI 输入与输出缓冲按需增长，不再受 64 KiB 限制。Python addon FFI、完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入。

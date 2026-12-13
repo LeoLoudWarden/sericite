@@ -42,4 +42,6 @@ The Python host loads the same WASM artifact through `wasmtime`, without PyO3. T
 uv build
 ```
 
-The Hatchling build hook generates WASM from the current Rust source and includes it in both the wheel and sdist. The sdist also carries that artifact, so installation does not require a Rust toolchain. The distribution is named `sericite` at version `0.24.0a0`; the high-level Engine/VM API and Python addon FFI are not available yet.
+The Hatchling build hook generates WASM from the current Rust source and includes it in both the wheel and sdist. The sdist also carries that artifact, so installation does not require a Rust toolchain. The distribution is named `sericite` at version `0.24.0a0`.
+
+The experimental `SericiteEngine` and `VMHandle` share one module while each root has an independent instance. They support creation, execution, input, stdout, state views, and disposal. ABI input and output buffers grow on demand rather than being limited to 64 KiB. Python addon FFI, complete host VFS handles, a CLI, and a JS host are not available yet.

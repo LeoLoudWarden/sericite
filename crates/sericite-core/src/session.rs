@@ -286,6 +286,12 @@ impl HostSession {
         })
     }
 
+    pub fn set_buffer_output(&mut self, value: bool) {
+        if let Some(execution) = self.execution.as_mut() {
+            execution.set_buffer_output(value);
+        }
+    }
+
     pub fn view(&self) -> Result<SessionView, Error> {
         let stdout = self
             .execution

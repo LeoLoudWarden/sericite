@@ -4,11 +4,11 @@ use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
 use crate::session::{HostSession, SessionView};
 
-const BUFFER_CAPACITY: usize = 64 * 1024;
-static mut INPUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
-static mut OUTPUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
+const HOST_HEAP_BYTES: u64 = 64 * 1024 * 1024;
+static mut INPUT: Vec<u8> = Vec::new();
+static mut OUTPUT: Vec<u8> = Vec::new();
 static mut OUTPUT_LEN: usize = 0;
-static mut STDOUT: [u8; BUFFER_CAPACITY] = [0; BUFFER_CAPACITY];
+static mut STDOUT: Vec<u8> = Vec::new();
 static mut STDOUT_LEN: usize = 0;
 static mut LAST_WORK: u64 = 0;
 static mut LAST_COMPILE_WORK: u64 = 0;
@@ -22,13 +22,30 @@ static mut LAST_FRAME_DEPTH: u32 = 0;
 static mut HOST_SESSION: Option<HostSession> = None;
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sericite_input_ptr() -> *mut u8 {
-    std::ptr::addr_of_mut!(INPUT).cast()
+pub extern "C" fn sericite_abi_version() -> u32 {
+    2
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_input_resize(length: u32) -> *mut u8 {
+    let input = unsafe { &mut *std::ptr::addr_of_mut!(INPUT) };
+    input.resize(length as usize, 0);
+    input.as_mut_ptr()
+}
+
+fn input_bytes(input_len: u32) -> Result<&'static [u8], Error> {
+    let input = unsafe { &*std::ptr::addr_of!(INPUT) };
+    if input_len as usize > input.len() {
+        return Err(Error::type_error(
+            "host input length exceeds the resized buffer",
+        ));
+    }
+    Ok(&input[..input_len as usize])
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_output_ptr() -> *const u8 {
-    std::ptr::addr_of!(OUTPUT).cast()
+    unsafe { (&*std::ptr::addr_of!(OUTPUT)).as_ptr() }
 }
 
 #[unsafe(no_mangle)]
@@ -38,7 +55,7 @@ pub extern "C" fn sericite_output_len() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_stdout_ptr() -> *const u8 {
-    std::ptr::addr_of!(STDOUT).cast()
+    unsafe { (&*std::ptr::addr_of!(STDOUT)).as_ptr() }
 }
 
 #[unsafe(no_mangle)]
@@ -92,30 +109,20 @@ pub extern "C" fn sericite_last_frame_depth() -> u32 {
 }
 
 fn set_output(text: &str) -> Result<(), Error> {
-    if text.len() > BUFFER_CAPACITY {
-        return Err(Error::internal("WASM response buffer is too small"));
-    }
+    let output = unsafe { &mut *std::ptr::addr_of_mut!(OUTPUT) };
+    output.clear();
+    output.extend_from_slice(text.as_bytes());
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            text.as_ptr(),
-            std::ptr::addr_of_mut!(OUTPUT).cast::<u8>(),
-            text.len(),
-        );
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(text.len());
     }
     Ok(())
 }
 
 fn set_stdout_bytes(bytes: &[u8]) -> Result<(), Error> {
-    if bytes.len() > BUFFER_CAPACITY {
-        return Err(Error::internal("WASM stdout buffer is too small"));
-    }
+    let stdout = unsafe { &mut *std::ptr::addr_of_mut!(STDOUT) };
+    stdout.clear();
+    stdout.extend_from_slice(bytes);
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            bytes.as_ptr(),
-            std::ptr::addr_of_mut!(STDOUT).cast::<u8>(),
-            bytes.len(),
-        );
         std::ptr::addr_of_mut!(STDOUT_LEN).write(bytes.len());
     }
     Ok(())
@@ -186,18 +193,16 @@ pub extern "C" fn sericite_parse_decimal(
         std::ptr::addr_of_mut!(LAST_FAILED).write(0);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(0);
     }
-    if input_len as usize > BUFFER_CAPACITY {
-        return fail(Error::conversion("decimal input exceeds the host buffer"));
-    }
-    let input = unsafe {
-        std::slice::from_raw_parts(sericite_input_ptr().cast_const(), input_len as usize)
+    let input = match input_bytes(input_len) {
+        Ok(input) => input,
+        Err(error) => return fail(error),
     };
     let Ok(input) = std::str::from_utf8(input) else {
         return fail(Error::conversion("decimal input is not valid UTF-8"));
     };
     let mut kernel = Kernel::new(ResourceLimits {
         max_work: Some(max_work),
-        max_live_heap_bytes: (16 * BUFFER_CAPACITY) as u64,
+        max_live_heap_bytes: HOST_HEAP_BYTES,
         max_allocation_bytes: None,
         max_heap_objects: 16,
         max_integer_bits,
@@ -299,7 +304,7 @@ fn reset_observations() {
 fn resource_limits(max_work: u64, max_integer_bits: u32, max_output_octets: u64) -> ResourceLimits {
     ResourceLimits {
         max_work: Some(max_work),
-        max_live_heap_bytes: (16 * BUFFER_CAPACITY) as u64,
+        max_live_heap_bytes: HOST_HEAP_BYTES,
         max_allocation_bytes: None,
         max_heap_objects: 1024,
         max_integer_bits,
@@ -358,6 +363,55 @@ fn request_text<'a>(input: &'a [u8], position: &mut usize) -> Result<&'a str, Er
         .map_err(|_| Error::type_error("workspace request text is not valid UTF-8"))
 }
 
+fn request_u64(input: &[u8], position: &mut usize) -> Result<u64, Error> {
+    let bytes = request_bytes(input, position, 8)?;
+    Ok(u64::from_le_bytes(bytes.try_into().unwrap()))
+}
+
+fn request_i64(input: &[u8], position: &mut usize) -> Result<i64, Error> {
+    let bytes = request_bytes(input, position, 8)?;
+    Ok(i64::from_le_bytes(bytes.try_into().unwrap()))
+}
+
+fn request_cumulative(input: &[u8], position: &mut usize) -> Result<Option<u64>, Error> {
+    match request_i64(input, position)? {
+        -1 => Ok(None),
+        value if value >= 0 => Ok(Some(value as u64)),
+        _ => Err(Error::type_error("cumulative limit is invalid")),
+    }
+}
+
+fn request_limits(
+    input: &[u8],
+    position: &mut usize,
+) -> Result<(CompileLimits, ResourceLimits), Error> {
+    let compile = CompileLimits {
+        max_compile_work: request_u64(input, position)?,
+        max_compile_heap_bytes: request_u64(input, position)?,
+        max_source_octets: request_u64(input, position)?,
+        max_syntax_nesting: request_u32(input, position)?,
+        max_emitted_instructions: request_u64(input, position)?,
+    };
+    let resource = ResourceLimits {
+        max_work: request_cumulative(input, position)?,
+        max_live_heap_bytes: request_u64(input, position)?,
+        max_allocation_bytes: request_cumulative(input, position)?,
+        max_heap_objects: request_u64(input, position)?,
+        max_integer_bits: request_u32(input, position)?,
+        max_text_codepoints: request_u64(input, position)?,
+        max_sequence_length: request_u64(input, position)?,
+        max_mapping_entries: request_u64(input, position)?,
+        max_output_octets: request_cumulative(input, position)?,
+        max_nesting_depth: request_u32(input, position)?,
+        max_live_descendants: request_u64(input, position)?,
+        max_frames: request_u32(input, position)?,
+        max_workspace_files: request_u64(input, position)?,
+        max_workspace_file_octets: request_u64(input, position)?,
+        max_workspace_octets: request_u64(input, position)?,
+    };
+    Ok((compile, resource))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_open_workspace(
     input_len: u32,
@@ -377,16 +431,12 @@ pub extern "C" fn sericite_session_open_workspace(
             "a host session is already open",
         ));
     }
-    if input_len as usize > BUFFER_CAPACITY {
-        return fail(Error::type_error(
-            "workspace request exceeds the host buffer",
-        ));
-    }
     if file_count as usize > input_len as usize / 8 {
         return fail(Error::type_error("workspace request file count is invalid"));
     }
-    let input = unsafe {
-        std::slice::from_raw_parts(sericite_input_ptr().cast_const(), input_len as usize)
+    let input = match input_bytes(input_len) {
+        Ok(input) => input,
+        Err(error) => return fail(error),
     };
     let request = (|| {
         let mut position = 0;
@@ -419,7 +469,7 @@ pub extern "C" fn sericite_session_open_workspace(
             resource_limits(max_work, max_integer_bits, max_output_octets),
             CompileLimits {
                 max_compile_work,
-                max_compile_heap_bytes: (16 * BUFFER_CAPACITY) as u64,
+                max_compile_heap_bytes: HOST_HEAP_BYTES,
                 ..CompileLimits::default()
             },
             debug_result != 0,
@@ -445,11 +495,9 @@ pub extern "C" fn sericite_session_open(
             "a host session is already open",
         ));
     }
-    if input_len as usize > BUFFER_CAPACITY {
-        return fail(Error::syntax("source exceeds the host buffer"));
-    }
-    let input = unsafe {
-        std::slice::from_raw_parts(sericite_input_ptr().cast_const(), input_len as usize)
+    let input = match input_bytes(input_len) {
+        Ok(input) => input,
+        Err(error) => return fail(error),
     };
     let Ok(source) = std::str::from_utf8(input) else {
         return fail(Error::syntax("source is not valid UTF-8"));
@@ -459,7 +507,7 @@ pub extern "C" fn sericite_session_open(
         resource_limits(max_work, max_integer_bits, max_output_octets),
         CompileLimits {
             max_compile_work,
-            max_compile_heap_bytes: (16 * BUFFER_CAPACITY) as u64,
+            max_compile_heap_bytes: HOST_HEAP_BYTES,
             ..CompileLimits::default()
         },
         debug_result != 0,
@@ -526,11 +574,9 @@ pub extern "C" fn sericite_session_resume() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_feed_input(input_len: u32) -> u32 {
-    if input_len as usize > BUFFER_CAPACITY {
-        return fail(Error::conversion("input exceeds the host buffer"));
-    }
-    let input = unsafe {
-        std::slice::from_raw_parts(sericite_input_ptr().cast_const(), input_len as usize)
+    let input = match input_bytes(input_len) {
+        Ok(input) => input,
+        Err(error) => return fail(error),
     };
     let Ok(text) = std::str::from_utf8(input) else {
         return fail(Error::conversion("input is not valid UTF-8"));
@@ -595,4 +641,66 @@ fn run_source(
     let status = sericite_session_resume();
     let close_status = sericite_session_close();
     if status == 0 { close_status } else { status }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_open_workspace_v2(
+    input_len: u32,
+    program_kind: u32,
+    file_count: u32,
+    debug_result: u32,
+    buffer_output: u32,
+) -> u32 {
+    reset_observations();
+    let occupied = unsafe { (&*std::ptr::addr_of!(HOST_SESSION)).is_some() };
+    if occupied {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "a host session is already open",
+        ));
+    }
+    if file_count as usize > input_len as usize / 8 {
+        return fail(Error::type_error("workspace request file count is invalid"));
+    }
+    let input = match input_bytes(input_len) {
+        Ok(input) => input,
+        Err(error) => return fail(error),
+    };
+    let request = (|| {
+        let mut position = 0;
+        let program = request_text(input, &mut position)?;
+        let (source, entry_file) = match program_kind {
+            0 => (Some(program), None),
+            1 => (None, Some(program)),
+            _ => {
+                return Err(Error::type_error(
+                    "workspace request program kind is invalid",
+                ));
+            }
+        };
+        let mut files = Vec::new();
+        files
+            .try_reserve_exact(file_count as usize)
+            .map_err(|_| Error::type_error("workspace request file table allocation failed"))?;
+        for _ in 0..file_count {
+            let path = request_text(input, &mut position)?;
+            let text = request_text(input, &mut position)?;
+            files.push((path, text));
+        }
+        let (compile_limits, resource_limits) = request_limits(input, &mut position)?;
+        if position != input.len() {
+            return Err(Error::type_error("workspace request has trailing data"));
+        }
+        let mut session = HostSession::new_with_files(
+            source,
+            entry_file,
+            &files,
+            resource_limits,
+            compile_limits,
+            debug_result != 0,
+        )?;
+        session.set_buffer_output(buffer_output != 0);
+        Ok(session)
+    })();
+    install_session(request)
 }

@@ -5,6 +5,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
 from case_format import (
     CaseError,
     differences,
@@ -15,7 +18,8 @@ from case_format import (
     require_string_list,
 )
 
-ROOT = Path(__file__).resolve().parent.parent
+from sericite._errors import ERROR_KINDS
+
 SUPPORT = Path(__file__).resolve().parent / "next_support.json"
 SUPPORT_KEYS = {"format", "supported", "unsupported"}
 UNSUPPORTED_REASONS = {
@@ -24,33 +28,6 @@ UNSUPPORTED_REASONS = {
     "missing_builtin_methods",
     "missing_modules",
     "missing_addons",
-}
-ERROR_KINDS = {
-    1: "resource_exhausted",
-    2: "conversion_error",
-    3: "internal_error",
-    4: "compile_resource_exhausted",
-    5: "syntax_error",
-    6: "name_error",
-    7: "type_error",
-    8: "runtime_error",
-    9: "zero_division",
-    10: "index_error",
-    11: "value_error",
-    12: "key_error",
-    13: "arity_error",
-    14: "contract_error",
-    15: "attribute_error",
-    16: "raise_error",
-    17: "input_error",
-    18: "import_error",
-    19: "file_not_found",
-    20: "file_exists",
-    21: "is_directory",
-    22: "not_directory",
-    23: "file_limit_error",
-    24: "addon_error",
-    25: "host_error",
 }
 COMPILE_ERROR_STATUSES = {4, 5}
 COMPILE_WORK = 10_000_000

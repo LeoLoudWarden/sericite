@@ -3,10 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from wasmtime import Instance, Module, Store
+from wasmtime import Engine, Instance, Module, Store
 
 WASM = Path(__file__).resolve().with_name("artifacts") / "sericite_core.wasm"
-BUFFER_CAPACITY = 64 * 1024
+ABI_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -25,17 +25,32 @@ class Result:
     frame_depth: int
 
 
-class WasmHost:
+class WasmModule:
     def __init__(self) -> None:
-        self.store = Store()
-        module = Module.from_file(self.store.engine, str(WASM))
-        self.instance = Instance(self.store, module, [])
+        self.engine = Engine()
+        self.module = Module.from_file(self.engine, str(WASM))
+
+    def create_host(self) -> WasmHost:
+        return WasmHost(self)
+
+
+class WasmHost:
+    def __init__(self, module: WasmModule | None = None) -> None:
+        if module is None:
+            module = WasmModule()
+        self.store = Store(module.engine)
+        self.instance = Instance(self.store, module.module, [])
         self.exports = self.instance.exports(self.store)
+        version = self.exports["sericite_abi_version"](self.store)
+        if version != ABI_VERSION:
+            raise RuntimeError(
+                f"unsupported Sericite ABI version {version}; expected {ABI_VERSION}"
+            )
         self.memory = self.exports["memory"]
 
     def _write_input(self, text: str) -> int:
         encoded = text.encode("utf-8")
-        input_pointer = self.exports["sericite_input_ptr"](self.store)
+        input_pointer = self.exports["sericite_input_resize"](self.store, len(encoded))
         self.memory.write(self.store, encoded, input_pointer)
         return len(encoded)
 
@@ -44,6 +59,7 @@ class WasmHost:
         source: str | None,
         entry_file: str | None,
         files: dict[str, str] | None,
+        configuration: bytes = b"",
     ) -> tuple[int, int, int]:
         if (source is None) == (entry_file is None):
             raise ValueError("exactly one of source and entry_file is required")
@@ -61,9 +77,8 @@ class WasmHost:
         for path, text in items:
             append_text(path)
             append_text(text)
-        if len(request) > BUFFER_CAPACITY:
-            raise ValueError("workspace request exceeds the host buffer")
-        input_pointer = self.exports["sericite_input_ptr"](self.store)
+        request.extend(configuration)
+        input_pointer = self.exports["sericite_input_resize"](self.store, len(request))
         self.memory.write(self.store, request, input_pointer)
         return len(request), int(entry_file is not None), len(files or {})
 
@@ -155,6 +170,78 @@ class WasmHost:
                 output,
                 int(debug_result),
             )
+        result = self._result(status)
+        if status == 0:
+            for value in inputs or []:
+                result = self.feed_input(value)
+        return result
+
+    def open_root(
+        self,
+        source: str | None,
+        limits: dict[str, int | None],
+        compile_limits: dict[str, int],
+        entry_file: str | None = None,
+        files: dict[str, str] | None = None,
+        debug_result: bool = False,
+        buffer_output: bool = True,
+        inputs: list[str] | None = None,
+    ) -> Result:
+        configuration = bytearray()
+
+        def append_u64(value: int) -> None:
+            configuration.extend(value.to_bytes(8, "little"))
+
+        def append_u32(value: int) -> None:
+            configuration.extend(value.to_bytes(4, "little"))
+
+        def append_cumulative(value: int | None) -> None:
+            configuration.extend(
+                (-1 if value is None else value).to_bytes(8, "little", signed=True)
+            )
+
+        for name in (
+            "max_compile_work",
+            "max_compile_heap_bytes",
+            "max_source_octets",
+        ):
+            append_u64(compile_limits[name])
+        append_u32(compile_limits["max_syntax_nesting"])
+        append_u64(compile_limits["max_emitted_instructions"])
+        for name in ("max_work",):
+            append_cumulative(limits[name])
+        for name in ("max_live_heap_bytes",):
+            append_u64(limits[name])
+        append_cumulative(limits["max_allocation_bytes"])
+        append_u64(limits["max_heap_objects"])
+        append_u32(limits["max_integer_bits"])
+        for name in (
+            "max_text_codepoints",
+            "max_sequence_length",
+            "max_mapping_entries",
+        ):
+            append_u64(limits[name])
+        append_cumulative(limits["max_output_octets"])
+        append_u32(limits["max_nesting_depth"])
+        append_u64(limits["max_live_descendants"])
+        append_u32(limits["max_frames"])
+        for name in (
+            "max_workspace_files",
+            "max_workspace_file_octets",
+            "max_workspace_octets",
+        ):
+            append_u64(limits[name])
+        input_length, program_kind, file_count = self._write_workspace_request(
+            source, entry_file, files, bytes(configuration)
+        )
+        status = self.exports["sericite_session_open_workspace_v2"](
+            self.store,
+            input_length,
+            program_kind,
+            file_count,
+            int(debug_result),
+            int(buffer_output),
+        )
         result = self._result(status)
         if status == 0:
             for value in inputs or []:
