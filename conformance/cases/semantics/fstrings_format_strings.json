@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "fstring_string_alignment_fill_width_and_precision",
+      "source": "text = \"abc\"\nprint(f\"{text:>6}|{text:<6}|{text:^6}|{text:.2}|{text:*>5}\")\nprint(f\"{'é':🙂^5}\")\n",
+      "expected": {"state": "done", "stdout": "   abc|abc   | abc  |ab|**abc\n🙂🙂é🙂🙂\n"}
+    },
+    {
+      "name": "fstring_conversions_apply_before_string_formatting",
+      "source": "name = \"hello\"\nprint(f\"{name!r:>9}|{name!a:*>9}|{[1, 2]!s:>8}\")\nprint(f\"{name=:.3s}\")\nprint(f\"{name=:>9}\")\n",
+      "expected": {"state": "done", "stdout": "  'hello'|**'hello'|  [1, 2]\nname=hel\nname=    hello\n"}
+    },
+    {
+      "name": "fstring_empty_spec_preserves_normal_conversion",
+      "source": "print(f\"{[1, 2]:}|{True:}|{'x'!r:}\")\n",
+      "expected": {"state": "done", "stdout": "[1, 2]|True|'x'\n"}
+    },
+    {
+      "name": "fstring_dynamic_spec_supports_nested_fstrings_and_expressions",
+      "source": "width = 8\nprint(f\"{'abc':{f'>{width}'}}\")\nprint(f\"{'é':{4!s}}\")\nprint(f\"{'x':{'>' + '6'}}\")\n",
+      "expected": {"state": "done", "stdout": "     abc\né   \n     x\n"}
+    },
+    {
+      "name": "fstring_dynamic_spec_evaluates_once_after_target",
+      "source": "calls = []\ndef mark(value):\n    calls.append(value)\n    return value\nresult = f\"{mark('x'):{mark('>')}{mark(5)}}\"\nprint(result)\nprint(calls)\n",
+      "expected": {"state": "done", "stdout": "    x\n['x', '>', 5]\n"}
+    },
+    {
+      "name": "fstring_dynamic_spec_error_preserves_evaluation_order",
+      "source": "calls = []\ndef target():\n    calls.append(\"target\")\n    return \"x\"\ndef bad_spec():\n    calls.append(\"spec\")\n    return 1 / 0\ntry:\n    text = f\"prefix{target():{bad_spec()}}\"\nexcept zero_division:\n    text = \"caught\"\nprint(text)\nprint(calls)\n",
+      "expected": {"state": "done", "stdout": "caught\n['target', 'spec']\n"}
+    },
+    {
+      "name": "fstring_format_error_restores_exception_flow",
+      "source": "try:\n    text = f\"prefix{'x':05d}\"\nexcept conversion_error:\n    text = \"caught\"\nprint(text)\n",
+      "expected": {"state": "done", "stdout": "caught\n"}
+    },
+    {
+      "name": "fstring_invalid_spec_syntax_is_conversion_error",
+      "source": "result = f\"{1:>3xx}\"\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "fstring_integer_precision_is_invalid_before_numeric_formatting",
+      "source": "result = f\"{1:.2}\"\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "fstring_numeric_presentation_mismatch_is_type_error",
+      "source": "result = f\"{1.5:d}\"\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "fstring_container_format_is_type_error",
+      "source": "result = f\"{[1]:>3}\"\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "fstring_bool_format_is_type_error",
+      "source": "result = f\"{True:>3}\"\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    }
+  ]
+}

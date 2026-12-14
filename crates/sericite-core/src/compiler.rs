@@ -915,6 +915,7 @@ fn native_function_signature(function: NativeFunction) -> (&'static [&'static st
         NativeFunction::Input | NativeFunction::Vfs | NativeFunction::Dict => &[],
         NativeFunction::Vm => ResourceLimits::VM_OPTION_NAMES,
         NativeFunction::Range => &["start", "stop", "step"],
+        NativeFunction::Format => &["value", "spec"],
         NativeFunction::ReadFile
         | NativeFunction::PathExists
         | NativeFunction::DeleteFile
@@ -1399,15 +1400,7 @@ impl Parser<'_, '_, '_, '_> {
         Ok(expression)
     }
 
-    fn parse_fstring(&mut self, source: &str) -> Result<Expression, Error> {
-        self.depth += 1;
-        if self.depth > self.session.limits.max_syntax_nesting {
-            return Err(Error::compile_resource(
-                ResourceKind::SyntaxNesting,
-                "f-string nesting limit exceeded",
-            ));
-        }
-        let raw_parts = fstring::parse_parts(source)?;
+    fn parse_fstring_parts(&mut self, raw_parts: Vec<RawPart>) -> Result<Vec<FStringPart>, Error> {
         let mut parts = Vec::new();
         for raw in raw_parts {
             match raw {
@@ -1417,19 +1410,40 @@ impl Parser<'_, '_, '_, '_> {
                 }
                 RawPart::Expression(raw) => {
                     self.allocate_node(raw.source.len())?;
-                    let (source, conversion, debug) = fstring::parse_metadata(&raw.source)?;
+                    let fstring::Metadata {
+                        source,
+                        conversion,
+                        debug,
+                        spec,
+                    } = fstring::parse_metadata(&raw.source)?;
                     let expression = self.embedded_expression(RawExpression {
                         source,
                         line: raw.line,
                     })?;
+                    let spec = spec
+                        .map(|parts| self.parse_fstring_parts(parts))
+                        .transpose()?;
                     parts.push(FStringPart::Expression(fstring::ExpressionPart {
                         value: expression,
                         conversion,
                         debug,
+                        spec,
                     }));
                 }
             }
         }
+        Ok(parts)
+    }
+
+    fn parse_fstring(&mut self, source: &str) -> Result<Expression, Error> {
+        self.depth += 1;
+        if self.depth > self.session.limits.max_syntax_nesting {
+            return Err(Error::compile_resource(
+                ResourceKind::SyntaxNesting,
+                "f-string nesting limit exceeded",
+            ));
+        }
+        let parts = self.parse_fstring_parts(fstring::parse_parts(source)?)?;
         self.depth -= 1;
         Ok(Expression::FString(parts))
     }
@@ -3487,6 +3501,22 @@ impl CodeGenerator<'_, '_> {
         }
     }
 
+    fn scope_fstring_parts(
+        &mut self,
+        usage: &mut ScopeUse,
+        parts: &[FStringPart],
+    ) -> Result<(), Error> {
+        for part in parts {
+            if let FStringPart::Expression(part) = part {
+                self.scope_expression(usage, &part.value)?;
+                if let Some(spec) = &part.spec {
+                    self.scope_fstring_parts(usage, spec)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn scope_expression(
         &mut self,
         usage: &mut ScopeUse,
@@ -3499,13 +3529,7 @@ impl CodeGenerator<'_, '_> {
                     self.scope_expression(usage, element)?;
                 }
             }
-            Expression::FString(parts) => {
-                for part in parts {
-                    if let FStringPart::Expression(part) = part {
-                        self.scope_expression(usage, &part.value)?;
-                    }
-                }
-            }
+            Expression::FString(parts) => self.scope_fstring_parts(usage, parts)?,
             Expression::Dict { entries } => {
                 for (key, value) in entries {
                     self.scope_expression(usage, key)?;
@@ -4256,6 +4280,30 @@ impl CodeGenerator<'_, '_> {
         Ok(handle)
     }
 
+    fn raw_text_constant(&mut self, text: &str) -> Result<Handle, Error> {
+        self.session.work(1)?;
+        let handle = self.session.allocate_string(text.len())?;
+        let generated = (|| {
+            let mut codepoints = 0_u64;
+            for character in text.chars() {
+                self.session.work(character.len_utf8() as u64)?;
+                self.session
+                    .string_mut(handle)?
+                    .bytes
+                    .extend_from_slice(character.encode_utf8(&mut [0_u8; 4]).as_bytes());
+                codepoints += 1;
+                self.session.check_text_codepoints(codepoints)?;
+            }
+            self.session.string_mut(handle)?.codepoints = codepoints;
+            Ok(())
+        })();
+        if let Err(error) = generated {
+            self.session.meter.release(handle)?;
+            return Err(error);
+        }
+        Ok(handle)
+    }
+
     fn scalar(&mut self, value: Value) -> Result<u32, Error> {
         self.session.work(1)?;
         let constant = self.code.constants.len() as u32;
@@ -4611,6 +4659,27 @@ impl CodeGenerator<'_, '_> {
         Ok(dst)
     }
 
+    fn format_value(&mut self, value: u32, spec: u32) -> Result<u32, Error> {
+        self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES * 2)?;
+        let arguments_start = u32::try_from(self.code.native_arguments.len())
+            .map_err(|_| Error::internal("format argument index overflow"))?;
+        self.session.work(1)?;
+        self.code.native_arguments.push(value);
+        self.session.work(1)?;
+        self.code.native_arguments.push(spec);
+        let dst = self.temporary()?;
+        let continuation = self.ordinary_continuation(dst)?;
+        self.emit(Instruction::NativeCall {
+            continuation,
+            function: NativeFunction::Format,
+            arguments_start,
+            arguments_len: 2,
+            arguments_valid: true,
+            diagnostic_label: None,
+        })?;
+        Ok(dst)
+    }
+
     fn append_fstring_part(&mut self, output: Option<u32>, value: u32) -> Result<u32, Error> {
         if let Some(left) = output {
             let dst = self.temporary()?;
@@ -4625,28 +4694,52 @@ impl CodeGenerator<'_, '_> {
         }
     }
 
-    fn fstring(&mut self, parts: &[FStringPart]) -> Result<u32, Error> {
+    fn fstring(&mut self, parts: &[FStringPart], raw_text: bool) -> Result<u32, Error> {
         let mut output = None;
         for part in parts {
             match part {
                 FStringPart::Text(text) => {
-                    let handle = self.parse_string_inner(text.as_bytes(), 3)?;
+                    let handle = if raw_text {
+                        self.raw_text_constant(text)?
+                    } else {
+                        self.parse_string_inner(text.as_bytes(), 3)?
+                    };
                     let value = self.scalar(Value::String(handle))?;
                     output = Some(self.append_fstring_part(output, value)?);
                 }
                 FStringPart::Expression(part) => {
                     if let Some(debug) = &part.debug {
-                        let handle = self.parse_string_inner(debug.as_bytes(), 3)?;
+                        let handle = self.raw_text_constant(debug)?;
                         let debug = self.scalar(Value::String(handle))?;
                         output = Some(self.append_fstring_part(output, debug)?);
                     }
                     let value = self.expression(&part.value)?;
-                    let value = self.convert_value(value, part.conversion)?;
+                    let spec = part
+                        .spec
+                        .as_ref()
+                        .map(|parts| self.fstring(parts, true))
+                        .transpose()?;
+                    let value = if part.conversion == Conversion::Default && spec.is_some() {
+                        value
+                    } else {
+                        self.convert_value(value, part.conversion)?
+                    };
+                    let value = if let Some(spec) = spec {
+                        self.format_value(value, spec)?
+                    } else {
+                        value
+                    };
                     output = Some(self.append_fstring_part(output, value)?);
                 }
             }
         }
-        output.ok_or_else(|| Error::internal("f-string has no parts"))
+        match output {
+            Some(output) => Ok(output),
+            None => {
+                let empty = self.raw_text_constant("")?;
+                self.scalar(Value::String(empty))
+            }
+        }
     }
 
     fn expression(&mut self, expression: &Expression) -> Result<u32, Error> {
@@ -4673,7 +4766,7 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::LoadConst { dst, constant })?;
                 Ok(dst)
             }
-            Expression::FString(parts) => self.fstring(parts),
+            Expression::FString(parts) => self.fstring(parts, false),
             Expression::Name(name) => {
                 if let Some(register) = self.variable(name)? {
                     if self.in_function && self.code_variable(name)? == Some(register) {

@@ -57,6 +57,7 @@ pub enum NativeFunction {
     Str,
     Repr,
     Ascii,
+    Format,
     Range,
     List,
     Tuple,

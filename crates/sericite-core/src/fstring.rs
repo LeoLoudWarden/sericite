@@ -27,6 +27,15 @@ pub(crate) struct ExpressionPart {
     pub value: Expression,
     pub conversion: Conversion,
     pub debug: Option<String>,
+    pub spec: Option<Vec<Part>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Metadata {
+    pub source: String,
+    pub conversion: Conversion,
+    pub debug: Option<String>,
+    pub spec: Option<Vec<RawPart>>,
 }
 
 #[derive(Debug)]
@@ -250,7 +259,52 @@ pub(crate) fn scan(
     .formatted(position, line, 0)
 }
 
-pub(crate) fn parse_metadata(source: &str) -> Result<(String, Conversion, Option<String>), Error> {
+fn split_spec(source: &str) -> Result<(String, Option<String>), Error> {
+    let bytes = source.as_bytes();
+    let mut position = 0;
+    let mut line = 1;
+    let mut delimiters = Vec::new();
+    let mut work = |_| Ok(());
+    let mut scanner = Scanner {
+        bytes,
+        max_depth: u32::MAX,
+        work: &mut work,
+    };
+    while position < bytes.len() {
+        match bytes[position] {
+            b'\'' | b'"' => scanner.plain_string(&mut position, &mut line)?,
+            b'f' | b'F' if matches!(bytes.get(position + 1), Some(b'\'' | b'"')) => {
+                scanner.formatted(&mut position, &mut line, 0)?;
+            }
+            b'(' | b'[' | b'{' => {
+                delimiters.push(match bytes[position] {
+                    b'(' => b')',
+                    b'[' => b']',
+                    _ => b'}',
+                });
+                position += 1;
+            }
+            b')' | b']' | b'}' => {
+                if delimiters.pop() != Some(bytes[position]) {
+                    return Err(Error::syntax("mismatched delimiter in f-string"));
+                }
+                position += 1;
+            }
+            b':' if delimiters.is_empty() => {
+                return Ok((
+                    source[..position].to_owned(),
+                    Some(source[position + 1..].to_owned()),
+                ));
+            }
+            _ => position += 1,
+        }
+    }
+    Ok((source.to_owned(), None))
+}
+
+pub(crate) fn parse_metadata(source: &str) -> Result<Metadata, Error> {
+    let (source, spec) = split_spec(source)?;
+    let spec = spec.map(|text| parse_spec_parts(&text)).transpose()?;
     let bytes = source.as_bytes();
     let mut position = 0;
     let mut line = 1;
@@ -316,7 +370,12 @@ pub(crate) fn parse_metadata(source: &str) -> Result<(String, Conversion, Option
                     return Err(Error::syntax("f-string conversion requires an expression"));
                 }
                 let debug_text = debug.map(|_| source[..position].to_owned());
-                return Ok((expression, conversion, debug_text));
+                return Ok(Metadata {
+                    source: expression,
+                    conversion,
+                    debug: debug_text,
+                    spec,
+                });
             }
             _ => {
                 if debug.is_some()
@@ -336,8 +395,17 @@ pub(crate) fn parse_metadata(source: &str) -> Result<(String, Conversion, Option
     if expression.is_empty() {
         return Err(Error::syntax("debug f-string requires an expression"));
     }
-    let conversion = debug.map_or(Conversion::Default, |_| Conversion::Repr);
-    Ok((expression, conversion, debug.map(|_| source.to_owned())))
+    let conversion = if debug.is_some() && spec.is_none() {
+        Conversion::Repr
+    } else {
+        Conversion::Default
+    };
+    Ok(Metadata {
+        source: expression,
+        conversion,
+        debug: debug.map(|_| source.to_owned()),
+        spec,
+    })
 }
 
 pub(crate) fn parse_parts(source: &str) -> Result<Vec<RawPart>, Error> {
@@ -434,6 +502,73 @@ pub(crate) fn parse_parts(source: &str) -> Result<Vec<RawPart>, Error> {
         }
     }
     if !text.is_empty() || parts.is_empty() {
+        parts.push(RawPart::Text(text));
+    }
+    Ok(parts)
+}
+
+fn parse_spec_parts(source: &str) -> Result<Vec<RawPart>, Error> {
+    let bytes = source.as_bytes();
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    let mut position = 0;
+    let mut line = 1;
+    while position < bytes.len() {
+        match bytes[position] {
+            b'{' | b'}' => {
+                let byte = bytes[position];
+                position += 1;
+                if bytes.get(position) == Some(&byte) {
+                    text.push(byte as char);
+                    position += 1;
+                    continue;
+                }
+                if byte == b'}' {
+                    return Err(Error::syntax("unmatched '}' in format spec"));
+                }
+                if !text.is_empty() {
+                    parts.push(RawPart::Text(std::mem::take(&mut text)));
+                }
+                let expression_start = position;
+                let expression_line = line;
+                let mut work = |_| Ok(());
+                Scanner {
+                    bytes,
+                    max_depth: u32::MAX,
+                    work: &mut work,
+                }
+                .expression(&mut position, &mut line, 3, 0)?;
+                let expression_end = position - 1;
+                let raw = std::str::from_utf8(&bytes[expression_start..expression_end])
+                    .map_err(|_| Error::syntax("invalid UTF-8 in dynamic format spec"))?;
+                parts.push(RawPart::Expression(RawExpression {
+                    source: raw.to_owned(),
+                    line: expression_line,
+                }));
+            }
+            b'\r' | b'\n' => {
+                let newline = bytes[position];
+                text.push(newline as char);
+                position += 1;
+                if newline == b'\r' && bytes.get(position) == Some(&b'\n') {
+                    text.push('\n');
+                    position += 1;
+                }
+                line = line
+                    .checked_add(1)
+                    .ok_or_else(|| Error::syntax("source line count overflow"))?;
+            }
+            _ => {
+                let (_, width) = decode_codepoint(bytes, position)
+                    .ok_or_else(|| Error::syntax("invalid UTF-8 in format spec"))?;
+                let raw = std::str::from_utf8(&bytes[position..position + width])
+                    .map_err(|_| Error::syntax("invalid UTF-8 in format spec"))?;
+                text.push_str(raw);
+                position += width;
+            }
+        }
+    }
+    if !text.is_empty() {
         parts.push(RawPart::Text(text));
     }
     Ok(parts)

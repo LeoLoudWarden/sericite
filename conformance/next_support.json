@@ -236,7 +236,19 @@
     "fstring_debug_form_and_explicit_conversion_override",
     "fstring_comparison_and_keyword_equals_are_not_debug_markers",
     "fstring_conversion_targets_evaluate_once",
-    "fstring_nested_conversion_uses_inner_scope"
+    "fstring_nested_conversion_uses_inner_scope",
+    "fstring_string_alignment_fill_width_and_precision",
+    "fstring_conversions_apply_before_string_formatting",
+    "fstring_empty_spec_preserves_normal_conversion",
+    "fstring_dynamic_spec_supports_nested_fstrings_and_expressions",
+    "fstring_dynamic_spec_evaluates_once_after_target",
+    "fstring_dynamic_spec_error_preserves_evaluation_order",
+    "fstring_format_error_restores_exception_flow",
+    "fstring_invalid_spec_syntax_is_conversion_error",
+    "fstring_integer_precision_is_invalid_before_numeric_formatting",
+    "fstring_numeric_presentation_mismatch_is_type_error",
+    "fstring_container_format_is_type_error",
+    "fstring_bool_format_is_type_error"
   ],
   "unsupported": {}
 }

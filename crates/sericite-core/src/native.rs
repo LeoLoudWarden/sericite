@@ -6,6 +6,7 @@ use crate::conversion::{ConversionJob, ConversionKind};
 use crate::deep::SequenceSearchJob;
 use crate::dict::{DictAccessJob, DictBuildJob, DictViewJob};
 use crate::error::{Error, ErrorKind};
+use crate::format::FormatJob;
 use crate::function::HostCallView;
 use crate::heap::{Handle, StringValue, VmState};
 use crate::home::OutputWriter;
@@ -1032,6 +1033,7 @@ enum NativePhase {
     DictAccess(DictAccessJob),
     Text(Box<StringMethodJob>),
     Render(ValueRenderJob),
+    Format(FormatJob),
     Conversion(Box<ConversionJob>),
     Wrap(WrapJob),
     Unwrap(UnwrapJob),
@@ -1760,6 +1762,21 @@ impl NativeCallJob {
                     workspace_override: None,
                 })
             }
+            NativeFunction::Format => {
+                if arguments.len() != 2 {
+                    return Err(Error::type_error("format requires a value and a spec"));
+                }
+                let value = Self::argument(arguments, registers, 0)?;
+                let spec = Self::argument(arguments, registers, 1)?
+                    .as_string()
+                    .ok_or_else(|| Error::internal("format spec must be a string"))?;
+                Ok(Self {
+                    phase: NativePhase::Format(FormatJob::new(value, spec, meter)?),
+                    finished: false,
+                    waiting_input: false,
+                    workspace_override: None,
+                })
+            }
             NativeFunction::Range => {
                 let supplied = arguments
                     .iter()
@@ -1854,9 +1871,10 @@ impl NativeCallJob {
                     NativeFunction::List => ConversionKind::List,
                     NativeFunction::Tuple => ConversionKind::Tuple,
                     NativeFunction::Dict | NativeFunction::Range => unreachable!(),
-                    NativeFunction::Str | NativeFunction::Repr | NativeFunction::Ascii => {
-                        unreachable!()
-                    }
+                    NativeFunction::Str
+                    | NativeFunction::Repr
+                    | NativeFunction::Ascii
+                    | NativeFunction::Format => unreachable!(),
                     NativeFunction::Input
                     | NativeFunction::Vm
                     | NativeFunction::Vfs
@@ -2281,6 +2299,7 @@ impl NativeCallJob {
             NativePhase::DictAccess(job) => job.abort(meter),
             NativePhase::Text(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
+            NativePhase::Format(job) => job.abort(meter),
             NativePhase::Conversion(job) => job.abort(meter),
             NativePhase::Wrap(job) => job.abort(meter),
             NativePhase::Unwrap(job) => job.abort(meter),
@@ -2649,6 +2668,13 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
+            NativePhase::Format(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(Value::String(value))))
+                }
+            },
             NativePhase::Conversion(ref mut job) => match job.step(meter) {
                 Ok(Progress::Continue) => Ok(Progress::Continue),
                 Ok(Progress::Done(value)) => {
@@ -2818,6 +2844,7 @@ impl NativeCallJob {
             NativePhase::DictAccess(job) => job.trace_handles(visitor),
             NativePhase::Text(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
+            NativePhase::Format(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
             NativePhase::Wrap(job) => job.trace_handles(visitor),
             NativePhase::Unwrap(job) => job.trace_handles(visitor),

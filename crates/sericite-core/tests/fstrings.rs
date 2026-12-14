@@ -51,22 +51,6 @@ fn invalid_fstring_delimiters_are_compile_errors() {
 }
 
 #[test]
-fn format_specs_fail_closed_until_their_milestone() {
-    for source in ["value = f\"{1:d}\"\n", "value = f\"{1!s:d}\"\n"] {
-        let error = match HostSession::new(
-            source,
-            ResourceLimits::default(),
-            CompileLimits::default(),
-            false,
-        ) {
-            Ok(_) => panic!("unfinished f-string feature was accepted: {source:?}"),
-            Err(error) => error,
-        };
-        assert_eq!(error.kind, ErrorKind::SyntaxError, "source {source:?}");
-    }
-}
-
-#[test]
 fn nested_fstrings_obey_the_compile_nesting_limit() {
     let mut expression = "0".to_owned();
     for _ in 0..4 {
