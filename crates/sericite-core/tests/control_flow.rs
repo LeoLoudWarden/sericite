@@ -1,7 +1,9 @@
 use sericite_core::Kernel;
 use sericite_core::accounting::ResourceLimits;
 use sericite_core::compiler::CompileLimits;
+use sericite_core::engine::EngineRoots;
 use sericite_core::error::{Error, ErrorKind, ResourceKind};
+use sericite_core::job::Progress;
 use sericite_core::vm::RegisterVm;
 
 fn execute(source: &str) -> Result<String, Error> {
@@ -15,6 +17,13 @@ fn execute(source: &str) -> Result<String, Error> {
 }
 
 fn execute_with_limits(source: &str, limits: ResourceLimits) -> Result<String, Error> {
+    execute_accounted_with_limits(source, limits).map(|(stdout, _)| stdout)
+}
+
+fn execute_accounted_with_limits(
+    source: &str,
+    limits: ResourceLimits,
+) -> Result<(String, u64), Error> {
     let mut kernel = Kernel::new(limits);
     let root = kernel.root();
     let program = kernel.compile_root(root, source, CompileLimits::default())?;
@@ -23,10 +32,20 @@ fn execute_with_limits(source: &str, limits: ResourceLimits) -> Result<String, E
     let mut vm = RegisterVm::new(&program, &mut meter)?;
     let result = vm.run(&program, &mut meter);
     let stdout = String::from_utf8(vm.stdout().bytes()).unwrap();
+    let work = meter.account_work(root)?;
     vm.dispose(&mut meter)?;
     program.dispose(&mut meter)?;
     assert_eq!(meter.live_heap_bytes(root)?, 0);
-    result.map(|()| stdout)
+    result.map(|()| (stdout, work))
+}
+
+fn roots<'a>(
+    program: &'a sericite_core::compiler::CompiledProgram,
+    vm: &'a RegisterVm,
+) -> EngineRoots<'a> {
+    let mut roots = EngineRoots::default();
+    roots.add_session(program, vm);
+    roots
 }
 
 #[test]
@@ -169,4 +188,232 @@ fn blank_lines_and_comments_do_not_change_block_nesting() {
     )
     .unwrap();
     assert_eq!(stdout, "2\n2\n");
+}
+
+#[test]
+fn conditional_expressions_evaluate_condition_then_only_selected_branch() {
+    let stdout = execute(
+        "def mark(label, value):\n    print(label)\n    return value\nprint(mark('yes', 2) if mark('condition', True) else mark('no', 3))\nprint(mark('yes', 4) if mark('condition', False) else mark('no', 5))\nprint([] if True else mark('wrong', 1))\nprint([2] if [0] else mark('wrong', 1))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "condition\nyes\n2\ncondition\nno\n5\n[]\n[2]\n");
+}
+
+#[test]
+fn conditional_expressions_have_reference_precedence_and_comprehension_boundaries() {
+    let stdout = execute(
+        "print(0 or 1 if False else 2)\nprint(1 if True or False else 2)\nprint(1 if False else 0 or 3)\nprint(1 if False else 2 if True else 3)\nprint([x if x % 2 else -x for x in range(4)])\nprint([x for x in (range(6) if True else []) if (x if x < 3 else 0)])\nprint([x * x for x in range(5) if x % 2])\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "2\n1\n3\n2\n[0, 1, -2, 3]\n[1, 2]\n[1, 9]\n");
+}
+
+#[test]
+fn conditional_expression_exceptions_come_only_from_the_evaluated_path() {
+    let stdout = execute(
+        "def boom():\n    raise 'selected'\ntry:\n    print(1 if True else boom())\n    print(boom() if False else 2)\nexcept ...:\n    print('wrong')\nfor value in [True, False]:\n    try:\n        print(boom() if value else 3)\n    except raise_error as error:\n        print(error.message)\ntry:\n    print(3 if False else boom())\nexcept raise_error as error:\n    print(error.message)\ntry:\n    print(1 if boom() else 2)\nexcept raise_error as error:\n    print(error.message)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "1\n2\nselected\n3\nselected\nselected\n");
+}
+
+#[test]
+fn invalid_conditional_expression_syntax_is_rejected_without_leaks() {
+    for source in [
+        "print(1 if True)\n",
+        "print(1 else 2)\n",
+        "print(if True else 2)\n",
+        "print(1 if True else)\n",
+        "print([x for x in range(3) if x if True else False])\n",
+    ] {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let error = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::SyntaxError, "source {source:?}");
+        assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+    }
+}
+
+#[test]
+fn conditional_expression_has_exact_runtime_and_compile_work_boundaries() {
+    let source = "def boom():\n    print('wrong')\n    return []\nvalue = [10 ** 40] if bool('1') else boom()\nprint(value)\n";
+    let first = execute_accounted_with_limits(
+        source,
+        ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap();
+    let second = execute_accounted_with_limits(
+        source,
+        ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.0, "[10000000000000000000000000000000000000000]\n");
+    let required = first.1;
+    let error = execute_with_limits(
+        source,
+        ResourceLimits {
+            max_work: Some(required - 1),
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    let stdout = execute_with_limits(
+        source,
+        ResourceLimits {
+            max_work: Some(required),
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, first.0);
+
+    let mut compiled = Kernel::default();
+    let root = compiled.root();
+    let program = compiled
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let compile_required = program.compile_work();
+    let mut meter = compiled.meter(compiled.route(&[root]).unwrap());
+    program.dispose(&mut meter).unwrap();
+    let mut denied = Kernel::default();
+    let error = denied
+        .compile_root(
+            root,
+            source,
+            CompileLimits {
+                max_compile_work: compile_required - 1,
+                ..CompileLimits::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::CompileResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    assert_eq!(denied.account(root).unwrap().live_heap_bytes(), 0);
+    let mut accepted = Kernel::default();
+    let program = accepted
+        .compile_root(
+            root,
+            source,
+            CompileLimits {
+                max_compile_work: compile_required,
+                ..CompileLimits::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(program.compile_work(), compile_required);
+    let mut meter = accepted.meter(accepted.route(&[root]).unwrap());
+    program.dispose(&mut meter).unwrap();
+}
+
+#[test]
+fn deeply_nested_conditional_expressions_obey_syntax_nesting_limit() {
+    let mut expression = "0".to_owned();
+    for _ in 0..4 {
+        expression = format!("0 if True else {expression}");
+    }
+    let source = format!("value = {expression}\n");
+    let mut accepted = Kernel::default();
+    let root = accepted.root();
+    let program = accepted
+        .compile_root(
+            root,
+            &source,
+            CompileLimits {
+                max_syntax_nesting: 4,
+                ..CompileLimits::default()
+            },
+        )
+        .unwrap();
+    let mut meter = accepted.meter(accepted.route(&[root]).unwrap());
+    program.dispose(&mut meter).unwrap();
+    let mut denied = Kernel::default();
+    let error = denied
+        .compile_root(
+            root,
+            &source,
+            CompileLimits {
+                max_syntax_nesting: 3,
+                ..CompileLimits::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::CompileResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::SyntaxNesting));
+    assert_eq!(denied.account(root).unwrap().live_heap_bytes(), 0);
+}
+
+#[test]
+fn conditional_expression_pending_values_survive_collection_between_instructions() {
+    let source = "def fallback():\n    return ['wrong']\nvalues = [10 ** 40, 'selected'] if bool('1') else fallback()\nprint(values)\nvalues = fallback() if False else {'ok': [2]}\nprint(values)\n";
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_work: None,
+        ..ResourceLimits::default()
+    });
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    loop {
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        drop(meter);
+        kernel.run_collection(&roots(&program, &vm)).unwrap();
+        assert_eq!(kernel.engine_scratch_used(), 0);
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        String::from_utf8(vm.stdout().bytes()).unwrap(),
+        "[10000000000000000000000000000000000000000, 'selected']\n{'ok': [2]}\n"
+    );
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn disposing_any_conditional_expression_prefix_releases_execution_state() {
+    let source = "def selected():\n    return [10 ** 60, {'ok': 'yes'}]\nvalue = selected() if bool('1') else int('9999999999999999999999999999999999999999')\nprint(value)\nvalue = selected() if False else int('8888888888888888888888888888888888888888')\nprint(value)\n";
+    for steps in 0..100 {
+        let mut kernel = Kernel::new(ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        });
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        for _ in 0..steps {
+            if vm.step(&program, &mut meter).is_err() {
+                break;
+            }
+        }
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0, "steps {steps}");
+    }
+}
+
+#[test]
+fn conditional_expressions_run_inside_nested_vms() {
+    let stdout = execute(
+        "child = VM(\"def boom():\\n    raise 'wrong'\\nprint(7 if True else boom())\\nprint(8 if False else 9)\")\nprint(child.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "7\n9\n");
 }

@@ -897,6 +897,11 @@ enum Expression {
     Not(Box<Expression>),
     And(Box<Expression>, Box<Expression>),
     Or(Box<Expression>, Box<Expression>),
+    Conditional {
+        value: Box<Expression>,
+        condition: Box<Expression>,
+        fallback: Box<Expression>,
+    },
     Add(Box<Expression>, Box<Expression>),
     Subtract(Box<Expression>, Box<Expression>),
     Multiply(Box<Expression>, Box<Expression>),
@@ -1236,7 +1241,7 @@ impl Parser<'_, '_, '_, '_> {
                 return Err(Error::syntax("expected 'in' after a comprehension target"));
             }
             self.advance();
-            let iterable = self.parse_expression()?;
+            let iterable = self.parse_or()?;
             let mut conditions = Vec::new();
             while self.keyword("if") {
                 self.advance();
@@ -1244,7 +1249,7 @@ impl Parser<'_, '_, '_, '_> {
                 conditions
                     .try_reserve(1)
                     .map_err(|_| Error::internal("comprehension condition allocation failed"))?;
-                conditions.push(self.parse_expression()?);
+                conditions.push(self.parse_or()?);
             }
             clauses
                 .try_reserve(1)
@@ -1525,7 +1530,33 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn parse_expression(&mut self) -> Result<Expression, Error> {
-        self.parse_or()
+        let value = self.parse_or()?;
+        if !self.keyword("if") {
+            return Ok(value);
+        }
+        self.advance();
+        self.allocate_node(0)?;
+        let condition = self.parse_or()?;
+        if !self.keyword("else") {
+            return Err(Error::syntax(
+                "expected 'else' after a conditional expression",
+            ));
+        }
+        self.advance();
+        self.depth += 1;
+        if self.depth > self.session.limits.max_syntax_nesting {
+            return Err(Error::compile_resource(
+                ResourceKind::SyntaxNesting,
+                "syntax nesting limit exceeded",
+            ));
+        }
+        let fallback = self.parse_expression();
+        self.depth -= 1;
+        Ok(Expression::Conditional {
+            value: Box::new(value),
+            condition: Box::new(condition),
+            fallback: Box::new(fallback?),
+        })
     }
 
     fn parse_or(&mut self) -> Result<Expression, Error> {
@@ -3347,6 +3378,15 @@ impl CodeGenerator<'_, '_> {
                     self.scope_expression(usage, &argument.value)?;
                 }
             }
+            Expression::Conditional {
+                value,
+                condition,
+                fallback,
+            } => {
+                self.scope_expression(usage, condition)?;
+                self.scope_expression(usage, value)?;
+                self.scope_expression(usage, fallback)?;
+            }
             Expression::And(left, right)
             | Expression::Or(left, right)
             | Expression::Add(left, right)
@@ -4511,6 +4551,28 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::Move { dst, src: right })?;
                 let target = self.current_target()?;
                 self.patch_jump(jump, target)?;
+                Ok(dst)
+            }
+            Expression::Conditional {
+                value,
+                condition,
+                fallback,
+            } => {
+                let condition = self.expression(condition)?;
+                let dst = self.temporary()?;
+                let false_jump = self.emit(Instruction::JumpIfFalse {
+                    src: condition,
+                    target: 0,
+                })?;
+                let value = self.expression(value)?;
+                self.emit(Instruction::Move { dst, src: value })?;
+                let exit_jump = self.emit(Instruction::Jump { target: 0 })?;
+                let fallback_target = self.current_target()?;
+                self.patch_jump(false_jump, fallback_target)?;
+                let fallback = self.expression(fallback)?;
+                self.emit(Instruction::Move { dst, src: fallback })?;
+                let exit_target = self.current_target()?;
+                self.patch_jump(exit_jump, exit_target)?;
                 Ok(dst)
             }
             Expression::Add(left, right) => {

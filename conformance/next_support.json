@@ -207,10 +207,10 @@
     "granted_module_function_uses_definition_home",
     "foreign_import_hides_home_module_name",
     "package_and_file_with_same_name_are_rejected",
-    "package_relative_import_uses_definition_module"
+    "package_relative_import_uses_definition_module",
+    "conditional_expression_only_evaluates_selected_branch"
   ],
   "unsupported": {
-    "conditional_expression_only_evaluates_selected_branch": "missing_conditional_expressions",
     "string_split_join_and_replace": "missing_builtin_methods",
     "dict_views_preserve_insertion_order": "missing_builtin_methods",
     "list_and_tuple_structural_search": "missing_builtin_methods",

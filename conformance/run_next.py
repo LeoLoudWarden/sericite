@@ -23,7 +23,6 @@ from sericite._errors import ERROR_KINDS
 SUPPORT = Path(__file__).resolve().parent / "next_support.json"
 SUPPORT_KEYS = {"format", "supported", "unsupported"}
 UNSUPPORTED_REASONS = {
-    "missing_conditional_expressions",
     "missing_builtin_methods",
     "missing_modules",
     "missing_addons",

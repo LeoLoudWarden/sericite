@@ -15,7 +15,7 @@
 |---|---|---|---|
 | 标量、整数和浮点 | `minimal_integer_execution`、`values_and_operators`、`scalar_truthiness_and_comparison`、`floats_and_numeric_conversion` | 精确 work/内存边界、确定性对照、长运算中止和清理 | 当前清单无未支持项，但旧数值测试仍未全量迁移 |
 | 基础字符串 | `basic_strings` 及部分序列、输出用例 | 拼接、比较、文本限制、UTF-8 输出和中止清理 | 字符串方法、f-string 与完整格式化 |
-| 控制流 | `basic_control_flow`、`control_flow` | 跳转修补、循环配额和退休指令 | 条件表达式 |
+| 控制流 | `basic_control_flow`、`control_flow`，含条件表达式只执行选中分支 | 跳转修补、循环配额和退休指令；条件表达式覆盖优先级、异常、精确 work、逐指令 GC 和前缀销毁 | 当前清单无未支持项，旧控制流边界仍需持续迁移 |
 | list / tuple | `sequences` 及深语义用例 | 容量、浅拷贝、切片、部分结果释放和 GC | list/tuple 方法 |
 | dict | `dictionaries`、`deep_semantics` | 碰撞、增量扩容、探针成本和循环回收 | dict 方法与 NaN 键身份边界 |
 | 迭代与解构 | `iteration` | 列表活视图、dict 快照、嵌套目标和切片中止；`range` 覆盖任意精度边界、精确 work、重复拒绝续跑、逐片 GC 和前缀销毁 | 当前清单无未支持项，旧迭代边界仍需持续迁移 |
@@ -38,7 +38,6 @@
 
 | 原因代码 | 用例数 | 含义 |
 |---|---:|---|
-| `missing_conditional_expressions` | 1 | 条件表达式尚未实现 |
 | `missing_builtin_methods` | 5 | list/tuple/dict/str 的公开方法尚未补齐 |
 
 ## 如何更新
