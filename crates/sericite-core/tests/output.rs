@@ -580,3 +580,23 @@ fn every_general_print_slice_charges_at_most_one_work() {
     program.dispose(&mut meter).unwrap();
     assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
 }
+
+#[test]
+fn shared_values_expand_independently_while_only_cycles_use_placeholders() {
+    let source = "shared = [1, 2]\nprint(shared, shared)\nprint([shared, shared])\ncycle = [0]\ncycle[0] = cycle\nprint(cycle)\n";
+    let mut kernel = kernel();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+    assert_eq!(
+        vm.stdout().bytes(),
+        b"[1, 2] [1, 2]\n[[1, 2], [1, 2]]\n[[...]]\n"
+    );
+    drop(meter);
+    dispose(&mut kernel, vm, program);
+}

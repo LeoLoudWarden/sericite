@@ -210,11 +210,11 @@
     "package_relative_import_uses_definition_module",
     "conditional_expression_only_evaluates_selected_branch",
     "list_and_tuple_structural_search",
-    "default_argument_is_evaluated_once"
+    "default_argument_is_evaluated_once",
+    "unwrap_is_a_shallow_copy"
   ],
   "unsupported": {
     "string_split_join_and_replace": "missing_builtin_methods",
-    "dict_views_preserve_insertion_order": "missing_builtin_methods",
-    "unwrap_is_a_shallow_copy": "missing_shared_print_rendering"
+    "dict_views_preserve_insertion_order": "missing_builtin_methods"
   }
 }

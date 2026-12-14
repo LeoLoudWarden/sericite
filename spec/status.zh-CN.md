@@ -13,7 +13,7 @@
 | 容器与深语义 | list/tuple/dict、任意精度 `range`、迭代、解构、推导式、深比较和安全渲染已接入；list append/pop/count/index 与 tuple count/index 已接入 | dict/str 方法尚未收口；NaN dict 键当前明确拒绝，不模拟参考实现的键身份特例 |
 | 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；文件/包绝对与相对导入、完整循环链、独立环境、成功缓存及跨 VM 脱敏与配额治理已接入 |
 | 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入；VM/VFS 原生方法以普通函数值绑定 receiver，直接调用、保存、授予和销毁共用 CALL | Home 与 output writer 跨 exec 保持；调试尚未接入 |
-| IO 与工作区 | 虚拟输入/输出、脚本 output writer、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入 | 同次 print 多参数的共享引用占位尚未接入；input/stdout/writer/VFS 已归共享 Home 持有；宿主 output 回调和完整宿主 VFS 句柄 API 尚未接入 |
+| IO 与工作区 | 虚拟输入/输出、脚本 output writer、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入；渲染仅压缩祖先链循环，无环共享逐位置展开 | input/stdout/writer/VFS 已归共享 Home 持有；宿主 output 回调和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、共享 Home、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
 | 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入和关闭；动态 ABI v2 使用按需增长的缓冲和完整配置段；`SericiteEngine` 共享 Module，每个 root `VMHandle` 使用独立实例；`SCV1` 值编码和 HostCall 挂起/恢复已接入；Python addon 自动注册、调用、错误映射与生命周期已接入；wheel/sdist 内容、构件一致性和多 Python 版本安装均有 CI 验证 | 完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入 |
 
@@ -88,6 +88,6 @@
 
 1. 封闭值方法和完整格式化；
 2. 单步、断点、快照与观察；
-3. 同次 print 多参数共享引用渲染、宿主 output 回调等完整嵌入接口。
+3. 宿主 output 回调等完整嵌入接口。
 
 这份列表描述当前开发顺序，不改变[语义基线](semantics.zh-CN.md)已经确定的目标行为。

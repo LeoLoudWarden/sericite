@@ -23,8 +23,8 @@
     },
     {
       "name": "unwrap_is_a_shallow_copy",
-      "source": "class Bag:\n    content\noriginal = Bag([1])\ncopied = unwrap(original)\ncopied['content'].append(2)\nprint(original.content, copied['content'])\n",
-      "expected": {"state": "done", "stdout": "[1, 2] [...]\n"}
+      "source": "class Bag:\n    content\noriginal = Bag([1])\ncopied = unwrap(original)\ncopied['content'].append(2)\nprint(original.content)\nprint(copied['content'])\n",
+      "expected": {"state": "done", "stdout": "[1, 2]\n[1, 2]\n"}
     },
     {
       "name": "record_construction_and_unwrap_single_print",
