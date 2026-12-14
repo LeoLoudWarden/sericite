@@ -26,6 +26,20 @@ class PythonAddonTests(unittest.TestCase):
         self.assertEqual(vm.run(), f"{1 << 201}\n")
         vm.dispose()
 
+    def test_unicode_addon_names_use_core_identifier_rules(self) -> None:
+        engine = SericiteEngine()
+        vm = engine.create_root(
+            "from __addon__ import 加倍\nprint(加倍(21))\n",
+            addons={"加倍": lambda value: value * 2},
+        )
+        self.assertEqual(vm.run(), "42\n")
+        vm.dispose()
+
+        for name in ("不是 名字", "__隐藏", "🙂"):
+            with self.subTest(name=name), self.assertRaises(SericiteError) as caught:
+                engine.create_root("", addons={name: lambda: None})
+            self.assertEqual(caught.exception.kind, "type_error")
+
     def test_bound_vm_run_resumes_nested_host_calls(self) -> None:
         engine = SericiteEngine()
         source = (

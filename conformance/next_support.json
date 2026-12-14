@@ -212,7 +212,10 @@
     "list_and_tuple_structural_search",
     "default_argument_is_evaluated_once",
     "unwrap_is_a_shallow_copy",
-    "dict_views_preserve_insertion_order"
+    "dict_views_preserve_insertion_order",
+    "triple_quoted_strings_and_multiline_text",
+    "string_hex_unicode_octal_and_line_continuation",
+    "unicode_identifiers_in_bindings_and_functions"
   ],
   "unsupported": {
     "string_split_join_and_replace": "missing_builtin_methods"

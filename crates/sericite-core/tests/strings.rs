@@ -94,9 +94,17 @@ fn invalid_literals_are_syntax_errors_without_leaks() {
     for source in [
         "print('unterminated)\n",
         "print('two\nlines')\n",
-        "print('\\x41')\n",
-        "print('\\u0041')\n",
+        "print('\\x4')\n",
+        "print('\\xGG')\n",
+        "print('\\u12')\n",
+        "print('\\U00110000')\n",
+        "print('\\uD800')\n",
+        "print('\\N{LATIN CAPITAL LETTER A}')\n",
+        "print('\\q')\n",
         "print('a\\')\n",
+        "value = \"\"\"unterminated\n",
+        "value = '''\n",
+        "print('\\U0000DFFF')\n",
     ] {
         let mut kernel = Kernel::default();
         let root = kernel.root();
@@ -332,4 +340,123 @@ fn aborting_string_concat_releases_the_partial_result() {
     program.dispose(&mut meter).unwrap();
     assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
     assert_eq!(kernel.account(root).unwrap().heap_objects(), 0);
+}
+
+#[test]
+fn unicode_identifiers_work_in_bindings_functions_and_scopes_without_normalization() {
+    let stdout = execute(
+        "变量 = 40\nπ = 2\ndef 计算(参数):\n    局部 = 参数 + 变量\n    return 局部\nprint(计算(π))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "42\n");
+
+    let stdout = execute("a\u{301} = 1\ná = 2\nprint(a\u{301}, á)\n").unwrap();
+    assert_eq!(stdout, "1 2\n");
+
+    let stdout = execute(
+        "def 回应(值):\n    return 值 + 1\nchild = VM(\"from __addon__ import 计算\\nprint(计算(41))\", addons={'计算': 回应})\nprint(child.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "42\n");
+}
+
+#[test]
+fn invalid_unicode_identifier_starts_are_syntax_errors_without_leaks() {
+    for source in ["🙂 = 1\n", "́a = 1\n", "·a = 1\n"] {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let error = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::SyntaxError, "source {source:?}");
+        assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+    }
+}
+
+#[test]
+fn triple_quoted_strings_support_multiline_text_quotes_and_newline_normalization() {
+    let stdout = execute(
+        "text = \"\"\"first\r\nsecond\rthird\"\"\"\nprint(text)\nprint('''a'b''c''')\nprint(\"\"\"a\"b\"\"c\"\"\")\nprint(len(\"\"\"\"\"\"), len(''''''))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "first\nsecond\nthird\na'b''c\na\"b\"\"c\n0 0\n");
+
+    let stdout = execute(r##"print("""a\"""b""")"##).unwrap();
+    assert_eq!(stdout, "a\"\"\"b\n");
+
+    let stdout =
+        execute("child = VM(\"\"\"变量 = '值'\nprint(变量)\"\"\")\nprint(child.run(), end='')\n")
+            .unwrap();
+    assert_eq!(stdout, "值\n");
+}
+
+#[test]
+fn multiline_strings_preserve_following_source_line_numbers() {
+    let error = execute("value = \"\"\"a\nb\"\"\"\nprint(1 / 0)\n").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ZeroDivision);
+    assert_eq!(error.frames.last().and_then(|frame| frame.line), Some(3));
+}
+
+#[test]
+fn string_escapes_cover_controls_hex_unicode_octal_and_continuation() {
+    let stdout = execute("print('\\a\\b\\f\\v\\n\\r\\t\\\\\\\'\\\"')\n").unwrap();
+    assert_eq!(stdout, "\x07\x08\x0c\x0b\n\r\t\\'\"\n");
+
+    let stdout = execute("print('\\x41\\x85\\u4f60\\U0001f600')\n").unwrap();
+    assert_eq!(stdout, "A\u{85}你😀\n");
+
+    let stdout = execute("print('\\0\\101\\377')\n").unwrap();
+    assert_eq!(stdout, "\0A\u{ff}\n");
+
+    let stdout =
+        execute("first = 'ab\\\ncd'\nsecond = \"\"\"ab\\\ncd\"\"\"\nprint(first)\nprint(second)\n")
+            .unwrap();
+    assert_eq!(stdout, "abcd\nabcd\n");
+}
+
+#[test]
+fn lexical_extensions_have_exact_compile_work_boundaries() {
+    for source in [
+        "变量 = '值'\nprint(变量)\n",
+        "value = \"\"\"a\n\\u4f60\\x21\"\"\"\nprint(value)\n",
+    ] {
+        let mut baseline = Kernel::default();
+        let root = baseline.root();
+        let program = baseline
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let required = program.compile_work();
+        let mut meter = baseline.meter(baseline.route(&[root]).unwrap());
+        program.dispose(&mut meter).unwrap();
+
+        let mut denied = Kernel::default();
+        let error = denied
+            .compile_root(
+                root,
+                source,
+                CompileLimits {
+                    max_compile_work: required - 1,
+                    ..CompileLimits::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::CompileResourceExhausted);
+        assert_eq!(error.resource, Some(ResourceKind::Work));
+        assert_eq!(denied.account(root).unwrap().live_heap_bytes(), 0);
+
+        let mut accepted = Kernel::default();
+        let program = accepted
+            .compile_root(
+                root,
+                source,
+                CompileLimits {
+                    max_compile_work: required,
+                    ..CompileLimits::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(program.compile_work(), required);
+        let mut meter = accepted.meter(accepted.route(&[root]).unwrap());
+        program.dispose(&mut meter).unwrap();
+    }
 }

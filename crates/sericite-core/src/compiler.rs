@@ -18,6 +18,7 @@ use crate::job::Progress;
 use crate::metered::MeteredVec;
 use crate::module::{CodeIdentity, ModuleMetadata};
 use crate::trace::Trace;
+use crate::unicode_identifiers::{is_identifier_continue, is_identifier_start};
 use crate::value::{ContractTag, SequenceKind, Value};
 
 const TOKEN_BYTES: u64 = 32;
@@ -445,6 +446,110 @@ fn scan_number(
     })
 }
 
+fn scan_identifier(
+    bytes: &[u8],
+    position: &mut usize,
+    session: &mut CompileSession<'_>,
+) -> Result<(), Error> {
+    let mut first = true;
+    while let Some((codepoint, width)) = decode_codepoint(bytes, *position) {
+        let allowed = if first {
+            is_identifier_start(codepoint)
+        } else {
+            is_identifier_continue(codepoint)
+        };
+        if !allowed {
+            break;
+        }
+        session.work(width as u64)?;
+        *position += width;
+        first = false;
+    }
+    Ok(())
+}
+
+fn scan_newline(
+    bytes: &[u8],
+    position: &mut usize,
+    line: &mut u32,
+    session: &mut CompileSession<'_>,
+) -> Result<(), Error> {
+    if bytes.get(*position) == Some(&b'\r') {
+        session.work(1)?;
+        *position += 1;
+    }
+    if bytes.get(*position) == Some(&b'\n') {
+        session.work(1)?;
+        *position += 1;
+    }
+    *line = line
+        .checked_add(1)
+        .ok_or_else(|| Error::syntax("source line count overflow"))?;
+    Ok(())
+}
+
+fn scan_string(
+    bytes: &[u8],
+    position: &mut usize,
+    line: &mut u32,
+    session: &mut CompileSession<'_>,
+) -> Result<(), Error> {
+    let quote = bytes[*position];
+    let delimiter =
+        if bytes.get(*position + 1) == Some(&quote) && bytes.get(*position + 2) == Some(&quote) {
+            3
+        } else {
+            1
+        };
+    for _ in 0..delimiter {
+        session.work(1)?;
+        *position += 1;
+    }
+    while *position < bytes.len() {
+        if bytes[*position] == quote
+            && (delimiter == 1
+                || (bytes.get(*position + 1) == Some(&quote)
+                    && bytes.get(*position + 2) == Some(&quote)))
+        {
+            for _ in 0..delimiter {
+                session.work(1)?;
+                *position += 1;
+            }
+            return Ok(());
+        }
+        if bytes[*position] == b'\\' {
+            session.work(1)?;
+            *position += 1;
+            if *position >= bytes.len() {
+                return Err(Error::syntax("unterminated string escape"));
+            }
+            if matches!(bytes[*position], b'\n' | b'\r') {
+                scan_newline(bytes, position, line, session)?;
+            } else {
+                let width = decode_codepoint(bytes, *position)
+                    .map(|(_, width)| width)
+                    .ok_or_else(|| Error::syntax("invalid UTF-8 in string literal"))?;
+                session.work(width as u64)?;
+                *position += width;
+            }
+            continue;
+        }
+        if matches!(bytes[*position], b'\n' | b'\r') {
+            if delimiter == 1 {
+                return Err(Error::syntax("unterminated string literal"));
+            }
+            scan_newline(bytes, position, line, session)?;
+            continue;
+        }
+        let width = decode_codepoint(bytes, *position)
+            .map(|(_, width)| width)
+            .ok_or_else(|| Error::syntax("invalid UTF-8 in string literal"))?;
+        session.work(width as u64)?;
+        *position += width;
+    }
+    Err(Error::syntax("unterminated string literal"))
+}
+
 fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Error> {
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
@@ -535,43 +640,13 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     .checked_add(1)
                     .ok_or_else(|| Error::syntax("source line count overflow"))?;
             }
-            quote @ (b'\'' | b'"') => {
-                session.work(1)?;
-                position += 1;
-                let mut closed = false;
-                while position < bytes.len() {
-                    match bytes[position] {
-                        b'\\' => {
-                            session.work(1)?;
-                            position += 1;
-                            if position >= bytes.len() || matches!(bytes[position], b'\n' | b'\r') {
-                                return Err(Error::syntax("unterminated string literal"));
-                            }
-                            session.work(1)?;
-                            position += 1;
-                        }
-                        byte if byte == quote => {
-                            session.work(1)?;
-                            position += 1;
-                            closed = true;
-                            break;
-                        }
-                        b'\n' | b'\r' => {
-                            return Err(Error::syntax("unterminated string literal"));
-                        }
-                        _ => {
-                            session.work(1)?;
-                            position += 1;
-                        }
-                    }
-                }
-                if !closed {
-                    return Err(Error::syntax("unterminated string literal"));
-                }
+            b'\'' | b'"' => {
+                let token_line = line;
+                scan_string(bytes, &mut position, &mut line, session)?;
                 push_token(
                     &mut tokens,
                     Token {
-                        line,
+                        line: token_line,
                         kind: TokenKind::String,
                         start,
                         end: position,
@@ -579,15 +654,10 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                     session,
                 )?;
             }
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
-                position += 1;
-                session.work(1)?;
-                while position < bytes.len()
-                    && matches!(bytes[position], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')
-                {
-                    session.work(1)?;
-                    position += 1;
-                }
+            _ if decode_codepoint(bytes, position)
+                .is_some_and(|(codepoint, _)| is_identifier_start(codepoint)) =>
+            {
+                scan_identifier(bytes, &mut position, session)?;
                 push_token(
                     &mut tokens,
                     Token {
@@ -3915,18 +3985,65 @@ impl CodeGenerator<'_, '_> {
         Ok(constant)
     }
 
+    fn read_hex_escape(
+        &mut self,
+        inner: &[u8],
+        position: &mut usize,
+        digits: usize,
+    ) -> Result<u32, Error> {
+        let mut value = 0_u32;
+        for _ in 0..digits {
+            let byte = *inner
+                .get(*position)
+                .ok_or_else(|| Error::syntax("incomplete hexadecimal string escape"))?;
+            let digit = (byte as char)
+                .to_digit(16)
+                .ok_or_else(|| Error::syntax("invalid hexadecimal string escape"))?;
+            self.session.work(1)?;
+            value = value * 16 + digit;
+            *position += 1;
+        }
+        Ok(value)
+    }
+
+    fn write_string_codepoint(&mut self, handle: Handle, codepoint: u32) -> Result<(), Error> {
+        let character = char::from_u32(codepoint)
+            .ok_or_else(|| Error::syntax("string escape is not a Unicode scalar value"))?;
+        let mut encoded = [0_u8; 4];
+        let text = character.encode_utf8(&mut encoded);
+        self.session
+            .string_mut(handle)?
+            .bytes
+            .extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+
     fn parse_string_constant(&mut self, text: &str) -> Result<Handle, Error> {
         self.session.work(1)?;
         let bytes = text.as_bytes();
+        let quote = *bytes
+            .first()
+            .ok_or_else(|| Error::syntax("invalid string literal"))?;
+        let delimiter = if bytes.len() >= 6
+            && bytes.get(1) == Some(&quote)
+            && bytes.get(2) == Some(&quote)
+            && bytes.get(bytes.len() - 2) == Some(&quote)
+            && bytes.get(bytes.len() - 3) == Some(&quote)
+        {
+            3
+        } else {
+            1
+        };
         let inner = bytes
-            .get(1..bytes.len() - 1)
+            .get(delimiter..bytes.len() - delimiter)
             .ok_or_else(|| Error::syntax("invalid string literal"))?;
         let handle = self.session.allocate_string(inner.len())?;
         let generated = (|| {
             let mut position = 0;
             let mut codepoints = 0_u64;
             while position < inner.len() {
-                if inner[position] == b'\\' {
+                let mut already_written = false;
+                let codepoint = if inner[position] == b'\\' {
                     self.session.work(1)?;
                     position += 1;
                     let escaped = *inner
@@ -3934,27 +4051,69 @@ impl CodeGenerator<'_, '_> {
                         .ok_or_else(|| Error::syntax("unterminated string escape"))?;
                     self.session.work(1)?;
                     position += 1;
-                    let byte = match escaped {
-                        b'n' => b'\n',
-                        b'r' => b'\r',
-                        b't' => b'\t',
-                        b'\\' => b'\\',
-                        b'\'' => b'\'',
-                        b'"' => b'"',
+                    match escaped {
+                        b'\n' => None,
+                        b'\r' => {
+                            if inner.get(position) == Some(&b'\n') {
+                                self.session.work(1)?;
+                                position += 1;
+                            }
+                            None
+                        }
+                        b'a' => Some(0x07),
+                        b'b' => Some(0x08),
+                        b'f' => Some(0x0c),
+                        b'v' => Some(0x0b),
+                        b'n' => Some(0x0a),
+                        b'r' => Some(0x0d),
+                        b't' => Some(0x09),
+                        b'\\' => Some(0x5c),
+                        b'\'' => Some(0x27),
+                        b'"' => Some(0x22),
+                        b'x' => Some(self.read_hex_escape(inner, &mut position, 2)?),
+                        b'u' => Some(self.read_hex_escape(inner, &mut position, 4)?),
+                        b'U' => Some(self.read_hex_escape(inner, &mut position, 8)?),
+                        b'0'..=b'7' => {
+                            let mut value = u32::from(escaped - b'0');
+                            let mut digits = 1;
+                            while digits < 3
+                                && let Some(byte @ b'0'..=b'7') = inner.get(position)
+                            {
+                                self.session.work(1)?;
+                                value = value * 8 + u32::from(*byte - b'0');
+                                position += 1;
+                                digits += 1;
+                            }
+                            Some(value)
+                        }
                         _ => return Err(Error::syntax("unsupported string escape")),
-                    };
-                    self.session.string_mut(handle)?.bytes.push(byte);
-                } else {
-                    let (_, width) = decode_codepoint(inner, position)
-                        .ok_or_else(|| Error::syntax("invalid UTF-8 in string literal"))?;
-                    for _ in 0..width {
-                        self.session.work(1)?;
                     }
+                } else if delimiter == 3 && matches!(inner[position], b'\r' | b'\n') {
+                    let newline = inner[position];
+                    self.session.work(1)?;
+                    position += 1;
+                    if newline == b'\r' && inner.get(position) == Some(&b'\n') {
+                        self.session.work(1)?;
+                        position += 1;
+                    }
+                    Some(0x0a)
+                } else {
+                    let (codepoint, width) = decode_codepoint(inner, position)
+                        .ok_or_else(|| Error::syntax("invalid UTF-8 in string literal"))?;
+                    self.session.work(width as u64)?;
                     self.session
                         .string_mut(handle)?
                         .bytes
                         .extend_from_slice(&inner[position..position + width]);
                     position += width;
+                    already_written = true;
+                    Some(codepoint)
+                };
+                let Some(codepoint) = codepoint else {
+                    continue;
+                };
+                if !already_written {
+                    self.write_string_codepoint(handle, codepoint)?;
                 }
                 codepoints = codepoints
                     .checked_add(1)

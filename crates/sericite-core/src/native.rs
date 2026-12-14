@@ -20,6 +20,7 @@ use crate::range::RangeJob;
 use crate::record::{UnwrapJob, WrapJob};
 use crate::sequence::{ListAppendJob, ListPopJob};
 use crate::trace::Trace;
+use crate::unicode_identifiers::is_identifier_text;
 use crate::value::{ReturnPayload, SequenceKind, Value};
 use crate::vfs::directory::{ListDirJob, MakeDirJob};
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
@@ -1378,14 +1379,7 @@ impl NativeCallJob {
                     .as_string()
                     .ok_or_else(|| Error::type_error("VM addon names must be strings"))?;
                 let bytes = &meter.string(name_handle)?.bytes;
-                let valid = !bytes.starts_with(b"__")
-                    && bytes
-                        .first()
-                        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
-                    && bytes.get(1..).is_some_and(|rest| {
-                        rest.iter()
-                            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-                    });
+                let valid = !bytes.starts_with(b"__") && is_identifier_text(bytes);
                 if !valid {
                     return Err(Error::type_error("invalid VM addon name"));
                 }

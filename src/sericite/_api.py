@@ -230,12 +230,7 @@ class SericiteEngine:
         host_addons: dict[str, int] = {}
         if addons is not None:
             for name, callback in addons.items():
-                if (
-                    not isinstance(name, str)
-                    or not name.isidentifier()
-                    or name.startswith("__")
-                    or not callable(callback)
-                ):
+                if not isinstance(name, str) or not callable(callback):
                     raise SericiteError(
                         "invalid host addon registration", kind="type_error"
                     )

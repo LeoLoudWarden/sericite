@@ -14,7 +14,7 @@
 | 主题 | 共享语义证据 | 主要 Rust 治理证据 | 当前缺口 |
 |---|---|---|---|
 | 标量、整数和浮点 | `minimal_integer_execution`、`values_and_operators`、`scalar_truthiness_and_comparison`、`floats_and_numeric_conversion` | 精确 work/内存边界、确定性对照、长运算中止和清理 | 当前清单无未支持项，但旧数值测试仍未全量迁移 |
-| 基础字符串 | `basic_strings` 及部分序列、输出用例 | 拼接、比较、文本限制、UTF-8 输出和中止清理 | 字符串方法、f-string 与完整格式化 |
+| 基础字符串与词法 | `basic_strings` 含 Unicode 标识符、三引号、十六进制/八进制转义和续行，以及部分序列、输出用例 | 固定 XID 样本、原始拼写不归一化、CR/CRLF、多行行号、非法标量清理、精确 compile work、拼接、比较、文本限制和 UTF-8 输出 | 字符串方法、f-string 与完整格式化 |
 | 控制流 | `basic_control_flow`、`control_flow`，含条件表达式只执行选中分支 | 跳转修补、循环配额和退休指令；条件表达式覆盖优先级、异常、精确 work、逐指令 GC 和前缀销毁 | 当前清单无未支持项，旧控制流边界仍需持续迁移 |
 | list / tuple | `sequences` 及深语义用例，含结构搜索和默认参数共享列表 | 容量、浅拷贝、切片、部分结果释放和 GC；方法覆盖绑定 receiver、精确 work、变更原子性、逐片 GC 和前缀销毁 | 当前清单无未支持项，旧序列与方法边界仍需持续迁移 |
 | dict | `dictionaries`、`deep_semantics`，含 keys/values/items 插入顺序 | 碰撞、增量扩容、探针成本和循环回收；方法覆盖浅快照、default、删除碰撞链、精确 work、变更原子性、逐片 GC 和前缀销毁 | 当前清单无未支持项；NaN dict 键明确拒绝 |

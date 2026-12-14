@@ -8,6 +8,7 @@ use crate::home::HomeReference;
 use crate::job::Progress;
 use crate::module::ModuleMetadata;
 use crate::program::ProgramId;
+use crate::unicode_identifiers::is_identifier_text;
 use crate::value::Value;
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
 use crate::vfs::{PathNormalizeJob, WorkspaceQueryJob, WorkspaceQueryKind};
@@ -299,6 +300,9 @@ impl HostSession {
     }
 
     pub fn install_host_addon(&mut self, name: &str, callback_id: u64) -> Result<(), Error> {
+        if name.starts_with("__") || !is_identifier_text(name.as_bytes()) {
+            return Err(Error::type_error("invalid host addon name"));
+        }
         let account = self.account;
         let route = self.kernel.route(&[account])?;
         let mut meter = self.kernel.meter(route);

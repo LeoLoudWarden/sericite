@@ -38,7 +38,7 @@
 | 分配 | `max_allocation_bytes` | `None` | 累计分配的自管堆字节；累计，可设 `None` |
 | 对象 | `max_heap_objects` | 1,000,000 | 当前存活自管堆对象数 |
 | 整数 | `max_integer_bits` | 4096 | 单个整数的值域位宽 |
-| 文本 | `max_text_codepoints` | 1 Mi 码点 | 单个字符串的 Unicode 码点数，包括语言允许存在的孤立代理 |
+| 文本 | `max_text_codepoints` | 1 Mi 码点 | 单个字符串的合法 Unicode 标量数；代理转义在编译期拒绝 |
 | 序列 | `max_sequence_length` | 1,000,000 | 单个 list、tuple 或参数序列的元素数 |
 | 映射 | `max_mapping_entries` | 1,000,000 | 单个 dict 的实际不同键数量 |
 | VM 树 | `max_nesting_depth` | 64 | 当前 VM 可创建的后代嵌套深度 |
