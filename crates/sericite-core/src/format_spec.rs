@@ -5,6 +5,7 @@ use crate::heap::decode_codepoint;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FormatSpec {
     pub fill: u32,
+    pub fill_explicit: bool,
     pub align: Option<u8>,
     pub sign: Option<u8>,
     pub negative_zero: bool,
@@ -124,6 +125,7 @@ impl SpecParser {
                     && matches!(Self::ascii(next), Some(b'<' | b'>' | b'=' | b'^'))
                 {
                     self.spec.fill = codepoint;
+                    self.spec.fill_explicit = true;
                     self.spec.align = Some(next as u8);
                     self.position += width + next_width;
                     meter.work(next_width as u64)?;

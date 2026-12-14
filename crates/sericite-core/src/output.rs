@@ -224,7 +224,7 @@ impl RenderSink for VirtualStdout {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct TextRenderSink {
     output: Option<Handle>,
 }

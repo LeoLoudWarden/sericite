@@ -248,7 +248,17 @@
     "fstring_integer_precision_is_invalid_before_numeric_formatting",
     "fstring_numeric_presentation_mismatch_is_type_error",
     "fstring_container_format_is_type_error",
-    "fstring_bool_format_is_type_error"
+    "fstring_bool_format_is_type_error",
+    "fstring_integer_bases_padding_sign_character_and_grouping",
+    "fstring_integer_zero_padding_around_sign_and_prefix",
+    "fstring_integer_base_grouping_and_large_values",
+    "fstring_integer_dynamic_base_and_prefix_spec",
+    "fstring_character_format_supports_unicode_and_alignment",
+    "fstring_character_rejects_negative_values",
+    "fstring_integer_z_is_invalid",
+    "fstring_nondecimal_comma_grouping_is_invalid",
+    "fstring_character_sign_is_invalid",
+    "fstring_integer_string_presentation_is_type_error"
   ],
   "unsupported": {}
 }

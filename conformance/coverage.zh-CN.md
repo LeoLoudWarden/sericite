@@ -28,13 +28,13 @@
 | 文件、目录和分离 VFS | `vfs_*` 系列 | 准备—提交、递归操作、失败所有权、账户净迁移和每片 GC | 宿主侧完整 VFS 句柄 API 不在当前共享语料中 |
 | 模块与包 | `modules` 中 7 个用例均已支持 | `absolute_imports` 覆盖基础缓存、别名和独立 globals；`package_imports` 覆盖嵌套包、点号绑定、from 导出优先与子模块回退、逗号恢复和解析冲突；`relative_imports` 覆盖相对导入、包初始化子加载、入口根和定义 Home；`module_lifecycle` 覆盖完整循环链、菱形缓存、跨 exec、输入挂起、writer/帧限额失败和嵌套销毁；`cross_vm_imports` 覆盖独立世界、定义 Home、foreign 脱敏、配额、入口根和逐片 GC；`import_test` 覆盖失败重试与父子引用 | 模块主题已收口；宿主 FFI 见独立主题 |
 | 通用内建和值方法 | 构造、转换、`range`、list/tuple/dict/str 方法、`str/repr` 等覆盖 | 对应长操作和错误路径有 Rust 测试 | 当前共享清单无未支持项，旧方法的完整参数矩阵仍需持续迁移 |
-| f-string 与格式化 | `fstrings_basic`、`fstrings_conversions` 与 `fstrings_format_strings` 的 26 个用例由新旧引擎共同执行，覆盖插值、转换、调试、动态 spec、字符串格式、求值顺序、闭包和异常路径 | Rust 覆盖结构化嵌套扫描、编译/运行 work 精确边界、ASCII 展开限额、spec 数字限额、实际宽度增长、逐片 GC、任意前缀销毁及反复拒绝恢复 | 整数与浮点 presentation |
+| f-string 与格式化 | `fstrings_basic`、`fstrings_conversions`、`fstrings_format_strings` 与 `fstrings_format_integers` 的 37 个用例由新旧引擎共同执行，覆盖插值、转换、调试、动态 spec、字符串格式和整数格式 | Rust 覆盖结构化扫描、精确 work/文本边界、ASCII 展开、宽度增长、整数符号/前缀/分组、字符值域、逐片 GC、前缀销毁及反复拒绝恢复 | 浮点 presentation，以及整数使用浮点 presentation |
 | 单步、断点、快照与观察 | 尚无共享 JSON 覆盖 | 现有 GC/销毁测试不等于调试接口证据 | 公开调试与观察语义尚未实现 |
 | 宿主 FFI / addon | `vm_and_vfs` 的授予函数共享用例已支持 | Rust 覆盖定义环境、闭包与重复授予、caller/home 路由、跨 exec、诊断脱敏、销毁和逐片 GC；`host_calls` 覆盖 SCV1 往返、HostCall 等待与恢复、错误 ID 和待处理销毁；Python 覆盖自动注册与调用、嵌套值与大整数、独立副本、转授/exec、契约与宿主异常、BaseException 和重入 | 宿主 output/input 回调和完整宿主 VFS 句柄 API |
 
 ## 当前未支持原因
 
-当前 `unsupported` 为空，共享清单中的 248 个用例全部由新引擎实际执行。后续新增暂不支持用例时，必须使用明确原因代码并在此同步记录；不能把未执行的用例列为 supported。
+当前 `unsupported` 为空，共享清单中的 258 个用例全部由新引擎实际执行。后续新增暂不支持用例时，必须使用明确原因代码并在此同步记录；不能把未执行的用例列为 supported。
 
 ## 如何更新
 

@@ -226,7 +226,15 @@ ASCII 模式递归进入容器和字段名，按码点生成 `\\xHH`、`\\uHHHH`
 
 字符串格式支持任意 Unicode 标量 fill、`<`/`>`/`^`、宽度和码点精度。输出通过 TextRenderSink 逐码点写入，每个 UTF-8 字节计 work 1并按实际容量增长；不预付整段 bound。中间转换文本与格式化结果同时受 live 账约束。FormatJob 保存 spec 解析位置、内容游标、码点精度和左右填充余量，支持拒绝后续跑、Trace、abort 与增量销毁。
 
-整数和浮点的有效 presentation 将在后续步骤接入；当前合法但尚未实现的数值格式明确报 `type_error`，说明符语法错误和整数精度误用仍为 `conversion_error`，容器与 bool 不支持非空 spec。
+浮点 presentation 及整数使用浮点 presentation 将在后续步骤接入；当前尚未实现的数值格式明确报 `type_error`。说明符语法错误和整数精度误用仍为 `conversion_error`，容器与 bool 不支持非空 spec。
+
+### 整数格式
+
+IntegerFormatJob 支持 `b`、`c`、`d`、`o`、`x`、`X` 和默认十进制。十进制复用 DecimalRenderJob；二/八/十六进制按 BigInt limb 直接取位组，不把值截断为宿主整数。每个数字、分组符、符号、前缀和填充码点按实际输出计费，DecimalText 在 digits 完成后立即释放。
+
+十进制分组每 3 位；`_` 的二/八/十六进制分组每 4 位。非十进制逗号分组、整数 `z`、整数精度以及 `c` 的符号/备用形式/分组均为 `conversion_error`。`c` 只接受有效 Unicode 标量，包括 NUL；负数、孤立代理和越界值被拒绝，不使用参考实现的代理内部表示。
+
+数值默认右对齐。零标志在未显式提供 fill 时把 fill 设为 `0`，无显式对齐时使用 `=`，填充位于符号和前缀之后；显式 fill 优先于零标志。普通左右/居中填充、数值 padding、分组游标和 Unicode 码点位置均保存在 Job 中，支持拒绝后续跑、Trace、abort 和逐片销毁。
 
 ### 字符串方法
 

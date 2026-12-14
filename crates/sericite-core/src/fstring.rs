@@ -134,13 +134,18 @@ impl Scanner<'_> {
         depth: u32,
     ) -> Result<(), Error> {
         let mut delimiters = Vec::new();
+        let mut in_spec = false;
         while *position < self.bytes.len() {
             match self.bytes[*position] {
                 b'\'' | b'"' => self.plain_string(position, line)?,
                 b'f' | b'F' if matches!(self.bytes.get(*position + 1), Some(b'\'' | b'"')) => {
                     self.formatted(position, line, depth + 1)?;
                 }
-                b'#' => {
+                b':' if delimiters.is_empty() => {
+                    in_spec = true;
+                    self.consume(position, 1)?;
+                }
+                b'#' if !in_spec => {
                     while *position < self.bytes.len()
                         && !matches!(self.bytes[*position], b'\r' | b'\n')
                     {
