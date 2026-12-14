@@ -15,6 +15,7 @@ use crate::metered::{CreatedObjects, MeteredVec};
 use crate::module::{ModuleEnvironment, ModuleMetadata};
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::program::{ProgramContext, ProgramId, ProgramStore};
+use crate::range::RangeJob;
 use crate::record::{UnwrapJob, WrapJob};
 use crate::trace::Trace;
 use crate::value::{ReturnPayload, SequenceKind, Value};
@@ -1018,6 +1019,7 @@ enum NativePhase {
     FileTransfer(FileTransferJob),
     TreeOperation(Box<TreeOperationJob>),
     FeedVmInput(FeedInputJob),
+    Range(RangeJob),
     Dict(DictBuildJob),
     Render(ValueRenderJob),
     Conversion(Box<ConversionJob>),
@@ -1399,7 +1401,11 @@ impl NativeCallJob {
     ) -> Result<Self, Error> {
         meter.work(1)?;
         if !arguments_valid {
-            return Err(Error::type_error("invalid native call arguments"));
+            return Err(if function == NativeFunction::Range {
+                Error::arity("range expects one to three arguments")
+            } else {
+                Error::type_error("invalid native call arguments")
+            });
         }
         match function {
             NativeFunction::Input => {
@@ -1710,6 +1716,41 @@ impl NativeCallJob {
                     workspace_override: None,
                 })
             }
+            NativeFunction::Range => {
+                let supplied = arguments
+                    .iter()
+                    .filter(|register| **register != NATIVE_MISSING_ARGUMENT)
+                    .count();
+                meter.work(supplied as u64)?;
+                let strict = |value: Value| {
+                    value
+                        .as_bigint()
+                        .ok_or_else(|| Error::type_error("range arguments must be integers"))
+                };
+                let start = Self::optional_argument(arguments, registers, 0)?
+                    .map(strict)
+                    .transpose()?;
+                let stop = Self::optional_argument(arguments, registers, 1)?
+                    .map(strict)
+                    .transpose()?;
+                let step = Self::optional_argument(arguments, registers, 2)?
+                    .map(strict)
+                    .transpose()?;
+                let Some(stop) = stop else {
+                    return Err(Error::arity("range requires a stop argument"));
+                };
+                if let Some(step) = step
+                    && meter.bigint(step)?.is_zero()
+                {
+                    return Err(Error::type_error("range step cannot be zero"));
+                }
+                Ok(Self {
+                    phase: NativePhase::Range(RangeJob::new(start, stop, step, meter)?),
+                    finished: false,
+                    waiting_input: false,
+                    workspace_override: None,
+                })
+            }
             NativeFunction::Dict => {
                 if !arguments.is_empty() {
                     return Err(Error::type_error("dict currently accepts no arguments"));
@@ -1768,7 +1809,7 @@ impl NativeCallJob {
                     NativeFunction::Bool => ConversionKind::Bool,
                     NativeFunction::List => ConversionKind::List,
                     NativeFunction::Tuple => ConversionKind::Tuple,
-                    NativeFunction::Dict => unreachable!(),
+                    NativeFunction::Dict | NativeFunction::Range => unreachable!(),
                     NativeFunction::Str | NativeFunction::Repr => unreachable!(),
                     NativeFunction::Input
                     | NativeFunction::Vm
@@ -1945,6 +1986,7 @@ impl NativeCallJob {
             NativePhase::Render(job) => job.job.disposal_hint() + 8,
             NativePhase::WorkspaceQuery(job) => job.created_len(),
             NativePhase::ListDir(job) => job.created_len(),
+            NativePhase::Range(job) => job.created_len(),
             NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
             _ => 0,
         }
@@ -1983,6 +2025,7 @@ impl NativeCallJob {
             NativePhase::Unwrap(job) => job.take_created().map(CreatedObjects::single),
             NativePhase::WorkspaceQuery(job) => job.take_created().map(CreatedObjects::single),
             NativePhase::ListDir(job) => job.take_created(),
+            NativePhase::Range(job) => job.take_created(),
             _ => None,
         }
     }
@@ -2051,6 +2094,7 @@ impl NativeCallJob {
             NativePhase::FileTransfer(job) => job.abort(meter),
             NativePhase::TreeOperation(job) => job.abort(meter),
             NativePhase::FeedVmInput(job) => job.abort(meter),
+            NativePhase::Range(job) => job.abort(meter),
             NativePhase::Dict(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
             NativePhase::Conversion(job) => job.abort(meter),
@@ -2329,6 +2373,13 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
+            NativePhase::Range(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
             NativePhase::Dict(ref mut job) => match job.step_with(&[], &[], meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
@@ -2503,6 +2554,7 @@ impl NativeCallJob {
             NativePhase::FileTransfer(job) => job.trace_handles(visitor),
             NativePhase::TreeOperation(job) => job.trace_handles(visitor),
             NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
+            NativePhase::Range(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),

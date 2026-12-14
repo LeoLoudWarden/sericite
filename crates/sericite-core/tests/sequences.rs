@@ -65,6 +65,10 @@ fn constructors_are_shallow_and_index_write_shares_nested_objects() {
         stdout,
         "[[9], 2]\n[[9], 8]\n([9], 2)\n['A', '绢', '🙂']\n('a', 'b')\n"
     );
+    assert_eq!(
+        execute("data = {'x': 1, 'y': 2}\nprint(list(data), tuple(data))\n").unwrap(),
+        "['x', 'y'] ('x', 'y')\n"
+    );
 }
 
 #[test]
@@ -140,6 +144,7 @@ fn every_sequence_operation_has_an_exact_runtime_work_boundary() {
         "print('abcdef'[4:0:-2])\n",
         "print('A绢🙂'[2])\n",
         "print(list('A绢🙂'))\n",
+        "print(tuple({'a': 1, 'b': 2}))\n",
     ] {
         let (_, required) = execute_with_limits(source, limits()).unwrap();
         let error = execute_with_limits(

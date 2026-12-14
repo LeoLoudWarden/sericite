@@ -29,6 +29,7 @@ pub mod module;
 pub mod native;
 pub mod output;
 pub mod program;
+pub mod range;
 pub mod record;
 pub mod sequence;
 pub mod session;

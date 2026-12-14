@@ -27,6 +27,7 @@
     "sequence_concatenation_repetition_and_slices_single_print",
     "list_index_assignment_is_mutable_and_shallow",
     "sequence_constructors_from_text_and_scalars",
+    "constructors_and_range_follow_closed_interfaces",
     "sequence_index_len_and_unicode_slices",
     "sequence_index_out_of_range_is_index_error",
     "sequence_zero_slice_step_is_type_error",
@@ -92,7 +93,9 @@
     "comprehension_outermost_iterable_uses_outer_scope",
     "comprehension_nested_reads_enclosing_bindings",
     "comprehension_nested_target_unpacking",
+    "comprehension_scope_does_not_replace_outer_name",
     "comprehension_dict_duplicate_keys_and_empty_result",
+    "dict_comprehension_keeps_last_duplicate_value",
     "comprehension_non_iterable_is_type_error",
     "comprehension_unpack_length_is_value_error",
     "comprehension_set_and_generator_forms_are_syntax_errors",
@@ -207,10 +210,7 @@
     "package_relative_import_uses_definition_module"
   ],
   "unsupported": {
-    "comprehension_scope_does_not_replace_outer_name": "missing_ranges",
-    "dict_comprehension_keeps_last_duplicate_value": "missing_ranges",
     "conditional_expression_only_evaluates_selected_branch": "missing_conditional_expressions",
-    "constructors_and_range_follow_closed_interfaces": "missing_ranges",
     "string_split_join_and_replace": "missing_builtin_methods",
     "dict_views_preserve_insertion_order": "missing_builtin_methods",
     "list_and_tuple_structural_search": "missing_builtin_methods",

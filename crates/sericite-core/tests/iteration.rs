@@ -108,18 +108,9 @@ fn unpack_length_and_iteration_type_errors_are_not_normal_exhaustion() {
 }
 
 #[test]
-fn range_is_not_silently_accepted() {
-    let mut kernel = Kernel::default();
-    let root = kernel.root();
-    let error = kernel
-        .compile_root(
-            root,
-            "for i in range(3):\n    print(i)\n",
-            CompileLimits::default(),
-        )
-        .unwrap_err();
-    assert_eq!(error.kind, ErrorKind::SyntaxError);
-    assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+fn range_iterates_as_a_materialized_list() {
+    let stdout = execute("for i in range(3):\n    print(i)\nprint(range(3, 0, -1))\n").unwrap();
+    assert_eq!(stdout, "0\n1\n2\n[3, 2, 1]\n");
 }
 
 #[test]

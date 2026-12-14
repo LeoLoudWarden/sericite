@@ -56,6 +56,7 @@ pub enum NativeFunction {
     Bool,
     Str,
     Repr,
+    Range,
     List,
     Tuple,
     Dict,

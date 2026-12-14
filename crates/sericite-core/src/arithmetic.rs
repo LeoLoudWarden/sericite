@@ -566,6 +566,10 @@ impl BigIntDivModJob {
         })
     }
 
+    pub fn remainder(&self) -> Handle {
+        self.remainder
+    }
+
     pub fn take_remainder(&mut self) -> Option<Handle> {
         if self.finished && self.preserve_remainder && !self.remainder_detached {
             self.remainder_detached = true;

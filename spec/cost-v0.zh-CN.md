@@ -220,8 +220,9 @@ Float 以 64 位位型存入立即 Value，不分配堆对象，但 `size_of::<V
 元素是浅拷贝；释放序列本身不递归释放元素。
 
 - `BUILD_SEQUENCE` 收指令基础 1 和 SequenceJob 入口 1，每实际写入一个元素计 1。
-- list/tuple 构造逐元素浅拷贝；字符串输入每码点创建一个单字符 String，新建 Handle 和缓冲收据在调用完成时移交 VM。
+- list/tuple 构造逐元素浅拷贝；dict 输入按插入顺序读取键；字符串输入每码点创建一个单字符 String，新建 Handle 和缓冲收据在调用完成时移交 VM。
 - 拼接先检查元素总数；重复使用任意精度计数与 `max_sequence_length / source_length` 比较，不把巨大计数转成宿主整数。此后每写一个元素或码点计 1。
+- `range` 按步长方向以 BigInt 减法求非负距离；负步长经 `BigIntNegateJob` 取绝对值，再用保留余数的 `BigIntDivModJob` 求商。空区间长度为零，非空区间长度为 `quotient + bool(remainder)`。只有精确长度通过序列上限和宿主索引域检查后才预分配 list 与整数 Handle 批次，不把 start/stop/step 或巨大长度静默截断为宿主整数。首元素写入计 1；后续元素复用 BigIntAddJob，另按每次列表写入计 1。默认整数、距离、商余、未完成列表及已生成整数都进入 Trace/abort，拒绝后不重复已退休工作。
 - 下标只接受严格整数，序列读取和列表写入为常数时间；字符串读取按实际越过/写出的码点计 1。
 - 切片边界在入口规范化，结果先检查结构上限；序列逐元素浅拷贝，字符串用显式码点/UTF-8 游标逐步 seek 和写入。
 

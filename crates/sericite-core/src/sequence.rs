@@ -72,10 +72,10 @@ impl SequenceJob {
         ))
     }
 
-    pub fn convert<C: PrimitiveContext>(
+    pub fn convert(
         kind: SequenceKind,
         source: Option<Value>,
-        context: &mut C,
+        context: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         context.work(1)?;
         let length = match source {
@@ -84,6 +84,7 @@ impl SequenceJob {
                 context.sequence(handle)?.elements.len()
             }
             Some(Value::String(handle)) => context.string(handle)?.len() as usize,
+            Some(Value::Dict(handle)) => context.dict(handle)?.len(),
             Some(_) => return Err(Error::type_error("value is not sequence-convertible")),
         };
         let output = context.allocate_sequence(kind, length)?;
@@ -508,6 +509,24 @@ impl SequenceJob {
     }
 
     pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if let SequenceOperation::Construct {
+            source: Some(Value::Dict(source)),
+            ..
+        } = self.operation
+        {
+            if self.finished {
+                return Err(Error::internal("sequence job has already finished"));
+            }
+            if self.position == self.length {
+                self.finished = true;
+                return Ok(Progress::Done(self.value()));
+            }
+            let value = meter.dict(source)?.entries[self.position].key;
+            meter.work(1)?;
+            meter.sequence_mut(self.output)?.elements.push(value);
+            self.position += 1;
+            return Ok(Progress::Continue);
+        }
         self.step_with(&[], &[], meter)
     }
 }

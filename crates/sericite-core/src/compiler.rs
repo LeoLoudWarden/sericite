@@ -813,6 +813,7 @@ fn native_function_signature(function: NativeFunction) -> (&'static [&'static st
     let signature: &'static [&'static str] = match function {
         NativeFunction::Input | NativeFunction::Vfs | NativeFunction::Dict => &[],
         NativeFunction::Vm => ResourceLimits::VM_OPTION_NAMES,
+        NativeFunction::Range => &["start", "stop", "step"],
         NativeFunction::ReadFile
         | NativeFunction::PathExists
         | NativeFunction::DeleteFile
@@ -1140,9 +1141,6 @@ impl Parser<'_, '_, '_, '_> {
     fn parse_postfix(&mut self, mut expression: Expression) -> Result<Expression, Error> {
         loop {
             if self.token().kind == TokenKind::LeftParen {
-                if matches!(&expression, Expression::Name(name) if name == "range") {
-                    return Err(Error::syntax("range is not implemented yet"));
-                }
                 let arguments = self.parse_call_arguments()?;
                 self.allocate_node(0)?;
                 expression = Expression::Call {
@@ -1332,6 +1330,7 @@ impl Parser<'_, '_, '_, '_> {
                         | "bool"
                         | "str"
                         | "repr"
+                        | "range"
                         | "list"
                         | "tuple"
                         | "dict"
@@ -1817,6 +1816,7 @@ impl Parser<'_, '_, '_, '_> {
                     | "bool"
                     | "str"
                     | "repr"
+                    | "range"
                     | "list"
                     | "tuple"
                     | "dict"
@@ -3970,6 +3970,7 @@ impl CodeGenerator<'_, '_> {
         arguments: &[Argument],
         signature: &[&str],
         empty_is_zero_slots: bool,
+        single_positional_slot: Option<usize>,
     ) -> Result<(u32, u32, bool), Error> {
         let mut evaluated = Vec::new();
         for argument in arguments {
@@ -3987,7 +3988,11 @@ impl CodeGenerator<'_, '_> {
         for (register, argument) in evaluated.into_iter().zip(arguments) {
             let slot = match &argument.kind {
                 ArgumentKind::Positional => {
-                    let slot = next_positional;
+                    let slot = if arguments.len() == 1 {
+                        single_positional_slot.unwrap_or(next_positional)
+                    } else {
+                        next_positional
+                    };
                     next_positional += 1;
                     (slot < slot_count).then_some(slot)
                 }
@@ -4433,6 +4438,7 @@ impl CodeGenerator<'_, '_> {
                     "bool" => NativeFunction::Bool,
                     "str" => NativeFunction::Str,
                     "repr" => NativeFunction::Repr,
+                    "range" => NativeFunction::Range,
                     "list" => NativeFunction::List,
                     "tuple" => NativeFunction::Tuple,
                     "dict" => NativeFunction::Dict,
@@ -4449,8 +4455,14 @@ impl CodeGenerator<'_, '_> {
                     None
                 };
                 let (signature, empty_is_zero_slots) = native_function_signature(function);
-                let (arguments_start, arguments_len, arguments_valid) =
-                    self.closed_native_arguments(arguments, signature, empty_is_zero_slots)?;
+                let single_positional_slot = (function == NativeFunction::Range).then_some(1);
+                let (arguments_start, arguments_len, arguments_valid) = self
+                    .closed_native_arguments(
+                        arguments,
+                        signature,
+                        empty_is_zero_slots,
+                        single_positional_slot,
+                    )?;
                 let dst = self.temporary()?;
                 let continuation = self.ordinary_continuation(dst)?;
                 self.emit(Instruction::NativeCall {

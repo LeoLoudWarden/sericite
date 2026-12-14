@@ -117,12 +117,8 @@ fn comprehension_targets_are_not_visible_or_permanent_program_variables() {
 }
 
 #[test]
-fn set_generator_and_range_comprehensions_are_rejected() {
-    for source in [
-        "result = {x for x in [1]}\n",
-        "result = (x for x in [1])\n",
-        "result = [x for x in range(3)]\n",
-    ] {
+fn set_and_generator_comprehensions_are_rejected() {
+    for source in ["result = {x for x in [1]}\n", "result = (x for x in [1])\n"] {
         let mut kernel = Kernel::default();
         let root = kernel.root();
         let error = kernel
