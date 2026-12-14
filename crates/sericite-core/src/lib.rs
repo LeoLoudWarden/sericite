@@ -34,6 +34,7 @@ pub mod record;
 pub mod sequence;
 pub mod session;
 pub mod text;
+pub mod text_method;
 pub mod trace;
 mod unicode_identifiers;
 pub mod value;

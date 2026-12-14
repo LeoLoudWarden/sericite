@@ -3002,6 +3002,7 @@ impl RegisterVm {
                         | Value::List(_)
                         | Value::Tuple(_)
                         | Value::Dict(_)
+                        | Value::String(_)
                 ) {
                     let method = NativeMethod::resolve(target, name)
                         .ok_or_else(|| Error::attribute("unknown native method"))?;

@@ -215,9 +215,14 @@
     "dict_views_preserve_insertion_order",
     "triple_quoted_strings_and_multiline_text",
     "string_hex_unicode_octal_and_line_continuation",
-    "unicode_identifiers_in_bindings_and_functions"
+    "unicode_identifiers_in_bindings_and_functions",
+    "string_split_join_and_replace",
+    "string_strip_and_splitlines_rules",
+    "string_find_and_partition_boundaries",
+    "string_replace_empty_needle_and_large_count",
+    "string_join_accepts_closed_iterable_sources",
+    "string_method_missing_argument_is_arity_error",
+    "string_empty_split_separator_is_type_error"
   ],
-  "unsupported": {
-    "string_split_join_and_replace": "missing_builtin_methods"
-  }
+  "unsupported": {}
 }

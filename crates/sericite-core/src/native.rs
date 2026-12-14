@@ -19,6 +19,7 @@ use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::range::RangeJob;
 use crate::record::{UnwrapJob, WrapJob};
 use crate::sequence::{ListAppendJob, ListPopJob};
+use crate::text_method::StringMethodJob;
 use crate::trace::Trace;
 use crate::unicode_identifiers::is_identifier_text;
 use crate::value::{ReturnPayload, SequenceKind, Value};
@@ -1029,6 +1030,7 @@ enum NativePhase {
     Dict(DictBuildJob),
     DictView(DictViewJob),
     DictAccess(DictAccessJob),
+    Text(Box<StringMethodJob>),
     Render(ValueRenderJob),
     Conversion(Box<ConversionJob>),
     Wrap(WrapJob),
@@ -1205,6 +1207,15 @@ impl NativeCallJob {
     ) -> Result<Value, Error> {
         Self::argument(arguments, registers, index)
             .map_err(|_| Error::arity("required dict method argument is missing"))
+    }
+
+    fn string_argument(
+        arguments: &[u32],
+        registers: &[Option<Value>],
+        index: usize,
+    ) -> Result<Value, Error> {
+        Self::argument(arguments, registers, index)
+            .map_err(|_| Error::arity("required string method argument is missing"))
     }
 
     fn optional_argument(
@@ -1946,6 +1957,60 @@ impl NativeCallJob {
                 workspace_override: None,
             });
         }
+        if method.is_text() {
+            let target = target
+                .as_string()
+                .ok_or_else(|| Error::type_error("string method requires a string"))?;
+            let job = match method {
+                NativeMethod::StringStrip
+                | NativeMethod::StringLstrip
+                | NativeMethod::StringRstrip => {
+                    let chars = Self::optional_argument(arguments, registers, 0)?;
+                    StringMethodJob::strip(target, chars, method, meter)?
+                }
+                NativeMethod::StringSplit => {
+                    let separator = Self::optional_argument(arguments, registers, 0)?;
+                    let maxsplit = Self::optional_argument(arguments, registers, 1)?;
+                    StringMethodJob::split(target, separator, maxsplit, meter)?
+                }
+                NativeMethod::StringSplitlines => {
+                    let keepends = Self::optional_argument(arguments, registers, 0)?;
+                    StringMethodJob::splitlines(target, keepends, meter)?
+                }
+                NativeMethod::StringJoin => {
+                    let values = Self::string_argument(arguments, registers, 0)?;
+                    StringMethodJob::join(target, values, meter)?
+                }
+                NativeMethod::StringFind => {
+                    let needle = Self::string_argument(arguments, registers, 0)?;
+                    let start = Self::optional_argument(arguments, registers, 1)?;
+                    let stop = Self::optional_argument(arguments, registers, 2)?;
+                    StringMethodJob::find(target, needle, start, stop, meter)?
+                }
+                NativeMethod::StringReplace => {
+                    let old = Self::string_argument(arguments, registers, 0)?;
+                    let new = Self::string_argument(arguments, registers, 1)?;
+                    let count = Self::optional_argument(arguments, registers, 2)?;
+                    StringMethodJob::replace(target, old, new, count, meter)?
+                }
+                NativeMethod::StringPartition | NativeMethod::StringRpartition => {
+                    let separator = Self::string_argument(arguments, registers, 0)?;
+                    StringMethodJob::partition(
+                        target,
+                        separator,
+                        method == NativeMethod::StringRpartition,
+                        meter,
+                    )?
+                }
+                _ => unreachable!(),
+            };
+            return Ok(Self {
+                phase: NativePhase::Text(Box::new(job)),
+                finished: false,
+                waiting_input: false,
+                workspace_override: None,
+            });
+        }
         if method.is_dict() {
             let target = target
                 .as_dict()
@@ -2093,6 +2158,7 @@ impl NativeCallJob {
             NativePhase::Range(job) => job.created_len(),
             NativePhase::SequenceSearch(job) => job.created_len(),
             NativePhase::DictView(job) => job.created_len(),
+            NativePhase::Text(job) => job.created_len(),
             NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
             _ => 0,
         }
@@ -2134,6 +2200,7 @@ impl NativeCallJob {
             NativePhase::Range(job) => job.take_created(),
             NativePhase::SequenceSearch(job) => job.take_created(),
             NativePhase::DictView(job) => job.take_created(),
+            NativePhase::Text(job) => job.take_created(),
             _ => None,
         }
     }
@@ -2209,6 +2276,7 @@ impl NativeCallJob {
             NativePhase::Dict(job) => job.abort(meter),
             NativePhase::DictView(job) => job.abort(meter),
             NativePhase::DictAccess(job) => job.abort(meter),
+            NativePhase::Text(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
             NativePhase::Conversion(job) => job.abort(meter),
             NativePhase::Wrap(job) => job.abort(meter),
@@ -2564,6 +2632,13 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
+            NativePhase::Text(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
             NativePhase::Render(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
@@ -2738,6 +2813,7 @@ impl NativeCallJob {
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::DictView(job) => job.trace_handles(visitor),
             NativePhase::DictAccess(job) => job.trace_handles(visitor),
+            NativePhase::Text(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
             NativePhase::Wrap(job) => job.trace_handles(visitor),

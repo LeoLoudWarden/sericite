@@ -95,6 +95,16 @@ pub enum NativeMethod {
     DictItems,
     DictGet,
     DictPop,
+    StringStrip,
+    StringLstrip,
+    StringRstrip,
+    StringSplit,
+    StringSplitlines,
+    StringJoin,
+    StringFind,
+    StringReplace,
+    StringPartition,
+    StringRpartition,
 }
 
 impl NativeMethod {
@@ -144,6 +154,19 @@ impl NativeMethod {
                 "pop" => Self::DictPop,
                 _ => return None,
             }),
+            Value::String(_) => Some(match name {
+                "strip" => Self::StringStrip,
+                "lstrip" => Self::StringLstrip,
+                "rstrip" => Self::StringRstrip,
+                "split" => Self::StringSplit,
+                "splitlines" => Self::StringSplitlines,
+                "join" => Self::StringJoin,
+                "find" => Self::StringFind,
+                "replace" => Self::StringReplace,
+                "partition" => Self::StringPartition,
+                "rpartition" => Self::StringRpartition,
+                _ => return None,
+            }),
             _ => None,
         }
     }
@@ -168,6 +191,13 @@ impl NativeMethod {
             Self::ListIndex | Self::TupleIndex => &["value", "start", "stop"],
             Self::DictKeys | Self::DictValues | Self::DictItems => &[],
             Self::DictGet | Self::DictPop => &["key", "default"],
+            Self::StringStrip | Self::StringLstrip | Self::StringRstrip => &["chars"],
+            Self::StringSplit => &["sep", "maxsplit"],
+            Self::StringSplitlines => &["keepends"],
+            Self::StringJoin => &["values"],
+            Self::StringFind => &["sub", "start", "end"],
+            Self::StringReplace => &["old", "new", "count"],
+            Self::StringPartition | Self::StringRpartition => &["sep"],
         }
     }
 
@@ -190,8 +220,24 @@ impl NativeMethod {
         )
     }
 
+    pub fn is_text(self) -> bool {
+        matches!(
+            self,
+            Self::StringStrip
+                | Self::StringLstrip
+                | Self::StringRstrip
+                | Self::StringSplit
+                | Self::StringSplitlines
+                | Self::StringJoin
+                | Self::StringFind
+                | Self::StringReplace
+                | Self::StringPartition
+                | Self::StringRpartition
+        )
+    }
+
     pub fn is_positional_only(self) -> bool {
-        self.is_sequence() || self.is_dict()
+        self.is_sequence() || self.is_dict() || self.is_text()
     }
 }
 
