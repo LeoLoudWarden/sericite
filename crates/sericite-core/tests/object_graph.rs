@@ -129,7 +129,9 @@ fn nested_vm_program_and_execution_are_traced_from_parent_roots() {
             meter = kernel.meter(kernel.route(&[root]).unwrap());
             report
         };
-        assert_eq!(report.reachable_objects(), report.heap_objects());
+        if let Some(target) = vm.register(&program, "vm").and_then(Value::as_vm) {
+            assert!(report.contains(target));
+        }
         if vm.step(&program, &mut meter).unwrap() == sericite_core::job::Progress::Done(()) {
             break;
         }

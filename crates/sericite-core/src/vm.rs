@@ -23,7 +23,8 @@ use crate::home::{Home, HomeReference};
 use crate::import::{ModuleImportJob, resolve_module_name};
 use crate::input::VirtualInput;
 use crate::isa::{
-    CallContinuation, ExceptionBinding, ExceptionFilter, ExitAction, Instruction, VacuumAction,
+    CallContinuation, ExceptionBinding, ExceptionFilter, ExitAction, Instruction, NativeMethod,
+    VacuumAction,
 };
 use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
@@ -1191,7 +1192,10 @@ impl RegisterVm {
                     pending.job.trace_handles(visitor);
                     pending.value.trace_handles(visitor);
                 }
-                PendingOperation::Call(job) => job.trace_handles(visitor),
+                PendingOperation::Call(job) => {
+                    job.trace_handles(visitor);
+                    job.trace_native_with_programs(programs, visitor);
+                }
                 PendingOperation::FrameReturn(job) => job.trace_handles(visitor),
                 PendingOperation::ListAppend(job) => job.trace_handles(visitor),
                 PendingOperation::Index(pending) => pending.job.trace_handles(visitor),
@@ -2548,6 +2552,9 @@ impl RegisterVm {
                     }
                 },
                 PendingOperation::Call(job) => {
+                    if job.takes_workspace() {
+                        reserve_owned(&mut self.owned, 1, meter)?;
+                    }
                     match job.step_with(
                         code,
                         &self.registers,
@@ -2986,6 +2993,18 @@ impl RegisterVm {
                             job: crate::import::ModuleAttributeJob::new(module, name),
                             dst,
                         }));
+                    return Ok(Progress::Continue);
+                }
+                if matches!(target, Value::Vm(_) | Value::Vfs(_)) {
+                    let method = NativeMethod::resolve(target, name)
+                        .ok_or_else(|| Error::attribute("unknown native method"))?;
+                    let (function, cell) =
+                        meter.allocate_native_method(self.home().clone(), method, target)?;
+                    own_handle(&mut self.owned, function, meter)?;
+                    own_handle(&mut self.owned, cell, meter)?;
+                    write_register!(dst, Value::Function(function));
+                    self.pc += 1;
+                    self.instructions_retired += 1;
                     return Ok(Progress::Continue);
                 }
                 let job = AttributeJob::new(target, name, None, diagnostic_label)?;
@@ -3472,29 +3491,6 @@ impl RegisterVm {
                     meter,
                 )?;
                 self.pending = Some(PendingOperation::Call(Box::new(job)));
-            }
-            Instruction::NativeMethodCall {
-                continuation,
-                target,
-                method,
-                arguments_start,
-                arguments_len,
-                arguments_valid,
-            } => {
-                let target = self.operand(target)?;
-                let arguments = Self::native_arguments(code, arguments_start, arguments_len)?;
-                let job = NativeCallJob::method(
-                    method,
-                    target,
-                    arguments,
-                    &self.registers,
-                    arguments_valid,
-                    meter,
-                )?;
-                self.pending = Some(PendingOperation::Native(PendingNative {
-                    job,
-                    continuation,
-                }));
             }
             Instruction::IterReset { iterator } | Instruction::IterDrop { iterator } => {
                 if let Some(job) = self
@@ -4049,7 +4045,7 @@ mod ownership_tests {
         let root = kernel.root();
         let mut meter = root_meter(&mut kernel);
         loop {
-            if matches!(vm.pending.as_ref(), Some(PendingOperation::Native(pending)) if pending.job.takes_workspace())
+            if matches!(vm.pending.as_ref(), Some(PendingOperation::Call(job)) if job.takes_workspace())
             {
                 break;
             }

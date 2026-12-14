@@ -377,7 +377,7 @@ VM 对象保存独立源码缓冲，基础逻辑字节为：
 
 构造时按码点复制源码。VM 句柄身份比较、恒真 truthiness 和固定 `<VM>` 渲染为常数时间。
 
-`NATIVE_CALL` 和 `NATIVE_METHOD_CALL` 各收指令基础 1，NativeCallJob 入口另计 1，每个实际绑定参数计 1。VM 构造每个实际复制到源码缓冲的码点计 1。
+`NATIVE_CALL` 收指令基础 1，NativeCallJob 入口另计 1，每个实际绑定参数计 1。原生方法不再使用独立指令：属性读取返回带原生实现 ID 的普通函数，receiver 存入一个普通 Cell 并进入 captures；直接调用与保存后调用都复用 GET_ATTRIBUTE 和 CALL。绑定分配一个 Cell 和一个捕获容量为 1 的函数对象，两者都进入显式所有权批次。绑定函数的参数适配按每个位置实参、关键字项和实际检查的候选名各计 1，随后沿用同一 NativeCallJob 成本。VM 构造每个实际复制到源码缓冲的码点计 1。
 
 嵌套编译的局部 compile work 与父 runtime work 同时增加；持久产物从分配起归子 AccountRoute。当前编译器内部按实际单位收费并可中止，但完整编译过程不是外部可恢复 continuation，不能宣称为单个 O(1) 调度片。
 

@@ -11,8 +11,8 @@ use crate::isa::{
     CallContinuation, CallOperand, CodeUnit, CompareOp, ContractOperand, ExceptionBinding,
     ExceptionFilter, ExceptionHandler, ExitAction, FieldOperand, FunctionDefinition,
     INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES,
-    NATIVE_MISSING_ARGUMENT, NativeFunction, NativeMethod, VARIABLE_REGISTER_BYTES,
-    VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
+    NATIVE_MISSING_ARGUMENT, NativeFunction, VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES,
+    VacuumAction, ValueRoute,
 };
 use crate::job::Progress;
 use crate::metered::MeteredVec;
@@ -843,27 +843,6 @@ fn native_function_signature(function: NativeFunction) -> (&'static [&'static st
     (signature, empty_is_zero_slots)
 }
 
-fn native_method_signature(method: NativeMethod) -> &'static [&'static str] {
-    match method {
-        NativeMethod::VmRun => &["inputs"],
-        NativeMethod::VmTerminate | NativeMethod::VmDispose | NativeMethod::VmTakeFs => &[],
-        NativeMethod::VmFeedInput => &["value"],
-        NativeMethod::VmStdout => &[],
-        NativeMethod::VmExec => &["source"],
-        NativeMethod::VfsReadFile
-        | NativeMethod::VfsDeleteFile
-        | NativeMethod::VfsMakeDir
-        | NativeMethod::VfsDeleteDir
-        | NativeMethod::VfsListDir
-        | NativeMethod::VfsPathExists => &["path"],
-        NativeMethod::VfsWriteFile => &["path", "text"],
-        NativeMethod::VfsRenameFile | NativeMethod::VfsRenameDir => &["old_path", "new_path"],
-        NativeMethod::VfsCopyFile | NativeMethod::VfsCopyDir => {
-            &["source_path", "destination_path"]
-        }
-    }
-}
-
 #[derive(Debug)]
 enum Expression {
     None,
@@ -912,11 +891,6 @@ enum Expression {
     },
     Call {
         target: Box<Expression>,
-        arguments: Vec<Argument>,
-    },
-    NativeMethodCall {
-        target: Box<Expression>,
-        method: String,
         arguments: Vec<Argument>,
     },
     Not(Box<Expression>),
@@ -1184,43 +1158,11 @@ impl Parser<'_, '_, '_, '_> {
                     return Err(Error::syntax("expected a method name after '.'"));
                 }
                 self.advance();
-                if self.token().kind == TokenKind::LeftParen
-                    && matches!(
-                        self.text(method),
-                        "run"
-                            | "exec"
-                            | "feed_input"
-                            | "stdout"
-                            | "terminate"
-                            | "dispose"
-                            | "take_fs"
-                            | "read_file"
-                            | "write_file"
-                            | "delete_file"
-                            | "rename_file"
-                            | "copy_file"
-                            | "make_dir"
-                            | "delete_dir"
-                            | "rename_dir"
-                            | "copy_dir"
-                            | "list_dir"
-                            | "path_exists"
-                    )
-                {
-                    let arguments = self.parse_call_arguments()?;
-                    self.allocate_node(method.end - method.start)?;
-                    expression = Expression::NativeMethodCall {
-                        target: Box::new(expression),
-                        method: self.text(method).to_owned(),
-                        arguments,
-                    };
-                } else {
-                    self.allocate_node(method.end - method.start)?;
-                    expression = Expression::GetAttribute {
-                        target: Box::new(expression),
-                        name: self.text(method).to_owned(),
-                    };
-                }
+                self.allocate_node(method.end - method.start)?;
+                expression = Expression::GetAttribute {
+                    target: Box::new(expression),
+                    name: self.text(method).to_owned(),
+                };
                 continue;
             }
             if self.token().kind != TokenKind::LeftBracket {
@@ -3389,13 +3331,9 @@ impl CodeGenerator<'_, '_> {
             Expression::Len(value) | Expression::Not(value) | Expression::Negate(value) => {
                 self.scope_expression(usage, value)?;
             }
-            Expression::NativeCall { arguments, .. }
-            | Expression::NativeMethodCall { arguments, .. } => {
+            Expression::NativeCall { arguments, .. } => {
                 for argument in arguments {
                     self.scope_expression(usage, &argument.value)?;
-                }
-                if let Expression::NativeMethodCall { target, .. } = expression {
-                    self.scope_expression(usage, target)?;
                 }
             }
             Expression::Print { arguments } => {
@@ -4538,47 +4476,6 @@ impl CodeGenerator<'_, '_> {
                     arguments_start,
                     arguments_len,
                     diagnostic_label,
-                })?;
-                Ok(dst)
-            }
-            Expression::NativeMethodCall {
-                target,
-                method,
-                arguments,
-            } => {
-                let target = self.expression(target)?;
-                let method = match method.as_str() {
-                    "run" => NativeMethod::VmRun,
-                    "exec" => NativeMethod::VmExec,
-                    "feed_input" => NativeMethod::VmFeedInput,
-                    "stdout" => NativeMethod::VmStdout,
-                    "terminate" => NativeMethod::VmTerminate,
-                    "dispose" => NativeMethod::VmDispose,
-                    "take_fs" => NativeMethod::VmTakeFs,
-                    "read_file" => NativeMethod::VfsReadFile,
-                    "write_file" => NativeMethod::VfsWriteFile,
-                    "delete_file" => NativeMethod::VfsDeleteFile,
-                    "rename_file" => NativeMethod::VfsRenameFile,
-                    "copy_file" => NativeMethod::VfsCopyFile,
-                    "make_dir" => NativeMethod::VfsMakeDir,
-                    "delete_dir" => NativeMethod::VfsDeleteDir,
-                    "rename_dir" => NativeMethod::VfsRenameDir,
-                    "copy_dir" => NativeMethod::VfsCopyDir,
-                    "list_dir" => NativeMethod::VfsListDir,
-                    "path_exists" => NativeMethod::VfsPathExists,
-                    _ => return Err(Error::name("unknown native method")),
-                };
-                let (arguments_start, arguments_len, arguments_valid) = self
-                    .closed_native_arguments(arguments, native_method_signature(method), false)?;
-                let dst = self.temporary()?;
-                let continuation = self.ordinary_continuation(dst)?;
-                self.emit(Instruction::NativeMethodCall {
-                    continuation,
-                    target,
-                    method,
-                    arguments_start,
-                    arguments_len,
-                    arguments_valid,
                 })?;
                 Ok(dst)
             }
@@ -6156,26 +6053,6 @@ fn for_each_read(
                 }
             }
         }
-        Instruction::NativeMethodCall {
-            target,
-            arguments_start,
-            arguments_len,
-            ..
-        } => {
-            visit(*target)?;
-            let end = arguments_start
-                .checked_add(*arguments_len)
-                .ok_or_else(|| Error::internal("liveness operand range overflow"))?;
-            for operand in code
-                .native_arguments
-                .get(*arguments_start as usize..end as usize)
-                .ok_or_else(|| Error::internal("liveness operands are out of bounds"))?
-            {
-                if *operand != NATIVE_MISSING_ARGUMENT {
-                    visit(*operand)?;
-                }
-            }
-        }
     }
     Ok(())
 }
@@ -6215,7 +6092,6 @@ fn for_each_definition(
         | Instruction::ImportFrom { continuation, .. }
         | Instruction::Print { continuation, .. }
         | Instruction::CheckContract { continuation, .. }
-        | Instruction::NativeMethodCall { continuation, .. }
         | Instruction::Call { continuation, .. }
         | Instruction::IterNext { continuation, .. } => {
             visit(continuation.on_value.destination)?;
@@ -6317,7 +6193,6 @@ fn compute_liveness(
                 | Instruction::ImportModule { continuation, .. }
                 | Instruction::Print { continuation, .. }
                 | Instruction::CheckContract { continuation, .. }
-                | Instruction::NativeMethodCall { continuation, .. }
                 | Instruction::Call { continuation, .. }
                 | Instruction::IterNext { continuation, .. } => {
                     add_successor(continuation.on_value.next as usize)?;

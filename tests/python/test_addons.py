@@ -26,6 +26,18 @@ class PythonAddonTests(unittest.TestCase):
         self.assertEqual(vm.run(), f"{1 << 201}\n")
         vm.dispose()
 
+    def test_bound_vm_run_resumes_nested_host_calls(self) -> None:
+        engine = SericiteEngine()
+        source = (
+            "from __addon__ import double\n"
+            "child = VM(\"from __addon__ import double\\nprint(double(21))\", addons={'double': double})\n"
+            "run = child.run\n"
+            "print(run(), end='')\n"
+        )
+        vm = engine.create_root(source, addons={"double": lambda value: value * 2})
+        self.assertEqual(vm.run(), "42\n")
+        vm.dispose()
+
     def test_callback_arguments_are_independent_copies(self) -> None:
         engine = SericiteEngine()
 

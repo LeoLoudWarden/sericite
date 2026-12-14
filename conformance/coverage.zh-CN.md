@@ -24,7 +24,7 @@
 | record / schema / 契约 | `records` | 结构契约、宽度检查、诊断标签、构造中止和回收 | 诊断与跨层行为的共享覆盖仍需扩充 |
 | 错误与异常 | `errors` | 静态过滤、跨帧展开、异常 record、finally、资源来源和清理 | 旧异常矩阵尚未全部迁入共享 JSON |
 | print / input / stdout | `output`、`input`、`session_io` 中的 writer 转发与异常用例 | 输出配额、参数预检、等待恢复、非缓冲输出、stdout 复制、批量输入原子性、writer 完整文本/同步限制/精确 work 和逐片副作用 | 宿主 output 回调接口 |
-| 嵌套 VM | `native_vm_handles`、`nested_vm`、`nested_vm_state`、`vm_and_vfs` 中的基础、复杂 `exec` 与授予函数用例，以及 `session_io` 的 writer 用例 | 编译归属、祖先配额、输入、销毁、后代槽、全部自定义子限额及收紧规则、编译初始化失败回滚、共享 Home 及其跨 exec 身份、旧模块收据释放、混合 home、失败恢复、长代码历史、授予闭包、caller/home 联合路由、writer 生命周期和每片 GC | 调试接口 |
+| 嵌套 VM | `native_vm_handles`、`nested_vm`、`nested_vm_state`、`vm_and_vfs` 中的基础、复杂 `exec` 与授予函数用例，以及 `session_io` 的 writer 用例 | 编译归属、祖先配额、输入、销毁、后代槽、全部自定义子限额及收紧规则、编译初始化失败回滚、共享 Home 及其跨 exec 身份、旧模块收据释放、混合 home、失败恢复、长代码历史、授予闭包、caller/home 联合路由、writer 生命周期和每片 GC；`bound_methods` 覆盖普通函数化绑定、接收者 Cell、跨 VM 逃逸与精确 work | 调试接口 |
 | 文件、目录和分离 VFS | `vfs_*` 系列 | 准备—提交、递归操作、失败所有权、账户净迁移和每片 GC | 宿主侧完整 VFS 句柄 API 不在当前共享语料中 |
 | 模块与包 | `modules` 中 7 个用例均已支持 | `absolute_imports` 覆盖基础缓存、别名和独立 globals；`package_imports` 覆盖嵌套包、点号绑定、from 导出优先与子模块回退、逗号恢复和解析冲突；`relative_imports` 覆盖相对导入、包初始化子加载、入口根和定义 Home；`module_lifecycle` 覆盖完整循环链、菱形缓存、跨 exec、输入挂起、writer/帧限额失败和嵌套销毁；`cross_vm_imports` 覆盖独立世界、定义 Home、foreign 脱敏、配额、入口根和逐片 GC；`import_test` 覆盖失败重试与父子引用 | 模块主题已收口；宿主 FFI 见独立主题 |
 | 通用内建和值方法 | 构造、转换、`str/repr` 等部分覆盖 | 对应长操作和错误路径有 Rust 测试 | `range` 及封闭方法集合尚未补齐 |

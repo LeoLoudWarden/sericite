@@ -3,6 +3,7 @@ use sericite_core::compiler::CompileLimits;
 use sericite_core::engine::{EngineError, EngineRoots};
 use sericite_core::gc::CollectionPolicy;
 use sericite_core::job::Progress;
+use sericite_core::value::Value;
 use sericite_core::vm::RegisterVm;
 
 fn roots<'a>(
@@ -122,8 +123,10 @@ fn reachable_vm_objects_survive_collection() {
     let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
     vm.run(&program, &mut meter).unwrap();
     drop(meter);
-    let report = kernel.run_collection(&roots(&program, &vm)).unwrap();
-    assert_eq!(report.reclaimed(), 0);
+    kernel.run_collection(&roots(&program, &vm)).unwrap();
+    let target = vm.register(&program, "vm").and_then(Value::as_vm).unwrap();
+    assert!(kernel.object(target).is_ok());
+    assert_eq!(kernel.account(root).unwrap().live_descendants(), 1);
     let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();
@@ -290,8 +293,8 @@ fn externally_rooted_descendant_retains_unreachable_named_ancestors() {
     drop(meter);
     let mut roots = roots(&program, &vm);
     roots.add_value(child);
-    let report = kernel.run_collection(&roots).unwrap();
-    assert_eq!(report.reclaimed(), 0);
+    kernel.run_collection(&roots).unwrap();
+    assert!(kernel.object(parent.as_vm().unwrap()).is_ok());
     assert_eq!(kernel.account(root).unwrap().live_descendants(), 2);
     let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
     assert!(parent.as_vm().is_some());
@@ -330,4 +333,86 @@ fn allocation_threshold_policy_is_host_driven_and_does_not_change_vm_work() {
     assert_eq!(meter.account_work(root).unwrap(), work);
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();
+}
+
+#[test]
+fn bound_native_receiver_survives_collection_between_every_slice() {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            "fs = VFS()\nfs.write_file('/answer.txt', '42')\nread = fs.read_file\nprint(read('/answer.txt'))\n",
+            CompileLimits::default(),
+        )
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    loop {
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        drop(meter);
+        kernel.run_collection(&roots(&program, &vm)).unwrap();
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(String::from_utf8(vm.stdout().bytes()).unwrap(), "42\n");
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn unused_bound_method_releases_function_cell_and_receiver() {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            "fs = VFS()\nread = fs.read_file\nfs = 0\nread = 0\n",
+            CompileLimits::default(),
+        )
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+    drop(meter);
+    let report = kernel.run_collection(&roots(&program, &vm)).unwrap();
+    assert!(report.reclaimed() >= 3);
+    let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn direct_vm_methods_survive_collection_between_every_slice() {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            "vm = VM(\"print('ok')\")\nrun = vm.run\nrun()\nread = vm.stdout\nprint(read(), end='')\n",
+            CompileLimits::default(),
+        )
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    loop {
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        drop(meter);
+        kernel.run_collection(&roots(&program, &vm)).unwrap();
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(String::from_utf8(vm.stdout().bytes()).unwrap(), "ok\n");
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
 }

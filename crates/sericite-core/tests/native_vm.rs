@@ -109,12 +109,14 @@ fn native_calls_validate_arity_and_operand_types() {
         "vm = VM()\n",
         "vm = VM(1)\n",
         "vm = VM('a', 'b')\n",
-        "value = 1.dispose()\n",
-        "value = 'x'.dispose()\n",
         "vm = VM('x = 1')\nvm.dispose(1)\n",
     ] {
         let error = execute(source).unwrap_err();
         assert_eq!(error.kind, ErrorKind::TypeError, "source {source:?}");
+    }
+    for source in ["value = 1.dispose()\n", "value = 'x'.dispose()\n"] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::AttributeError, "source {source:?}");
     }
 }
 

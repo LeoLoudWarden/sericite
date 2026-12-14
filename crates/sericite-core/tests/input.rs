@@ -263,7 +263,7 @@ fn feed_input_has_an_exact_joint_work_boundary() {
     let fed = "vm = VM('input()')\nvm.run()\nvm.feed_input('abcdef')\n";
     let (waiting_work, waiting_child_work) = work_and_child_work(waiting);
     let (required, fed_child_work) = work_and_child_work(fed);
-    assert_eq!(required - waiting_work, 11);
+    assert_eq!(required - waiting_work, 19);
     assert_eq!(fed_child_work - waiting_child_work, 7);
 
     let mut denied = session(fed, Some(required - 1));

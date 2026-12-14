@@ -1051,6 +1051,104 @@ pub struct NativeCallJob {
 }
 
 impl NativeCallJob {
+    fn bound_argument_parts(
+        method: NativeMethod,
+        positionals: Handle,
+        keywords: Handle,
+        meter: &mut Meter<'_>,
+    ) -> Result<(Vec<u32>, Vec<Option<Value>>), Error> {
+        let signature = method.signature();
+        let mut registers = Vec::new();
+        registers
+            .try_reserve_exact(signature.len())
+            .map_err(|_| Error::internal("bound native argument allocation failed"))?;
+        registers.resize(signature.len(), None);
+        let positional_count = meter.sequence(positionals)?.elements.len();
+        if positional_count > signature.len() {
+            return Err(Error::type_error("too many native method arguments"));
+        }
+        for (index, slot) in registers.iter_mut().take(positional_count).enumerate() {
+            meter.work(1)?;
+            *slot = Some(meter.sequence(positionals)?.elements[index]);
+        }
+        for index in 0..meter.dict(keywords)?.entries.len() {
+            meter.work(1)?;
+            let entry = meter.dict(keywords)?.entries[index].key;
+            let key = entry
+                .as_string()
+                .ok_or_else(|| Error::type_error("native keyword names must be strings"))?;
+            let mut matched = None;
+            for (candidate, name) in signature.iter().enumerate() {
+                meter.work(1)?;
+                if meter.string(key)?.as_bytes() == name.as_bytes() {
+                    matched = Some(candidate);
+                    break;
+                }
+            }
+            let candidate =
+                matched.ok_or_else(|| Error::type_error("unexpected native method keyword"))?;
+            if registers[candidate].is_some() {
+                return Err(Error::type_error("native method argument was bound twice"));
+            }
+            registers[candidate] = Some(meter.dict(keywords)?.entries[index].value);
+        }
+        let arguments = registers
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                if value.is_some() {
+                    index as u32
+                } else {
+                    NATIVE_MISSING_ARGUMENT
+                }
+            })
+            .collect();
+        Ok((arguments, registers))
+    }
+
+    pub(crate) fn method_bound(
+        method: NativeMethod,
+        target: Value,
+        positionals: Handle,
+        keywords: Handle,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        let storage = method.signature().len() as u64
+            * (size_of::<u32>() + size_of::<Option<Value>>()) as u64;
+        let workspace = target.as_vm();
+        let receipt = meter.allocate_scratch(storage)?;
+        let result = (|| {
+            let (arguments, registers) =
+                Self::bound_argument_parts(method, positionals, keywords, meter)?;
+            Self::method(method, target, &arguments, &registers, true, meter)
+        })();
+        meter.release_scratch(receipt);
+        let mut job = result?;
+        if let Some(workspace) = workspace {
+            job.workspace_override = Some(workspace);
+        }
+        Ok(job)
+    }
+
+    pub(crate) fn step_bound(
+        &mut self,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
+        let workspace = self
+            .workspace_override
+            .ok_or_else(|| Error::internal("bound native workspace is missing"))?;
+        let mut input = VirtualInput::default();
+        match self.step_with_context(program, context, &mut input, workspace, meter)? {
+            Progress::Continue => Ok(Progress::Continue),
+            Progress::Done(ReturnPayload::Value(value)) => Ok(Progress::Done(value)),
+            Progress::Done(ReturnPayload::Vacuum) => {
+                Err(Error::internal("bound native call returned vacuum"))
+            }
+        }
+    }
+
     fn argument(
         arguments: &[u32],
         registers: &[Option<Value>],

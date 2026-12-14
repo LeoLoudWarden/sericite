@@ -2,6 +2,7 @@ use crate::accounting::{AccountId, AccountRoute, AllocationReceipt};
 use crate::error::Error;
 use crate::home::{HomeObject, HomeReference};
 use crate::input::VirtualInput;
+use crate::isa::NativeMethod;
 use crate::metered::MeteredVec;
 use crate::module::{CodeIdentity, ModuleHeapObject};
 use crate::program::{ProgramId, ProgramStore};
@@ -254,6 +255,7 @@ pub struct FunctionValue {
     pub(crate) home: CodeIdentity,
     pub(crate) home_ref: HomeReference,
     pub(crate) host_callback: Option<u64>,
+    pub(crate) native_method: Option<NativeMethod>,
     pub(crate) granted_name: Option<Handle>,
     pub(crate) definition: u32,
     pub(crate) defaults: Vec<Value>,

@@ -1414,6 +1414,7 @@ impl<'a> Meter<'a> {
             home,
             home_ref,
             host_callback: None,
+            native_method: None,
             granted_name: None,
             definition,
             defaults: Vec::new(),
@@ -1488,6 +1489,27 @@ impl<'a> Meter<'a> {
         Ok(output)
     }
 
+    pub(crate) fn allocate_native_method(
+        &mut self,
+        home_ref: HomeReference,
+        method: crate::isa::NativeMethod,
+        receiver: Value,
+    ) -> Result<(Handle, Handle), Error> {
+        let home = home_ref.state.borrow().code;
+        let cell = self.allocate_cell(Some(receiver))?;
+        let output = match self.allocate_function(home, home_ref, 0, 0, 1, 0) {
+            Ok(output) => output,
+            Err(error) => {
+                self.release(cell)?;
+                return Err(error);
+            }
+        };
+        let function = self.function_mut(output)?;
+        function.native_method = Some(method);
+        function.captures.push(cell);
+        Ok((output, cell))
+    }
+
     pub(crate) fn grant_function(
         &mut self,
         source: Handle,
@@ -1530,10 +1552,12 @@ impl<'a> Meter<'a> {
             let return_contract = function.return_contract;
             let return_label = function.return_contract_label;
             let host_callback = function.host_callback;
+            let native_method = function.native_method;
             let target = self.function_mut(output)?;
             target.return_contract = return_contract;
             target.return_contract_label = return_label;
             target.host_callback = host_callback;
+            target.native_method = native_method;
             target.granted_name = name;
             Ok(())
         })();

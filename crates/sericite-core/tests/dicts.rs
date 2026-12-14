@@ -305,3 +305,9 @@ fn nested_dict_work_and_allocation_follow_child_and_ancestor_routes() {
     program.dispose(&mut meter).unwrap();
     assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
 }
+
+#[test]
+fn nan_dict_keys_are_explicitly_rejected() {
+    let error = execute("values = {}\nvalues[float('nan')] = 1\n").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::TypeError);
+}

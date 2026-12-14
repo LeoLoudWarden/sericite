@@ -85,6 +85,56 @@ pub enum NativeMethod {
     VfsPathExists,
 }
 
+impl NativeMethod {
+    pub fn resolve(target: Value, name: &str) -> Option<Self> {
+        match target {
+            Value::Vm(_) => Some(match name {
+                "run" => Self::VmRun,
+                "exec" => Self::VmExec,
+                "feed_input" => Self::VmFeedInput,
+                "stdout" => Self::VmStdout,
+                "terminate" => Self::VmTerminate,
+                "dispose" => Self::VmDispose,
+                "take_fs" => Self::VmTakeFs,
+                _ => return None,
+            }),
+            Value::Vfs(_) => Some(match name {
+                "read_file" => Self::VfsReadFile,
+                "write_file" => Self::VfsWriteFile,
+                "delete_file" => Self::VfsDeleteFile,
+                "rename_file" => Self::VfsRenameFile,
+                "copy_file" => Self::VfsCopyFile,
+                "make_dir" => Self::VfsMakeDir,
+                "delete_dir" => Self::VfsDeleteDir,
+                "rename_dir" => Self::VfsRenameDir,
+                "copy_dir" => Self::VfsCopyDir,
+                "list_dir" => Self::VfsListDir,
+                "path_exists" => Self::VfsPathExists,
+                _ => return None,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn signature(self) -> &'static [&'static str] {
+        match self {
+            Self::VmRun => &["inputs"],
+            Self::VmFeedInput => &["value"],
+            Self::VmExec => &["source"],
+            Self::VmTerminate | Self::VmDispose | Self::VmTakeFs | Self::VmStdout => &[],
+            Self::VfsReadFile
+            | Self::VfsDeleteFile
+            | Self::VfsMakeDir
+            | Self::VfsDeleteDir
+            | Self::VfsListDir
+            | Self::VfsPathExists => &["path"],
+            Self::VfsWriteFile => &["path", "text"],
+            Self::VfsRenameFile | Self::VfsRenameDir => &["old_path", "new_path"],
+            Self::VfsCopyFile | Self::VfsCopyDir => &["source_path", "destination_path"],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VacuumAction {
     MaterializeNone,
@@ -348,14 +398,6 @@ pub enum Instruction {
     StoreGlobal {
         target: u32,
         src: u32,
-    },
-    NativeMethodCall {
-        continuation: CallContinuation,
-        target: u32,
-        method: NativeMethod,
-        arguments_start: u32,
-        arguments_len: u32,
-        arguments_valid: bool,
     },
     IterReset {
         iterator: u32,
