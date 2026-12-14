@@ -17,7 +17,7 @@ python conformance/run_reference.py
 先构建同一份 WASM，再通过 Wasmtime 执行：
 
 ```bash
-cargo build --release --target wasm32-unknown-unknown -p sericite-core --locked
+python scripts/build_wasm.py
 uv run --locked python conformance/run_next.py
 python -m unittest discover -s conformance -p 'test_*.py'
 ```

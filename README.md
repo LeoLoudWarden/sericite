@@ -28,7 +28,7 @@ python conformance/run_reference.py
 python -m unittest discover -s conformance -p 'test_*.py'
 
 cargo test --workspace --locked
-cargo build --release --target wasm32-unknown-unknown -p sericite-core --locked
+python scripts/build_wasm.py
 uv run --locked python tests/python/smoke.py
 uv run --locked python conformance/run_next.py
 uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
