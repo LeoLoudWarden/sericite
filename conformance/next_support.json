@@ -208,13 +208,13 @@
     "foreign_import_hides_home_module_name",
     "package_and_file_with_same_name_are_rejected",
     "package_relative_import_uses_definition_module",
-    "conditional_expression_only_evaluates_selected_branch"
+    "conditional_expression_only_evaluates_selected_branch",
+    "list_and_tuple_structural_search",
+    "default_argument_is_evaluated_once"
   ],
   "unsupported": {
     "string_split_join_and_replace": "missing_builtin_methods",
     "dict_views_preserve_insertion_order": "missing_builtin_methods",
-    "list_and_tuple_structural_search": "missing_builtin_methods",
-    "default_argument_is_evaluated_once": "missing_builtin_methods",
-    "unwrap_is_a_shallow_copy": "missing_builtin_methods"
+    "unwrap_is_a_shallow_copy": "missing_shared_print_rendering"
   }
 }

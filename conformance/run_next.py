@@ -24,6 +24,7 @@ SUPPORT = Path(__file__).resolve().parent / "next_support.json"
 SUPPORT_KEYS = {"format", "supported", "unsupported"}
 UNSUPPORTED_REASONS = {
     "missing_builtin_methods",
+    "missing_shared_print_rendering",
     "missing_modules",
     "missing_addons",
 }

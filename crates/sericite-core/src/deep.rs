@@ -5,6 +5,8 @@ use crate::error::Error;
 use crate::heap::Handle;
 use crate::isa::CompareOp;
 use crate::job::{Job, Progress};
+use crate::metered::CreatedObjects;
+use crate::sequence::{integer_or_none, slice_range};
 use crate::trace::Trace;
 use crate::value::{Contract, Value};
 
@@ -895,6 +897,174 @@ impl Job for ContainsJob {
 
     fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<bool>, Error> {
         ContainsJob::step(self, meter)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SequenceSearchMode {
+    Count,
+    Index,
+}
+
+#[derive(Debug)]
+pub struct SequenceSearchJob {
+    target: Handle,
+    needle: Value,
+    mode: SequenceSearchMode,
+    next: usize,
+    stop: usize,
+    count: usize,
+    comparison: Option<DeepCompareJob>,
+    output: Option<Handle>,
+    finished: bool,
+}
+
+impl SequenceSearchJob {
+    fn new(
+        target: Value,
+        needle: Value,
+        start: Option<Value>,
+        stop: Option<Value>,
+        mode: SequenceSearchMode,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        meter.work(1)?;
+        let target = target
+            .as_sequence()
+            .map(|(handle, _)| handle)
+            .ok_or_else(|| Error::type_error("sequence search requires a list or tuple"))?;
+        let length = meter.sequence(target)?.elements.len();
+        let (start, search_len) = match mode {
+            SequenceSearchMode::Count => (0, length),
+            SequenceSearchMode::Index => {
+                let start = match start {
+                    Some(value) => integer_or_none(value, meter)?,
+                    None => None,
+                };
+                let stop = match stop {
+                    Some(value) => integer_or_none(value, meter)?,
+                    None => None,
+                };
+                slice_range(length, start, stop, 1)
+            }
+        };
+        Ok(Self {
+            target,
+            needle,
+            mode,
+            next: start as usize,
+            stop: start as usize + search_len,
+            count: 0,
+            comparison: None,
+            output: None,
+            finished: false,
+        })
+    }
+
+    pub fn count(target: Value, needle: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        Self::new(target, needle, None, None, SequenceSearchMode::Count, meter)
+    }
+
+    pub fn index(
+        target: Value,
+        needle: Value,
+        start: Option<Value>,
+        stop: Option<Value>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        Self::new(
+            target,
+            needle,
+            start,
+            stop,
+            SequenceSearchMode::Index,
+            meter,
+        )
+    }
+
+    fn finish(&mut self, result: usize, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        let output = meter.allocate_bigint(2)?;
+        let initialized = (|| {
+            let result = u64::try_from(result)
+                .map_err(|_| Error::internal("sequence search result exceeds u64"))?;
+            let bigint = meter.bigint_mut(output)?;
+            if result != 0 {
+                bigint.limbs.push(result as u32);
+                if result > u64::from(u32::MAX) {
+                    bigint.limbs.push((result >> 32) as u32);
+                }
+            }
+            let bits = bigint.bit_length();
+            meter.check_integer_bits(bits)
+        })();
+        if let Err(error) = initialized {
+            meter.release(output)?;
+            return Err(error);
+        }
+        self.output = Some(output);
+        self.finished = true;
+        Ok(Progress::Done(Value::BigInt(output)))
+    }
+
+    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if self.finished {
+            return Err(Error::internal("sequence search job has already finished"));
+        }
+        if let Some(job) = &mut self.comparison {
+            let matched = match job.step(meter)? {
+                Progress::Continue => return Ok(Progress::Continue),
+                Progress::Done(matched) => matched,
+            };
+            self.comparison = None;
+            if matched && self.mode == SequenceSearchMode::Index {
+                return self.finish(self.next - 1, meter);
+            }
+            if matched {
+                self.count += 1;
+            }
+        }
+        if self.next == self.stop {
+            return match self.mode {
+                SequenceSearchMode::Count => self.finish(self.count, meter),
+                SequenceSearchMode::Index => {
+                    self.finished = true;
+                    Err(Error::value("sequence index did not find the value"))
+                }
+            };
+        }
+        let candidate = meter.sequence(self.target)?.elements[self.next];
+        self.next += 1;
+        self.comparison = Some(DeepCompareJob::new(candidate, self.needle));
+        Ok(Progress::Continue)
+    }
+
+    pub fn created_len(&self) -> usize {
+        usize::from(self.output.is_some())
+    }
+
+    pub fn take_created(&mut self) -> Option<CreatedObjects> {
+        self.output.take().map(CreatedObjects::single)
+    }
+
+    pub fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(job) = self.comparison.take() {
+            job.abort(meter)?;
+        }
+        if let Some(output) = self.output {
+            meter.release(output)?;
+        }
+        Ok(())
+    }
+}
+
+impl Trace for SequenceSearchJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.needle.trace_handles(visitor);
+        if let Some(job) = &self.comparison {
+            job.trace_handles(visitor);
+        }
+        self.output.trace_handles(visitor);
     }
 }
 

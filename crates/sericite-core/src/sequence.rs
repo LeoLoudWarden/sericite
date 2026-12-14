@@ -637,7 +637,109 @@ impl crate::trace::Trace for ListAppendJob {
     }
 }
 
-fn integer_or_none<C: PrimitiveContext>(value: Value, context: &C) -> Result<Option<i128>, Error> {
+#[derive(Debug)]
+pub struct ListPopJob {
+    target: Handle,
+    removed: Value,
+    index: usize,
+    length: usize,
+    position: usize,
+    replacement: Option<SequenceGrowth>,
+    finished: bool,
+}
+
+impl ListPopJob {
+    pub fn new(target: Handle, index: Option<Value>, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        meter.work(1)?;
+        let sequence = meter.sequence(target)?;
+        if sequence.kind != SequenceKind::List {
+            return Err(Error::internal("list pop target is not a list"));
+        }
+        let length = sequence.elements.len();
+        let index = match index {
+            Some(index) => normalize_index(index, length, meter)?,
+            None if length == 0 => return Err(Error::index("pop from empty list")),
+            None => length - 1,
+        };
+        let removed = sequence.elements[index];
+        let replacement = if index + 1 == length {
+            None
+        } else {
+            let (elements, receipt) = meter.reserve_sequence_growth(length - 1)?;
+            Some(SequenceGrowth { elements, receipt })
+        };
+        Ok(Self {
+            target,
+            removed,
+            index,
+            length,
+            position: 0,
+            replacement,
+            finished: false,
+        })
+    }
+
+    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if self.finished {
+            return Err(Error::internal("list pop job has already finished"));
+        }
+        if let Some(replacement) = &mut self.replacement
+            && self.position + 1 < self.length
+        {
+            let source = if self.position < self.index {
+                self.position
+            } else {
+                self.position + 1
+            };
+            let value = meter.sequence(self.target)?.elements[source];
+            meter.work(1)?;
+            replacement.elements.push(value);
+            self.position += 1;
+            return Ok(Progress::Continue);
+        }
+        meter.work(1)?;
+        if let Some(replacement) = self.replacement.take() {
+            meter.commit_sequence_replacement(
+                self.target,
+                replacement.elements,
+                replacement.receipt,
+            )?;
+        } else {
+            self.heap_pop_last(meter)?;
+        }
+        self.finished = true;
+        Ok(Progress::Done(self.removed))
+    }
+
+    fn heap_pop_last(&self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        meter.sequence_mut(self.target)?.elements.pop();
+        Ok(())
+    }
+
+    pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(replacement) = self.replacement {
+            meter.release_scratch(replacement.receipt);
+        }
+        Ok(())
+    }
+}
+
+impl crate::trace::Trace for ListPopJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.removed.trace_handles(visitor);
+        if let Some(replacement) = &self.replacement {
+            for value in &replacement.elements {
+                value.trace_handles(visitor);
+            }
+        }
+    }
+}
+
+pub(crate) fn integer_or_none<C: PrimitiveContext>(
+    value: Value,
+    context: &C,
+) -> Result<Option<i128>, Error> {
     match value {
         Value::None => Ok(None),
         Value::BigInt(handle) => Ok(Some(saturating_integer(context.bigint(handle)?))),

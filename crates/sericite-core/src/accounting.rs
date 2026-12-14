@@ -1316,6 +1316,21 @@ impl<'a> Meter<'a> {
         ))
     }
 
+    pub(crate) fn commit_sequence_replacement(
+        &mut self,
+        handle: Handle,
+        replacement: Vec<Value>,
+        replacement_receipt: AllocationReceipt,
+    ) -> Result<(), Error> {
+        let (sequence, receipt) = self.heap.sequence_with_receipt_mut(handle)?;
+        let old_bytes = sequence.elements.capacity() as u64 * size_of::<Value>() as u64;
+        receipt.bytes = receipt.bytes - old_bytes + replacement_receipt.bytes;
+        let route = receipt.route.clone();
+        sequence.elements = replacement;
+        self.ledger.release_bytes(&route, old_bytes);
+        Ok(())
+    }
+
     pub(crate) fn commit_sequence_append(
         &mut self,
         handle: Handle,
@@ -1326,13 +1341,8 @@ impl<'a> Meter<'a> {
             self.heap.sequence_mut(handle)?.elements.push(value);
             return Ok(());
         };
-        let (sequence, receipt) = self.heap.sequence_with_receipt_mut(handle)?;
-        let old_bytes = sequence.elements.capacity() as u64 * size_of::<Value>() as u64;
-        receipt.bytes = receipt.bytes - old_bytes + growth_receipt.bytes;
-        let route = receipt.route.clone();
-        sequence.elements = replacement;
-        sequence.elements.push(value);
-        self.ledger.release_bytes(&route, old_bytes);
+        self.commit_sequence_replacement(handle, replacement, growth_receipt)?;
+        self.heap.sequence_mut(handle)?.elements.push(value);
         Ok(())
     }
 

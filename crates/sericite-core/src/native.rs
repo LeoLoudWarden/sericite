@@ -3,6 +3,7 @@ use crate::accounting::{
 };
 use crate::compiler::{CompileLimits, CompiledProgram};
 use crate::conversion::{ConversionJob, ConversionKind};
+use crate::deep::SequenceSearchJob;
 use crate::dict::DictBuildJob;
 use crate::error::{Error, ErrorKind};
 use crate::function::HostCallView;
@@ -17,6 +18,7 @@ use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::range::RangeJob;
 use crate::record::{UnwrapJob, WrapJob};
+use crate::sequence::{ListAppendJob, ListPopJob};
 use crate::trace::Trace;
 use crate::value::{ReturnPayload, SequenceKind, Value};
 use crate::vfs::directory::{ListDirJob, MakeDirJob};
@@ -1020,6 +1022,9 @@ enum NativePhase {
     TreeOperation(Box<TreeOperationJob>),
     FeedVmInput(FeedInputJob),
     Range(RangeJob),
+    ListAppend(ListAppendJob),
+    ListPop(ListPopJob),
+    SequenceSearch(SequenceSearchJob),
     Dict(DictBuildJob),
     Render(ValueRenderJob),
     Conversion(Box<ConversionJob>),
@@ -1067,11 +1072,21 @@ impl NativeCallJob {
         registers.resize(signature.len(), None);
         let positional_count = meter.sequence(positionals)?.elements.len();
         if positional_count > signature.len() {
-            return Err(Error::type_error("too many native method arguments"));
+            return Err(if method.is_sequence() {
+                Error::arity("too many sequence method arguments")
+            } else {
+                Error::type_error("too many native method arguments")
+            });
         }
         for (index, slot) in registers.iter_mut().take(positional_count).enumerate() {
             meter.work(1)?;
             *slot = Some(meter.sequence(positionals)?.elements[index]);
+        }
+        if method.is_sequence() && !meter.dict(keywords)?.entries.is_empty() {
+            meter.work(1)?;
+            return Err(Error::type_error(
+                "sequence methods accept positional arguments only",
+            ));
         }
         for index in 0..meter.dict(keywords)?.entries.len() {
             meter.work(1)?;
@@ -1138,11 +1153,14 @@ impl NativeCallJob {
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<Value>, Error> {
-        let workspace = self
-            .workspace_override
-            .ok_or_else(|| Error::internal("bound native workspace is missing"))?;
         let mut input = VirtualInput::default();
-        match self.step_with_context(program, context, &mut input, workspace, meter)? {
+        match self.step_with_optional_workspace(
+            program,
+            context,
+            &mut input,
+            self.workspace_override,
+            meter,
+        )? {
             Progress::Continue => Ok(Progress::Continue),
             Progress::Done(ReturnPayload::Value(value)) => Ok(Progress::Done(value)),
             Progress::Done(ReturnPayload::Vacuum) => {
@@ -1166,6 +1184,15 @@ impl NativeCallJob {
             .get(register as usize)
             .ok_or_else(|| Error::internal("native argument register is out of bounds"))?
             .ok_or_else(|| Error::name("undefined name at runtime"))
+    }
+
+    fn sequence_argument(
+        arguments: &[u32],
+        registers: &[Option<Value>],
+        index: usize,
+    ) -> Result<Value, Error> {
+        Self::argument(arguments, registers, index)
+            .map_err(|_| Error::arity("required sequence method argument is missing"))
     }
 
     fn optional_argument(
@@ -1875,6 +1902,45 @@ impl NativeCallJob {
             meter.work(1)?;
             return Err(Error::type_error("invalid native method arguments"));
         }
+        if method.is_sequence() {
+            let phase = match method {
+                NativeMethod::ListAppend => {
+                    let value = Self::sequence_argument(arguments, registers, 0)?;
+                    let target = target
+                        .as_sequence()
+                        .map(|(handle, _)| handle)
+                        .ok_or_else(|| Error::type_error("list.append requires a list"))?;
+                    NativePhase::ListAppend(ListAppendJob::new(target, value, meter)?)
+                }
+                NativeMethod::ListPop => {
+                    let index = Self::optional_argument(arguments, registers, 0)?;
+                    let target = target
+                        .as_sequence()
+                        .map(|(handle, _)| handle)
+                        .ok_or_else(|| Error::type_error("list.pop requires a list"))?;
+                    NativePhase::ListPop(ListPopJob::new(target, index, meter)?)
+                }
+                NativeMethod::ListCount | NativeMethod::TupleCount => {
+                    let value = Self::sequence_argument(arguments, registers, 0)?;
+                    NativePhase::SequenceSearch(SequenceSearchJob::count(target, value, meter)?)
+                }
+                NativeMethod::ListIndex | NativeMethod::TupleIndex => {
+                    let value = Self::sequence_argument(arguments, registers, 0)?;
+                    let start = Self::optional_argument(arguments, registers, 1)?;
+                    let stop = Self::optional_argument(arguments, registers, 2)?;
+                    NativePhase::SequenceSearch(SequenceSearchJob::index(
+                        target, value, start, stop, meter,
+                    )?)
+                }
+                _ => unreachable!(),
+            };
+            return Ok(Self {
+                phase,
+                finished: false,
+                waiting_input: false,
+                workspace_override: None,
+            });
+        }
         if method == NativeMethod::VmExec {
             meter.work(1)?;
             if arguments.len() != 1 {
@@ -1987,6 +2053,7 @@ impl NativeCallJob {
             NativePhase::WorkspaceQuery(job) => job.created_len(),
             NativePhase::ListDir(job) => job.created_len(),
             NativePhase::Range(job) => job.created_len(),
+            NativePhase::SequenceSearch(job) => job.created_len(),
             NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
             _ => 0,
         }
@@ -2026,6 +2093,7 @@ impl NativeCallJob {
             NativePhase::WorkspaceQuery(job) => job.take_created().map(CreatedObjects::single),
             NativePhase::ListDir(job) => job.take_created(),
             NativePhase::Range(job) => job.take_created(),
+            NativePhase::SequenceSearch(job) => job.take_created(),
             _ => None,
         }
     }
@@ -2095,6 +2163,9 @@ impl NativeCallJob {
             NativePhase::TreeOperation(job) => job.abort(meter),
             NativePhase::FeedVmInput(job) => job.abort(meter),
             NativePhase::Range(job) => job.abort(meter),
+            NativePhase::ListAppend(job) => job.abort(meter),
+            NativePhase::ListPop(job) => job.abort(meter),
+            NativePhase::SequenceSearch(job) => job.abort(meter),
             NativePhase::Dict(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
             NativePhase::Conversion(job) => job.abort(meter),
@@ -2132,10 +2203,21 @@ impl NativeCallJob {
         workspace: Handle,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<ReturnPayload>, Error> {
+        self.step_with_optional_workspace(program, context, input, Some(workspace), meter)
+    }
+
+    fn step_with_optional_workspace(
+        &mut self,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        input: &mut VirtualInput,
+        workspace: Option<Handle>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<ReturnPayload>, Error> {
         if self.finished {
             return Err(Error::internal("native call job has already finished"));
         }
-        let workspace = self.workspace_override.unwrap_or(workspace);
+        let workspace = self.workspace_override.or(workspace);
         match self.phase {
             NativePhase::Input(ref mut job) => {
                 let progress = job.step(input, meter);
@@ -2324,42 +2406,60 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
-            NativePhase::WorkspaceQuery(ref mut job) => match job.step(workspace, meter)? {
+            NativePhase::WorkspaceQuery(ref mut job) => match job.step(
+                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                meter,
+            )? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
-            NativePhase::WorkspaceMutation(ref mut job) => match job.step(workspace, meter)? {
+            NativePhase::WorkspaceMutation(ref mut job) => match job.step(
+                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                meter,
+            )? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
-            NativePhase::MakeDir(ref mut job) => match job.step(workspace, meter)? {
+            NativePhase::MakeDir(ref mut job) => match job.step(
+                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                meter,
+            )? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
-            NativePhase::ListDir(ref mut job) => match job.step(workspace, meter)? {
+            NativePhase::ListDir(ref mut job) => match job.step(
+                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                meter,
+            )? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
-            NativePhase::FileTransfer(ref mut job) => match job.step(workspace, meter)? {
+            NativePhase::FileTransfer(ref mut job) => match job.step(
+                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                meter,
+            )? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
-            NativePhase::TreeOperation(ref mut job) => match job.step(workspace, meter)? {
+            NativePhase::TreeOperation(ref mut job) => match job.step(
+                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                meter,
+            )? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
@@ -2374,6 +2474,27 @@ impl NativeCallJob {
                 }
             },
             NativePhase::Range(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
+            NativePhase::ListAppend(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(()) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(Value::None)))
+                }
+            },
+            NativePhase::ListPop(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
+            NativePhase::SequenceSearch(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
@@ -2555,6 +2676,9 @@ impl NativeCallJob {
             NativePhase::TreeOperation(job) => job.trace_handles(visitor),
             NativePhase::FeedVmInput(job) => job.trace_handles(visitor),
             NativePhase::Range(job) => job.trace_handles(visitor),
+            NativePhase::ListAppend(job) => job.trace_handles(visitor),
+            NativePhase::ListPop(job) => job.trace_handles(visitor),
+            NativePhase::SequenceSearch(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),

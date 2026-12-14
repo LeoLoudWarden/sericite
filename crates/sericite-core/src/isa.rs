@@ -84,6 +84,12 @@ pub enum NativeMethod {
     VfsCopyDir,
     VfsListDir,
     VfsPathExists,
+    ListAppend,
+    ListPop,
+    ListCount,
+    ListIndex,
+    TupleCount,
+    TupleIndex,
 }
 
 impl NativeMethod {
@@ -113,6 +119,18 @@ impl NativeMethod {
                 "path_exists" => Self::VfsPathExists,
                 _ => return None,
             }),
+            Value::List(_) => Some(match name {
+                "append" => Self::ListAppend,
+                "pop" => Self::ListPop,
+                "count" => Self::ListCount,
+                "index" => Self::ListIndex,
+                _ => return None,
+            }),
+            Value::Tuple(_) => Some(match name {
+                "count" => Self::TupleCount,
+                "index" => Self::TupleIndex,
+                _ => return None,
+            }),
             _ => None,
         }
     }
@@ -132,7 +150,22 @@ impl NativeMethod {
             Self::VfsWriteFile => &["path", "text"],
             Self::VfsRenameFile | Self::VfsRenameDir => &["old_path", "new_path"],
             Self::VfsCopyFile | Self::VfsCopyDir => &["source_path", "destination_path"],
+            Self::ListAppend | Self::ListCount | Self::TupleCount => &["value"],
+            Self::ListPop => &["index"],
+            Self::ListIndex | Self::TupleIndex => &["value", "start", "stop"],
         }
+    }
+
+    pub fn is_sequence(self) -> bool {
+        matches!(
+            self,
+            Self::ListAppend
+                | Self::ListPop
+                | Self::ListCount
+                | Self::ListIndex
+                | Self::TupleCount
+                | Self::TupleIndex
+        )
     }
 }
 

@@ -226,6 +226,9 @@ Float 以 64 位位型存入立即 Value，不分配堆对象，但 `size_of::<V
 - `range` 按步长方向以 BigInt 减法求非负距离；负步长经 `BigIntNegateJob` 取绝对值，再用保留余数的 `BigIntDivModJob` 求商。空区间长度为零，非空区间长度为 `quotient + bool(remainder)`。只有精确长度通过序列上限和宿主索引域检查后才预分配 list 与整数 Handle 批次，不把 start/stop/step 或巨大长度静默截断为宿主整数。首元素写入计 1；后续元素复用 BigIntAddJob，另按每次列表写入计 1。默认整数、距离、商余、未完成列表及已生成整数都进入 Trace/abort，拒绝后不重复已退休工作。
 - 下标只接受严格整数，序列读取和列表写入为常数时间；字符串读取按实际越过/写出的码点计 1。
 - 切片边界在入口规范化，结果先检查结构上限；序列逐元素浅拷贝，字符串用显式码点/UTF-8 游标逐步 seek 和写入。
+- list/tuple 方法只接受位置参数；属性绑定和调用复用普通 Function、Cell 与 CALL。`list.append` 复用 ListAppendJob 的扩容和原子提交成本。
+- `list.pop` 收入口 1。末尾删除最后一次提交计 1；其他位置先按 `len - 1` 容量准备替代缓冲，每复制一个保留元素计 1，最后以 O(1) 交换收据和缓冲并计 1。abort 释放替代缓冲，原列表保持完整；提交后的拒绝也只能留下完整新列表。
+- `count/index` 收入口 1，`index` 在入口按切片规则规范化 start/stop。每个候选复用 DeepCompareJob，完成时创建并检查返回 BigInt；`index` 未命中报 `value_error`，不分配结果。
 
 ### dict 与哈希
 
