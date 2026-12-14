@@ -1,11 +1,12 @@
-use crate::accounting::Meter;
+use crate::accounting::{AllocationReceipt, Meter};
 use crate::compare::CompareJob;
-use crate::error::Error;
-use crate::heap::{DictEntry, Handle};
+use crate::error::{Error, ResourceKind};
+use crate::heap::{DICT_ENTRY_BYTES, DICT_SLOT_BYTES, DictEntry, Handle};
 use crate::isa::CompareOp;
 use crate::job::{Job, Progress};
+use crate::metered::{CreatedObjects, MeteredVec};
 use crate::trace::Trace;
-use crate::value::Value;
+use crate::value::{SequenceKind, Value};
 
 const NUMERIC_MODULUS: u64 = (1_u64 << 61) - 1;
 const TWO_TO_32: u64 = 1_u64 << 32;
@@ -194,8 +195,10 @@ impl Trace for KeyHashJob {
 enum AccessKind {
     Get,
     GetOptional,
+    GetDefault,
     Contains,
     Set,
+    Pop,
 }
 
 #[derive(Debug)]
@@ -204,12 +207,64 @@ enum AccessPhase {
     Probe { slot: usize },
     Found { entry: usize },
     BeginCompare { slot: usize },
-    Compare { slot: usize, job: CompareJob },
+    Compare { slot: usize, job: Box<CompareJob> },
     InitializeMigration,
     MigrateEntry,
     MigrateProbe { slot: usize },
     Insert { slot: usize },
+    RemoveInitializeTable,
+    RemoveCopyEntry,
+    RemoveProbe { slot: usize },
+    RemoveCommit,
     Done,
+}
+
+#[derive(Debug)]
+struct DictRemoval {
+    entries: Vec<DictEntry>,
+    table: Vec<Option<usize>>,
+    receipt: AllocationReceipt,
+    removed_entry: usize,
+    next_entry: usize,
+}
+
+impl DictRemoval {
+    fn new(target: Handle, removed_entry: usize, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        let (entry_capacity, table_capacity) = {
+            let dict = meter.dict(target)?;
+            (dict.entries.len() - 1, dict.table.capacity())
+        };
+        let requested =
+            entry_capacity as u64 * DICT_ENTRY_BYTES + table_capacity as u64 * DICT_SLOT_BYTES;
+        let mut receipt = meter.allocate_scratch(requested)?;
+        let mut entries = Vec::new();
+        let mut table = Vec::new();
+        if entries.try_reserve_exact(entry_capacity).is_err()
+            || table.try_reserve_exact(table_capacity).is_err()
+        {
+            meter.release_scratch(receipt);
+            return Err(Error::resource(
+                ResourceKind::LiveHeapBytes,
+                meter.current_account(),
+                "dict removal allocation failed",
+            ));
+        }
+        let actual = entries.capacity() as u64 * DICT_ENTRY_BYTES
+            + table.capacity() as u64 * DICT_SLOT_BYTES;
+        if actual > requested
+            && let Err(error) = meter.grow_scratch(&mut receipt, actual - requested)
+        {
+            meter.release_scratch(receipt);
+            return Err(error);
+        }
+        Ok(Self {
+            entries,
+            table,
+            receipt,
+            removed_entry,
+            next_entry: 0,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -221,6 +276,7 @@ pub struct DictAccessJob {
     matched: Option<bool>,
     hash: u64,
     phase: AccessPhase,
+    removal: Option<Box<DictRemoval>>,
 }
 
 impl DictAccessJob {
@@ -232,8 +288,26 @@ impl DictAccessJob {
         Self::new(target, key, None, AccessKind::GetOptional, meter)
     }
 
+    pub fn get_default(
+        target: Handle,
+        key: Value,
+        default: Option<Value>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        Self::new(target, key, default, AccessKind::GetDefault, meter)
+    }
+
     pub fn contains(target: Handle, key: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
         Self::new(target, key, None, AccessKind::Contains, meter)
+    }
+
+    pub fn pop(
+        target: Handle,
+        key: Value,
+        default: Option<Value>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        Self::new(target, key, default, AccessKind::Pop, meter)
     }
 
     pub fn set(
@@ -262,6 +336,7 @@ impl DictAccessJob {
             matched: None,
             hash: 0,
             phase: AccessPhase::Hash(KeyHashJob::new(key)?),
+            removal: None,
         })
     }
 
@@ -281,6 +356,29 @@ impl DictAccessJob {
         Ok(self.hash as usize & (table.len() - 1))
     }
 
+    fn complete_found(
+        &mut self,
+        entry: usize,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
+        if self.kind == AccessKind::Pop {
+            self.matched = Some(true);
+            self.value = Some(meter.dict(self.target)?.entries[entry].value);
+            match DictRemoval::new(self.target, entry, meter) {
+                Ok(removal) => {
+                    self.removal = Some(Box::new(removal));
+                    self.phase = AccessPhase::RemoveInitializeTable;
+                    return Ok(Progress::Continue);
+                }
+                Err(error) => {
+                    self.phase = AccessPhase::Found { entry };
+                    return Err(error);
+                }
+            }
+        }
+        self.finish_found(entry, meter)
+    }
+
     fn finish_found(
         &mut self,
         entry: usize,
@@ -288,7 +386,7 @@ impl DictAccessJob {
     ) -> Result<Progress<Value>, Error> {
         self.matched = Some(true);
         let result = match self.kind {
-            AccessKind::Get | AccessKind::GetOptional => {
+            AccessKind::Get | AccessKind::GetOptional | AccessKind::GetDefault => {
                 meter.dict(self.target)?.entries[entry].value
             }
             AccessKind::Contains => Value::Bool(true),
@@ -298,6 +396,7 @@ impl DictAccessJob {
                     .ok_or_else(|| Error::internal("dict value is missing"))?;
                 Value::None
             }
+            AccessKind::Pop => return Err(Error::internal("dict pop did not prepare removal")),
         };
         self.phase = AccessPhase::Done;
         Ok(Progress::Done(result))
@@ -332,10 +431,23 @@ impl DictAccessJob {
                             self.phase = AccessPhase::Done;
                             return Ok(Progress::Done(Value::None));
                         }
+                        AccessKind::GetDefault => {
+                            self.matched = Some(false);
+                            self.phase = AccessPhase::Done;
+                            return Ok(Progress::Done(self.value.unwrap_or(Value::None)));
+                        }
                         AccessKind::Contains => {
                             self.matched = Some(false);
                             self.phase = AccessPhase::Done;
                             return Ok(Progress::Done(Value::Bool(false)));
+                        }
+                        AccessKind::Pop => {
+                            let Some(default) = self.value else {
+                                return Err(Error::key("missing dict key"));
+                            };
+                            self.matched = Some(false);
+                            self.phase = AccessPhase::Done;
+                            return Ok(Progress::Done(default));
                         }
                         AccessKind::Set => {}
                     }
@@ -379,7 +491,7 @@ impl DictAccessJob {
                     self.phase = AccessPhase::Found { entry };
                     return Err(error);
                 }
-                return self.finish_found(entry, meter);
+                return self.complete_found(entry, meter);
             }
             AccessPhase::BeginCompare { slot } => {
                 let entry = meter.dict(self.target)?.table[slot]
@@ -392,14 +504,17 @@ impl DictAccessJob {
                         return Err(error);
                     }
                 };
-                self.phase = AccessPhase::Compare { slot, job: compare };
+                self.phase = AccessPhase::Compare {
+                    slot,
+                    job: Box::new(compare),
+                };
             }
             AccessPhase::Compare { slot, mut job } => match job.step(meter) {
                 Ok(Progress::Continue) => self.phase = AccessPhase::Compare { slot, job },
                 Ok(Progress::Done(true)) => {
                     let entry = meter.dict(self.target)?.table[slot]
                         .ok_or_else(|| Error::internal("dict comparison slot is empty"))?;
-                    return self.finish_found(entry, meter);
+                    return self.complete_found(entry, meter);
                 }
                 Ok(Progress::Done(false)) => {
                     let length = meter.dict(self.target)?.table.len();
@@ -477,6 +592,85 @@ impl DictAccessJob {
                     self.phase = AccessPhase::MigrateEntry;
                 }
             }
+            AccessPhase::RemoveInitializeTable => {
+                if let Err(error) = meter.work(1) {
+                    self.phase = AccessPhase::RemoveInitializeTable;
+                    return Err(error);
+                }
+                let removal = self
+                    .removal
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("dict removal is missing"))?;
+                if removal.table.len() == removal.table.capacity() {
+                    self.phase = AccessPhase::RemoveCopyEntry;
+                } else {
+                    removal.table.push(None);
+                    self.phase = AccessPhase::RemoveInitializeTable;
+                }
+            }
+            AccessPhase::RemoveCopyEntry => {
+                let removal = self
+                    .removal
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("dict removal is missing"))?;
+                let length = meter.dict(self.target)?.entries.len();
+                if removal.next_entry == length {
+                    self.phase = AccessPhase::RemoveCommit;
+                    return Ok(Progress::Continue);
+                }
+                if removal.next_entry == removal.removed_entry {
+                    removal.next_entry += 1;
+                    self.phase = AccessPhase::RemoveCopyEntry;
+                    return Ok(Progress::Continue);
+                }
+                let entry = meter.dict(self.target)?.entries[removal.next_entry];
+                if let Err(error) = meter.work(1) {
+                    self.phase = AccessPhase::RemoveCopyEntry;
+                    return Err(error);
+                }
+                let slot = entry.hash as usize & (removal.table.capacity() - 1);
+                removal.entries.push(entry);
+                self.phase = AccessPhase::RemoveProbe { slot };
+            }
+            AccessPhase::RemoveProbe { slot } => {
+                if let Err(error) = meter.work(1) {
+                    self.phase = AccessPhase::RemoveProbe { slot };
+                    return Err(error);
+                }
+                let removal = self
+                    .removal
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("dict removal is missing"))?;
+                if removal.table[slot].is_some() {
+                    self.phase = AccessPhase::RemoveProbe {
+                        slot: (slot + 1) & (removal.table.len() - 1),
+                    };
+                } else {
+                    removal.table[slot] = Some(removal.entries.len() - 1);
+                    removal.next_entry += 1;
+                    self.phase = AccessPhase::RemoveCopyEntry;
+                }
+            }
+            AccessPhase::RemoveCommit => {
+                if let Err(error) = meter.work(1) {
+                    self.phase = AccessPhase::RemoveCommit;
+                    return Err(error);
+                }
+                let removal = self
+                    .removal
+                    .take()
+                    .ok_or_else(|| Error::internal("dict removal is missing"))?;
+                meter.commit_dict_replacement(
+                    self.target,
+                    removal.entries,
+                    removal.table,
+                    removal.receipt,
+                )?;
+                self.phase = AccessPhase::Done;
+                return Ok(Progress::Done(self.value.take().ok_or_else(|| {
+                    Error::internal("removed dict value is missing")
+                })?));
+            }
             AccessPhase::Insert { slot } => {
                 let length = meter.dict(self.target)?.entries.len();
                 if let Err(error) = meter.reserve_dict_entries(self.target, length + 1) {
@@ -505,6 +699,9 @@ impl DictAccessJob {
     }
 
     pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(removal) = self.removal {
+            meter.release_scratch(removal.receipt);
+        }
         if meter.dict(self.target)?.migration.is_some() {
             meter.abort_dict_resize(self.target)?;
         }
@@ -530,6 +727,12 @@ impl Trace for DictAccessJob {
         }
         if let AccessPhase::Compare { job, .. } = &self.phase {
             job.trace_handles(visitor);
+        }
+        if let Some(removal) = &self.removal {
+            for entry in &removal.entries {
+                entry.key.trace_handles(visitor);
+                entry.value.trace_handles(visitor);
+            }
         }
     }
 }
@@ -621,6 +824,151 @@ impl Trace for DictBuildJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.output.trace_handles(visitor);
         self.active.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DictViewKind {
+    Keys,
+    Values,
+    Items,
+}
+
+#[derive(Debug)]
+pub struct DictViewJob {
+    source: Handle,
+    output: Option<Handle>,
+    kind: DictViewKind,
+    length: usize,
+    position: usize,
+    created: MeteredVec<Handle>,
+    finished: bool,
+}
+
+impl DictViewJob {
+    fn new(source: Handle, kind: DictViewKind, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        meter.work(1)?;
+        let length = meter.dict(source)?.len();
+        let output = meter.allocate_sequence(SequenceKind::List, length)?;
+        let created_capacity = if kind == DictViewKind::Items {
+            length
+                .checked_add(1)
+                .ok_or_else(|| Error::internal("dict view ownership capacity overflow"))?
+        } else {
+            1
+        };
+        let created = match MeteredVec::with_capacity(created_capacity, meter) {
+            Ok(created) => created,
+            Err(error) => {
+                meter.release(output)?;
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            source,
+            output: Some(output),
+            kind,
+            length,
+            position: 0,
+            created,
+            finished: false,
+        })
+    }
+
+    pub fn keys(source: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        Self::new(source, DictViewKind::Keys, meter)
+    }
+
+    pub fn values(source: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        Self::new(source, DictViewKind::Values, meter)
+    }
+
+    pub fn items(source: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        Self::new(source, DictViewKind::Items, meter)
+    }
+
+    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if self.finished {
+            return Err(Error::internal("dict view job has already finished"));
+        }
+        if self.position == self.length {
+            self.finished = true;
+            return Ok(Progress::Done(Value::List(
+                self.output
+                    .ok_or_else(|| Error::internal("dict view output is missing"))?,
+            )));
+        }
+        let entry = meter.dict(self.source)?.entries[self.position];
+        meter.work(1)?;
+        match self.kind {
+            DictViewKind::Keys => {
+                meter
+                    .sequence_mut(self.output.unwrap())?
+                    .elements
+                    .push(entry.key);
+            }
+            DictViewKind::Values => {
+                meter
+                    .sequence_mut(self.output.unwrap())?
+                    .elements
+                    .push(entry.value);
+            }
+            DictViewKind::Items => {
+                let tuple = meter.allocate_sequence(SequenceKind::Tuple, 2)?;
+                if let Err(error) = self.created.push(tuple, meter) {
+                    meter.release(tuple)?;
+                    return Err(error);
+                }
+                let elements = &mut meter.sequence_mut(tuple)?.elements;
+                elements.push(entry.key);
+                elements.push(entry.value);
+                meter
+                    .sequence_mut(self.output.unwrap())?
+                    .elements
+                    .push(Value::Tuple(tuple));
+            }
+        }
+        self.position += 1;
+        Ok(Progress::Continue)
+    }
+
+    pub fn created_len(&self) -> usize {
+        usize::from(self.output.is_some()) + self.created.len()
+    }
+
+    pub fn take_created(&mut self) -> Option<CreatedObjects> {
+        let output = self.output.take()?;
+        let (mut handles, receipt) = std::mem::take(&mut self.created).into_parts();
+        handles.push(output);
+        Some(CreatedObjects { handles, receipt })
+    }
+
+    pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let mut result = if let Some(output) = self.output {
+            meter.release(output)
+        } else {
+            Ok(())
+        };
+        let (handles, receipt) = self.created.into_parts();
+        for handle in handles {
+            if let Err(error) = meter.release(handle) {
+                result = Err(error);
+            }
+        }
+        if let Some(receipt) = receipt {
+            meter.release_scratch(receipt);
+        }
+        result
+    }
+}
+
+impl Trace for DictViewJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.source.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+        for handle in self.created.iter() {
+            handle.trace_handles(visitor);
+        }
     }
 }
 

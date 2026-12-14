@@ -311,3 +311,271 @@ fn nan_dict_keys_are_explicitly_rejected() {
     let error = execute("values = {}\nvalues[float('nan')] = 1\n").unwrap_err();
     assert_eq!(error.kind, ErrorKind::TypeError);
 }
+
+#[test]
+fn dict_views_preserve_order_and_return_independent_shallow_snapshots() {
+    let stdout = execute(
+        "data = {'b': [1], 'a': 2}\nkeys = data.keys\nvalues = data.values\nitems = data.items\nsaved_keys = keys()\nsaved_values = values()\nsaved_items = items()\ndata['c'] = 3\ndata['b'][0] = 9\nsaved_keys.append('local')\nprint(saved_keys)\nprint(saved_values)\nprint(saved_items)\nprint(keys())\nprint(values())\nprint(items())\nprint(data)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "['b', 'a', 'local']\n[[9], 2]\n[('b', [9]), ('a', 2)]\n['b', 'a', 'c']\n[[9], 2, 3]\n[('b', [9]), ('a', 2), ('c', 3)]\n{'b': [9], 'a': 2, 'c': 3}\n"
+    );
+}
+
+#[test]
+fn dict_get_and_pop_support_defaults_and_saved_bound_methods() {
+    let stdout = execute(
+        "data = {'a': 1, 'b': None, 'c': 3}\nget = data.get\npop = data.pop\nprint(get('a'), get('b'), get('x'), get('x', 9))\nprint(pop('b'), pop('x', 8), data)\nprint(pop('a'), data)\nprint(pop('c'), data)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "1 None None 9\nNone 8 {'a': 1, 'c': 3}\n1 {'c': 3}\n3 {}\n"
+    );
+}
+
+#[test]
+fn dict_pop_preserves_collision_chains_and_numeric_key_rules() {
+    let stdout = execute(
+        "values = {0: 'zero', 4: 'four', 8: 'eight', 12: 'twelve'}\nprint(values.pop(0))\nprint(values[4], values[8], values[12])\nprint(values.pop(4))\nprint(values[8], values[12])\nvalues[0] = 'new'\nprint(values)\nother = {1: 'integer', True: 'bool'}\nprint(other.pop(1.0))\nprint(other)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "zero\nfour eight twelve\nfour\neight twelve\n{8: 'eight', 12: 'twelve', 0: 'new'}\ninteger\n{True: 'bool'}\n"
+    );
+}
+
+#[test]
+fn dict_methods_enforce_closed_interfaces_arity_and_key_types() {
+    for source in [
+        "data = {}\ndata.keys(1)\n",
+        "data = {}\ndata.values(1)\n",
+        "data = {}\ndata.items(1)\n",
+        "data = {}\ndata.get()\n",
+        "data = {}\ndata.get(1, 2, 3)\n",
+        "data = {}\ndata.pop()\n",
+        "data = {}\ndata.pop(1, 2, 3)\n",
+    ] {
+        assert_eq!(
+            execute(source).unwrap_err().kind,
+            ErrorKind::ArityError,
+            "{source:?}"
+        );
+    }
+    for source in [
+        "data = {}\ndata.get([])\n",
+        "data = {}\ndata.pop((1,))\n",
+        "data = {}\ndata.get({})\n",
+        "data = {}\ndata.pop(float('nan'))\n",
+        "data = {}\ndata.get(key=1)\n",
+        "data = {}\ndata.pop(key=1)\n",
+    ] {
+        assert_eq!(
+            execute(source).unwrap_err().kind,
+            ErrorKind::TypeError,
+            "{source:?}"
+        );
+    }
+    assert_eq!(
+        execute("data = {}\ndata.pop('missing')\n")
+            .unwrap_err()
+            .kind,
+        ErrorKind::KeyError
+    );
+    for source in ["data = {}\ndata.clear()\n", "data = {}\ndata.count(1)\n"] {
+        assert_eq!(execute(source).unwrap_err().kind, ErrorKind::AttributeError);
+    }
+}
+
+#[test]
+fn dict_methods_work_in_nested_vms_and_bound_methods_can_escape() {
+    let stdout = execute(
+        "data = {'a': 1}\npop = data.pop\ndef leak():\n    return pop\nchild = VM(\"from __addon__ import leak\\npop = leak()\\nprint(pop('a'))\", addons={'leak': leak})\nprint(child.run(), end='')\nprint(data)\nother = VM(\"data = {'a': 1, 'b': 2}\\nprint(data.keys())\\nprint(data.items())\\nprint(data.get('x', 3))\")\nprint(other.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "1\n{}\n['a', 'b']\n[('a', 1), ('b', 2)]\n3\n");
+}
+
+#[test]
+fn dict_views_obey_sequence_limits_for_lists_and_item_tuples() {
+    for method in ["keys", "values"] {
+        let error = execute_with_limits(
+            &format!("data = {{1: 2, 3: 4}}\ndata.{method}()\n"),
+            ResourceLimits {
+                max_sequence_length: 1,
+                ..limits()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.resource, Some(ResourceKind::SequenceLength));
+    }
+    let source = "data = {1: 2}\nprint(data.items())\n";
+    let error = execute_with_limits(
+        source,
+        ResourceLimits {
+            max_sequence_length: 1,
+            ..limits()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::SequenceLength));
+    let (stdout, _) = execute_with_limits(
+        source,
+        ResourceLimits {
+            max_sequence_length: 2,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "[(1, 2)]\n");
+}
+
+#[test]
+fn dict_pop_frees_a_mapping_slot_for_a_new_key() {
+    let stdout = execute_with_limits(
+        "data = {1: 1, 2: 2}\ndata.pop(1)\ndata[3] = 3\nprint(data)\n",
+        ResourceLimits {
+            max_mapping_entries: 2,
+            ..limits()
+        },
+    )
+    .unwrap()
+    .0;
+    assert_eq!(stdout, "{2: 2, 3: 3}\n");
+}
+
+#[test]
+fn every_dict_method_has_an_exact_runtime_work_boundary() {
+    for source in [
+        "data = {'a': 1, 'b': 2, 'c': 3}\nprint(data.keys())\n",
+        "data = {'a': 1, 'b': 2, 'c': 3}\nprint(data.values())\n",
+        "data = {'a': 1, 'b': 2, 'c': 3}\nprint(data.items())\n",
+        "data = {'a': 1}\nprint(data.get('a'), data.get('x', 2))\n",
+        "data = {0: 'zero', 4: 'four', 8: 'eight'}\nprint(data.pop(0), data)\n",
+        "data = {'a': 1}\nprint(data.pop('x', 2), data)\n",
+    ] {
+        let first = execute_with_limits(source, limits()).unwrap();
+        let second = execute_with_limits(source, limits()).unwrap();
+        assert_eq!(first, second, "{source:?}");
+        let required = first.1;
+        let error = execute_with_limits(
+            source,
+            ResourceLimits {
+                max_work: Some(required - 1),
+                ..limits()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.resource, Some(ResourceKind::Work), "{source:?}");
+        let (_, accepted) = execute_with_limits(
+            source,
+            ResourceLimits {
+                max_work: Some(required),
+                ..limits()
+            },
+        )
+        .unwrap();
+        assert_eq!(accepted, required, "{source:?}");
+    }
+}
+
+#[test]
+fn denied_dict_pop_is_atomic_before_and_after_commit() {
+    let source = "values = {0: 'zero', 4: 'four', 8: 'eight', 12: 'twelve'}\nprint('before')\nvalues.pop(0)\n";
+    let (_, required) = execute_with_limits(source, limits()).unwrap();
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_work: Some(required - 1),
+        ..limits()
+    });
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    let error = vm.run(&program, &mut meter).unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    assert_eq!(vm.stdout().bytes(), b"before\n");
+    let values = vm
+        .register(&program, "values")
+        .and_then(|value| value.as_dict())
+        .unwrap();
+    let entries = meter.dict(values).unwrap().entries();
+    let expected: &[u32] = match entries.len() {
+        4 => &[0, 4, 8, 12],
+        3 => &[4, 8, 12],
+        _ => panic!("partial dict removal"),
+    };
+    for (entry, expected) in entries.iter().zip(expected) {
+        assert_eq!(
+            meter
+                .bigint(entry.key().as_bigint().unwrap())
+                .unwrap()
+                .to_hex(),
+            format!("{expected:x}")
+        );
+    }
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn dict_method_pending_values_survive_collection_between_every_slice() {
+    let source = "data = {'a': [1], 'b': [2], 'c': [3]}\nprint(data.keys())\nprint(data.values())\nprint(data.items())\nprint(data.pop('a'))\nprint(data.get('x', [9]))\nprint(data)\n";
+    let mut kernel = Kernel::new(limits());
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    loop {
+        let pending = vm.has_pending();
+        let before = meter.account_work(root).unwrap();
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        let charged = meter.account_work(root).unwrap() - before;
+        if pending {
+            assert!(charged <= 3, "pending slice charged {charged} work");
+        }
+        drop(meter);
+        kernel.run_collection(&roots(&program, &vm)).unwrap();
+        assert_eq!(kernel.engine_scratch_used(), 0);
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        String::from_utf8(vm.stdout().bytes()).unwrap(),
+        "['a', 'b', 'c']\n[[1], [2], [3]]\n[('a', [1]), ('b', [2]), ('c', [3])]\n[1]\n[9]\n{'b': [2], 'c': [3]}\n"
+    );
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn disposing_any_dict_method_prefix_releases_all_execution_state() {
+    let source = "data = {0: ['zero'], 4: ['four'], 8: ['eight'], 12: ['twelve']}\nprint(data.keys())\nprint(data.values())\nprint(data.items())\nprint(data.get('missing', [9]))\nprint(data.pop(0))\nprint(data.pop('missing', [8]))\nprint(data)\n";
+    for steps in 0..300 {
+        let mut kernel = Kernel::new(limits());
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        for _ in 0..steps {
+            if vm.step(&program, &mut meter).is_err() {
+                break;
+            }
+        }
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0, "steps {steps}");
+    }
+}

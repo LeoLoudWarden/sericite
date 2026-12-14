@@ -90,6 +90,11 @@ pub enum NativeMethod {
     ListIndex,
     TupleCount,
     TupleIndex,
+    DictKeys,
+    DictValues,
+    DictItems,
+    DictGet,
+    DictPop,
 }
 
 impl NativeMethod {
@@ -131,6 +136,14 @@ impl NativeMethod {
                 "index" => Self::TupleIndex,
                 _ => return None,
             }),
+            Value::Dict(_) => Some(match name {
+                "keys" => Self::DictKeys,
+                "values" => Self::DictValues,
+                "items" => Self::DictItems,
+                "get" => Self::DictGet,
+                "pop" => Self::DictPop,
+                _ => return None,
+            }),
             _ => None,
         }
     }
@@ -153,6 +166,8 @@ impl NativeMethod {
             Self::ListAppend | Self::ListCount | Self::TupleCount => &["value"],
             Self::ListPop => &["index"],
             Self::ListIndex | Self::TupleIndex => &["value", "start", "stop"],
+            Self::DictKeys | Self::DictValues | Self::DictItems => &[],
+            Self::DictGet | Self::DictPop => &["key", "default"],
         }
     }
 
@@ -166,6 +181,17 @@ impl NativeMethod {
                 | Self::TupleCount
                 | Self::TupleIndex
         )
+    }
+
+    pub fn is_dict(self) -> bool {
+        matches!(
+            self,
+            Self::DictKeys | Self::DictValues | Self::DictItems | Self::DictGet | Self::DictPop
+        )
+    }
+
+    pub fn is_positional_only(self) -> bool {
+        self.is_sequence() || self.is_dict()
     }
 }
 

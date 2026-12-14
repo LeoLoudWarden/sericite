@@ -192,7 +192,7 @@ impl SequenceValue {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct DictEntry {
     pub(crate) hash: u64,
     pub(crate) key: Value,

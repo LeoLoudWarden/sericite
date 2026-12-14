@@ -254,6 +254,10 @@ dict 保存插入顺序 entry 数组和开放寻址表，逻辑字节为：
 
 表容量为 2 的幂，负载超过 3/4 时扩容两倍。新表先进入同一 receipt，再逐槽初始化；每个迁移 entry 计 1，每次迁移探针另计 1。完成后回退旧表容量，abort 只移除未完成新表。
 
+`dict.keys/values/items` 收入口 1并预分配独立 list。keys/values 每个实际读取并写入的 entry 计 1；items 每个 entry 另创建一个二元 tuple，entry 处理计 1，tuple 与结果 list 的 Handle 和缓冲统一进入创建批次。所有快照只浅共享元素，item tuple 检查序列上限；完成、失败和 abort 都按同一所有权路径处理。
+
+`dict.get/pop` 复用 DictAccessJob 的哈希、比较和探针成本。get 未命中返回 default 或 None；pop 未命中返回已提供的 default，否则报 `key_error`。pop 命中后按 `len - 1` 个 entry 和原 table 容量准备替代结构：每个 table 槽初始化计 1，每个保留 entry 复制计 1，每次新表探针计 1，最后交换 entries/table 与收据并计 1。准备期间原 dict 不变，abort 释放替代结构；缺失路径不创建替代结构。
+
 ### 深比较、成员判断与渲染
 
 容器深比较每个实际访问节点计 1，每个实际检查的活跃容器对计 1；标量叶值复用普通比较成本。dict 与插入顺序无关，通过同一哈希查找匹配键，再深比较 value。

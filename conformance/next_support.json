@@ -211,10 +211,10 @@
     "conditional_expression_only_evaluates_selected_branch",
     "list_and_tuple_structural_search",
     "default_argument_is_evaluated_once",
-    "unwrap_is_a_shallow_copy"
+    "unwrap_is_a_shallow_copy",
+    "dict_views_preserve_insertion_order"
   ],
   "unsupported": {
-    "string_split_join_and_replace": "missing_builtin_methods",
-    "dict_views_preserve_insertion_order": "missing_builtin_methods"
+    "string_split_join_and_replace": "missing_builtin_methods"
   }
 }

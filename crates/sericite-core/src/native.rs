@@ -4,7 +4,7 @@ use crate::accounting::{
 use crate::compiler::{CompileLimits, CompiledProgram};
 use crate::conversion::{ConversionJob, ConversionKind};
 use crate::deep::SequenceSearchJob;
-use crate::dict::DictBuildJob;
+use crate::dict::{DictAccessJob, DictBuildJob, DictViewJob};
 use crate::error::{Error, ErrorKind};
 use crate::function::HostCallView;
 use crate::heap::{Handle, StringValue, VmState};
@@ -1026,6 +1026,8 @@ enum NativePhase {
     ListPop(ListPopJob),
     SequenceSearch(SequenceSearchJob),
     Dict(DictBuildJob),
+    DictView(DictViewJob),
+    DictAccess(DictAccessJob),
     Render(ValueRenderJob),
     Conversion(Box<ConversionJob>),
     Wrap(WrapJob),
@@ -1072,8 +1074,8 @@ impl NativeCallJob {
         registers.resize(signature.len(), None);
         let positional_count = meter.sequence(positionals)?.elements.len();
         if positional_count > signature.len() {
-            return Err(if method.is_sequence() {
-                Error::arity("too many sequence method arguments")
+            return Err(if method.is_positional_only() {
+                Error::arity("too many value method arguments")
             } else {
                 Error::type_error("too many native method arguments")
             });
@@ -1082,10 +1084,10 @@ impl NativeCallJob {
             meter.work(1)?;
             *slot = Some(meter.sequence(positionals)?.elements[index]);
         }
-        if method.is_sequence() && !meter.dict(keywords)?.entries.is_empty() {
+        if method.is_positional_only() && !meter.dict(keywords)?.entries.is_empty() {
             meter.work(1)?;
             return Err(Error::type_error(
-                "sequence methods accept positional arguments only",
+                "value methods accept positional arguments only",
             ));
         }
         for index in 0..meter.dict(keywords)?.entries.len() {
@@ -1193,6 +1195,15 @@ impl NativeCallJob {
     ) -> Result<Value, Error> {
         Self::argument(arguments, registers, index)
             .map_err(|_| Error::arity("required sequence method argument is missing"))
+    }
+
+    fn dict_argument(
+        arguments: &[u32],
+        registers: &[Option<Value>],
+        index: usize,
+    ) -> Result<Value, Error> {
+        Self::argument(arguments, registers, index)
+            .map_err(|_| Error::arity("required dict method argument is missing"))
     }
 
     fn optional_argument(
@@ -1941,6 +1952,39 @@ impl NativeCallJob {
                 workspace_override: None,
             });
         }
+        if method.is_dict() {
+            let target = target
+                .as_dict()
+                .ok_or_else(|| Error::type_error("dict method requires a dict"))?;
+            let phase = match method {
+                NativeMethod::DictKeys => NativePhase::DictView(DictViewJob::keys(target, meter)?),
+                NativeMethod::DictValues => {
+                    NativePhase::DictView(DictViewJob::values(target, meter)?)
+                }
+                NativeMethod::DictItems => {
+                    NativePhase::DictView(DictViewJob::items(target, meter)?)
+                }
+                NativeMethod::DictGet => {
+                    let key = Self::dict_argument(arguments, registers, 0)?;
+                    let default = Self::optional_argument(arguments, registers, 1)?;
+                    NativePhase::DictAccess(DictAccessJob::get_default(
+                        target, key, default, meter,
+                    )?)
+                }
+                NativeMethod::DictPop => {
+                    let key = Self::dict_argument(arguments, registers, 0)?;
+                    let default = Self::optional_argument(arguments, registers, 1)?;
+                    NativePhase::DictAccess(DictAccessJob::pop(target, key, default, meter)?)
+                }
+                _ => unreachable!(),
+            };
+            return Ok(Self {
+                phase,
+                finished: false,
+                waiting_input: false,
+                workspace_override: None,
+            });
+        }
         if method == NativeMethod::VmExec {
             meter.work(1)?;
             if arguments.len() != 1 {
@@ -2054,6 +2098,7 @@ impl NativeCallJob {
             NativePhase::ListDir(job) => job.created_len(),
             NativePhase::Range(job) => job.created_len(),
             NativePhase::SequenceSearch(job) => job.created_len(),
+            NativePhase::DictView(job) => job.created_len(),
             NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
             _ => 0,
         }
@@ -2094,6 +2139,7 @@ impl NativeCallJob {
             NativePhase::ListDir(job) => job.take_created(),
             NativePhase::Range(job) => job.take_created(),
             NativePhase::SequenceSearch(job) => job.take_created(),
+            NativePhase::DictView(job) => job.take_created(),
             _ => None,
         }
     }
@@ -2167,6 +2213,8 @@ impl NativeCallJob {
             NativePhase::ListPop(job) => job.abort(meter),
             NativePhase::SequenceSearch(job) => job.abort(meter),
             NativePhase::Dict(job) => job.abort(meter),
+            NativePhase::DictView(job) => job.abort(meter),
+            NativePhase::DictAccess(job) => job.abort(meter),
             NativePhase::Render(job) => job.abort(meter),
             NativePhase::Conversion(job) => job.abort(meter),
             NativePhase::Wrap(job) => job.abort(meter),
@@ -2508,6 +2556,20 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
+            NativePhase::DictView(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
+            NativePhase::DictAccess(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
             NativePhase::Render(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
@@ -2680,6 +2742,8 @@ impl NativeCallJob {
             NativePhase::ListPop(job) => job.trace_handles(visitor),
             NativePhase::SequenceSearch(job) => job.trace_handles(visitor),
             NativePhase::Dict(job) => job.trace_handles(visitor),
+            NativePhase::DictView(job) => job.trace_handles(visitor),
+            NativePhase::DictAccess(job) => job.trace_handles(visitor),
             NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
             NativePhase::Wrap(job) => job.trace_handles(visitor),

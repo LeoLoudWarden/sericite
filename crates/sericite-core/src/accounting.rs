@@ -2,10 +2,10 @@ use crate::disposal::{DisposalJob, DisposalQueue};
 use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::heap::{
     BIGINT_OVERHEAD_BYTES, BigInt, CELL_OVERHEAD_BYTES, CellValue, DICT_ENTRY_BYTES,
-    DICT_OVERHEAD_BYTES, DICT_SLOT_BYTES, DictMigration, DictValue, FUNCTION_OVERHEAD_BYTES,
-    FunctionValue, Handle, Heap, Object, RECORD_OVERHEAD_BYTES, RecordValue, SCHEMA_OVERHEAD_BYTES,
-    SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES, SchemaField, SchemaValue, SequenceValue,
-    StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
+    DICT_OVERHEAD_BYTES, DICT_SLOT_BYTES, DictEntry, DictMigration, DictValue,
+    FUNCTION_OVERHEAD_BYTES, FunctionValue, Handle, Heap, Object, RECORD_OVERHEAD_BYTES,
+    RecordValue, SCHEMA_OVERHEAD_BYTES, SEQUENCE_OVERHEAD_BYTES, STRING_OVERHEAD_BYTES,
+    SchemaField, SchemaValue, SequenceValue, StringValue, VM_OVERHEAD_BYTES, VmObject, VmState,
 };
 use crate::home::{HOME_OVERHEAD_BYTES, Home, HomeObject, HomeReference};
 use crate::module::{
@@ -1870,6 +1870,24 @@ impl<'a> Meter<'a> {
         receipt.bytes -= bytes;
         let route = receipt.route.clone();
         self.ledger.release_bytes(&route, bytes);
+        Ok(())
+    }
+
+    pub(crate) fn commit_dict_replacement(
+        &mut self,
+        handle: Handle,
+        entries: Vec<DictEntry>,
+        table: Vec<Option<usize>>,
+        replacement_receipt: AllocationReceipt,
+    ) -> Result<(), Error> {
+        let (dict, receipt) = self.heap.dict_with_receipt_mut(handle)?;
+        let old_bytes = dict.entries.capacity() as u64 * DICT_ENTRY_BYTES
+            + dict.table.capacity() as u64 * DICT_SLOT_BYTES;
+        receipt.bytes = receipt.bytes - old_bytes + replacement_receipt.bytes;
+        let route = receipt.route.clone();
+        dict.entries = entries;
+        dict.table = table;
+        self.ledger.release_bytes(&route, old_bytes);
         Ok(())
     }
 

@@ -2997,7 +2997,11 @@ impl RegisterVm {
                 }
                 if matches!(
                     target,
-                    Value::Vm(_) | Value::Vfs(_) | Value::List(_) | Value::Tuple(_)
+                    Value::Vm(_)
+                        | Value::Vfs(_)
+                        | Value::List(_)
+                        | Value::Tuple(_)
+                        | Value::Dict(_)
                 ) {
                     let method = NativeMethod::resolve(target, name)
                         .ok_or_else(|| Error::attribute("unknown native method"))?;
