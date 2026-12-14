@@ -230,7 +230,13 @@
     "fstring_multiline_and_nested_literals",
     "fstring_closure_names_resolve_normally",
     "fstring_interpolations_evaluate_once_left_to_right",
-    "fstring_expression_error_restores_exception_flow"
+    "fstring_expression_error_restores_exception_flow",
+    "fstring_str_and_repr_conversions",
+    "fstring_ascii_conversion_escapes_non_ascii_recursively",
+    "fstring_debug_form_and_explicit_conversion_override",
+    "fstring_comparison_and_keyword_equals_are_not_debug_markers",
+    "fstring_conversion_targets_evaluate_once",
+    "fstring_nested_conversion_uses_inner_scope"
   ],
   "unsupported": {}
 }

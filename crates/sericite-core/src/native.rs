@@ -931,9 +931,9 @@ struct ValueRenderJob {
 }
 
 impl ValueRenderJob {
-    fn new(value: Value, repr: bool, meter: &mut Meter<'_>) -> Result<Self, Error> {
+    fn new(value: Value, repr: bool, ascii: bool, meter: &mut Meter<'_>) -> Result<Self, Error> {
         let sink = TextRenderSink::new(meter)?;
-        match PrintJob::render(value, meter, repr) {
+        match PrintJob::render_mode(value, meter, repr, ascii) {
             Ok(job) => Ok(Self {
                 job,
                 sink,
@@ -1742,16 +1742,17 @@ impl NativeCallJob {
                     workspace_override: None,
                 })
             }
-            NativeFunction::Str | NativeFunction::Repr => {
+            NativeFunction::Str | NativeFunction::Repr | NativeFunction::Ascii => {
                 if arguments.len() != 1 {
-                    return Err(Error::type_error("str/repr requires one argument"));
+                    return Err(Error::type_error("str/repr/ascii requires one argument"));
                 }
                 meter.work(1)?;
                 let value = Self::argument(arguments, registers, 0)?;
                 Ok(Self {
                     phase: NativePhase::Render(ValueRenderJob::new(
                         value,
-                        function == NativeFunction::Repr,
+                        matches!(function, NativeFunction::Repr | NativeFunction::Ascii),
+                        function == NativeFunction::Ascii,
                         meter,
                     )?),
                     finished: false,
@@ -1853,7 +1854,9 @@ impl NativeCallJob {
                     NativeFunction::List => ConversionKind::List,
                     NativeFunction::Tuple => ConversionKind::Tuple,
                     NativeFunction::Dict | NativeFunction::Range => unreachable!(),
-                    NativeFunction::Str | NativeFunction::Repr => unreachable!(),
+                    NativeFunction::Str | NativeFunction::Repr | NativeFunction::Ascii => {
+                        unreachable!()
+                    }
                     NativeFunction::Input
                     | NativeFunction::Vm
                     | NativeFunction::Vfs

@@ -5,7 +5,7 @@ use crate::accounting::{
 use crate::decimal::DecimalParseJob;
 use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::float_parse::FloatParseJob;
-use crate::fstring::{self, Part as FStringPart, RawExpression, RawPart};
+use crate::fstring::{self, Conversion, Part as FStringPart, RawExpression, RawPart};
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallArgumentKind,
@@ -929,6 +929,7 @@ fn native_function_signature(function: NativeFunction) -> (&'static [&'static st
         | NativeFunction::Bool
         | NativeFunction::Str
         | NativeFunction::Repr
+        | NativeFunction::Ascii
         | NativeFunction::List
         | NativeFunction::Tuple => &["value"],
         NativeFunction::Wrap => &["schema", "data"],
@@ -1416,8 +1417,16 @@ impl Parser<'_, '_, '_, '_> {
                 }
                 RawPart::Expression(raw) => {
                     self.allocate_node(raw.source.len())?;
-                    let expression = self.embedded_expression(raw)?;
-                    parts.push(FStringPart::Expression(expression));
+                    let (source, conversion, debug) = fstring::parse_metadata(&raw.source)?;
+                    let expression = self.embedded_expression(RawExpression {
+                        source,
+                        line: raw.line,
+                    })?;
+                    parts.push(FStringPart::Expression(fstring::ExpressionPart {
+                        value: expression,
+                        conversion,
+                        debug,
+                    }));
                 }
             }
         }
@@ -3492,8 +3501,8 @@ impl CodeGenerator<'_, '_> {
             }
             Expression::FString(parts) => {
                 for part in parts {
-                    if let FStringPart::Expression(expression) = part {
-                        self.scope_expression(usage, expression)?;
+                    if let FStringPart::Expression(part) = part {
+                        self.scope_expression(usage, &part.value)?;
                     }
                 }
             }
@@ -4578,7 +4587,7 @@ impl CodeGenerator<'_, '_> {
         generated
     }
 
-    fn stringify_value(&mut self, source: u32) -> Result<u32, Error> {
+    fn convert_value(&mut self, source: u32, conversion: Conversion) -> Result<u32, Error> {
         self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
         let arguments_start = u32::try_from(self.code.native_arguments.len())
             .map_err(|_| Error::internal("f-string argument index overflow"))?;
@@ -4586,9 +4595,14 @@ impl CodeGenerator<'_, '_> {
         self.code.native_arguments.push(source);
         let dst = self.temporary()?;
         let continuation = self.ordinary_continuation(dst)?;
+        let function = match conversion {
+            Conversion::Default | Conversion::Str => NativeFunction::Str,
+            Conversion::Repr => NativeFunction::Repr,
+            Conversion::Ascii => NativeFunction::Ascii,
+        };
         self.emit(Instruction::NativeCall {
             continuation,
-            function: NativeFunction::Str,
+            function,
             arguments_start,
             arguments_len: 1,
             arguments_valid: true,
@@ -4597,31 +4611,40 @@ impl CodeGenerator<'_, '_> {
         Ok(dst)
     }
 
+    fn append_fstring_part(&mut self, output: Option<u32>, value: u32) -> Result<u32, Error> {
+        if let Some(left) = output {
+            let dst = self.temporary()?;
+            self.emit(Instruction::Add {
+                dst,
+                left,
+                right: value,
+            })?;
+            Ok(dst)
+        } else {
+            Ok(value)
+        }
+    }
+
     fn fstring(&mut self, parts: &[FStringPart]) -> Result<u32, Error> {
         let mut output = None;
         for part in parts {
-            let value = match part {
+            match part {
                 FStringPart::Text(text) => {
                     let handle = self.parse_string_inner(text.as_bytes(), 3)?;
-                    self.scalar(Value::String(handle))?
+                    let value = self.scalar(Value::String(handle))?;
+                    output = Some(self.append_fstring_part(output, value)?);
                 }
-                FStringPart::Expression(expression) => {
-                    let value = self.expression(expression)?;
-                    self.stringify_value(value)?
+                FStringPart::Expression(part) => {
+                    if let Some(debug) = &part.debug {
+                        let handle = self.parse_string_inner(debug.as_bytes(), 3)?;
+                        let debug = self.scalar(Value::String(handle))?;
+                        output = Some(self.append_fstring_part(output, debug)?);
+                    }
+                    let value = self.expression(&part.value)?;
+                    let value = self.convert_value(value, part.conversion)?;
+                    output = Some(self.append_fstring_part(output, value)?);
                 }
-            };
-            output = Some(match output {
-                None => value,
-                Some(left) => {
-                    let dst = self.temporary()?;
-                    self.emit(Instruction::Add {
-                        dst,
-                        left,
-                        right: value,
-                    })?;
-                    dst
-                }
-            });
+            }
         }
         output.ok_or_else(|| Error::internal("f-string has no parts"))
     }

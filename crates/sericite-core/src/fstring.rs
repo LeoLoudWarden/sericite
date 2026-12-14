@@ -14,10 +14,25 @@ pub(crate) enum RawPart {
     Expression(RawExpression),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Conversion {
+    Default,
+    Str,
+    Repr,
+    Ascii,
+}
+
+#[derive(Debug)]
+pub(crate) struct ExpressionPart {
+    pub value: Expression,
+    pub conversion: Conversion,
+    pub debug: Option<String>,
+}
+
 #[derive(Debug)]
 pub(crate) enum Part {
     Text(String),
-    Expression(Expression),
+    Expression(ExpressionPart),
 }
 
 struct Scanner<'a> {
@@ -233,6 +248,96 @@ pub(crate) fn scan(
         work,
     }
     .formatted(position, line, 0)
+}
+
+pub(crate) fn parse_metadata(source: &str) -> Result<(String, Conversion, Option<String>), Error> {
+    let bytes = source.as_bytes();
+    let mut position = 0;
+    let mut line = 1;
+    let mut delimiters = Vec::new();
+    let mut debug = None;
+    let mut work = |_| Ok(());
+    let mut scanner = Scanner {
+        bytes,
+        max_depth: u32::MAX,
+        work: &mut work,
+    };
+    while position < bytes.len() {
+        match bytes[position] {
+            b'\'' | b'"' => scanner.plain_string(&mut position, &mut line)?,
+            b'f' | b'F' if matches!(bytes.get(position + 1), Some(b'\'' | b'"')) => {
+                scanner.formatted(&mut position, &mut line, 0)?;
+            }
+            b'(' | b'[' | b'{' => {
+                delimiters.push(match bytes[position] {
+                    b'(' => b')',
+                    b'[' => b']',
+                    _ => b'}',
+                });
+                position += 1;
+            }
+            b')' | b']' | b'}' => {
+                if delimiters.pop() != Some(bytes[position]) {
+                    return Err(Error::syntax("mismatched delimiter in f-string"));
+                }
+                position += 1;
+            }
+            b'=' if delimiters.is_empty() => {
+                let previous = bytes.get(position.wrapping_sub(1)).copied();
+                let next = bytes.get(position + 1).copied();
+                if next == Some(b'=') || matches!(previous, Some(b'=' | b'!' | b'<' | b'>')) {
+                    position += 1;
+                    continue;
+                }
+                if debug.replace(position).is_some() {
+                    return Err(Error::syntax("multiple debug markers in f-string"));
+                }
+                position += 1;
+            }
+            b'!' if delimiters.is_empty() && bytes.get(position + 1) != Some(&b'=') => {
+                let conversion = match bytes.get(position + 1) {
+                    Some(b's') => Conversion::Str,
+                    Some(b'r') => Conversion::Repr,
+                    Some(b'a') => Conversion::Ascii,
+                    _ => return Err(Error::syntax("unknown f-string conversion")),
+                };
+                if !bytes[position + 2..].is_ascii() {
+                    return Err(Error::syntax("invalid f-string conversion suffix"));
+                }
+                if !bytes[position + 2..]
+                    .iter()
+                    .all(|byte| byte.is_ascii_whitespace())
+                {
+                    return Err(Error::syntax("content follows f-string conversion"));
+                }
+                let expression_end = debug.unwrap_or(position);
+                let expression = source[..expression_end].trim().to_owned();
+                if expression.is_empty() {
+                    return Err(Error::syntax("f-string conversion requires an expression"));
+                }
+                let debug_text = debug.map(|_| source[..position].to_owned());
+                return Ok((expression, conversion, debug_text));
+            }
+            _ => {
+                if debug.is_some()
+                    && delimiters.is_empty()
+                    && !bytes[position].is_ascii_whitespace()
+                {
+                    return Err(Error::syntax(
+                        "expected a conversion or the end after debug '='",
+                    ));
+                }
+                position += 1;
+            }
+        }
+    }
+    let expression_end = debug.unwrap_or(source.len());
+    let expression = source[..expression_end].trim().to_owned();
+    if expression.is_empty() {
+        return Err(Error::syntax("debug f-string requires an expression"));
+    }
+    let conversion = debug.map_or(Conversion::Default, |_| Conversion::Repr);
+    Ok((expression, conversion, debug.map(|_| source.to_owned())))
 }
 
 pub(crate) fn parse_parts(source: &str) -> Result<Vec<RawPart>, Error> {

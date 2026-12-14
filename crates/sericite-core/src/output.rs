@@ -3,7 +3,7 @@ use crate::accounting::{AccountId, AllocationReceipt, Meter};
 use crate::decimal::{DecimalRenderJob, DecimalText};
 use crate::error::Error;
 use crate::float_render::{FloatRenderJob, FloatText};
-use crate::heap::Handle;
+use crate::heap::{Handle, decode_codepoint};
 use crate::isa::{CallArgumentKind, CallOperand};
 use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
@@ -588,6 +588,34 @@ impl RenderKind {
     }
 }
 
+fn ascii_escape_len(codepoint: u32) -> usize {
+    if codepoint <= 0xff {
+        4
+    } else if codepoint <= 0xffff {
+        6
+    } else {
+        10
+    }
+}
+
+fn ascii_escape_byte(codepoint: u32, index: usize) -> u8 {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    if index == 0 {
+        return b'\\';
+    }
+    if index == 1 {
+        return if codepoint <= 0xff {
+            b'x'
+        } else if codepoint <= 0xffff {
+            b'u'
+        } else {
+            b'U'
+        };
+    }
+    let shift = (ascii_escape_len(codepoint) - index - 1) * 4;
+    HEX[((codepoint >> shift) & 0xf) as usize]
+}
+
 #[derive(Debug)]
 struct SequenceFrame {
     handle: Handle,
@@ -599,21 +627,34 @@ struct SequenceFrame {
 }
 
 #[derive(Debug)]
+struct NameOutput {
+    handle: Handle,
+    position: usize,
+    escape: Option<(u32, usize)>,
+}
+
+#[derive(Debug)]
 pub struct SequencePrintJob {
     frames: Vec<SequenceFrame>,
     receipt: Option<AllocationReceipt>,
     punctuation: Option<(&'static [u8], usize)>,
-    name_output: Option<(Handle, usize)>,
+    name_output: Option<NameOutput>,
     pending: Option<Box<PrintJob>>,
     next_value: Option<Value>,
     next_contract: Option<Contract>,
+    ascii_only: bool,
     trailing_newline: bool,
     newline_done: bool,
     finished: bool,
 }
 
 impl SequencePrintJob {
-    fn new(value: Value, meter: &mut Meter<'_>, trailing_newline: bool) -> Result<Self, Error> {
+    fn new(
+        value: Value,
+        meter: &mut Meter<'_>,
+        trailing_newline: bool,
+        ascii_only: bool,
+    ) -> Result<Self, Error> {
         meter.work(1)?;
         let bytes = 64 * size_of::<SequenceFrame>() as u64;
         let receipt = meter.allocate_scratch(bytes)?;
@@ -662,6 +703,7 @@ impl SequencePrintJob {
             pending: None,
             next_value: None,
             next_contract: None,
+            ascii_only,
             trailing_newline,
             newline_done: false,
             finished: false,
@@ -728,7 +770,7 @@ impl SequencePrintJob {
                 self.punctuation = Some((kind.open(), 0));
             }
         } else {
-            match PrintJob::nested(value, meter) {
+            match PrintJob::nested_with_ascii(value, meter, self.ascii_only) {
                 Ok(job) => self.pending = Some(Box::new(job)),
                 Err(error) => {
                     self.next_value = Some(value);
@@ -755,12 +797,26 @@ impl SequencePrintJob {
             }
             self.punctuation = None;
         }
-        if let Some((handle, position)) = &mut self.name_output {
-            let bytes = meter.string(*handle)?.as_bytes();
-            if *position < bytes.len() {
-                let byte = bytes[*position];
-                stdout.write(meter, byte)?;
-                *position += 1;
+        if let Some(output) = &mut self.name_output {
+            if let Some((codepoint, index)) = output.escape {
+                stdout.write(meter, ascii_escape_byte(codepoint, index))?;
+                let next = index + 1;
+                output.escape = (next < ascii_escape_len(codepoint)).then_some((codepoint, next));
+                return Ok(Progress::Continue);
+            }
+            let bytes = meter.string(output.handle)?.as_bytes();
+            if output.position < bytes.len() {
+                let byte = bytes[output.position];
+                if self.ascii_only && byte >= 0x80 {
+                    let (codepoint, width) = decode_codepoint(bytes, output.position)
+                        .ok_or_else(|| Error::internal("invalid UTF-8 in rendered field name"))?;
+                    stdout.write(meter, b'\\')?;
+                    output.position += width;
+                    output.escape = Some((codepoint, 1));
+                } else {
+                    stdout.write(meter, byte)?;
+                    output.position += 1;
+                }
                 return Ok(Progress::Continue);
             }
             self.name_output = None;
@@ -831,7 +887,11 @@ impl SequencePrintJob {
             match frame.part {
                 0 => {
                     frame.part = 1;
-                    self.name_output = Some((field.name, 0));
+                    self.name_output = Some(NameOutput {
+                        handle: field.name,
+                        position: 0,
+                        escape: None,
+                    });
                     if index != 0 {
                         self.punctuation = Some((b", ", 0));
                     }
@@ -893,6 +953,7 @@ enum ValuePrintPhase {
         opened: bool,
         closed: bool,
         escape: Option<u8>,
+        ascii_escape: Option<(u32, usize)>,
     },
     Decimal(DecimalPrintJob),
     Float(Box<FloatPrintJob>),
@@ -904,20 +965,34 @@ pub struct PrintJob {
     phase: ValuePrintPhase,
     trailing_newline: bool,
     repr_strings: bool,
+    ascii_only: bool,
     finished: bool,
 }
 
 impl PrintJob {
     pub fn new(value: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        Self::with_mode(value, meter, true, false)
+        Self::with_mode(value, meter, true, false, false)
     }
 
-    pub fn nested(value: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        Self::with_mode(value, meter, false, true)
+    pub fn nested_with_ascii(
+        value: Value,
+        meter: &mut Meter<'_>,
+        ascii_only: bool,
+    ) -> Result<Self, Error> {
+        Self::with_mode(value, meter, false, true, ascii_only)
     }
 
     pub fn render(value: Value, meter: &mut Meter<'_>, repr: bool) -> Result<Self, Error> {
-        Self::with_mode(value, meter, false, repr)
+        Self::render_mode(value, meter, repr, false)
+    }
+
+    pub fn render_mode(
+        value: Value,
+        meter: &mut Meter<'_>,
+        repr: bool,
+        ascii_only: bool,
+    ) -> Result<Self, Error> {
+        Self::with_mode(value, meter, false, repr, ascii_only)
     }
 
     fn with_mode(
@@ -925,6 +1000,7 @@ impl PrintJob {
         meter: &mut Meter<'_>,
         trailing_newline: bool,
         repr_strings: bool,
+        ascii_only: bool,
     ) -> Result<Self, Error> {
         let phase =
             match value {
@@ -958,6 +1034,7 @@ impl PrintJob {
                         opened: false,
                         closed: false,
                         escape: None,
+                        ascii_escape: None,
                     }
                 }
                 Value::List(_)
@@ -968,6 +1045,7 @@ impl PrintJob {
                     value,
                     meter,
                     trailing_newline,
+                    ascii_only,
                 )?)),
                 Value::Function(_) | Value::Vm(_) | Value::Vfs(_) | Value::Module(_) => {
                     meter.work(1)?;
@@ -987,6 +1065,7 @@ impl PrintJob {
             phase,
             trailing_newline,
             repr_strings,
+            ascii_only,
             finished: false,
         })
     }
@@ -1035,10 +1114,18 @@ impl PrintJob {
                 opened,
                 closed,
                 escape,
+                ascii_escape,
             } => {
                 if let Some(escaped) = *escape {
                     stdout.write(meter, escaped)?;
                     *escape = None;
+                    return Ok(Progress::Continue);
+                }
+                if let Some((codepoint, index)) = *ascii_escape {
+                    stdout.write(meter, ascii_escape_byte(codepoint, index))?;
+                    let next = index + 1;
+                    *ascii_escape =
+                        (next < ascii_escape_len(codepoint)).then_some((codepoint, next));
                     return Ok(Progress::Continue);
                 }
                 if self.repr_strings && !*opened {
@@ -1049,7 +1136,15 @@ impl PrintJob {
                 let string = meter.string(*handle)?;
                 if *position < string.bytes.len() {
                     let byte = string.bytes[*position];
-                    if self.repr_strings && matches!(byte, b'\n' | b'\r' | b'\t' | b'\\' | b'\'') {
+                    if self.ascii_only && byte >= 0x80 {
+                        let (codepoint, width) = decode_codepoint(&string.bytes, *position)
+                            .ok_or_else(|| Error::internal("invalid UTF-8 in ASCII rendering"))?;
+                        stdout.write(meter, b'\\')?;
+                        *position += width;
+                        *ascii_escape = Some((codepoint, 1));
+                    } else if self.repr_strings
+                        && matches!(byte, b'\n' | b'\r' | b'\t' | b'\\' | b'\'')
+                    {
                         let escaped = match byte {
                             b'\n' => b'n',
                             b'\r' => b'r',
@@ -1590,8 +1685,8 @@ impl crate::trace::Trace for SequencePrintJob {
             frame.handle.trace_handles(visitor);
         }
         self.next_value.trace_handles(visitor);
-        if let Some((handle, _)) = self.name_output {
-            handle.trace_handles(visitor);
+        if let Some(ref output) = self.name_output {
+            output.handle.trace_handles(visitor);
         }
         if let Some(contract) = self.next_contract {
             contract.trace_handles(visitor);

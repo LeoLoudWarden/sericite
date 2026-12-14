@@ -51,14 +51,8 @@ fn invalid_fstring_delimiters_are_compile_errors() {
 }
 
 #[test]
-fn conversions_debug_forms_and_specs_fail_closed_until_their_milestones() {
-    for source in [
-        "value = f\"{1!s}\"\n",
-        "value = f\"{1!r}\"\n",
-        "value = f\"{1!a}\"\n",
-        "value = f\"{1:d}\"\n",
-        "value = f\"{1=}\"\n",
-    ] {
+fn format_specs_fail_closed_until_their_milestone() {
+    for source in ["value = f\"{1:d}\"\n", "value = f\"{1!s:d}\"\n"] {
         let error = match HostSession::new(
             source,
             ResourceLimits::default(),
@@ -189,8 +183,84 @@ fn final_fstring_size_includes_literal_and_interpolated_text() {
 }
 
 #[test]
+fn ascii_conversion_counts_expanded_text_and_has_an_exact_work_boundary() {
+    let source = "text = 'hé你好😀'\nprint(f\"{text!a}\")\n";
+    let expected = "'h\\xe9\\u4f60\\u597d\\U0001f600'\n";
+    let mut baseline = HostSession::new(
+        source,
+        ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    baseline.resume().unwrap();
+    let required = baseline.view().unwrap().work;
+    assert_eq!(baseline.view().unwrap().stdout, expected.as_bytes());
+    baseline.dispose().unwrap();
+
+    let mut denied = HostSession::new(
+        source,
+        ResourceLimits {
+            max_work: Some(required - 1),
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    let error = denied.resume().unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    assert_eq!(denied.dispose().unwrap().live_heap_bytes, 0);
+
+    let mut accepted = HostSession::new(
+        source,
+        ResourceLimits {
+            max_work: Some(required),
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    accepted.resume().unwrap();
+    assert_eq!(accepted.view().unwrap().stdout, expected.as_bytes());
+    assert_eq!(accepted.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn ascii_conversion_covers_field_names_and_current_shared_reference_rules() {
+    let source = "class Bag:\n    变量\nitems = [1]\nprint(f\"{[items, items]!r}\")\nprint(f\"{Bag('é')!a}\")\n";
+    assert_eq!(
+        execute(source),
+        "[[1], [1]]\nrecord(\\u53d8\\u91cf='\\xe9')\n"
+    );
+}
+
+#[test]
+fn ascii_result_limit_includes_escape_expansion() {
+    let source = "result = f\"{'é'!a}\"\nprint(result)\n";
+    assert_eq!(execute(source), "'\\xe9'\n");
+    let mut session = HostSession::new(
+        source,
+        ResourceLimits {
+            max_text_codepoints: 5,
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    let error = session.resume().unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::TextCodepoints));
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
 fn pending_fstring_values_survive_collection_between_instructions() {
-    let source = "items = [12345678901234567890, {'key': 'value'}]\ntext = f\"pre{items}post\"\nprint(text)\n";
+    let source = "items = [{'key': 'hé'}]\ntext = f\"pre{items!a}post\"\nprint(text)\n";
     let mut kernel = Kernel::new(ResourceLimits {
         max_work: None,
         ..ResourceLimits::default()
@@ -214,10 +284,7 @@ fn pending_fstring_values_survive_collection_between_instructions() {
             break;
         }
     }
-    assert_eq!(
-        vm.stdout().bytes(),
-        b"pre[12345678901234567890, {'key': 'value'}]post\n"
-    );
+    assert_eq!(vm.stdout().bytes(), b"pre[{'key': 'h\\xe9'}]post\n");
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();
     assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
@@ -225,7 +292,7 @@ fn pending_fstring_values_survive_collection_between_instructions() {
 
 #[test]
 fn disposing_any_fstring_prefix_releases_all_live_state() {
-    let source = "items = [12345678901234567890, {'key': 'value'}]\ntext = f\"pre{items}post\"\nprint(text)\n";
+    let source = "items = ['hé', {'key': '你好'}]\ntext = f\"pre{items!a}post\"\nprint(text)\n";
     for slices in 0..256 {
         let mut session = HostSession::new(
             source,
