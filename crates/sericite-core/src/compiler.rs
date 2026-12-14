@@ -5,6 +5,7 @@ use crate::accounting::{
 use crate::decimal::DecimalParseJob;
 use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::float_parse::FloatParseJob;
+use crate::fstring::{self, Part as FStringPart, RawExpression, RawPart};
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallArgumentKind,
@@ -110,6 +111,10 @@ impl<'a> CompileSession<'a> {
 
     pub fn work_used(&self) -> u64 {
         self.work_used
+    }
+
+    pub(crate) fn max_syntax_nesting(&self) -> u32 {
+        self.limits.max_syntax_nesting
     }
 
     pub(crate) fn set_metadata(&mut self, metadata: ModuleMetadata) {
@@ -335,6 +340,7 @@ enum TokenKind {
     Integer,
     Float,
     String,
+    FString,
     Equal,
     EqualEqual,
     NotEqual,
@@ -551,11 +557,19 @@ fn scan_string(
 }
 
 fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Error> {
+    lex_region(source, session, 1, true)
+}
+
+fn lex_region(
+    source: &str,
+    session: &mut CompileSession<'_>,
+    initial_line: u32,
+    mut line_start: bool,
+) -> Result<Vec<Token>, Error> {
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
     let mut position = 0;
-    let mut line: u32 = 1;
-    let mut line_start = true;
+    let mut line: u32 = initial_line;
     let mut indents = vec![0];
     while position < bytes.len() {
         if line_start {
@@ -639,6 +653,23 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
                 line = line
                     .checked_add(1)
                     .ok_or_else(|| Error::syntax("source line count overflow"))?;
+            }
+            b'f' | b'F' if matches!(bytes.get(position + 1), Some(b'\'' | b'"')) => {
+                let token_line = line;
+                let max_depth = session.max_syntax_nesting();
+                fstring::scan(source, &mut position, &mut line, max_depth, &mut |width| {
+                    session.work(width as u64)
+                })?;
+                push_token(
+                    &mut tokens,
+                    Token {
+                        line: token_line,
+                        kind: TokenKind::FString,
+                        start,
+                        end: position,
+                    },
+                    session,
+                )?;
             }
             b'\'' | b'"' => {
                 let token_line = line;
@@ -833,7 +864,7 @@ fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Err
 }
 
 #[derive(Debug)]
-struct ComprehensionClause {
+pub(crate) struct ComprehensionClause {
     target: Target,
     iterable: Expression,
     conditions: Vec<Expression>,
@@ -874,7 +905,7 @@ enum ArgumentKind {
 }
 
 #[derive(Debug)]
-struct Argument {
+pub(crate) struct Argument {
     value: Expression,
     kind: ArgumentKind,
 }
@@ -915,12 +946,13 @@ fn native_function_signature(function: NativeFunction) -> (&'static [&'static st
 }
 
 #[derive(Debug)]
-enum Expression {
+pub(crate) enum Expression {
     None,
     Bool(bool),
     Integer(String),
     Float(String),
     String(String),
+    FString(Vec<FStringPart>),
     Name(String),
     Sequence {
         kind: SequenceKind,
@@ -1139,8 +1171,15 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn parse_primary(&mut self) -> Result<Expression, Error> {
-        let expression = self.parse_atom()?;
-        self.parse_postfix(expression)
+        let mut expression = self.parse_atom()?;
+        expression = self.parse_postfix(expression)?;
+        while matches!(self.token().kind, TokenKind::String | TokenKind::FString) {
+            let right = self.parse_atom()?;
+            let right = self.parse_postfix(right)?;
+            self.allocate_node(0)?;
+            expression = Expression::Add(Box::new(expression), Box::new(right));
+        }
+        Ok(expression)
     }
 
     fn parse_call_arguments(&mut self) -> Result<Vec<Argument>, Error> {
@@ -1333,6 +1372,59 @@ impl Parser<'_, '_, '_, '_> {
         Ok(clauses)
     }
 
+    fn embedded_expression(&mut self, raw: RawExpression) -> Result<Expression, Error> {
+        let tokens = lex_region(&raw.source, self.session, raw.line, false)?;
+        let mut parser = Parser {
+            source: &raw.source,
+            tokens: &tokens,
+            position: 0,
+            depth: 0,
+            loop_depth: self.loop_depth,
+            function_depth: self.function_depth,
+            nodes: 0,
+            session: self.session,
+        };
+        let expression = parser.parse_expression()?;
+        while parser.token().kind == TokenKind::Newline {
+            parser.advance();
+        }
+        if parser.token().kind != TokenKind::End {
+            return Err(Error::syntax("invalid expression inside f-string"));
+        }
+        self.nodes = self
+            .nodes
+            .checked_add(parser.nodes)
+            .ok_or_else(|| Error::internal("f-string node count overflow"))?;
+        Ok(expression)
+    }
+
+    fn parse_fstring(&mut self, source: &str) -> Result<Expression, Error> {
+        self.depth += 1;
+        if self.depth > self.session.limits.max_syntax_nesting {
+            return Err(Error::compile_resource(
+                ResourceKind::SyntaxNesting,
+                "f-string nesting limit exceeded",
+            ));
+        }
+        let raw_parts = fstring::parse_parts(source)?;
+        let mut parts = Vec::new();
+        for raw in raw_parts {
+            match raw {
+                RawPart::Text(text) => {
+                    self.allocate_node(text.len())?;
+                    parts.push(FStringPart::Text(text));
+                }
+                RawPart::Expression(raw) => {
+                    self.allocate_node(raw.source.len())?;
+                    let expression = self.embedded_expression(raw)?;
+                    parts.push(FStringPart::Expression(expression));
+                }
+            }
+        }
+        self.depth -= 1;
+        Ok(Expression::FString(parts))
+    }
+
     fn parse_atom(&mut self) -> Result<Expression, Error> {
         let token = self.token();
         match token.kind {
@@ -1350,6 +1442,12 @@ impl Parser<'_, '_, '_, '_> {
                 self.advance();
                 self.allocate_node(token.end - token.start)?;
                 Ok(Expression::String(self.text(token).to_owned()))
+            }
+            TokenKind::FString => {
+                let source = self.text(token).to_owned();
+                self.advance();
+                self.allocate_node(token.end - token.start)?;
+                self.parse_fstring(&source)
             }
             TokenKind::Name
                 if self.text(token) == "len"
@@ -3392,6 +3490,13 @@ impl CodeGenerator<'_, '_> {
                     self.scope_expression(usage, element)?;
                 }
             }
+            Expression::FString(parts) => {
+                for part in parts {
+                    if let FStringPart::Expression(expression) = part {
+                        self.scope_expression(usage, expression)?;
+                    }
+                }
+            }
             Expression::Dict { entries } => {
                 for (key, value) in entries {
                     self.scope_expression(usage, key)?;
@@ -4019,7 +4124,6 @@ impl CodeGenerator<'_, '_> {
     }
 
     fn parse_string_constant(&mut self, text: &str) -> Result<Handle, Error> {
-        self.session.work(1)?;
         let bytes = text.as_bytes();
         let quote = *bytes
             .first()
@@ -4037,6 +4141,11 @@ impl CodeGenerator<'_, '_> {
         let inner = bytes
             .get(delimiter..bytes.len() - delimiter)
             .ok_or_else(|| Error::syntax("invalid string literal"))?;
+        self.parse_string_inner(inner, delimiter)
+    }
+
+    fn parse_string_inner(&mut self, inner: &[u8], delimiter: usize) -> Result<Handle, Error> {
+        self.session.work(1)?;
         let handle = self.session.allocate_string(inner.len())?;
         let generated = (|| {
             let mut position = 0;
@@ -4469,6 +4578,54 @@ impl CodeGenerator<'_, '_> {
         generated
     }
 
+    fn stringify_value(&mut self, source: u32) -> Result<u32, Error> {
+        self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+        let arguments_start = u32::try_from(self.code.native_arguments.len())
+            .map_err(|_| Error::internal("f-string argument index overflow"))?;
+        self.session.work(1)?;
+        self.code.native_arguments.push(source);
+        let dst = self.temporary()?;
+        let continuation = self.ordinary_continuation(dst)?;
+        self.emit(Instruction::NativeCall {
+            continuation,
+            function: NativeFunction::Str,
+            arguments_start,
+            arguments_len: 1,
+            arguments_valid: true,
+            diagnostic_label: None,
+        })?;
+        Ok(dst)
+    }
+
+    fn fstring(&mut self, parts: &[FStringPart]) -> Result<u32, Error> {
+        let mut output = None;
+        for part in parts {
+            let value = match part {
+                FStringPart::Text(text) => {
+                    let handle = self.parse_string_inner(text.as_bytes(), 3)?;
+                    self.scalar(Value::String(handle))?
+                }
+                FStringPart::Expression(expression) => {
+                    let value = self.expression(expression)?;
+                    self.stringify_value(value)?
+                }
+            };
+            output = Some(match output {
+                None => value,
+                Some(left) => {
+                    let dst = self.temporary()?;
+                    self.emit(Instruction::Add {
+                        dst,
+                        left,
+                        right: value,
+                    })?;
+                    dst
+                }
+            });
+        }
+        output.ok_or_else(|| Error::internal("f-string has no parts"))
+    }
+
     fn expression(&mut self, expression: &Expression) -> Result<u32, Error> {
         match expression {
             Expression::None => self.scalar(Value::None),
@@ -4493,6 +4650,7 @@ impl CodeGenerator<'_, '_> {
                 self.emit(Instruction::LoadConst { dst, constant })?;
                 Ok(dst)
             }
+            Expression::FString(parts) => self.fstring(parts),
             Expression::Name(name) => {
                 if let Some(register) = self.variable(name)? {
                     if self.in_function && self.code_variable(name)? == Some(register) {

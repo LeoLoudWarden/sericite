@@ -208,6 +208,14 @@ Float 以 64 位位型存入立即 Value，不分配堆对象，但 `size_of::<V
 
 `str` 与 `repr` 写入 TextRenderSink 而不是 stdout。结果 String 按实际容量增长，每写入一个字节计 work 1并检查文本上限，但不增加 output octets；只有后续 print 该结果才产生 stdout 费用。
 
+### 基础 f-string
+
+f-string 使用独立结构扫描器区分外层文本、插值、普通嵌套字符串和嵌套 f-string，前缀、花括号、转义、表达式和嵌套内容按实际源字节计入 compile work。每个文本/表达式片段和重新进入 parser 的表达式节点按普通 AST 规则计费；嵌套深度受 `max_syntax_nesting` 约束。
+
+文本片段复用普通字面量转义与 String 构造；插值复用 `str` 原生调用；片段连接复用字符串 `Add`。因此运行期转换、拼接、异常、GC 和销毁沿用已有公式，不新增隐藏的原生格式化调用。空 f-string 仍产生空 String。
+
+当前不支持转换符、调试 `=` 和格式说明符；这些形式在编译期明确报 `syntax_error`，不进入后续格式化路径。
+
 ### 字符串方法
 
 `strip/lstrip/rstrip`、`split/splitlines`、`join`、`find`、`replace`、`partition/rpartition` 是封闭的位置参数方法。属性绑定和调用复用普通 Function、Cell 与 CALL，不增加独立的方法值或 receiver 通道。每个方法任务收入口 1；所有结果字符串、结果容器和查找整数统一进入创建批次、Trace、增量 GC 与 abort。

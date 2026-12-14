@@ -14,6 +14,7 @@ pub mod exception;
 pub mod float;
 pub mod float_parse;
 pub mod float_render;
+mod fstring;
 pub mod function;
 pub mod gc;
 pub mod heap;

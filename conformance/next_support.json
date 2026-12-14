@@ -222,7 +222,15 @@
     "string_replace_empty_needle_and_large_count",
     "string_join_accepts_closed_iterable_sources",
     "string_method_missing_argument_is_arity_error",
-    "string_empty_split_separator_is_type_error"
+    "string_empty_split_separator_is_type_error",
+    "fstring_empty_literal_and_escaped_braces",
+    "fstring_interpolation_uses_str_and_multiple_parts",
+    "fstring_expressions_and_adjacent_strings",
+    "fstring_escaped_braces_around_interpolation",
+    "fstring_multiline_and_nested_literals",
+    "fstring_closure_names_resolve_normally",
+    "fstring_interpolations_evaluate_once_left_to_right",
+    "fstring_expression_error_restores_exception_flow"
   ],
   "unsupported": {}
 }
