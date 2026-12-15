@@ -579,6 +579,13 @@ impl VmRunJob {
                 if self
                     .execution
                     .as_ref()
+                    .is_some_and(|execution| execution.paused())
+                {
+                    self.settle_state = VmState::Paused;
+                    self.begin_output(meter)?;
+                } else if self
+                    .execution
+                    .as_ref()
                     .is_some_and(|execution| execution.waiting_input())
                 {
                     self.settle_state = VmState::WaitingInput;

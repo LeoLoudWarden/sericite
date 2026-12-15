@@ -10,8 +10,9 @@ ROOT = Path(__file__).resolve().parent.parent
 REFERENCE_SRC = ROOT / "sericite-0.23.1" / "src"
 sys.path.insert(0, str(REFERENCE_SRC))
 
-from sericite import SericiteEngine
 from sericite.errors import SericiteError
+
+from sericite import SericiteEngine
 
 
 def execute(case: dict[str, Any]) -> dict[str, Any]:

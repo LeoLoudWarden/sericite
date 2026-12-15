@@ -8,6 +8,7 @@ use crate::arithmetic::{
 };
 use crate::compare::CompareJob;
 use crate::compiler::CompiledProgram;
+use crate::debug::DebugPosition;
 use crate::deep::{ContainsJob, DeepCompareJob};
 use crate::diagnostic::contract_violation;
 use crate::dict::{DictAccessJob, DictBuildJob};
@@ -433,6 +434,8 @@ pub struct RegisterVm {
     frame_depth: u32,
     trace: Vec<TraceFrame>,
     waiting_input: bool,
+    paused_breakpoint: Option<DebugPosition>,
+    terminal_error: Option<Error>,
     receipts: MeteredVec<AllocationReceipt>,
     instructions_retired: u64,
     done: bool,
@@ -573,6 +576,8 @@ impl RegisterVm {
             frame_depth: 1,
             trace,
             waiting_input: false,
+            paused_breakpoint: None,
+            terminal_error: None,
             receipts,
             instructions_retired: 0,
             done: false,
@@ -581,6 +586,26 @@ impl RegisterVm {
 
     pub fn instructions_retired(&self) -> u64 {
         self.instructions_retired
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused_breakpoint.is_some()
+    }
+
+    pub fn paused_position(&self) -> Option<&DebugPosition> {
+        self.paused_breakpoint.as_ref()
+    }
+
+    pub fn pause_at(&mut self, position: DebugPosition) {
+        self.paused_breakpoint = Some(position);
+    }
+
+    pub fn resume_from_pause(&mut self) -> Option<DebugPosition> {
+        self.paused_breakpoint.take()
+    }
+
+    pub fn terminal_error(&self) -> Option<&Error> {
+        self.terminal_error.as_ref()
     }
 
     pub fn frame_depth(&self) -> u32 {
@@ -2145,7 +2170,14 @@ impl RegisterVm {
         if let Some(current) = current_owned {
             meter.restore_program(current);
         }
-        self.release_retired_imports(meter)?;
+        let release_result = self.release_retired_imports(meter);
+        if let Err(error) = &result {
+            self.terminal_error = Some(error.clone());
+        }
+        if let Err(error) = &release_result {
+            self.terminal_error = Some(error.clone());
+        }
+        release_result?;
         result
     }
 
@@ -2158,6 +2190,9 @@ impl RegisterVm {
     ) -> Result<Progress<()>, Error> {
         if self.done {
             return Ok(Progress::Done(()));
+        }
+        if self.paused() {
+            return Ok(Progress::Continue);
         }
         if !self.home().state.borrow().alive {
             return Err(Error::new(

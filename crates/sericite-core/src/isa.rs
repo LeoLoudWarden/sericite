@@ -568,11 +568,20 @@ pub struct CodeUnit {
     pub handlers: Vec<ExceptionHandler>,
     pub error_scope_operands: Vec<u32>,
     pub source_lines: Vec<u32>,
+    pub statement_starts: Vec<u64>,
     pub live_registers: Vec<u64>,
     pub live_words: u32,
     pub register_count: u32,
     pub iterator_count: u32,
     pub error_count: u32,
+}
+
+impl CodeUnit {
+    pub fn is_statement_start(&self, pc: usize) -> bool {
+        self.statement_starts
+            .get(pc / 64)
+            .is_some_and(|word| word & (1_u64 << (pc % 64)) != 0)
+    }
 }
 
 #[derive(Debug)]

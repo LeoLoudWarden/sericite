@@ -3060,6 +3060,7 @@ struct CodeGenerator<'a, 'b> {
     capture_labels: Vec<Option<u32>>,
     in_function: bool,
     current_line: u32,
+    statement_pending: bool,
     error_scopes: Vec<u32>,
 }
 
@@ -3076,6 +3077,11 @@ impl CodeGenerator<'_, '_> {
         let index = self.code.instructions.len();
         self.code.instructions.push(instruction);
         self.code.source_lines.push(self.current_line);
+        if self.statement_pending {
+            let word = index / 64;
+            self.code.statement_starts[word] |= 1_u64 << (index % 64);
+            self.statement_pending = false;
+        }
         Ok(index)
     }
 
@@ -5275,6 +5281,7 @@ impl CodeGenerator<'_, '_> {
             capture_labels: Vec::new(),
             in_function: true,
             current_line: 0,
+            statement_pending: false,
             error_scopes: Vec::new(),
         };
         let generated = (|| {
@@ -5637,6 +5644,7 @@ impl CodeGenerator<'_, '_> {
 
     fn statement(&mut self, statement: &Statement) -> Result<(), Error> {
         self.current_line = statement.line;
+        self.statement_pending = true;
         match &statement.kind {
             StatementKind::ImportAddon(bindings) => {
                 for (exported, local) in bindings {
@@ -6762,6 +6770,7 @@ fn reserve_code(
         + nodes as u64 * NATIVE_ARGUMENT_BYTES
         + nodes as u64 * (size_of::<ContractOperand>() + size_of::<FieldOperand>()) as u64
         + instruction_capacity as u64 * 4
+        + instruction_capacity.div_ceil(64) as u64 * 8
         + nodes as u64 * size_of::<ExceptionHandler>() as u64
         + nodes as u64 * NATIVE_ARGUMENT_BYTES;
     let base = session.allocate_persistent(base_bytes)?;
@@ -6779,6 +6788,7 @@ fn reserve_code(
         handlers: Vec::new(),
         error_scope_operands: Vec::new(),
         source_lines: Vec::new(),
+        statement_starts: Vec::new(),
         live_registers: Vec::new(),
         live_words: 0,
         register_count: 0,
@@ -6804,9 +6814,20 @@ fn reserve_code(
             .source_lines
             .try_reserve_exact(instruction_capacity)
             .is_err()
+        || code
+            .statement_starts
+            .try_reserve_exact(instruction_capacity.div_ceil(64))
+            .is_err()
     {
         session.meter.release_scratch(base);
         return Err(Error::internal("code buffer allocation failed"));
+    }
+    for _ in 0..instruction_capacity.div_ceil(64) {
+        if let Err(error) = session.work(1) {
+            session.meter.release_scratch(base);
+            return Err(error);
+        }
+        code.statement_starts.push(0);
     }
     let actual = CODE_OVERHEAD_BYTES
         + code.instructions.capacity() as u64 * INSTRUCTION_BYTES
@@ -6821,7 +6842,8 @@ fn reserve_code(
         + code.field_operands.capacity() as u64 * size_of::<FieldOperand>() as u64
         + code.handlers.capacity() as u64 * size_of::<ExceptionHandler>() as u64
         + code.error_scope_operands.capacity() as u64 * NATIVE_ARGUMENT_BYTES
-        + code.source_lines.capacity() as u64 * 4;
+        + code.source_lines.capacity() as u64 * 4
+        + code.statement_starts.capacity() as u64 * 8;
     let mut receipts = vec![base];
     if actual > base_bytes {
         match session.allocate_persistent(actual - base_bytes) {
@@ -6866,6 +6888,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         capture_labels: Vec::new(),
         in_function: false,
         current_line: 0,
+        statement_pending: false,
         error_scopes: Vec::new(),
     };
     let generated = (|| {
@@ -7098,6 +7121,7 @@ mod liveness_tests {
             handlers: Vec::new(),
             error_scope_operands: Vec::new(),
             source_lines: vec![0; 3],
+            statement_starts: vec![0; 1],
             live_registers: Vec::new(),
             live_words: 0,
             register_count,

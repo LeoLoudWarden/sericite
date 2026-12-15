@@ -3,6 +3,7 @@ pub mod arithmetic;
 pub mod compare;
 pub mod compiler;
 pub mod conversion;
+pub mod debug;
 pub mod decimal;
 pub mod deep;
 pub mod diagnostic;

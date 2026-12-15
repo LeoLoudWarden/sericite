@@ -418,10 +418,9 @@ impl HostSession {
     pub fn resume(&mut self) -> Result<(), Error> {
         self.take_opening_error()?;
         while self.pending_host_call.is_none()
-            && self
-                .execution
-                .as_ref()
-                .is_some_and(|execution| !execution.is_done() && !execution.waiting_input())
+            && self.execution.as_ref().is_some_and(|execution| {
+                !execution.is_done() && !execution.waiting_input() && !execution.paused()
+            })
         {
             match self.step()? {
                 Progress::Continue => {}
