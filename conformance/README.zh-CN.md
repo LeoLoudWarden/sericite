@@ -29,7 +29,7 @@ python -m unittest discover -s conformance -p 'test_*.py'
 - `supported`：本轮必须在 WASM 新引擎上实际执行并通过；
 - `unsupported`：尚未实现的功能，值为封闭集合中的原因代码，不计入通过数，也不伪装成成功。原因分类和按公开手册组织的证据见[覆盖视图](coverage.zh-CN.md)。
 
-清单存在未知名字、重复分类、遗漏分类、空原因或未知原因代码时，运行器在执行前失败。新增共享用例后必须同步分类，因此不能用默认跳过悄悄扩大未验证范围。当前 `run_next.py` 只执行 `semantics/`；`governance/` 的符号化文档尚未由它解释，已实现的治理行为仍由 Rust 测试验证。
+清单存在未知名字、重复分类、遗漏分类、空原因或未知原因代码时，运行器在执行前失败。新增共享用例后必须同步分类，因此不能用默认跳过悄悄扩大未验证范围。当前 `run_next.py` 只执行 `semantics/`；`governance/` 的 13 个符号化场景不由它解释。每个场景必须在 [`governance_evidence.json`](governance_evidence.json) 中映射到实际 Rust/Python 测试，由 `test_governance_evidence.py` 校验场景无遗漏、引用文件存在且测试函数真实存在。标准 `cargo test` 与 Python unittest 负责执行这些证据，映射本身不把符号化目标计为独立通过。
 
 ## 语义用例格式
 
@@ -63,10 +63,10 @@ python -m unittest discover -s conformance -p 'test_*.py'
 
 ## 覆盖与变更
 
-[覆盖视图](coverage.zh-CN.md)按公开手册主题区分共享语义、Rust 治理证据、未实现和未充分迁移；通过数量不代表对应主题已经完整。
+[覆盖视图](coverage.zh-CN.md)按公开手册主题区分共享语义、Rust 治理证据、未实现和未充分迁移；[公开行为覆盖矩阵](public_coverage.zh-CN.md)逐项记录规范出处和待补组合；通过数量不代表对应主题已经完整。
 
 用例按语言主题分文件，优先覆盖公开手册、边界条件和跨 VM 行为，不迁移依赖 `_contexts`、旧 opcode、旧配额字段或旧成本数字的 Python 内部测试。
 
 新增语义时先更新规范，再添加共享用例并确认参考引擎通过。重定义宿主相关行为时，将共享用例保持在新旧都应有相同结果的部分，把新行为加入 `governance/`。
 
-治理文件同样使用 `format: 1`，并标记 `"target": "next"`。它们可以包含新配额字段和符号化断言；这些字段是明确的验收契约，不会在参考运行时被静默忽略，也不因 `run_next.py` 当前只处理共享语义用例而被视为已通过。
+治理文件同样使用 `format: 1`，并标记 `"target": "next"`。它们可以包含新配额字段和符号化断言，是明确的验收意图，不会在参考运行时被静默忽略，也不因 `run_next.py` 当前只处理共享语义用例而被视为已通过。3.33.4 起必须同步维护 `governance_evidence.json`；新增治理目标若还没有真实测试，应明确保留为未满足，而不是添加空映射或指向不相关测试。
