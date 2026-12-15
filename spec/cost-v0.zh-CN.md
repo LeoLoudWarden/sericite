@@ -226,7 +226,7 @@ ASCII 模式递归进入容器和字段名，按码点生成 `\\xHH`、`\\uHHHH`
 
 字符串格式支持任意 Unicode 标量 fill、`<`/`>`/`^`、宽度和码点精度。输出通过 TextRenderSink 逐码点写入，每个 UTF-8 字节计 work 1并按实际容量增长；不预付整段 bound。中间转换文本与格式化结果同时受 live 账约束。FormatJob 保存 spec 解析位置、内容游标、码点精度和左右填充余量，支持拒绝后续跑、Trace、abort 与增量销毁。
 
-浮点 presentation 及整数使用浮点 presentation 将在后续步骤接入；当前尚未实现的数值格式明确报 `type_error`。说明符语法错误和整数精度误用仍为 `conversion_error`，容器与 bool 不支持非空 spec。
+说明符语法错误和整数精度误用仍为 `conversion_error`，容器与 bool 不支持非空 spec。数值 presentation 必须与值类型匹配；整数可使用浮点 presentation，但不能使用字符串 presentation。
 
 ### 整数格式
 
@@ -235,6 +235,16 @@ IntegerFormatJob 支持 `b`、`c`、`d`、`o`、`x`、`X` 和默认十进制。�
 十进制分组每 3 位；`_` 的二/八/十六进制分组每 4 位。非十进制逗号分组、整数 `z`、整数精度以及 `c` 的符号/备用形式/分组均为 `conversion_error`。`c` 只接受有效 Unicode 标量，包括 NUL；负数、孤立代理和越界值被拒绝，不使用参考实现的代理内部表示。
 
 数值默认右对齐。零标志在未显式提供 fill 时把 fill 设为 `0`，无显式对齐时使用 `=`，填充位于符号和前缀之后；显式 fill 优先于零标志。普通左右/居中填充、数值 padding、分组游标和 Unicode 码点位置均保存在 Job 中，支持拒绝后续跑、Trace、abort 和逐片销毁。
+
+### 浮点格式
+
+FloatFormatJob 入口计 work 1，支持默认 shortest、`e/E`、`f/F`、`g/G` 和 `%`。默认 shortest 复用 FloatRenderJob；科学计数和 general 先用最短浮点文本或整数十进制文本确定十进制指数，再进行精确缩放。fixed、scientific、general 和 percent 共用 ScaledDecimalJob，不调用宿主格式函数，也不把任意精度整数 narrowing 为 binary64。浮点 `%` 先按 binary64 对输入乘 100，包括由此产生的无穷；整数 `%` 则直接按原整数值精确缩放。
+
+ScaledDecimalJob 入口计 work 1。binary64 的 mantissa 与二进制指数、任意精度整数的绝对值分别精确转为 BigInt 分子/分母；十进制幂按实际乘 5 的次数逐步构造，二进制对齐复用 ShiftJob，商余复用 DivModJob。余数翻倍和分母比较复用 Shift/Compare Job，严格大于、小于及相等时的末位奇偶共同实现 round-to-nearest/ties-to-even；需要进位时复用 BigIntAddJob。
+
+科学计数和 general 在首次缩放后若数字多于有效位数，再以负 scale 二次舍入；只有二次结果溢出到更高十进制数量级时提升指数。前导 9 且二次结果为 10 的幂也按溢出处理。`#` 保留小数点和 general 尾随零，否则 general 在实际生成内容后移除尾随零；`z` 把输入负零或舍入后为零的负值归一为无符号零。浮点逗号分组每 3 位，下划线分组为 `conversion_error`。指数至少两位，非有限值使用固定的 `inf/nan` 或大写形式。
+
+DecimalText、最短文本、舍入 BigInt、内容缓冲和结果 String 同时计入各自实际 live 账；内容每生成一个字节计 work 1，写入 TextRenderSink 时每字节再计 1，填充和符号同样按实际输出计费。任务保存缩放、二次舍入、数字游标、指数、分组与 padding 状态；子任务创建只在可重入准备阶段发生，任何状态变更前先完成对应 work 收费。正常完成、abort、任意前缀销毁和反复拒绝恢复均不得重复输出、遗失进位或遗留临时对象。
 
 ### 字符串方法
 

@@ -1033,7 +1033,7 @@ enum NativePhase {
     DictAccess(DictAccessJob),
     Text(Box<StringMethodJob>),
     Render(ValueRenderJob),
-    Format(FormatJob),
+    Format(Box<FormatJob>),
     Conversion(Box<ConversionJob>),
     Wrap(WrapJob),
     Unwrap(UnwrapJob),
@@ -1771,7 +1771,7 @@ impl NativeCallJob {
                     .as_string()
                     .ok_or_else(|| Error::internal("format spec must be a string"))?;
                 Ok(Self {
-                    phase: NativePhase::Format(FormatJob::new(value, spec, meter)?),
+                    phase: NativePhase::Format(Box::new(FormatJob::new(value, spec, meter)?)),
                     finished: false,
                     waiting_input: false,
                     workspace_override: None,

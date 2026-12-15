@@ -9,7 +9,7 @@
 | 子系统 | 当前状态 | 主要边界 |
 |---|---|---|
 | 编译与寄存器执行 | 自有 lexer/parser、Unicode 16.0.0 XID 标识符、三引号/续行/完整基础转义、条件表达式、f-string 与动态 spec、CodeUnit、显式 continuation、函数帧和异常展开已接入 | 部分内建尚未接入；嵌套编译可计费中止，但尚未提升为外部可恢复 continuation |
-| 数值与文本 | 任意精度整数、binary64、自有解析/渲染、严格 Unicode 标量字符串及十个封闭 str 方法已接入；f-string 支持嵌套、转换、调试、动态 spec、字符串格式，以及整数 b/c/d/o/x/X、符号、前缀、分组、对齐和零填充 | 浮点 presentation 及整数使用浮点 presentation 尚未接入；`c` 按新规则拒绝孤立代理和越界标量 |
+| 数值与文本 | 任意精度整数、binary64、自有解析/渲染、严格 Unicode 标量字符串及十个封闭 str 方法已接入；f-string 支持嵌套、转换、调试、动态 spec、字符串格式、整数 b/c/d/o/x/X，以及浮点 e/E/f/F/g/G/%、精确舍入、符号、分组、对齐和零填充；整数可直接使用浮点 presentation | `c` 按新规则拒绝孤立代理和越界标量 |
 | 容器与深语义 | list/tuple/dict、任意精度 `range`、迭代、解构、推导式、深比较和安全渲染已接入；list/tuple 方法与 dict keys/values/items/get/pop 已接入 | NaN dict 键当前明确拒绝，不模拟参考实现的键身份特例 |
 | 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；文件/包绝对与相对导入、完整循环链、独立环境、成功缓存及跨 VM 脱敏与配额治理已接入 |
 | 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入；VM/VFS 原生方法以普通函数值绑定 receiver，直接调用、保存、授予和销毁共用 CALL | Home 与 output writer 跨 exec 保持；调试尚未接入 |
@@ -86,8 +86,7 @@
 
 按后续实现顺序，优先处理：
 
-1. f-string 的浮点格式化，以及整数使用浮点 presentation；
-2. 单步、断点、快照与观察；
-3. 宿主 output 回调等完整嵌入接口。
+1. 单步、断点、快照与观察；
+2. 宿主 output 回调等完整嵌入接口。
 
 这份列表描述当前开发顺序，不改变[语义基线](semantics.zh-CN.md)已经确定的目标行为。

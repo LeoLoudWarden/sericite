@@ -14,7 +14,7 @@
 | 主题 | 共享语义证据 | 主要 Rust 治理证据 | 当前缺口 |
 |---|---|---|---|
 | 标量、整数和浮点 | `minimal_integer_execution`、`values_and_operators`、`scalar_truthiness_and_comparison`、`floats_and_numeric_conversion` | 精确 work/内存边界、确定性对照、长运算中止和清理 | 当前清单无未支持项，但旧数值测试仍未全量迁移 |
-| 基础字符串与词法 | `basic_strings` 含 Unicode 标识符、三引号、十六进制/八进制转义和续行；`builtins_and_methods` 覆盖全部十个 str 方法；`fstrings_basic` 与 `fstrings_conversions` 覆盖插值、转换、调试形式、嵌套和相邻字符串 | 固定 XID 样本、原始拼写不归一化、CR/CRLF、多行行号、非法标量清理、精确 compile work、拼接和比较；方法覆盖精确 work、结构与文本限额、逐片 GC、嵌套 VM 和任意前缀销毁；ASCII 转换覆盖展开限额、字段名和共享引用 | 整数与浮点 presentation |
+| 基础字符串与词法 | `basic_strings` 含 Unicode 标识符、三引号、十六进制/八进制转义和续行；`builtins_and_methods` 覆盖全部十个 str 方法；`fstrings_basic` 与 `fstrings_conversions` 覆盖插值、转换、调试形式、嵌套和相邻字符串 | 固定 XID 样本、原始拼写不归一化、CR/CRLF、多行行号、非法标量清理、精确 compile work、拼接和比较；方法覆盖精确 work、结构与文本限额、逐片 GC、嵌套 VM 和任意前缀销毁；ASCII 转换覆盖展开限额、字段名和共享引用 | 当前清单无未支持项，旧词法边界仍需持续迁移 |
 | 控制流 | `basic_control_flow`、`control_flow`，含条件表达式只执行选中分支 | 跳转修补、循环配额和退休指令；条件表达式覆盖优先级、异常、精确 work、逐指令 GC 和前缀销毁 | 当前清单无未支持项，旧控制流边界仍需持续迁移 |
 | list / tuple | `sequences` 及深语义用例，含结构搜索和默认参数共享列表 | 容量、浅拷贝、切片、部分结果释放和 GC；方法覆盖绑定 receiver、精确 work、变更原子性、逐片 GC 和前缀销毁 | 当前清单无未支持项，旧序列与方法边界仍需持续迁移 |
 | dict | `dictionaries`、`deep_semantics`，含 keys/values/items 插入顺序 | 碰撞、增量扩容、探针成本和循环回收；方法覆盖浅快照、default、删除碰撞链、精确 work、变更原子性、逐片 GC 和前缀销毁 | 当前清单无未支持项；NaN dict 键明确拒绝 |
@@ -28,13 +28,13 @@
 | 文件、目录和分离 VFS | `vfs_*` 系列 | 准备—提交、递归操作、失败所有权、账户净迁移和每片 GC | 宿主侧完整 VFS 句柄 API 不在当前共享语料中 |
 | 模块与包 | `modules` 中 7 个用例均已支持 | `absolute_imports` 覆盖基础缓存、别名和独立 globals；`package_imports` 覆盖嵌套包、点号绑定、from 导出优先与子模块回退、逗号恢复和解析冲突；`relative_imports` 覆盖相对导入、包初始化子加载、入口根和定义 Home；`module_lifecycle` 覆盖完整循环链、菱形缓存、跨 exec、输入挂起、writer/帧限额失败和嵌套销毁；`cross_vm_imports` 覆盖独立世界、定义 Home、foreign 脱敏、配额、入口根和逐片 GC；`import_test` 覆盖失败重试与父子引用 | 模块主题已收口；宿主 FFI 见独立主题 |
 | 通用内建和值方法 | 构造、转换、`range`、list/tuple/dict/str 方法、`str/repr` 等覆盖 | 对应长操作和错误路径有 Rust 测试 | 当前共享清单无未支持项，旧方法的完整参数矩阵仍需持续迁移 |
-| f-string 与格式化 | `fstrings_basic`、`fstrings_conversions`、`fstrings_format_strings` 与 `fstrings_format_integers` 的 37 个用例由新旧引擎共同执行，覆盖插值、转换、调试、动态 spec、字符串格式和整数格式 | Rust 覆盖结构化扫描、精确 work/文本边界、ASCII 展开、宽度增长、整数符号/前缀/分组、字符值域、逐片 GC、前缀销毁及反复拒绝恢复 | 浮点 presentation，以及整数使用浮点 presentation |
+| f-string 与格式化 | `fstrings_basic`、`fstrings_conversions`、`fstrings_format_strings`、`fstrings_format_integers` 与 `fstrings_format_floats` 的 46 个用例由新旧引擎共同执行，覆盖插值、转换、调试、动态 spec、字符串、整数和浮点格式 | Rust 覆盖结构化扫描、精确 work/文本边界、ASCII 展开、宽度增长、整数符号/前缀/分组、字符值域、精确有理数舍入、二次舍入进位、极小浮点和任意精度整数、逐片 GC、前缀销毁及反复拒绝恢复 | 当前清单无未支持项，旧格式边界仍需持续迁移 |
 | 单步、断点、快照与观察 | 尚无共享 JSON 覆盖 | 现有 GC/销毁测试不等于调试接口证据 | 公开调试与观察语义尚未实现 |
 | 宿主 FFI / addon | `vm_and_vfs` 的授予函数共享用例已支持 | Rust 覆盖定义环境、闭包与重复授予、caller/home 路由、跨 exec、诊断脱敏、销毁和逐片 GC；`host_calls` 覆盖 SCV1 往返、HostCall 等待与恢复、错误 ID 和待处理销毁；Python 覆盖自动注册与调用、嵌套值与大整数、独立副本、转授/exec、契约与宿主异常、BaseException 和重入 | 宿主 output/input 回调和完整宿主 VFS 句柄 API |
 
 ## 当前未支持原因
 
-当前 `unsupported` 为空，共享清单中的 258 个用例全部由新引擎实际执行。后续新增暂不支持用例时，必须使用明确原因代码并在此同步记录；不能把未执行的用例列为 supported。
+当前 `unsupported` 为空，共享清单中的 267 个用例全部由新引擎实际执行。后续新增暂不支持用例时，必须使用明确原因代码并在此同步记录；不能把未执行的用例列为 supported。
 
 ## 如何更新
 

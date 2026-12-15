@@ -853,6 +853,7 @@ enum PowerPhase {
     Scan,
     StartSquare { bit: u32 },
     Multiply,
+    RetryMultiply { square: bool, bit: u32 },
     Done,
 }
 
@@ -944,6 +945,12 @@ impl BigIntPowerJob {
         if self.finished {
             return Err(Error::internal("bigint power job has already finished"));
         }
+        if let PowerPhase::RetryMultiply { square, bit } = self.phase {
+            let job = BigIntMultiplyJob::new(self.result, self.base, context)?;
+            self.pending = Some(PendingPowerMultiply { job, square, bit });
+            self.phase = PowerPhase::Multiply;
+            return Ok(Progress::Continue);
+        }
         if matches!(self.phase, PowerPhase::Multiply) {
             let pending = self
                 .pending
@@ -954,12 +961,22 @@ impl BigIntPowerJob {
                 context.release(self.result)?;
                 self.result = output;
                 if pending.square && pending.bit == 1 {
-                    let job = BigIntMultiplyJob::new(self.result, self.base, context)?;
-                    self.pending = Some(PendingPowerMultiply {
-                        job,
-                        square: false,
-                        bit: 0,
-                    });
+                    match BigIntMultiplyJob::new(self.result, self.base, context) {
+                        Ok(job) => {
+                            self.pending = Some(PendingPowerMultiply {
+                                job,
+                                square: false,
+                                bit: 0,
+                            });
+                        }
+                        Err(error) => {
+                            self.phase = PowerPhase::RetryMultiply {
+                                square: pending.square,
+                                bit: pending.bit,
+                            };
+                            return Err(error);
+                        }
+                    }
                 } else {
                     self.phase = PowerPhase::Scan;
                 }
@@ -990,7 +1007,7 @@ impl BigIntPowerJob {
                 self.phase = PowerPhase::Multiply;
                 Ok(Progress::Continue)
             }
-            PowerPhase::Multiply => unreachable!(),
+            PowerPhase::Multiply | PowerPhase::RetryMultiply { .. } => unreachable!(),
             PowerPhase::Done => {
                 self.finished = true;
                 Ok(Progress::Done(self.result))

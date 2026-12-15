@@ -258,7 +258,16 @@
     "fstring_integer_z_is_invalid",
     "fstring_nondecimal_comma_grouping_is_invalid",
     "fstring_character_sign_is_invalid",
-    "fstring_integer_string_presentation_is_type_error"
+    "fstring_integer_string_presentation_is_type_error",
+    "fstring_float_precision_scientific_general_and_percent",
+    "fstring_integer_can_use_float_presentation_types",
+    "fstring_float_uppercase_and_special_values",
+    "fstring_float_comma_grouping",
+    "fstring_float_signed_zero_and_z",
+    "fstring_general_alternate_preserves_decimal_and_zeroes",
+    "fstring_dynamic_width_precision_and_float_type",
+    "fstring_float_rounding_carry_subnormal_and_integer_zeroes",
+    "fstring_float_underscore_grouping_is_invalid"
   ],
   "unsupported": {}
 }

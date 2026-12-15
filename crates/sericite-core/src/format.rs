@@ -1,5 +1,6 @@
 use crate::accounting::Meter;
 use crate::error::Error;
+use crate::format_float::FloatFormatJob;
 use crate::format_integer::IntegerFormatJob;
 use crate::format_spec::{FormatSpec, SpecParser};
 use crate::heap::{Handle, decode_codepoint};
@@ -13,6 +14,7 @@ enum OutputPhase {
     Parse,
     Convert,
     Integer,
+    Float,
     Left,
     Content,
     Right,
@@ -29,6 +31,7 @@ pub struct FormatJob {
     phase: OutputPhase,
     conversion: Option<PrintJob>,
     integer: Option<IntegerFormatJob>,
+    float: Option<FloatFormatJob>,
     content_position: usize,
     content_remaining: u64,
     padding_remaining: u64,
@@ -49,6 +52,7 @@ impl FormatJob {
             phase: OutputPhase::Parse,
             conversion: None,
             integer: None,
+            float: None,
             content_position: 0,
             content_remaining: 0,
             padding_remaining: 0,
@@ -67,7 +71,22 @@ impl FormatJob {
         let presentation = spec.presentation;
         match value {
             Value::BigInt(_) => {
-                if !matches!(presentation, 0 | b'b' | b'c' | b'd' | b'o' | b'x' | b'X') {
+                if !matches!(
+                    presentation,
+                    0 | b'b'
+                        | b'c'
+                        | b'd'
+                        | b'o'
+                        | b'x'
+                        | b'X'
+                        | b'e'
+                        | b'E'
+                        | b'f'
+                        | b'F'
+                        | b'g'
+                        | b'G'
+                        | b'%'
+                ) {
                     return Err(Self::unsupported(value));
                 }
                 if spec.precision.is_some()
@@ -108,7 +127,13 @@ impl FormatJob {
         let string = self.value.as_string();
         if string.is_none() {
             Self::validate_numeric(self.value, self.parsed)?;
-            if let Value::BigInt(input) = self.value {
+            let integer_presentation = matches!(
+                self.parsed.presentation,
+                0 | b'b' | b'c' | b'd' | b'o' | b'x' | b'X'
+            );
+            if let Value::BigInt(input) = self.value
+                && integer_presentation
+            {
                 let sink = std::mem::take(&mut self.sink);
                 self.integer = Some(IntegerFormatJob::with_sink(
                     input,
@@ -119,7 +144,15 @@ impl FormatJob {
                 self.phase = OutputPhase::Integer;
                 return Ok(());
             }
-            return Err(Self::unsupported(self.value));
+            let sink = std::mem::take(&mut self.sink);
+            self.float = Some(FloatFormatJob::with_sink(
+                self.value,
+                self.parsed,
+                sink,
+                meter,
+            )?);
+            self.phase = OutputPhase::Float;
+            return Ok(());
         }
         Self::validate_string(self.parsed)?;
         let string = meter.string(string.unwrap())?;
@@ -180,6 +213,9 @@ impl FormatJob {
         if let Some(job) = self.integer.take() {
             job.abort(meter)?;
         }
+        if let Some(job) = self.float.take() {
+            job.abort(meter)?;
+        }
         self.sink.abort(meter)
     }
 
@@ -228,6 +264,17 @@ impl FormatJob {
                 }
                 Ok(Progress::Continue)
             }
+            OutputPhase::Float => {
+                let job = self
+                    .float
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("float format job is missing"))?;
+                if let Progress::Done(handle) = job.step(meter)? {
+                    self.finished = true;
+                    return Ok(Progress::Done(handle));
+                }
+                Ok(Progress::Continue)
+            }
             OutputPhase::Left | OutputPhase::Right => {
                 if self.padding_remaining == 0 {
                     self.phase = if self.phase == OutputPhase::Left {
@@ -268,6 +315,7 @@ impl Trace for FormatJob {
         self.sink.trace_handles(visitor);
         self.conversion.trace_handles(visitor);
         self.integer.trace_handles(visitor);
+        self.float.trace_handles(visitor);
     }
 }
 

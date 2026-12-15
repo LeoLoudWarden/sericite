@@ -55,30 +55,41 @@ impl FloatText {
 enum RenderPhase {
     Start,
     SetupR(BigIntShiftJob),
+    PrepareSetupS,
     SetupS(BigIntShiftJob),
+    PrepareSetupMinus,
     SetupMinus(BigIntShiftJob),
+    PrepareSetupPlus,
     SetupPlus(BigIntShiftJob),
     NormalizeLess(CompareJob),
     NormalizeDecision { less: bool },
     NormalizeRestart,
     NormalizeR(BigIntMultiplyJob),
+    PrepareNormalizeMinus,
     NormalizeMinus(BigIntMultiplyJob),
+    PrepareNormalizePlus,
     NormalizePlus(BigIntMultiplyJob),
     NormalizeHighMultiply(BigIntMultiplyJob),
+    PrepareNormalizeHighCompare,
     NormalizeHighCompare(CompareJob),
     PrepareDigit,
     DigitMultiply(BigIntMultiplyJob),
+    PrepareDigitDivide,
     DigitDivide(BigIntDivModJob),
+    PrepareDigitLow,
     DigitLow(CompareJob),
     PrepareHighAdd,
     DigitHighAdd(BigIntAddJob),
+    PrepareDigitHighCompare,
     DigitHighCompare(CompareJob),
     PrepareMidShift,
     DigitMidShift(BigIntShiftJob),
+    PrepareDigitMidGreater,
     DigitMidGreater(CompareJob),
     PrepareMidLess,
     DigitMidLess(CompareJob),
     DigitScaleMinus(BigIntMultiplyJob),
+    PrepareDigitScalePlus,
     DigitScalePlus(BigIntMultiplyJob),
     Carry,
     CarryExisting,
@@ -340,10 +351,21 @@ impl FloatRenderJob {
             RenderPhase::NormalizeLess(_)
             | RenderPhase::NormalizeDecision { .. }
             | RenderPhase::NormalizeRestart
+            | RenderPhase::PrepareSetupS
+            | RenderPhase::PrepareSetupMinus
+            | RenderPhase::PrepareSetupPlus
+            | RenderPhase::PrepareNormalizeMinus
+            | RenderPhase::PrepareNormalizePlus
+            | RenderPhase::PrepareNormalizeHighCompare
             | RenderPhase::PrepareDigit
+            | RenderPhase::PrepareDigitDivide
+            | RenderPhase::PrepareDigitLow
             | RenderPhase::PrepareHighAdd
+            | RenderPhase::PrepareDigitHighCompare
             | RenderPhase::PrepareMidShift
+            | RenderPhase::PrepareDigitMidGreater
             | RenderPhase::PrepareMidLess
+            | RenderPhase::PrepareDigitScalePlus
             | RenderPhase::NormalizeHighCompare(_)
             | RenderPhase::DigitLow(_)
             | RenderPhase::DigitHighCompare(_)
@@ -461,11 +483,21 @@ impl FloatRenderJob {
                 self.shift_s = shift_s;
                 self.shift_minus = shift_minus;
                 self.shift_plus = shift_plus;
-                self.source_r = Some(Self::constant(r, context)?);
-                self.source_s = Some(Self::constant(s, context)?);
-                self.source_minus = Some(Self::constant(minus, context)?);
-                self.source_plus = Some(Self::constant(plus, context)?);
-                self.ten = Some(Self::constant(10, context)?);
+                if self.source_r.is_none() {
+                    self.source_r = Some(Self::constant(r, context)?);
+                }
+                if self.source_s.is_none() {
+                    self.source_s = Some(Self::constant(s, context)?);
+                }
+                if self.source_minus.is_none() {
+                    self.source_minus = Some(Self::constant(minus, context)?);
+                }
+                if self.source_plus.is_none() {
+                    self.source_plus = Some(Self::constant(plus, context)?);
+                }
+                if self.ten.is_none() {
+                    self.ten = Some(Self::constant(10, context)?);
+                }
                 let job = BigIntShiftJob::new(self.source_r.unwrap(), shift_r, true, context)?;
                 self.phase = RenderPhase::SetupR(job);
                 Ok(Progress::Continue)
@@ -473,56 +505,57 @@ impl FloatRenderJob {
             RenderPhase::SetupR(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     self.r = Some(value);
                     Self::release(&mut self.source_r, context)?;
-                    let job =
-                        BigIntShiftJob::new(self.source_s.unwrap(), self.shift_s, true, context)?;
-                    self.phase = RenderPhase::SetupS(job);
+                    self.phase = RenderPhase::PrepareSetupS;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareSetupS => {
+                let job = BigIntShiftJob::new(self.source_s.unwrap(), self.shift_s, true, context)?;
+                self.phase = RenderPhase::SetupS(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::SetupS(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     self.s = Some(value);
                     Self::release(&mut self.source_s, context)?;
-                    let job = BigIntShiftJob::new(
-                        self.source_minus.unwrap(),
-                        self.shift_minus,
-                        true,
-                        context,
-                    )?;
-                    self.phase = RenderPhase::SetupMinus(job);
+                    self.phase = RenderPhase::PrepareSetupMinus;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareSetupMinus => {
+                let job = BigIntShiftJob::new(
+                    self.source_minus.unwrap(),
+                    self.shift_minus,
+                    true,
+                    context,
+                )?;
+                self.phase = RenderPhase::SetupMinus(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::SetupMinus(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     self.minus = Some(value);
                     Self::release(&mut self.source_minus, context)?;
-                    let job = BigIntShiftJob::new(
-                        self.source_plus.unwrap(),
-                        self.shift_plus,
-                        true,
-                        context,
-                    )?;
-                    self.phase = RenderPhase::SetupPlus(job);
+                    self.phase = RenderPhase::PrepareSetupPlus;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareSetupPlus => {
+                let job =
+                    BigIntShiftJob::new(self.source_plus.unwrap(), self.shift_plus, true, context)?;
+                self.phase = RenderPhase::SetupPlus(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::SetupPlus(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     self.plus = Some(value);
                     Self::release(&mut self.source_plus, context)?;
-                    let job =
-                        Self::compare(self.r.unwrap(), self.s.unwrap(), CompareOp::Less, context)?;
-                    self.phase = RenderPhase::NormalizeLess(job);
+                    self.phase = RenderPhase::NormalizeRestart;
                     Ok(Progress::Continue)
                 }
             },
@@ -535,7 +568,6 @@ impl FloatRenderJob {
             },
             RenderPhase::NormalizeDecision { less } => {
                 let less = *less;
-                self.phase = RenderPhase::Done;
                 if less {
                     let job = BigIntMultiplyJob::new(self.r.unwrap(), self.ten.unwrap(), context)?;
                     self.phase = RenderPhase::NormalizeR(job);
@@ -548,48 +580,56 @@ impl FloatRenderJob {
             RenderPhase::NormalizeR(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     Self::replace(&mut self.r, value, context)?;
-                    let job =
-                        BigIntMultiplyJob::new(self.minus.unwrap(), self.ten.unwrap(), context)?;
-                    self.phase = RenderPhase::NormalizeMinus(job);
+                    self.phase = RenderPhase::PrepareNormalizeMinus;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareNormalizeMinus => {
+                let job = BigIntMultiplyJob::new(self.minus.unwrap(), self.ten.unwrap(), context)?;
+                self.phase = RenderPhase::NormalizeMinus(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::NormalizeMinus(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     Self::replace(&mut self.minus, value, context)?;
-                    let job =
-                        BigIntMultiplyJob::new(self.plus.unwrap(), self.ten.unwrap(), context)?;
-                    self.phase = RenderPhase::NormalizePlus(job);
+                    self.phase = RenderPhase::PrepareNormalizePlus;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareNormalizePlus => {
+                let job = BigIntMultiplyJob::new(self.plus.unwrap(), self.ten.unwrap(), context)?;
+                self.phase = RenderPhase::NormalizePlus(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::NormalizePlus(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     Self::replace(&mut self.plus, value, context)?;
                     self.decimal_adjustment += 1;
-                    let job =
-                        Self::compare(self.r.unwrap(), self.s.unwrap(), CompareOp::Less, context)?;
-                    self.phase = RenderPhase::NormalizeLess(job);
+                    self.phase = RenderPhase::NormalizeRestart;
                     Ok(Progress::Continue)
                 }
             },
             RenderPhase::NormalizeHighMultiply(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     self.auxiliary = Some(value);
-                    let job =
-                        Self::compare(self.r.unwrap(), value, CompareOp::GreaterEqual, context)?;
-                    self.phase = RenderPhase::NormalizeHighCompare(job);
+                    self.phase = RenderPhase::PrepareNormalizeHighCompare;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareNormalizeHighCompare => {
+                let job = Self::compare(
+                    self.r.unwrap(),
+                    self.auxiliary.unwrap(),
+                    CompareOp::GreaterEqual,
+                    context,
+                )?;
+                self.phase = RenderPhase::NormalizeHighCompare(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::NormalizeHighCompare(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(high) => {
@@ -619,18 +659,24 @@ impl FloatRenderJob {
             RenderPhase::DigitMultiply(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     self.auxiliary = Some(value);
-                    let job = BigIntDivModJob::with_remainder(value, self.s.unwrap(), context)?;
-                    self.phase = RenderPhase::DigitDivide(job);
+                    self.phase = RenderPhase::PrepareDigitDivide;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareDigitDivide => {
+                let job = BigIntDivModJob::with_remainder(
+                    self.auxiliary.unwrap(),
+                    self.s.unwrap(),
+                    context,
+                )?;
+                self.phase = RenderPhase::DigitDivide(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::DigitDivide(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(quotient) => {
                     let remainder = job.take_remainder().unwrap();
-                    self.phase = RenderPhase::Done;
                     self.digit = context
                         .bigint(quotient)?
                         .limbs
@@ -640,16 +686,20 @@ impl FloatRenderJob {
                     Self::release(&mut self.auxiliary, context)?;
                     Self::replace(&mut self.r, remainder, context)?;
                     context.release(quotient)?;
-                    let op = if self.even {
-                        CompareOp::LessEqual
-                    } else {
-                        CompareOp::Less
-                    };
-                    let job = Self::compare(self.r.unwrap(), self.minus.unwrap(), op, context)?;
-                    self.phase = RenderPhase::DigitLow(job);
+                    self.phase = RenderPhase::PrepareDigitLow;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareDigitLow => {
+                let op = if self.even {
+                    CompareOp::LessEqual
+                } else {
+                    CompareOp::Less
+                };
+                let job = Self::compare(self.r.unwrap(), self.minus.unwrap(), op, context)?;
+                self.phase = RenderPhase::DigitLow(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::DigitLow(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(low) => {
@@ -667,18 +717,21 @@ impl FloatRenderJob {
             RenderPhase::DigitHighAdd(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     self.auxiliary = Some(value);
-                    let op = if self.even {
-                        CompareOp::GreaterEqual
-                    } else {
-                        CompareOp::Greater
-                    };
-                    let job = Self::compare(value, self.s.unwrap(), op, context)?;
-                    self.phase = RenderPhase::DigitHighCompare(job);
+                    self.phase = RenderPhase::PrepareDigitHighCompare;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareDigitHighCompare => {
+                let op = if self.even {
+                    CompareOp::GreaterEqual
+                } else {
+                    CompareOp::Greater
+                };
+                let job = Self::compare(self.auxiliary.unwrap(), self.s.unwrap(), op, context)?;
+                self.phase = RenderPhase::DigitHighCompare(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::DigitHighCompare(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(high) => {
@@ -704,13 +757,21 @@ impl FloatRenderJob {
             RenderPhase::DigitMidShift(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     self.auxiliary = Some(value);
-                    let job = Self::compare(value, self.s.unwrap(), CompareOp::Greater, context)?;
-                    self.phase = RenderPhase::DigitMidGreater(job);
+                    self.phase = RenderPhase::PrepareDigitMidGreater;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareDigitMidGreater => {
+                let job = Self::compare(
+                    self.auxiliary.unwrap(),
+                    self.s.unwrap(),
+                    CompareOp::Greater,
+                    context,
+                )?;
+                self.phase = RenderPhase::DigitMidGreater(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::DigitMidGreater(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(greater) => {
@@ -748,24 +809,26 @@ impl FloatRenderJob {
             RenderPhase::DigitScaleMinus(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     Self::replace(&mut self.minus, value, context)?;
-                    let job =
-                        BigIntMultiplyJob::new(self.plus.unwrap(), self.ten.unwrap(), context)?;
-                    self.phase = RenderPhase::DigitScalePlus(job);
+                    self.phase = RenderPhase::PrepareDigitScalePlus;
                     Ok(Progress::Continue)
                 }
             },
+            RenderPhase::PrepareDigitScalePlus => {
+                let job = BigIntMultiplyJob::new(self.plus.unwrap(), self.ten.unwrap(), context)?;
+                self.phase = RenderPhase::DigitScalePlus(job);
+                Ok(Progress::Continue)
+            }
             RenderPhase::DigitScalePlus(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
-                    self.phase = RenderPhase::Done;
                     Self::replace(&mut self.plus, value, context)?;
-                    self.start_digit(context)?;
+                    self.phase = RenderPhase::PrepareDigit;
                     Ok(Progress::Continue)
                 }
             },
             RenderPhase::Carry => {
+                context.work(1)?;
                 if self.round_up {
                     self.digit += 1;
                 }
@@ -773,7 +836,7 @@ impl FloatRenderJob {
                 if overflow {
                     self.digit = 0;
                 }
-                self.append_digit(context)?;
+                self.digits.as_mut().unwrap().bytes.push(self.digit);
                 if overflow {
                     self.carry_index = self.digits.as_ref().unwrap().bytes.len() - 2;
                     self.phase = RenderPhase::CarryExisting;
@@ -818,6 +881,12 @@ impl FloatRenderJob {
                         &mut self.s,
                         &mut self.minus,
                         &mut self.plus,
+                        &mut self.source_r,
+                        &mut self.source_s,
+                        &mut self.source_minus,
+                        &mut self.source_plus,
+                        &mut self.auxiliary,
+                        &mut self.quotient,
                         &mut self.ten,
                     ] {
                         Self::release(slot, context)?;
@@ -917,10 +986,21 @@ impl crate::trace::Trace for FloatRenderJob {
             RenderPhase::Start
             | RenderPhase::NormalizeDecision { .. }
             | RenderPhase::NormalizeRestart
+            | RenderPhase::PrepareSetupS
+            | RenderPhase::PrepareSetupMinus
+            | RenderPhase::PrepareSetupPlus
+            | RenderPhase::PrepareNormalizeMinus
+            | RenderPhase::PrepareNormalizePlus
+            | RenderPhase::PrepareNormalizeHighCompare
             | RenderPhase::PrepareDigit
+            | RenderPhase::PrepareDigitDivide
+            | RenderPhase::PrepareDigitLow
             | RenderPhase::PrepareHighAdd
+            | RenderPhase::PrepareDigitHighCompare
             | RenderPhase::PrepareMidShift
+            | RenderPhase::PrepareDigitMidGreater
             | RenderPhase::PrepareMidLess
+            | RenderPhase::PrepareDigitScalePlus
             | RenderPhase::Carry
             | RenderPhase::CarryExisting
             | RenderPhase::AppendAndContinue
@@ -929,5 +1009,68 @@ impl crate::trace::Trace for FloatRenderJob {
             | RenderPhase::Special { .. }
             | RenderPhase::Done => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::FloatRenderJob;
+    use crate::Kernel;
+    use crate::accounting::ResourceLimits;
+    use crate::compiler::CompileLimits;
+    use crate::error::ResourceKind;
+    use crate::job::Progress;
+    use crate::vm::RegisterVm;
+
+    #[test]
+    fn denied_float_render_resumes_without_leaking_temporary_slots() {
+        let unlimited = ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        };
+        let mut kernel = Kernel::new(unlimited);
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, "value = 3.14159\n", CompileLimits::default())
+            .unwrap();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        vm.run(&program, &mut meter).unwrap();
+        let value = vm.register(&program, "value").unwrap().as_float().unwrap();
+        let mut job = FloatRenderJob::new(value, &mut meter).unwrap();
+        let mut resume = false;
+        loop {
+            let work = meter.account_work(root).unwrap();
+            let live = meter.live_heap_bytes(root).unwrap();
+            meter.ledger.set_limits_for_test(
+                root,
+                ResourceLimits {
+                    max_work: if resume { None } else { Some(work) },
+                    max_live_heap_bytes: if resume { u64::MAX } else { live },
+                    ..unlimited
+                },
+            );
+            match job.step_with(&mut meter) {
+                Ok(Progress::Done(text)) => {
+                    meter.ledger.set_limits_for_test(root, unlimited);
+                    assert_eq!(text.as_bytes(), b"3.14159");
+                    text.dispose(&mut meter);
+                    break;
+                }
+                Ok(Progress::Continue) => resume = false,
+                Err(error) => {
+                    assert!(matches!(
+                        error.resource,
+                        Some(ResourceKind::Work | ResourceKind::LiveHeapBytes)
+                    ));
+                    resume = true;
+                }
+            }
+            meter.ledger.set_limits_for_test(root, unlimited);
+        }
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0, "job={job:?}");
     }
 }
