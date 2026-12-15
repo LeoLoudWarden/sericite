@@ -610,3 +610,11 @@ CodeUnit 使用与指令对齐的语句入口 bitset。每 64 条指令使用一
 脚本快照先把执行现场转为 `SnapshotInput`，再逐值生成 `Snapshot`。执行器被临时取出期间不改变 PC 或寄存器；快照输入和任务 continuation 进入 Trace，完成后不持有目标对象图。
 
 将 `SafeValue` 物化为脚本 dict/list/record 时，每个节点、字符串字节、序列槽、dict 表槽和真实哈希探针另行计费。任一子值、表初始化或写入失败时，释放已创建的子值与容器。快照 work 字段直接来自目标账户，不使用旧 `instruction_count` 的混合口径。
+
+## 单步执行
+
+`step_instruction()` 从当前 continuation 继续驱动，直到 `instructions_retired` 恰好增加 1；等待、暂停、错误和终态只返回快照，不重复执行。恢复一条指令不重复收取其基础成本，长指令仍按原 continuation 的逐片规则计费。
+
+`step()` 记录起始帧深度和是否已退休指令，在同一或更浅帧深度遇到显式语句入口时停止。函数内部语句和断点可以影响停止位置，但不会把函数内第一条语句错误地当成根语句结束。单步返回 Snapshot，而不是 stdout。
+
+脚本 `snapshot()` 对尚未初始化的目标只创建执行器和 Home 配置，不推进 PC。Error、ResourceExhausted、Paused 和 Terminated 直接读取既有现场，不经过可运行入口。每次 snapshot 与后续 step 都恢复目标 execution、workspace 和状态，禁止因临时取出执行器而丢失现场。

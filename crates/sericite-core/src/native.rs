@@ -147,7 +147,32 @@ impl VmSnapshotJob {
                 "VM snapshot is unavailable in the current state",
             ));
         }
-        let input = meter.snapshot_vm(target)?;
+        if matches!(
+            state,
+            VmState::Paused | VmState::Error | VmState::ResourceExhausted | VmState::Terminated
+        ) {
+            let input = meter.snapshot_vm(target)?;
+            return Ok(Self {
+                target,
+                job: Some(SnapshotJob::new(input)),
+                output: None,
+            });
+        }
+        let state = meter.vm(target)?.state();
+        let run = VmRunJob::with_resume(target, false, meter)?;
+        let program = run
+            .program
+            .ok_or_else(|| Error::internal("VM snapshot program is missing"))?;
+        let execution = run
+            .execution
+            .ok_or_else(|| Error::internal("VM execution is missing"))?;
+        let id = program;
+        let program = meter.take_program(id)?;
+        let result = execution.snapshot(&program, meter);
+        meter.restore_program(program);
+        let settle = meter.finish_vm_run(target, id, Some(execution), run.workspace, state);
+        let input = result?;
+        settle?;
         Ok(Self {
             target,
             job: Some(SnapshotJob::new(input)),
@@ -189,7 +214,7 @@ impl Trace for VmSnapshotJob {
 
 #[derive(Debug)]
 enum VmDriveJob {
-    Run(VmRunJob),
+    Run(Box<VmRunJob>),
     Stdout(VmStdoutJob),
 }
 
@@ -198,7 +223,7 @@ impl VmDriveJob {
         if meter.vm(target)?.state() == VmState::Terminated {
             Ok(Self::Stdout(VmStdoutJob::new(target, meter)?))
         } else {
-            Ok(Self::Run(VmRunJob::new(target, meter)?))
+            Ok(Self::Run(Box::new(VmRunJob::new(target, meter)?)))
         }
     }
 
@@ -375,6 +400,13 @@ impl Trace for VmRunInputsJob {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VmDrive {
+    Run,
+    Step,
+    StepInstruction,
+}
+
 #[derive(Debug)]
 struct VmRunJob {
     target: Handle,
@@ -387,10 +419,16 @@ struct VmRunJob {
     output_offset: usize,
     settle_state: VmState,
     host_call: Option<HostCallView>,
+    drive: VmDrive,
+    snapshot: Option<SnapshotJob>,
 }
 
 impl VmRunJob {
     fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        Self::with_resume(target, true, meter)
+    }
+
+    fn with_resume(target: Handle, resume: bool, meter: &mut Meter<'_>) -> Result<Self, Error> {
         let parts = meter.begin_vm_run(target)?;
         let program = parts.program;
         let execution = parts.execution;
@@ -403,6 +441,9 @@ impl VmRunJob {
         let mut execution = match execution {
             Some(mut execution) => {
                 execution.set_buffer_output(buffer_output);
+                if resume && execution.paused() {
+                    execution.resume_from_pause();
+                }
                 execution.restore_input(input);
                 Some(execution)
             }
@@ -455,6 +496,8 @@ impl VmRunJob {
             output_offset: 0,
             settle_state: VmState::Done,
             host_call: None,
+            drive: VmDrive::Run,
+            snapshot: None,
         })
     }
 
@@ -480,7 +523,21 @@ impl VmRunJob {
             output_offset,
             settle_state: VmState::Done,
             host_call: None,
+            drive: VmDrive::Run,
+            snapshot: None,
         }
+    }
+
+    fn new_debug(target: Handle, drive: VmDrive, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        let mut job = Self::new(target, meter)?;
+        job.drive = drive;
+        job.settle_state = VmState::Ready;
+        if let Some(execution) = job.execution.as_deref_mut()
+            && execution.paused()
+        {
+            execution.resume_from_pause();
+        }
+        Ok(job)
     }
 
     fn host_call(&self) -> Option<HostCallView> {
@@ -540,6 +597,66 @@ impl VmRunJob {
                 Err(error)
             }
         }
+    }
+
+    fn begin_debug_snapshot(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        self.settle_state = if self
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.paused())
+        {
+            VmState::Paused
+        } else if self
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.waiting_input())
+        {
+            VmState::WaitingInput
+        } else if self
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.is_done())
+        {
+            VmState::Done
+        } else {
+            VmState::Ready
+        };
+        let id = self
+            .program
+            .ok_or_else(|| Error::internal("VM debug program is missing"))?;
+        let program = meter.take_program(id)?;
+        let input = self
+            .execution
+            .as_ref()
+            .ok_or_else(|| Error::internal("VM execution is missing"))?
+            .snapshot(&program, meter);
+        meter.restore_program(program);
+        self.snapshot = Some(SnapshotJob::new(input?));
+        Ok(())
+    }
+
+    fn step_snapshot(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        let result = (|| {
+            let job = self
+                .snapshot
+                .as_mut()
+                .ok_or_else(|| Error::internal("VM snapshot job is missing"))?;
+            if let Progress::Done(snapshot) = job.step(meter)? {
+                let output = snapshot.into_value(meter)?;
+                self.snapshot = None;
+                self.settle(meter, self.settle_state)?;
+                return Ok(Progress::Done(output));
+            }
+            Ok(Progress::Continue)
+        })();
+        if let Err(error) = result {
+            if let Some(output) = self.output.take() {
+                meter.release(output)?;
+            }
+            self.settle(meter, VmState::Error)?;
+            return Err(error);
+        }
+        result
     }
 
     fn step_output(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
@@ -604,6 +721,9 @@ impl VmRunJob {
         caller: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<Value>, Error> {
+        if self.snapshot.is_some() {
+            return self.step_snapshot(meter);
+        }
         if self.reader.is_some() {
             return self.step_output(meter);
         }
@@ -617,10 +737,26 @@ impl VmRunJob {
                 .as_mut()
                 .ok_or_else(|| Error::internal("VM execution is missing"))?;
             if let Some(program) = caller.get(id) {
-                execution.step_with_context(program, Some(caller), meter)
+                match self.drive {
+                    VmDrive::Run => execution.step_with_context(program, Some(caller), meter),
+                    VmDrive::Step => {
+                        execution.step_statement_debug_with_context(program, Some(caller), meter)
+                    }
+                    VmDrive::StepInstruction => {
+                        execution.step_instruction_debug_with_context(program, Some(caller), meter)
+                    }
+                }
             } else {
                 let program = meter.take_program(id)?;
-                let progress = execution.step_with_context(&program, Some(caller), meter);
+                let progress = match self.drive {
+                    VmDrive::Run => execution.step_with_context(&program, Some(caller), meter),
+                    VmDrive::Step => {
+                        execution.step_statement_debug_with_context(&program, Some(caller), meter)
+                    }
+                    VmDrive::StepInstruction => {
+                        execution.step_instruction_debug_with_context(&program, Some(caller), meter)
+                    }
+                };
                 meter.restore_program(program);
                 progress
             }
@@ -654,7 +790,11 @@ impl VmRunJob {
                 Ok(Progress::Continue)
             }
             Ok(Progress::Done(())) => {
-                self.begin_output(meter)?;
+                if self.drive == VmDrive::Run {
+                    self.begin_output(meter)?;
+                } else {
+                    self.begin_debug_snapshot(meter)?;
+                }
                 Ok(Progress::Continue)
             }
             Err(mut error) => {
@@ -2216,6 +2356,14 @@ impl NativeCallJob {
         let phase = match method {
             NativeMethod::VmStdout => NativePhase::ReadVmStdout(VmStdoutJob::new(target, meter)?),
             NativeMethod::VmSnapshot => NativePhase::SnapshotVm(VmSnapshotJob::new(target, meter)?),
+            NativeMethod::VmStep => {
+                NativePhase::RunVm(VmRunJob::new_debug(target, VmDrive::Step, meter)?)
+            }
+            NativeMethod::VmStepInstruction => NativePhase::RunVm(VmRunJob::new_debug(
+                target,
+                VmDrive::StepInstruction,
+                meter,
+            )?),
             NativeMethod::VmTakeFs => NativePhase::TakeVm { target },
             NativeMethod::VmRun | NativeMethod::VmFeedInput => unreachable!(),
             NativeMethod::VmTerminate => NativePhase::TerminateVm { target },

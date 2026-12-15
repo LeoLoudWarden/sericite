@@ -2253,6 +2253,70 @@ impl RegisterVm {
         self.step_with_context(program, None, meter)
     }
 
+    pub fn step_instruction_debug_with_context(
+        &mut self,
+        program: &CompiledProgram,
+        parent: Option<&ProgramContext<'_>>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        if self.done || self.paused() || self.waiting_input || self.terminal_error.is_some() {
+            return Ok(Progress::Done(()));
+        }
+        let before = self.instructions_retired;
+        while self.instructions_retired == before
+            && !self.done
+            && !self.paused()
+            && !self.waiting_input
+            && self.terminal_error.is_none()
+        {
+            self.step_with_context(program, parent, meter)?;
+        }
+        Ok(Progress::Done(()))
+    }
+
+    fn at_statement_start(
+        &self,
+        fallback: &CompiledProgram,
+        meter: &Meter<'_>,
+    ) -> Result<bool, Error> {
+        if self.pending.is_some() || self.unwinding.is_some() {
+            return Ok(false);
+        }
+        let program = if self.code.home() == fallback.identity() {
+            fallback
+        } else {
+            meter.programs.get(self.code.home())?
+        };
+        Ok(Self::code_for(program, self.code)?.is_statement_start(self.pc))
+    }
+
+    pub fn step_statement_debug_with_context(
+        &mut self,
+        program: &CompiledProgram,
+        parent: Option<&ProgramContext<'_>>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        if self.done || self.paused() || self.waiting_input || self.terminal_error.is_some() {
+            return Ok(Progress::Done(()));
+        }
+        let start_depth = self.frame_depth;
+        let mut executed = false;
+        loop {
+            if executed
+                && self.frame_depth <= start_depth
+                && self.at_statement_start(program, meter)?
+            {
+                return Ok(Progress::Done(()));
+            }
+            if self.done || self.paused() || self.waiting_input || self.terminal_error.is_some() {
+                return Ok(Progress::Done(()));
+            }
+            let before = self.instructions_retired;
+            self.step_with_context(program, parent, meter)?;
+            executed |= self.instructions_retired > before;
+        }
+    }
+
     fn release_retired_imports(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         if self
             .unwinding

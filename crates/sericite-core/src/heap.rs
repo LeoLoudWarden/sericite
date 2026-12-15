@@ -172,6 +172,10 @@ impl VmObject {
         self.buffer_output
     }
 
+    pub fn has_execution(&self) -> bool {
+        self.execution.is_some()
+    }
+
     pub fn home_handle(&self) -> Option<Handle> {
         self.execution.as_deref().map(RegisterVm::home_handle)
     }

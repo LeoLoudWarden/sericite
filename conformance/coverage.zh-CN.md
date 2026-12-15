@@ -29,7 +29,7 @@
 | 模块与包 | `modules` 中 7 个用例均已支持 | `absolute_imports` 覆盖基础缓存、别名和独立 globals；`package_imports` 覆盖嵌套包、点号绑定、from 导出优先与子模块回退、逗号恢复和解析冲突；`relative_imports` 覆盖相对导入、包初始化子加载、入口根和定义 Home；`module_lifecycle` 覆盖完整循环链、菱形缓存、跨 exec、输入挂起、writer/帧限额失败和嵌套销毁；`cross_vm_imports` 覆盖独立世界、定义 Home、foreign 脱敏、配额、入口根和逐片 GC；`import_test` 覆盖失败重试与父子引用 | 模块主题已收口；宿主 FFI 见独立主题 |
 | 通用内建和值方法 | 构造、转换、`range`、list/tuple/dict/str 方法、`str/repr` 等覆盖 | 对应长操作和错误路径有 Rust 测试 | 当前共享清单无未支持项，旧方法的完整参数矩阵仍需持续迁移 |
 | f-string 与格式化 | `fstrings_basic`、`fstrings_conversions`、`fstrings_format_strings`、`fstrings_format_integers` 与 `fstrings_format_floats` 的 46 个用例由新旧引擎共同执行，覆盖插值、转换、调试、动态 spec、字符串、整数和浮点格式 | Rust 覆盖结构化扫描、精确 work/文本边界、ASCII 展开、宽度增长、整数符号/前缀/分组、字符值域、精确有理数舍入、二次舍入进位、极小浮点和任意精度整数、逐片 GC、前缀销毁及反复拒绝恢复 | 当前清单无未支持项，旧格式边界仍需持续迁移 |
-| 单步、断点、快照与观察 | 脚本 `snapshot()` 已由新引擎真实执行，覆盖状态、locals、目标错误和安全值 | `snapshots` 覆盖真实字段、循环占位、跨 VM 脱敏后的目标错误和物化失败清理 | 单步、断点与观察尚未实现；宿主快照编码尚未接入 |
+| 单步、断点、快照与观察 | 脚本 `step()`、`step_instruction()`、`snapshot()` 已由新引擎真实执行，覆盖长指令退休、函数边界、状态、locals、目标错误和安全值 | `debug_steps`、`snapshots` 覆盖首次初始化、反复 snapshot/step、真实字段、循环占位、跨 VM 脱敏和物化失败清理 | 断点管理与观察尚未实现；宿主快照编码尚未接入 |
 | 宿主 FFI / addon | `vm_and_vfs` 的授予函数共享用例已支持 | Rust 覆盖定义环境、闭包与重复授予、caller/home 路由、跨 exec、诊断脱敏、销毁和逐片 GC；`host_calls` 覆盖 SCV1 往返、HostCall 等待与恢复、错误 ID 和待处理销毁；Python 覆盖自动注册与调用、嵌套值与大整数、独立副本、转授/exec、契约与宿主异常、BaseException 和重入 | 宿主 output/input 回调和完整宿主 VFS 句柄 API |
 
 ## 当前未支持原因

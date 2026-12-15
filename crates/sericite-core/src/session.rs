@@ -449,6 +449,11 @@ impl HostSession {
 
     pub fn resume(&mut self) -> Result<(), Error> {
         self.take_opening_error()?;
+        if let Some(execution) = self.execution.as_mut()
+            && execution.paused()
+        {
+            execution.resume_from_pause();
+        }
         while self.pending_host_call.is_none()
             && self.execution.as_ref().is_some_and(|execution| {
                 !execution.is_done() && !execution.waiting_input() && !execution.paused()
@@ -482,6 +487,45 @@ impl HostSession {
         };
         let value = self.kernel.bigint(result)?;
         Ok(Some((value.to_hex(), value.bit_length())))
+    }
+
+    pub fn step_instruction_debug(&mut self) -> Result<SnapshotInput, Error> {
+        self.debug_step(false)
+    }
+
+    pub fn step_statement_debug(&mut self) -> Result<SnapshotInput, Error> {
+        self.debug_step(true)
+    }
+
+    fn debug_step(&mut self, statement: bool) -> Result<SnapshotInput, Error> {
+        self.take_opening_error()?;
+        if self.pending_host_call.is_none()
+            && let Some(execution) = self.execution.as_mut()
+        {
+            if execution.paused() {
+                execution.resume_from_pause();
+            }
+            let route = self.kernel.route(&[self.account])?;
+            let mut meter = self.kernel.meter(route);
+            let id = self
+                .program
+                .ok_or_else(|| Error::internal("host session program is missing"))?;
+            let program = meter.take_program(id)?;
+            let result = if statement {
+                execution.step_statement_debug_with_context(&program, None, &mut meter)
+            } else {
+                execution.step_instruction_debug_with_context(&program, None, &mut meter)
+            };
+            meter.restore_program(program);
+            if let Some(call) = execution.host_call() {
+                self.pending_host_call = Some(call);
+            }
+            if let Err(error) = result {
+                self.failed = true;
+                return Err(error);
+            }
+        }
+        self.snapshot()
     }
 
     pub fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
