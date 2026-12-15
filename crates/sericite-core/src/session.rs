@@ -8,6 +8,7 @@ use crate::home::HomeReference;
 use crate::job::Progress;
 use crate::module::ModuleMetadata;
 use crate::program::ProgramId;
+use crate::snapshot::{ErrorSnapshot, SnapshotInput, SnapshotState};
 use crate::unicode_identifiers::is_identifier_text;
 use crate::value::Value;
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
@@ -365,6 +366,37 @@ impl HostSession {
             waiting_input: execution.is_some_and(RegisterVm::waiting_input),
             failed: self.failed || self.opening_error.is_some(),
             host_call: self.pending_host_call.clone(),
+        })
+    }
+
+    pub fn snapshot(&mut self) -> Result<SnapshotInput, Error> {
+        if let Some(execution) = &self.execution {
+            let id = self
+                .program
+                .ok_or_else(|| Error::internal("host session program is missing"))?;
+            let route = self.kernel.route(&[self.account])?;
+            let mut meter = self.kernel.meter(route);
+            let program = meter.take_program(id)?;
+            let result = execution.snapshot(&program, &mut meter);
+            meter.restore_program(program);
+            return result;
+        }
+        let error = self.opening_error.as_ref().map(|error| ErrorSnapshot {
+            kind: error.kind,
+            message: error.text().to_owned(),
+            line: error.frames.last().and_then(|frame| frame.line),
+            column: None,
+            frames: error.frames.as_ref().clone(),
+        });
+        Ok(SnapshotInput {
+            state: SnapshotState::Error,
+            last_line: None,
+            next_line: None,
+            locals: Vec::new(),
+            stdout: String::new(),
+            error,
+            breakpoint: None,
+            work: self.kernel.account(self.account)?.work_used(),
         })
     }
 

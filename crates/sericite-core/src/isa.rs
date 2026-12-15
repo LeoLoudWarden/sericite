@@ -71,6 +71,7 @@ pub enum NativeMethod {
     VmRun,
     VmExec,
     VmFeedInput,
+    VmSnapshot,
     VmStdout,
     VmTerminate,
     VmDispose,
@@ -116,6 +117,7 @@ impl NativeMethod {
                 "run" => Self::VmRun,
                 "exec" => Self::VmExec,
                 "feed_input" => Self::VmFeedInput,
+                "snapshot" => Self::VmSnapshot,
                 "stdout" => Self::VmStdout,
                 "terminate" => Self::VmTerminate,
                 "dispose" => Self::VmDispose,
@@ -178,7 +180,11 @@ impl NativeMethod {
             Self::VmRun => &["inputs"],
             Self::VmFeedInput => &["value"],
             Self::VmExec => &["source"],
-            Self::VmTerminate | Self::VmDispose | Self::VmTakeFs | Self::VmStdout => &[],
+            Self::VmTerminate
+            | Self::VmDispose
+            | Self::VmTakeFs
+            | Self::VmStdout
+            | Self::VmSnapshot => &[],
             Self::VfsReadFile
             | Self::VfsDeleteFile
             | Self::VfsMakeDir

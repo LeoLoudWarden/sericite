@@ -20,6 +20,7 @@ use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::range::RangeJob;
 use crate::record::{UnwrapJob, WrapJob};
 use crate::sequence::{ListAppendJob, ListPopJob};
+use crate::snapshot::SnapshotJob;
 use crate::text_method::StringMethodJob;
 use crate::trace::Trace;
 use crate::unicode_identifiers::is_identifier_text;
@@ -123,6 +124,65 @@ impl VmStdoutJob {
 impl Trace for VmStdoutJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug)]
+struct VmSnapshotJob {
+    target: Handle,
+    job: Option<SnapshotJob>,
+    output: Option<Value>,
+}
+
+impl VmSnapshotJob {
+    fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        let state = meter.vm(target)?.state();
+        if matches!(
+            state,
+            VmState::Running | VmState::Disposed | VmState::Allocated
+        ) {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM snapshot is unavailable in the current state",
+            ));
+        }
+        let input = meter.snapshot_vm(target)?;
+        Ok(Self {
+            target,
+            job: Some(SnapshotJob::new(input)),
+            output: None,
+        })
+    }
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if let Some(output) = self.output {
+            return Ok(Progress::Done(output));
+        }
+        let job = self
+            .job
+            .as_mut()
+            .ok_or_else(|| Error::internal("VM snapshot job is missing"))?;
+        if let Progress::Done(snapshot) = job.step(meter)? {
+            self.output = Some(snapshot.into_value(meter)?);
+            self.job = None;
+        }
+        Ok(Progress::Continue)
+    }
+    fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(value) = self.output
+            && let Some(handle) = value.as_handle()
+        {
+            return meter.release(handle);
+        }
+        Ok(())
+    }
+}
+
+impl Trace for VmSnapshotJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.job.trace_handles(visitor);
         self.output.trace_handles(visitor);
     }
 }
@@ -1023,6 +1083,7 @@ enum NativePhase {
     RunVm(VmRunJob),
     RunVmInputs(VmRunInputsJob),
     ReadVmStdout(VmStdoutJob),
+    SnapshotVm(VmSnapshotJob),
     ExecVm(VmExecJob),
     WorkspaceQuery(WorkspaceQueryJob),
     WorkspaceMutation(WorkspaceMutationJob),
@@ -2154,6 +2215,7 @@ impl NativeCallJob {
             .ok_or_else(|| Error::type_error("native method requires a VM handle"))?;
         let phase = match method {
             NativeMethod::VmStdout => NativePhase::ReadVmStdout(VmStdoutJob::new(target, meter)?),
+            NativeMethod::VmSnapshot => NativePhase::SnapshotVm(VmSnapshotJob::new(target, meter)?),
             NativeMethod::VmTakeFs => NativePhase::TakeVm { target },
             NativeMethod::VmRun | NativeMethod::VmFeedInput => unreachable!(),
             NativeMethod::VmTerminate => NativePhase::TerminateVm { target },
@@ -2289,6 +2351,7 @@ impl NativeCallJob {
             NativePhase::RunVm(job) => job.abort(meter),
             NativePhase::RunVmInputs(job) => job.abort(meter),
             NativePhase::ReadVmStdout(job) => job.abort(meter),
+            NativePhase::SnapshotVm(job) => job.abort(meter),
             NativePhase::ExecVm(mut job) => job.abort(meter),
             NativePhase::WorkspaceQuery(job) => job.abort(meter),
             NativePhase::WorkspaceMutation(job) => job.abort(meter),
@@ -2532,6 +2595,13 @@ impl NativeCallJob {
                 }
             },
             NativePhase::ReadVmStdout(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
+            NativePhase::SnapshotVm(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
@@ -2834,6 +2904,7 @@ impl NativeCallJob {
             NativePhase::RunVm(job) => job.trace_with(programs, visitor),
             NativePhase::RunVmInputs(job) => job.trace_with(programs, visitor),
             NativePhase::ReadVmStdout(job) => job.trace_handles(visitor),
+            NativePhase::SnapshotVm(job) => job.trace_handles(visitor),
             NativePhase::ExecVm(job) => job.trace_with(programs, visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),

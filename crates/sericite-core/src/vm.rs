@@ -36,6 +36,7 @@ use crate::output::{PrintCallJob, VirtualStdout};
 use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::record::{AttributeJob, ContractCheckJob, SchemaBuildJob, resolve_contract};
 use crate::sequence::{IndexJob, ListAppendJob, SequenceJob, set_index};
+use crate::snapshot::{ErrorSnapshot, SnapshotInput, SnapshotState};
 use crate::text::StringConcatJob;
 use crate::trace::Trace;
 use crate::value::{Contract, ReturnPayload, Value};
@@ -436,6 +437,7 @@ pub struct RegisterVm {
     waiting_input: bool,
     paused_breakpoint: Option<DebugPosition>,
     terminal_error: Option<Error>,
+    last_line: Option<u32>,
     receipts: MeteredVec<AllocationReceipt>,
     instructions_retired: u64,
     done: bool,
@@ -578,6 +580,7 @@ impl RegisterVm {
             waiting_input: false,
             paused_breakpoint: None,
             terminal_error: None,
+            last_line: None,
             receipts,
             instructions_retired: 0,
             done: false,
@@ -606,6 +609,120 @@ impl RegisterVm {
 
     pub fn terminal_error(&self) -> Option<&Error> {
         self.terminal_error.as_ref()
+    }
+
+    pub fn last_line(&self) -> Option<u32> {
+        self.last_line
+    }
+
+    pub fn next_line(
+        &self,
+        fallback: &CompiledProgram,
+        meter: &Meter<'_>,
+    ) -> Result<Option<u32>, Error> {
+        if self.done || self.terminal_error.is_some() {
+            return Ok(None);
+        }
+        let program = if self.code.home() == fallback.identity() {
+            fallback
+        } else {
+            meter.programs.get(self.code.home())?
+        };
+        let unit = Self::code_for(program, self.code)?;
+        if self.foreign() {
+            return Ok(None);
+        }
+        Ok(unit
+            .source_lines
+            .get(self.pc)
+            .copied()
+            .and_then(|line| (line != 0).then_some(line)))
+    }
+
+    pub fn snapshot(
+        &self,
+        fallback: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<SnapshotInput, Error> {
+        let alive = self.home().state.borrow().alive;
+        let state = if !alive {
+            SnapshotState::Terminated
+        } else if self.done {
+            SnapshotState::Done
+        } else if self.paused() {
+            SnapshotState::Paused
+        } else if self.waiting_input {
+            SnapshotState::WaitingInput
+        } else if let Some(error) = &self.terminal_error {
+            if error.kind == ErrorKind::ResourceExhausted {
+                SnapshotState::ResourceExhausted
+            } else {
+                SnapshotState::Error
+            }
+        } else {
+            SnapshotState::Ready
+        };
+        let next_line = if matches!(
+            state,
+            SnapshotState::Ready | SnapshotState::WaitingInput | SnapshotState::Paused
+        ) {
+            self.next_line(fallback, meter)?
+        } else {
+            None
+        };
+        let program = if self.code.home() == fallback.identity() {
+            fallback
+        } else {
+            meter.programs.get(self.code.home())?
+        };
+        let unit = Self::code_for(program, self.code)?;
+        let mut locals = Vec::new();
+        let variables: Vec<(String, u32)> = unit
+            .variables
+            .iter()
+            .zip(unit.variable_registers.iter())
+            .map(|(name, register)| (name.clone(), *register))
+            .collect();
+        for (name, register) in variables {
+            if name.starts_with('$') {
+                continue;
+            }
+            meter.work(1)?;
+            let register_index = register as usize;
+            let value = if self.done {
+                self.home().state.borrow().module.binding(register)
+            } else if let Some(cell) = self.cells.get(register_index).copied() {
+                meter.cell(cell)?.value
+            } else {
+                self.registers.get(register_index).copied().flatten()
+            };
+            if let Some(value) = value {
+                locals.push((name.clone(), value));
+            }
+        }
+        let stdout = self.stdout().bytes();
+        for _ in 0..stdout.len() {
+            meter.work(1)?;
+        }
+        let error = self.terminal_error.as_ref().map(|error| ErrorSnapshot {
+            kind: error.kind,
+            message: error.text().to_owned(),
+            line: error.frames.last().and_then(|frame| frame.line),
+            column: None,
+            frames: error.frames.as_ref().clone(),
+        });
+        let account = self.home().state.borrow().account;
+        Ok(SnapshotInput {
+            state,
+            last_line: self.last_line,
+            next_line,
+            locals,
+            stdout: String::from_utf8(stdout)
+                .map_err(|_| Error::internal("VM stdout is not valid UTF-8"))?,
+            error,
+            breakpoint: self.paused_breakpoint.clone(),
+            work: meter.account_work(account)?,
+        })
     }
 
     pub fn frame_depth(&self) -> u32 {
@@ -1762,6 +1879,29 @@ impl RegisterVm {
         }
     }
 
+    fn frame_line(
+        code: FrameCode,
+        pc: usize,
+        fallback: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &Meter<'_>,
+    ) -> Result<Option<u32>, Error> {
+        let root = code.home();
+        let program = if root == fallback.identity() {
+            fallback
+        } else if let Some(program) = context.get(root) {
+            program
+        } else {
+            meter.programs.get(root)?
+        };
+        let unit = Self::code_for(program, code)?;
+        Ok(unit
+            .source_lines
+            .get(pc)
+            .copied()
+            .and_then(|line| (line != 0).then_some(line)))
+    }
+
     fn capture_frame(
         error: &mut Error,
         frame: &TraceFrame,
@@ -2218,10 +2358,17 @@ impl RegisterVm {
                 Err(error) => self.handle_runtime_error(error, meter),
             };
         }
-        match self.step_instruction(current, active, context, meter) {
+        let previous_code = self.code;
+        let previous_pc = self.pc;
+        let previous_retired = self.instructions_retired;
+        let result = match self.step_instruction(current, active, context, meter) {
             Err(error) => self.handle_runtime_error(error, meter),
             result => result,
+        };
+        if self.instructions_retired > previous_retired && !foreign {
+            self.last_line = Self::frame_line(previous_code, previous_pc, active, context, meter)?;
         }
+        result
     }
 
     fn step_instruction(

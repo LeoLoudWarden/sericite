@@ -602,3 +602,11 @@ WASM 请求使用长度前缀 UTF-8 文本、程序种类和文件数，完整�
 CodeUnit 使用与指令对齐的语句入口 bitset。每 64 条指令使用一个 `u64` word，容量按 `size_of::<u64>()` 计入 CodeUnit 收据，每个实际初始化 word 计 1 compile work。只有编译器开始发射一条语句的首条指令时才设置对应 bit；空行、注释和不发射指令的 `pass` 不占语句入口。
 
 暂停只保存当前断点位置，不移动 PC，不执行指令、异常展开或 finally，也不产生 work。恢复时一次性取回该位置，后续执行仍走统一 `step_resolved` 路径。执行器只在错误最终逃逸时保存目标终态诊断，已被脚本捕获的错误不写成终态错误。
+
+## 安全快照
+
+`SafeValueJob` 使用显式任务栈生成不含 Handle 的宿主中立 `SafeValue`。每个访问节点、整数字 limb、字符串字节、容器元素和显示渲染片分别计 work；深度超过 64 使用 `<max depth>`，节点超过 1000 使用 `<max nodes>`，循环或重复复合对象使用类型对应的占位符。记录字段按 schema 声明顺序复制，record 以 `<record>` 包装，函数、模块和 VM/VFS 句柄只保留显示文本。
+
+脚本快照先把执行现场转为 `SnapshotInput`，再逐值生成 `Snapshot`。执行器被临时取出期间不改变 PC 或寄存器；快照输入和任务 continuation 进入 Trace，完成后不持有目标对象图。
+
+将 `SafeValue` 物化为脚本 dict/list/record 时，每个节点、字符串字节、序列槽、dict 表槽和真实哈希探针另行计费。任一子值、表初始化或写入失败时，释放已创建的子值与容器。快照 work 字段直接来自目标账户，不使用旧 `instruction_count` 的混合口径。

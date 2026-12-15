@@ -14,6 +14,7 @@ use crate::module::{
 };
 use crate::output::VirtualStdout;
 use crate::program::{ProgramId, ProgramStore};
+use crate::snapshot::SnapshotInput;
 use crate::value::{SequenceKind, Value};
 #[cfg(test)]
 use crate::vfs::WORKSPACE_FILE_STORAGE_OVERHEAD_BYTES;
@@ -2970,6 +2971,23 @@ impl<'a> Meter<'a> {
         vm.workspace = Some(workspace);
         vm.state = state;
         Ok(())
+    }
+
+    pub fn snapshot_vm(&mut self, handle: Handle) -> Result<SnapshotInput, Error> {
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        let program = vm
+            .program
+            .ok_or_else(|| Error::internal("VM snapshot program is missing"))?;
+        let execution = vm
+            .execution
+            .take()
+            .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no execution state"))?;
+        let program = self.take_program(program)?;
+        let result = execution.snapshot(&program, self);
+        self.restore_program(program);
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        vm.execution = Some(execution);
+        result
     }
 
     pub fn take_vm_workspace(&mut self, handle: Handle) -> Result<Handle, Error> {

@@ -40,6 +40,7 @@ pub mod record;
 pub mod scaled_decimal;
 pub mod sequence;
 pub mod session;
+pub mod snapshot;
 pub mod text;
 pub mod text_method;
 pub mod trace;
