@@ -17,7 +17,7 @@ The reference directory remains unchanged by new engine development. Intentional
 - [Current implementation status](spec/status.zh-CN.md): available subsystems, VM/VFS interface matrices, and major gaps.
 - [Owned implementation specifications](spec/README.zh-CN.md): target semantics, resource governance, and the cost model.
 - [Accepted semantic differences](spec/differences.zh-CN.md): decisions and executable evidence for intentional differences from the reference engine.
-- [Conformance guide](conformance/README.zh-CN.md) and [coverage view](conformance/coverage.zh-CN.md): shared cases, execution rules, and evidence boundaries.
+- [Conformance guide](conformance/README.zh-CN.md), [coverage view](conformance/coverage.zh-CN.md), and [public behavior matrix](conformance/public_coverage.zh-CN.md): shared cases, execution rules, evidence, and remaining semantic gaps.
 - [Sericite 0.23.1 reference implementation](sericite-0.23.1/README.md): frozen Python source, manuals, tests, and historical release configuration.
 
 ## Verification

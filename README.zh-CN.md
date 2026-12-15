@@ -17,7 +17,7 @@ Sericite 是一门脚本语言及其执行引擎，围绕廉价、可任意嵌�
 - [当前实现状态](spec/status.zh-CN.md)：已接入子系统、VM/VFS 接口矩阵和主要缺口。
 - [自有实现规范](spec/README.zh-CN.md)：目标语义、资源治理和成本模型。
 - [已接受语义差异](spec/differences.zh-CN.md)：新旧行为的差异决定与逐项测试证据。
-- [一致性说明](conformance/README.zh-CN.md)与[覆盖视图](conformance/coverage.zh-CN.md)：共享用例、实际执行方式和覆盖边界。
+- [一致性说明](conformance/README.zh-CN.md)、[覆盖视图](conformance/coverage.zh-CN.md)与[公开行为覆盖矩阵](conformance/public_coverage.zh-CN.md)：共享用例、公开行为证据和收口缺口。
 - [Sericite 0.23.1 参考实现](sericite-0.23.1/README.zh-CN.md)：冻结的 Python 源码、手册、测试和历史发布配置。
 
 ## 验证

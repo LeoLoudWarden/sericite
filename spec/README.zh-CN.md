@@ -23,7 +23,7 @@
 3. [资源与编译契约](resources.zh-CN.md)：资源有哪些维度，费用由谁承担，失败如何提交。
 4. [v0 成本模型](cost-v0.zh-CN.md)：工作量使用什么单位，如何避免免费通道与重复收费。
 5. [当前实现状态](status.zh-CN.md)：哪些子系统和 VM/VFS 接口已经接入，当前还缺什么。
-6. [一致性说明](../conformance/README.zh-CN.md)与[覆盖视图](../conformance/coverage.zh-CN.md)：哪些用例实际执行，公开主题的覆盖边界在哪里。
+6. [一致性说明](../conformance/README.zh-CN.md)、[覆盖视图](../conformance/coverage.zh-CN.md)与[公开行为覆盖矩阵](../conformance/public_coverage.zh-CN.md)：哪些用例实际执行，公开主题的证据与缺口在哪里。
 
 规范正文定义目标行为；当前状态页描述实现事实；一致性用例是可执行示例，不能通过穷举测试替代正文。正文、参考实现和用例出现分歧时，必须显式记录决定，不得以“测试目前如此”代替设计判断。
 
