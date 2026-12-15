@@ -48,4 +48,6 @@ Hatchling 构建钩子会从当前 Rust 源码生成 WASM，并将它同时打�
 
 已提供实验性 `SericiteEngine` 和 `VMHandle`：共享 Module、每个引擎只有一个 root，支持创建、运行、输入、stdout、状态视图和销毁。ABI 输入与输出缓冲按需增长，不再受 64 KiB 限制。宿主调试接口 `snapshot()`、`step()`、`step_instruction()` 与断点管理使用版本化 SCS1 编码，快照仅含独立安全数据。
 
-Rust 核心已支持版本化 `SCV1` 值编码和 HostCall continuation：宿主函数沿用普通 addon 导入与参数收集，请求可挂起，匹配的响应解码后恢复。Python `create_root(addons=...)` 已支持自动注册与执行回调、参数和返回值深拷贝、跨 exec/转授、契约错误与不可捕获 `host_error`；`BaseException` 由宿主处理，同 VM 嵌套驱动会被拒绝。完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入。
+实验性 `SericiteObservation` 已接入：宿主可用 `engine.observe(sink)` 观察整棵 VM 树，接收创建、状态、输出、显式/GC 销毁事件，并通过 `poll()` 冲刷 GC tombstone、通过 `snapshot(vm_id)` 读取任意存活后代的只读现场。事件按引擎内单调序号投递，各会话使用独立深拷贝；sink 普通异常只关闭自身，回调重入被拒绝。完整宿主 VFS 句柄、宿主 output 回调、CLI 和 JS 宿主接口尚未接入。
+
+Rust 核心已支持版本化 `SCV1` 值编码和 HostCall continuation：宿主函数沿用普通 addon 导入与参数收集，请求可挂起，匹配的响应解码后恢复。Python `create_root(addons=...)` 已支持自动注册与执行回调、参数和返回值深拷贝、跨 exec/转授、契约错误与不可捕获 `host_error`；`BaseException` 由宿主处理，同 VM 嵌套驱动会被拒绝。

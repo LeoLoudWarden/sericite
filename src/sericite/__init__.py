@@ -4,7 +4,9 @@ __all__ = [
     "CompileLimits",
     "SericiteEngine",
     "SericiteError",
+    "SericiteEvent",
     "SericiteLimits",
+    "SericiteObservation",
     "SessionView",
     "VMHandle",
     "__version__",
@@ -24,6 +26,13 @@ def __getattr__(name: str) -> object:
         from ._limits import CompileLimits, SericiteLimits
 
         return {"CompileLimits": CompileLimits, "SericiteLimits": SericiteLimits}[name]
+    if name in {"SericiteEvent", "SericiteObservation"}:
+        from ._observation import SericiteEvent, SericiteObservation
+
+        return {
+            "SericiteEvent": SericiteEvent,
+            "SericiteObservation": SericiteObservation,
+        }[name]
     if name == "SericiteError":
         from ._errors import SericiteError
 

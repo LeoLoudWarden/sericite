@@ -61,9 +61,7 @@ fn deep_vm_tree_charges_every_disposed_object_and_finishes_cleanly() {
     let disposed: Vec<_> = events
         .iter()
         .filter_map(|event| match &event.data {
-            HostEventData::Disposed { reason, state } => {
-                Some((event.account_id, *reason, *state))
-            }
+            HostEventData::Disposed { reason, state } => Some((event.account_id, *reason, *state)),
             _ => None,
         })
         .collect();

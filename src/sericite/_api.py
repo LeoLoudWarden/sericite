@@ -6,7 +6,7 @@ from typing import Self
 
 from ._errors import ERROR_KINDS, SericiteError
 from ._limits import CompileLimits, SericiteLimits
-from ._observation import SericiteEvent, VmRegistry
+from ._observation import SericiteEvent, SericiteObservation, VmRegistry
 from ._wasm.codec import (
     ContractFailure,
     HostCall,
@@ -77,6 +77,7 @@ class VMHandle:
         return "ready"
 
     def _require_live(self) -> None:
+        self._engine._begin_operation()
         if self._disposed:
             raise SericiteError("VM has been disposed")
         if self._driving:
@@ -105,21 +106,32 @@ class VMHandle:
 
     def _drive(self) -> Result:
         while True:
-            result = self._host.resume_session()
-            if result.status != 26:
-                return self._update(result)
-            self._result = result
-            self._engine._dispatch_result(result)
-            call = decode_host_call(result.host_call)
-            try:
-                response = self._invoke(call)
-            except (TypeError, ValueError) as error:
-                response = encode_contract_failure(
-                    ContractFailure("addon_error", str(error))
-                )
-            completed = self._host.complete_host_call(call.call_id, response)
-            if completed.status != 0:
-                self._update(completed)
+            observed = self._engine._has_observations()
+            result = (
+                self._host.step_session() if observed else self._host.resume_session()
+            )
+            if result.status == 26:
+                self._result = result
+                self._engine._dispatch_result(result)
+                call = decode_host_call(result.host_call)
+                try:
+                    response = self._invoke(call)
+                except (TypeError, ValueError) as error:
+                    response = encode_contract_failure(
+                        ContractFailure("addon_error", str(error))
+                    )
+                completed = self._host.complete_host_call(call.call_id, response)
+                if completed.status != 0:
+                    self._update(completed)
+                continue
+            if (
+                observed
+                and result.status == 0
+                and not (result.done or result.waiting_input or result.paused)
+            ):
+                self._update(result)
+                continue
+            return self._update(result)
 
     def run(self, inputs: list[str] | tuple[str, ...] | None = None) -> str:
         self._require_live()
@@ -202,6 +214,7 @@ class VMHandle:
         )
 
     def dispose(self) -> None:
+        self._engine._begin_operation()
         if self._disposed:
             return
         self._disposed = True
@@ -247,6 +260,52 @@ class SericiteEngine:
         self._root: weakref.ref[VMHandle] | None = None
         self._registry = VmRegistry()
         self._pending_events = []
+        self._observations: list[SericiteObservation] = []
+        self._delivery_queue: list[SericiteEvent] = []
+        self._in_observation = False
+
+    def observe(self, sink: object) -> SericiteObservation:
+        self._begin_operation()
+        if not callable(sink):
+            raise SericiteError("observation sink must be callable", kind="type_error")
+        observation = SericiteObservation(self, sink)
+        self._observations.append(observation)
+        return observation
+
+    def _remove_observation(self, observation: SericiteObservation) -> None:
+        if observation in self._observations:
+            self._observations.remove(observation)
+
+    def _reject_observation_reentry(self) -> None:
+        if self._in_observation:
+            raise SericiteError(
+                "engine operations cannot reenter an observation sink",
+                kind="runtime_error",
+            )
+
+    def _begin_operation(self) -> None:
+        self._reject_observation_reentry()
+        self._flush_observations()
+
+    def _flush_observations(self) -> None:
+        while self._delivery_queue:
+            events = self._delivery_queue
+            self._delivery_queue = []
+            for event in events:
+                self._publish(event)
+
+    def _publish(self, event: SericiteEvent) -> None:
+        for observation in list(self._observations):
+            if observation.closed:
+                continue
+            self._in_observation = True
+            try:
+                observation._deliver(event)
+            finally:
+                self._in_observation = False
+
+    def _has_observations(self) -> bool:
+        return any(not observation.closed for observation in self._observations)
 
     def create_root(
         self,
@@ -260,6 +319,7 @@ class SericiteEngine:
         compile_limits: CompileLimits | None = None,
         buffer_output: bool = True,
     ) -> VMHandle:
+        self._begin_operation()
         if self._root is not None:
             raise SericiteError("this engine already has a root", kind="runtime_error")
         if (source is None) == (entry_file is None):
@@ -330,9 +390,16 @@ class SericiteEngine:
 
     def _dispatch_result(self, result: Result) -> None:
         for raw in result.events:
-            self._pending_events.append(self._registry.apply(raw))
+            event = self._registry.apply(raw)
+            self._pending_events.append(event)
+            if event.kind == "vm.disposed" and event.data["reason"] == "gc":
+                self._delivery_queue.append(event)
+            else:
+                self._publish(event)
 
     def _snapshot(self, vm_id: int) -> dict[str, object]:
+        if not self._in_observation:
+            self._flush_observations()
         if type(vm_id) is not int or vm_id < 0:
             raise SericiteError("VM id must be a non-negative int", kind="type_error")
         record = self._registry.records.get(vm_id)

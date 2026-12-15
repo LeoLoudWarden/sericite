@@ -12,10 +12,10 @@
 | 数值与文本 | 任意精度整数、binary64、自有解析/渲染、严格 Unicode 标量字符串及十个封闭 str 方法已接入；f-string 支持嵌套、转换、调试、动态 spec、字符串格式、整数 b/c/d/o/x/X，以及浮点 e/E/f/F/g/G/%、精确舍入、符号、分组、对齐和零填充；整数可直接使用浮点 presentation | `c` 按新规则拒绝孤立代理和越界标量 |
 | 容器与深语义 | list/tuple/dict、任意精度 `range`、迭代、解构、推导式、深比较和安全渲染已接入；list/tuple 方法与 dict keys/values/items/get/pop 已接入 | NaN dict 键当前明确拒绝，不模拟参考实现的键身份特例 |
 | 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；文件/包绝对与相对导入、完整循环链、独立环境、成功缓存及跨 VM 脱敏与配额治理已接入 |
-| 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入；VM/VFS 原生方法以普通函数值绑定 receiver，直接调用、保存、授予和销毁共用 CALL；执行器保留暂停现场与目标终态错误，脚本安全快照、语句/指令单步和断点管理已接入；宿主 SCS1 快照编码与 Python 调试 API 已接入 | Home 与 output writer 跨 exec 保持；显式/GC 销毁事实、纯数据 tombstone、内部 poll 与按 ID 只读快照已接入，公开观察会话尚未接入 |
+| 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入；VM/VFS 原生方法以普通函数值绑定 receiver，直接调用、保存、授予和销毁共用 CALL；执行器保留暂停现场与目标终态错误，脚本安全快照、语句/指令单步和断点管理已接入；宿主 SCS1 快照编码与 Python 调试 API 已接入 | Home 与 output writer 跨 exec 保持；显式/GC 销毁事实、纯数据 tombstone、poll 与按 ID 只读快照已接入 |
 | IO 与工作区 | 虚拟输入/输出、脚本 output writer、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入；渲染仅压缩祖先链循环，无环共享逐位置展开 | input/stdout/writer/VFS 已归共享 Home 持有；宿主 output 回调和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、共享 Home、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
-| 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入、显式关闭与 GC collect；动态 ABI v2 使用按需增长的缓冲和完整配置段；`SericiteEngine` 为单 root 运行时，只弱引用 root `VMHandle`；`SCV1` 值编码和 HostCall 挂起/恢复已接入；Python addon 自动注册、调用、错误映射与生命周期已接入；wheel/sdist 内容、构件一致性和多 Python 版本安装均有 CI 验证；SCS1 快照编码及宿主 snapshot/step/断点接口已接入；SCE1 全类事实事件、账户 ID 注册、纯数据 GC tombstone 与内部 poll 已接入；按 ID 的后代只读快照已接入 | 公开观察会话、完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入 |
+| 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入、显式关闭与 GC collect；动态 ABI v2 使用按需增长的缓冲和完整配置段；`SericiteEngine` 为单 root 运行时，只弱引用 root `VMHandle`；`SCV1` 值编码和 HostCall 挂起/恢复已接入；Python addon 自动注册、调用、错误映射与生命周期已接入；wheel/sdist 内容、构件一致性和多 Python 版本安装均有 CI 验证；SCS1 快照编码及宿主 snapshot/step/断点接口已接入；SCE1 全类事实事件、账户 ID 注册、GC tombstone、公开观察会话与 poll 已接入；按 ID 的后代只读快照已接入 | 完整宿主 VFS 句柄、宿主 output 回调、CLI 和 JS 宿主接口尚未接入 |
 
 精确到 JSON 用例的支持状态由 `conformance/next_support.json` 声明；只有新引擎通过 WASM 实际执行的用例才计为 supported。
 
@@ -42,6 +42,12 @@
 | 自定义子限额选项 | 已接入 | 15 个资源字段均可按名覆盖；只能收紧，三个累计字段接受 `-1`；内联源码与 `entry_file` 共用同一配置 |
 | `addons` | 已接入 | 支持 `from __addon__ import`、别名、闭包与定义环境共享、重复授予、caller/home 联合限额、跨 exec 保留及诊断脱敏 |
 | `output_writer` | 已接入 | 接受函数或 None；每次 print 提交完整文本后同步调用，支持闭包、addon、嵌套转发、异常传播和跨 exec 保留，不被后代隐式继承；宿主回调接口尚未提供 |
+
+## 宿主观察接口
+
+`SericiteEngine.observe(sink)` 返回 `SericiteObservation`，顶层同时导出 `SericiteEvent`。事件序号从 1 开始单调递增，包含 `kind`、`vm_id`、`parent_id`、`depth` 和独立 `data`。会话只收注册后事实，支持幂等 `close()`、`closed/failed/failure`、`poll()`、上下文管理器与 `snapshot(vm_id)`。
+
+创建、状态、输出和显式销毁事实同步投递；GC tombstone 由 `poll()` 或后续安全入口冲刷。每个 sink 接收独立深拷贝，普通异常只故障关闭当前会话，`BaseException` 向宿主传播。回调禁止同引擎重入，只允许关闭和只读快照。活动观察器使用逐片驱动，无观察器使用快速恢复，脚本 work 不变。
 
 ## 模块底座
 
@@ -88,7 +94,6 @@
 
 按后续实现顺序，优先处理：
 
-1. 观察事件；
-2. 宿主 output 回调等其余完整嵌入接口。
+1. 宿主 output 回调等其余完整嵌入接口。
 
 这份列表描述当前开发顺序，不改变[语义基线](semantics.zh-CN.md)已经确定的目标行为。

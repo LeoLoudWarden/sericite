@@ -10,8 +10,8 @@ use crate::input::VirtualInput;
 use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::module::ModuleEnvironment;
-use crate::output::VirtualStdout;
 use crate::observation::StateReason;
+use crate::output::VirtualStdout;
 use crate::vm::{PendingOperation, RegisterVm};
 
 #[derive(Debug, Default)]
@@ -267,11 +267,12 @@ impl DisposalJob {
                     self.queue.execution(execution)?;
                 }
                 if let Some((account, state, reason)) = retirement {
-                    let event_state = if reason == StateReason::Dispose && state != VmState::Allocated {
-                        VmState::Terminated
-                    } else {
-                        state
-                    };
+                    let event_state =
+                        if reason == StateReason::Dispose && state != VmState::Allocated {
+                            VmState::Terminated
+                        } else {
+                            state
+                        };
                     self.queue.retire(account, handle, event_state, reason)?;
                 }
             }
@@ -545,7 +546,8 @@ impl DisposalJob {
             } => {
                 meter.defer_nested_retirement(account);
                 if state != VmState::Allocated {
-                    self.pending_disposals.push((account, handle, state, reason));
+                    self.pending_disposals
+                        .push((account, handle, state, reason));
                 }
             }
         }

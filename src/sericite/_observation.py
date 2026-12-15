@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import copy
 import weakref
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, Self
 
+from ._errors import SericiteError
 from ._wasm.host import Result, WasmHost
+
+if TYPE_CHECKING:
+    from ._api import SericiteEngine
 
 
 @dataclass(frozen=True)
@@ -15,6 +20,75 @@ class SericiteEvent:
     parent_id: int | None
     depth: int
     data: dict[str, Any]
+
+
+class SericiteObservation:
+    def __init__(self, engine: SericiteEngine, sink: Any) -> None:
+        self._engine = weakref.ref(engine)
+        self._sink = sink
+        self._after_sequence = engine._registry.next_sequence
+        self._closed = False
+        self._failed = False
+        self._failure: str | None = None
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
+    def failed(self) -> bool:
+        return self._failed
+
+    @property
+    def failure(self) -> str | None:
+        return self._failure
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        engine = self._engine()
+        if engine is not None:
+            engine._remove_observation(self)
+
+    def poll(self) -> None:
+        engine = self._engine()
+        if engine is None:
+            return
+        engine._reject_observation_reentry()
+        if self._closed:
+            return
+        engine._flush_observations()
+
+    def snapshot(self, vm_id: int) -> dict[str, object]:
+        if self._closed:
+            raise SericiteError("observation is closed", kind="runtime_error")
+        engine = self._engine()
+        if engine is None:
+            raise SericiteError("engine is unavailable", kind="runtime_error")
+        return engine._snapshot(vm_id)
+
+    def _deliver(self, event: SericiteEvent) -> None:
+        if self._closed or event.sequence <= self._after_sequence:
+            return
+        try:
+            self._sink(copy.deepcopy(event))
+        except Exception as error:  # noqa: BLE001
+            self._failed = True
+            try:
+                detail = str(error)
+            except Exception:  # noqa: BLE001
+                detail = ""
+            self._failure = (
+                f"{type(error).__name__}: {detail}" if detail else type(error).__name__
+            )
+            self.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
 
 
 @dataclass

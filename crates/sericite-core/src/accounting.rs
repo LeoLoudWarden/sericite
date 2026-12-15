@@ -13,8 +13,8 @@ use crate::module::{
     CodeIdentity, MODULE_OVERHEAD_BYTES, ModuleHeapObject, ModuleLoadState, ModuleMetadata,
     ModuleReference,
 };
-use crate::output::VirtualStdout;
 use crate::observation::{HostEvent, HostEventData, StateReason};
+use crate::output::VirtualStdout;
 use crate::program::{ProgramId, ProgramStore};
 use crate::snapshot::SnapshotInput;
 use crate::value::{SequenceKind, Value};
@@ -3141,14 +3141,7 @@ impl<'a> Meter<'a> {
         vm.execution = execution;
         vm.workspace = Some(workspace);
         vm.state = state;
-        self.emit_vm_state(
-            handle,
-            initial_state,
-            state,
-            reason,
-            error_kind,
-            breakpoint,
-        )
+        self.emit_vm_state(handle, initial_state, state, reason, error_kind, breakpoint)
     }
 
     pub fn snapshot_vm(&mut self, handle: Handle) -> Result<SnapshotInput, Error> {

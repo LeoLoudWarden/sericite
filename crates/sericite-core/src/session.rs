@@ -7,8 +7,8 @@ use crate::function::HostCallView;
 use crate::heap::Handle;
 use crate::home::HomeReference;
 use crate::job::Progress;
-use crate::observation::{HostEvent, HostEventData, StateReason};
 use crate::module::ModuleMetadata;
+use crate::observation::{HostEvent, HostEventData, StateReason};
 use crate::program::ProgramId;
 use crate::snapshot::{ErrorSnapshot, SnapshotInput, SnapshotState};
 use crate::unicode_identifiers::is_identifier_text;
@@ -838,11 +838,7 @@ impl HostSession {
                     | crate::heap::VmState::Terminated
             )
         {
-            self.emit_root_state(
-                crate::heap::VmState::Terminated,
-                StateReason::Dispose,
-                None,
-            )?;
+            self.emit_root_state(crate::heap::VmState::Terminated, StateReason::Dispose, None)?;
         }
         let route = self.kernel.route(&[self.account])?;
         let mut meter = self.kernel.meter(route);
