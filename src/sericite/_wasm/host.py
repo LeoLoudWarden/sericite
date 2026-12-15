@@ -13,6 +13,7 @@ ABI_VERSION = 2
 class Result:
     status: int
     text: str
+    raw_output: bytes
     work: int
     bits: int
     compile_work: int
@@ -21,6 +22,7 @@ class Result:
     output_octets: int
     done: bool
     waiting_input: bool
+    paused: bool
     failed: bool
     frame_depth: int
     host_call: bytes | None
@@ -86,9 +88,10 @@ class WasmHost:
     def _result(self, status: int) -> Result:
         output_pointer = self.exports["sericite_output_ptr"](self.store)
         output_length = self.exports["sericite_output_len"](self.store)
-        output = self.memory.read(
+        output_bytes = self.memory.read(
             self.store, output_pointer, output_pointer + output_length
-        ).decode("utf-8")
+        )
+        output = output_bytes.decode("utf-8", errors="replace")
         stdout_pointer = self.exports["sericite_stdout_ptr"](self.store)
         stdout_length = self.exports["sericite_stdout_len"](self.store)
         stdout = self.memory.read(
@@ -102,6 +105,7 @@ class WasmHost:
         return Result(
             status=status,
             text=output,
+            raw_output=bytes(output_bytes),
             work=self.exports["sericite_last_work"](self.store),
             bits=self.exports["sericite_last_bit_length"](self.store),
             compile_work=self.exports["sericite_last_compile_work"](self.store),
@@ -110,6 +114,7 @@ class WasmHost:
             output_octets=self.exports["sericite_last_output_octets"](self.store),
             done=bool(self.exports["sericite_last_done"](self.store)),
             waiting_input=bool(self.exports["sericite_last_waiting_input"](self.store)),
+            paused=bool(self.exports["sericite_last_paused"](self.store)),
             failed=bool(self.exports["sericite_last_failed"](self.store)),
             frame_depth=self.exports["sericite_last_frame_depth"](self.store),
             host_call=host_call,
@@ -272,6 +277,38 @@ class WasmHost:
 
     def resume_session(self) -> Result:
         status = self.exports["sericite_session_resume"](self.store)
+        return self._result(status)
+
+    def snapshot(self) -> Result:
+        status = self.exports["sericite_session_snapshot"](self.store)
+        return self._result(status)
+
+    def step_statement(self) -> Result:
+        status = self.exports["sericite_session_step_statement"](self.store)
+        return self._result(status)
+
+    def step_instruction(self) -> Result:
+        status = self.exports["sericite_session_step_instruction"](self.store)
+        return self._result(status)
+
+    def add_breakpoint(self, line: int, path: str | None) -> Result:
+        input_length = self._write_input(path or "")
+        path_length = 0xFFFFFFFF if path is None else input_length
+        status = self.exports["sericite_session_add_breakpoint"](
+            self.store, line, path_length
+        )
+        return self._result(status)
+
+    def remove_breakpoint(self, line: int, path: str | None) -> Result:
+        input_length = self._write_input(path or "")
+        path_length = 0xFFFFFFFF if path is None else input_length
+        status = self.exports["sericite_session_remove_breakpoint"](
+            self.store, line, path_length
+        )
+        return self._result(status)
+
+    def breakpoints(self) -> Result:
+        status = self.exports["sericite_session_breakpoints"](self.store)
         return self._result(status)
 
     def complete_host_call(self, call_id: int, response: bytes) -> Result:

@@ -41,6 +41,8 @@ pub mod scaled_decimal;
 pub mod sequence;
 pub mod session;
 pub mod snapshot;
+#[cfg(target_arch = "wasm32")]
+mod snapshot_codec;
 pub mod text;
 pub mod text_method;
 pub mod trace;

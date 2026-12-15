@@ -46,6 +46,6 @@ The Hatchling build hook generates WASM from the current Rust source and include
 
 `python scripts/check_distribution.py` checks release metadata and compares the embedded WASM byte-for-byte with the current core. CI installs and tests the distributions on Python 3.12, 3.13, and 3.14.
 
-The experimental `SericiteEngine` and `VMHandle` share one module while each root has an independent instance. They support creation, execution, input, stdout, state views, and disposal. ABI input and output buffers grow on demand rather than being limited to 64 KiB.
+The experimental `SericiteEngine` and `VMHandle` share one module while each root has an independent instance. They support creation, execution, input, stdout, state views, and disposal. ABI input and output buffers grow on demand rather than being limited to 64 KiB. Host `snapshot()`, `step()`, `step_instruction()`, and breakpoint management use versioned SCS1 encoding and return independent safe data.
 
 The Rust core now provides versioned `SCV1` value encoding and HostCall continuations. Host functions reuse normal addon imports and argument collection; calls suspend and resume after a matching response is decoded. Python `create_root(addons=...)` now registers and invokes callbacks with deep-copied values, exec/regrant support, contractual errors, and uncatchable `host_error`. `BaseException` is left to the host, and reentrant driving of the same VM is rejected. Complete host VFS handles, a CLI, and a JS host are not available yet.

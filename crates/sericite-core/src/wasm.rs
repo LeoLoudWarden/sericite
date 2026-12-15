@@ -3,6 +3,7 @@ use crate::accounting::ResourceLimits;
 use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
 use crate::session::{HostSession, SessionView};
+use crate::snapshot_codec::{encode_breakpoints, encode_snapshot};
 
 const HOST_HEAP_BYTES: u64 = 64 * 1024 * 1024;
 static mut INPUT: Vec<u8> = Vec::new();
@@ -19,6 +20,7 @@ static mut LAST_BITS: u32 = 0;
 static mut LAST_OUTPUT_OCTETS: u64 = 0;
 static mut LAST_DONE: u32 = 0;
 static mut LAST_WAITING_INPUT: u32 = 0;
+static mut LAST_PAUSED: u32 = 0;
 static mut LAST_FAILED: u32 = 0;
 static mut LAST_FRAME_DEPTH: u32 = 0;
 static mut HOST_SESSION: Option<HostSession> = None;
@@ -111,6 +113,11 @@ pub extern "C" fn sericite_last_waiting_input() -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_paused() -> u32 {
+    unsafe { std::ptr::addr_of!(LAST_PAUSED).read() }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sericite_last_failed() -> u32 {
     unsafe { std::ptr::addr_of!(LAST_FAILED).read() }
 }
@@ -120,14 +127,18 @@ pub extern "C" fn sericite_last_frame_depth() -> u32 {
     unsafe { std::ptr::addr_of!(LAST_FRAME_DEPTH).read() }
 }
 
-fn set_output(text: &str) -> Result<(), Error> {
+fn set_output_bytes(bytes: &[u8]) -> Result<(), Error> {
     let output = unsafe { &mut *std::ptr::addr_of_mut!(OUTPUT) };
     output.clear();
-    output.extend_from_slice(text.as_bytes());
+    output.extend_from_slice(bytes);
     unsafe {
-        std::ptr::addr_of_mut!(OUTPUT_LEN).write(text.len());
+        std::ptr::addr_of_mut!(OUTPUT_LEN).write(bytes.len());
     }
     Ok(())
+}
+
+fn set_output(text: &str) -> Result<(), Error> {
+    set_output_bytes(text.as_bytes())
 }
 
 fn set_stdout_bytes(bytes: &[u8]) -> Result<(), Error> {
@@ -155,6 +166,7 @@ fn record_session(view: &SessionView) -> Result<(), Error> {
         std::ptr::addr_of_mut!(LAST_RETIRED).write(view.retired);
         std::ptr::addr_of_mut!(LAST_DONE).write(view.done as u32);
         std::ptr::addr_of_mut!(LAST_WAITING_INPUT).write(view.waiting_input as u32);
+        std::ptr::addr_of_mut!(LAST_PAUSED).write(view.paused as u32);
         std::ptr::addr_of_mut!(LAST_FAILED).write(view.failed as u32);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(view.frame_depth);
     }
@@ -209,6 +221,7 @@ pub extern "C" fn sericite_parse_decimal(
         std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(0);
         std::ptr::addr_of_mut!(LAST_DONE).write(0);
         std::ptr::addr_of_mut!(LAST_WAITING_INPUT).write(0);
+        std::ptr::addr_of_mut!(LAST_PAUSED).write(0);
         std::ptr::addr_of_mut!(LAST_FAILED).write(0);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(0);
     }
@@ -316,6 +329,7 @@ fn reset_observations() {
         std::ptr::addr_of_mut!(LAST_OUTPUT_OCTETS).write(0);
         std::ptr::addr_of_mut!(LAST_DONE).write(0);
         std::ptr::addr_of_mut!(LAST_WAITING_INPUT).write(0);
+        std::ptr::addr_of_mut!(LAST_PAUSED).write(0);
         std::ptr::addr_of_mut!(LAST_FAILED).write(0);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(0);
     }
@@ -768,4 +782,151 @@ pub extern "C" fn sericite_session_open_workspace_v2(
         Ok(session)
     })();
     install_session(request)
+}
+
+fn debug_result(
+    session: &mut HostSession,
+    result: Result<crate::snapshot::SnapshotInput, Error>,
+) -> u32 {
+    match result.and_then(|input| session.finish_snapshot(input)) {
+        Ok(snapshot) => {
+            let bytes = encode_snapshot(&snapshot);
+            if let Err(error) = set_output_bytes(&bytes) {
+                return fail(error);
+            }
+            match session.view() {
+                Ok(view) => match record_session(&view) {
+                    Ok(()) => 0,
+                    Err(error) => fail(error),
+                },
+                Err(error) => fail(error),
+            }
+        }
+        Err(error) => {
+            if let Ok(view) = session.view() {
+                let _ = record_session(&view);
+            }
+            fail(error)
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_snapshot() -> u32 {
+    let Some(session) = (unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) }).as_mut() else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    let result = session.snapshot();
+    debug_result(session, result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_step_statement() -> u32 {
+    let Some(session) = (unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) }).as_mut() else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    let result = session.step_statement_debug();
+    debug_result(session, result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_step_instruction() -> u32 {
+    let Some(session) = (unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) }).as_mut() else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    let result = session.step_instruction_debug();
+    debug_result(session, result)
+}
+
+fn debug_path(path_len: u32) -> Result<Option<&'static str>, Error> {
+    if path_len == u32::MAX {
+        return Ok(None);
+    }
+    let bytes = input_bytes(path_len)?;
+    match std::str::from_utf8(bytes) {
+        Ok(path) => Ok(Some(path)),
+        Err(_) => Err(Error::type_error("breakpoint path is not valid UTF-8")),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_add_breakpoint(line: u32, path_len: u32) -> u32 {
+    let path = match debug_path(path_len) {
+        Ok(path) => path,
+        Err(error) => return fail(error),
+    };
+    let Some(session) = (unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) }).as_mut() else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    if let Err(error) = session.add_breakpoint(line, path) {
+        return fail(error);
+    }
+    match session.view() {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_remove_breakpoint(line: u32, path_len: u32) -> u32 {
+    let path = match debug_path(path_len) {
+        Ok(path) => path,
+        Err(error) => return fail(error),
+    };
+    let Some(session) = (unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) }).as_mut() else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    if let Err(error) = session.remove_breakpoint(line, path) {
+        return fail(error);
+    }
+    match session.view() {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_breakpoints() -> u32 {
+    let Some(session) = (unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) }).as_mut() else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    let positions = match session.breakpoints() {
+        Ok(positions) => positions,
+        Err(error) => return fail(error),
+    };
+    let bytes = encode_breakpoints(&positions);
+    if let Err(error) = set_output_bytes(&bytes) {
+        return fail(error);
+    }
+    match session.view() {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
 }

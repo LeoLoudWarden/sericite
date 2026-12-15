@@ -15,6 +15,7 @@ from ._wasm.codec import (
     encode_response,
 )
 from ._wasm.host import Result, WasmHost, WasmModule
+from ._wasm.snapshot import decode_breakpoints, decode_snapshot
 
 CONTRACT_ERROR_KINDS = set(ERROR_KINDS.values()) - {
     "compile_resource_exhausted",
@@ -31,6 +32,7 @@ class SessionView:
     retired: int
     output_octets: int
     frame_depth: int
+    paused: bool
 
 
 class VMHandle:
@@ -62,6 +64,8 @@ class VMHandle:
             if self._result.status == 1:
                 return "resource_exhausted"
             return "error"
+        if self._result.paused:
+            return "paused"
         if self._result.done:
             return "done"
         if self._result.waiting_input:
@@ -138,6 +142,47 @@ class VMHandle:
         self._require_live()
         return self._result.stdout
 
+    def snapshot(self) -> dict[str, object]:
+        self._require_live()
+        result = self._update(self._host.snapshot())
+        return decode_snapshot(result.raw_output)
+
+    def step(self) -> dict[str, object]:
+        self._require_live()
+        result = self._update(self._host.step_statement())
+        return decode_snapshot(result.raw_output)
+
+    def step_instruction(self) -> dict[str, object]:
+        self._require_live()
+        result = self._update(self._host.step_instruction())
+        return decode_snapshot(result.raw_output)
+
+    def add_breakpoint(self, line: int, path: str | None = None) -> None:
+        self._require_live()
+        self._validate_breakpoint(line, path)
+        self._update(self._host.add_breakpoint(line, path))
+
+    def remove_breakpoint(self, line: int, path: str | None = None) -> None:
+        self._require_live()
+        self._validate_breakpoint(line, path)
+        self._update(self._host.remove_breakpoint(line, path))
+
+    def breakpoints(self) -> list[dict[str, object]]:
+        self._require_live()
+        result = self._update(self._host.breakpoints())
+        return decode_breakpoints(result.raw_output)
+
+    @staticmethod
+    def _validate_breakpoint(line: int, path: str | None) -> None:
+        if type(line) is not int or line <= 0:
+            raise SericiteError(
+                "breakpoint line must be a positive int", kind="type_error"
+            )
+        if path is not None and not isinstance(path, str):
+            raise SericiteError(
+                "breakpoint path must be str or None", kind="type_error"
+            )
+
     def view(self) -> SessionView:
         self._require_live()
         return SessionView(
@@ -147,6 +192,7 @@ class VMHandle:
             retired=self._result.retired,
             output_octets=self._result.output_octets,
             frame_depth=self._result.frame_depth,
+            paused=self._result.paused,
         )
 
     def dispose(self) -> None:

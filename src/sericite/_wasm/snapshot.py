@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+import struct
+from typing import Any
+
+MAGIC = b"SCS1"
+
+
+class Reader:
+    def __init__(self, data: bytes) -> None:
+        self.data = memoryview(data)
+        self.position = 0
+
+    def read(self, length: int) -> bytes:
+        end = self.position + length
+        if end > len(self.data):
+            raise ValueError("truncated snapshot data")
+        result = self.data[self.position : end].tobytes()
+        self.position = end
+        return result
+
+    def u8(self) -> int:
+        return self.read(1)[0]
+
+    def u32(self) -> int:
+        return struct.unpack("<I", self.read(4))[0]
+
+    def u64(self) -> int:
+        return struct.unpack("<Q", self.read(8))[0]
+
+    def text(self) -> str:
+        return self.read(self.u32()).decode("utf-8")
+
+    def optional_text(self) -> str | None:
+        return self.text() if self.u8() else None
+
+    def optional_line(self) -> int | None:
+        return self.u32() if self.u8() else None
+
+    def finish(self) -> None:
+        if self.position != len(self.data):
+            raise ValueError("trailing snapshot data")
+
+    def value(self) -> Any:
+        tag = self.u8()
+        if tag == 0:
+            return None
+        if tag == 1:
+            return False
+        if tag == 2:
+            return True
+        if tag == 3:
+            negative = bool(self.u8())
+            count = self.u32()
+            value = 0
+            for index in range(count):
+                value |= self.u32() << (index * 32)
+            return -value if negative else value
+        if tag == 4:
+            return struct.unpack("<d", self.read(8))[0]
+        if tag == 5:
+            return self.text()
+        if tag == 6:
+            return [self.value() for _ in range(self.u32())]
+        if tag == 7:
+            return tuple(self.value() for _ in range(self.u32()))
+        if tag == 8:
+            return {self.value(): self.value() for _ in range(self.u32())}
+        if tag == 9:
+            return {"<record>": {self.text(): self.value() for _ in range(self.u32())}}
+        if tag == 10:
+            return self.text()
+        raise ValueError(f"unknown snapshot value tag {tag}")
+
+    def error(self) -> dict[str, Any]:
+        return {
+            "kind": self.text(),
+            "message": self.text(),
+            "line": self.optional_line(),
+            "column": self.optional_line(),
+            "frames": [
+                {"function": self.text(), "line": self.optional_line()}
+                for _ in range(self.u32())
+            ],
+        }
+
+    def position_value(self) -> dict[str, Any]:
+        return {"line": self.u32(), "path": self.optional_text()}
+
+
+def decode_snapshot(data: bytes) -> dict[str, Any]:
+    if not data.startswith(MAGIC):
+        raise ValueError("invalid snapshot header")
+    reader = Reader(data)
+    reader.position = len(MAGIC)
+    result = {
+        "state": reader.text(),
+        "last_line": reader.optional_line(),
+        "next_line": reader.optional_line(),
+        "locals": {reader.text(): reader.value() for _ in range(reader.u32())},
+        "stdout": reader.text(),
+        "error": reader.error() if reader.u8() else None,
+        "breakpoint": reader.position_value() if reader.u8() else None,
+        "work": reader.u64(),
+    }
+    reader.finish()
+    return result
+
+
+def decode_breakpoints(data: bytes) -> list[dict[str, Any]]:
+    if not data.startswith(MAGIC):
+        raise ValueError("invalid breakpoint header")
+    reader = Reader(data)
+    reader.position = len(MAGIC)
+    result = [reader.position_value() for _ in range(reader.u32())]
+    reader.finish()
+    return result

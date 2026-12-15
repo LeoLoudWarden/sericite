@@ -40,6 +40,7 @@ pub struct SessionView {
     pub frame_depth: u32,
     pub done: bool,
     pub waiting_input: bool,
+    pub paused: bool,
     pub failed: bool,
     pub host_call: Option<HostCallView>,
 }
@@ -390,6 +391,7 @@ impl HostSession {
             frame_depth: execution.map_or(0, RegisterVm::frame_depth),
             done: execution.is_some_and(RegisterVm::is_done),
             waiting_input: execution.is_some_and(RegisterVm::waiting_input),
+            paused: execution.is_some_and(RegisterVm::paused),
             failed: self.failed || self.opening_error.is_some(),
             host_call: self.pending_host_call.clone(),
         })
@@ -424,6 +426,21 @@ impl HostSession {
             breakpoint: None,
             work: self.kernel.account(self.account)?.work_used(),
         })
+    }
+
+    pub fn finish_snapshot(
+        &mut self,
+        input: SnapshotInput,
+    ) -> Result<crate::snapshot::Snapshot, Error> {
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let mut job = crate::snapshot::SnapshotJob::new(input);
+        loop {
+            match job.step(&mut meter)? {
+                crate::job::Progress::Continue => {}
+                crate::job::Progress::Done(snapshot) => return Ok(snapshot),
+            }
+        }
     }
 
     fn take_opening_error(&mut self) -> Result<(), Error> {

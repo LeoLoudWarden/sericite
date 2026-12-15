@@ -624,3 +624,7 @@ CodeUnit 使用与指令对齐的语句入口 bitset。每 64 条指令使用一
 断点表位于引擎的 DebugRegistry，而不是目标 Home。每个位置按固定 32 字节加实际路径字节计入控制方 AllocationReceipt；重复添加不分配新收据，删除和销毁目标时释放对应收据。路径仍由 VFS 规范化 Job 处理，枚举按实际位置数收费，命中查询只读，不消耗目标 work。
 
 `path=None` 只匹配当前主 ProgramId，exec 因而自然重绑定；显式路径必须等于目标程序的逻辑路径。只有显式语句入口、目标 VM 自己的非 foreign 代码和对应行号同时满足时才暂停。暂停不移动 PC、不触发异常展开或 finally，恢复只豁免下一次可命中入口，循环再次到达仍可暂停。Terminated 会清除暂停标记但不恢复执行。
+
+## SCS1 宿主快照编码
+
+SCS1 是独立于 SCV1 的版本化快照编码，覆盖状态、last/next line、locals、stdout、错误与帧、断点和 work。标量、任意精度整数、容器、record 包装、显示占位符与路径均按实际节点和字节编码；work 使用独立 `u64` 字段。宿主解码后重新创建普通 Python 值，不包含 VM Handle、ProgramId 或内部账户引用。修改宿主快照不会回写 VM。
