@@ -5,6 +5,7 @@ use crate::input::VirtualInput;
 use crate::isa::NativeMethod;
 use crate::metered::MeteredVec;
 use crate::module::{CodeIdentity, ModuleHeapObject};
+use crate::observation::ObservationBuffer;
 use crate::program::{ProgramId, ProgramStore};
 use crate::trace::Trace;
 use crate::value::{Contract, SequenceKind, Value};
@@ -465,6 +466,7 @@ struct Slot {
 pub struct Heap {
     slots: Vec<Slot>,
     free: Vec<usize>,
+    pub(crate) observation: ObservationBuffer,
 }
 
 impl Heap {

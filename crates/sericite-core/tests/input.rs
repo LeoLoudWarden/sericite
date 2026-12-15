@@ -25,7 +25,11 @@ fn session(source: &str, max_work: Option<u64>) -> HostSession {
 fn waiting_resume_preserves_the_native_call_and_its_entry_charge() {
     let mut session = session("value = input()\nprint(value)\n", None);
     session.resume().unwrap();
-    let waiting = session.view().unwrap();
+    let waiting = {
+        let mut waiting = session.view().unwrap();
+        waiting.events.clear();
+        waiting
+    };
     assert!(waiting.waiting_input);
     assert!(!waiting.done);
     assert_eq!(waiting.retired, 0);
@@ -67,7 +71,11 @@ fn input_waits_inside_a_suspended_function_frame() {
         None,
     );
     session.resume().unwrap();
-    let waiting = session.view().unwrap();
+    let waiting = {
+        let mut waiting = session.view().unwrap();
+        waiting.events.clear();
+        waiting
+    };
     assert!(waiting.waiting_input);
     assert_eq!(waiting.frame_depth, 2);
     session.feed_input("from function").unwrap();

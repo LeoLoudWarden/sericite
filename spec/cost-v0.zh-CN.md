@@ -628,3 +628,9 @@ CodeUnit 使用与指令对齐的语句入口 bitset。每 64 条指令使用一
 ## SCS1 宿主快照编码
 
 SCS1 是独立于 SCV1 的版本化快照编码，覆盖状态、last/next line、locals、stdout、错误与帧、断点和 work。标量、任意精度整数、容器、record 包装、显示占位符与路径均按实际节点和字节编码；work 使用独立 `u64` 字段。宿主解码后重新创建普通 Python 值，不包含 VM Handle、ProgramId 或内部账户引用。修改宿主快照不会回写 VM。
+
+## 观察事件与 VM 身份
+
+每个 `SericiteEngine` 只有一个 root 和一套账户/观察序号空间。root 的 `vm_id` 为 0，后代直接使用单调递增且永不复用的 AccountId；`parent_id` 来自账户树，`child_count` 只增不减。另一个 root 必须属于另一个引擎。
+
+`ObservationBuffer` 按运行时保存事实事件。root 创建事件在第一次视图读取时产生，嵌套创建事件在账户、程序、工作区和 addon 全部提交后产生；失败创建不产生事件。SCE1 为每个事件分别编码并携带魔数，解码时逐事件校验，不把事件序号或 Handle 当作公开身份。观察缓冲与分发不计入脚本执行账户。

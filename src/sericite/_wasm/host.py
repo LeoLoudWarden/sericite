@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from wasmtime import Engine, Instance, Module, Store
+
+from .events import decode_events
 
 WASM = Path(__file__).resolve().with_name("artifacts") / "sericite_core.wasm"
 ABI_VERSION = 2
@@ -25,6 +28,7 @@ class Result:
     paused: bool
     failed: bool
     frame_depth: int
+    events: list[dict[str, Any]]
     host_call: bytes | None
 
 
@@ -102,6 +106,15 @@ class WasmHost:
             pointer = self.exports["sericite_host_call_ptr"](self.store)
             length = self.exports["sericite_host_call_len"](self.store)
             host_call = bytes(self.memory.read(self.store, pointer, pointer + length))
+        events_pointer = self.exports["sericite_events_ptr"](self.store)
+        events_length = self.exports["sericite_events_len"](self.store)
+        events = decode_events(
+            bytes(
+                self.memory.read(
+                    self.store, events_pointer, events_pointer + events_length
+                )
+            )
+        )
         return Result(
             status=status,
             text=output,
@@ -117,6 +130,7 @@ class WasmHost:
             paused=bool(self.exports["sericite_last_paused"](self.store)),
             failed=bool(self.exports["sericite_last_failed"](self.store)),
             frame_depth=self.exports["sericite_last_frame_depth"](self.store),
+            events=events,
             host_call=host_call,
         )
 

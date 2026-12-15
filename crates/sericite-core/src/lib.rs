@@ -33,6 +33,7 @@ pub mod job;
 pub mod metered;
 pub mod module;
 pub mod native;
+pub mod observation;
 pub mod output;
 pub mod program;
 pub mod range;
@@ -141,6 +142,10 @@ impl Kernel {
 
     pub fn dict(&self, handle: Handle) -> Result<&crate::heap::DictValue, Error> {
         self.heap.dict(handle)
+    }
+
+    pub fn take_events(&mut self) -> Vec<crate::observation::HostEvent> {
+        self.heap.observation.take()
     }
 
     pub fn release(&mut self, account: AccountId, handle: Handle) -> Result<(), Error> {

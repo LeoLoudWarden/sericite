@@ -30,7 +30,7 @@ class PublicSessionTests(unittest.TestCase):
     def test_multiple_roots_have_independent_sessions(self) -> None:
         engine = SericiteEngine()
         first = engine.create_root("value = input()\nprint(value)\n")
-        second = engine.create_root("print('second')\n")
+        second = SericiteEngine().create_root("print('second')\n")
         self.assertEqual(first.run(), "")
         self.assertEqual(first.state, "waiting_input")
         self.assertEqual(second.run(), "second\n")
@@ -46,7 +46,7 @@ class PublicSessionTests(unittest.TestCase):
         self.assertGreater(len(source.encode("utf-8")), 64 * 1024)
         self.assertEqual(engine.create_root(source).run(), "large\n")
 
-        vm = engine.create_root("print('x' * 70000)\n")
+        vm = SericiteEngine().create_root("print('x' * 70000)\n")
         output = vm.run()
         self.assertEqual(len(output.encode("utf-8")), 70_001)
         self.assertEqual(output, "x" * 70_000 + "\n")
@@ -69,7 +69,9 @@ class PublicSessionTests(unittest.TestCase):
         self.assertEqual(prefixed.stdout(), "abcd")
         self.assertEqual(prefixed.view().output_octets, 4)
 
-        unbuffered = engine.create_root("print('abcde')\n", buffer_output=False)
+        unbuffered = SericiteEngine().create_root(
+            "print('abcde')\n", buffer_output=False
+        )
         self.assertEqual(unbuffered.run(), "")
         self.assertEqual(unbuffered.view().output_octets, 6)
 

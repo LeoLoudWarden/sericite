@@ -19,7 +19,7 @@ class PythonAddonTests(unittest.TestCase):
         self.assertEqual(vm.run(), "{'answer': [9, '绢']}\n")
         vm.dispose()
 
-        vm = engine.create_root(
+        vm = SericiteEngine().create_root(
             f"from __addon__ import double\nprint(double({1 << 200}))\n",
             addons={"double": lambda value: value * 2},
         )
@@ -37,7 +37,7 @@ class PythonAddonTests(unittest.TestCase):
 
         for name in ("不是 名字", "__隐藏", "🙂"):
             with self.subTest(name=name), self.assertRaises(SericiteError) as caught:
-                engine.create_root("", addons={name: lambda: None})
+                SericiteEngine().create_root("", addons={name: lambda: None})
             self.assertEqual(caught.exception.kind, "type_error")
 
     def test_bound_vm_run_resumes_nested_host_calls(self) -> None:
@@ -95,7 +95,7 @@ class PythonAddonTests(unittest.TestCase):
         def fail_host():
             raise ValueError("secret host text")
 
-        vm = engine.create_root(
+        vm = SericiteEngine().create_root(
             "from __addon__ import fail\nfail()\n", addons={"fail": fail_host}
         )
         with self.assertRaises(SericiteError) as caught:
@@ -104,7 +104,7 @@ class PythonAddonTests(unittest.TestCase):
         self.assertNotIn("secret host text", caught.exception.message)
         vm.dispose()
 
-        vm = engine.create_root(
+        vm = SericiteEngine().create_root(
             "from __addon__ import invalid\ninvalid()\n",
             addons={"invalid": lambda: object()},
         )
@@ -153,7 +153,7 @@ class PythonAddonTests(unittest.TestCase):
                 def invalid_kind(kind=kind):
                     raise SericiteError("invalid", kind=kind)
 
-                vm = engine.create_root(
+                vm = SericiteEngine().create_root(
                     "from __addon__ import invalid\ninvalid()\n",
                     addons={"invalid": invalid_kind},
                 )
@@ -180,7 +180,7 @@ class PythonAddonTests(unittest.TestCase):
 
     def test_other_root_can_run_during_callback(self) -> None:
         engine = SericiteEngine()
-        other = engine.create_root("print('other')\n")
+        other = SericiteEngine().create_root("print('other')\n")
 
         def call_other():
             return other.run()
@@ -217,7 +217,7 @@ class PythonAddonTests(unittest.TestCase):
         first = engine.create_root(
             "from __addon__ import value\nprint(value())\n", addons={"value": lambda: 1}
         )
-        second = engine.create_root(
+        second = SericiteEngine().create_root(
             "from __addon__ import value\nprint(value())\n", addons={"value": lambda: 2}
         )
         self.assertEqual(first.run(), "1\n")
@@ -226,9 +226,11 @@ class PythonAddonTests(unittest.TestCase):
         second.dispose()
 
         with self.assertRaises(SericiteError):
-            engine.create_root("print(1)\n", addons={"__private": lambda: None})
+            SericiteEngine().create_root(
+                "print(1)\n", addons={"__private": lambda: None}
+            )
         with self.assertRaises(SericiteError):
-            engine.create_root("print(1)\n", addons={"value": 42})
+            SericiteEngine().create_root("print(1)\n", addons={"value": 42})
 
 
 if __name__ == "__main__":

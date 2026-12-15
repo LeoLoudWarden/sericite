@@ -27,6 +27,7 @@ pub struct HostSession {
     opening_error: Option<Error>,
     failed: bool,
     pending_host_call: Option<HostCallView>,
+    creation_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +39,7 @@ pub struct SessionView {
     pub live_heap_bytes: u64,
     pub retired: u64,
     pub frame_depth: u32,
+    pub events: Vec<crate::observation::HostEvent>,
     pub done: bool,
     pub waiting_input: bool,
     pub paused: bool,
@@ -235,6 +237,7 @@ impl HostSession {
             Err(error) => (None, Some(error)),
         };
         let program = meter.insert_program(program);
+        let creation_pending = execution.is_some();
         Ok(Self {
             kernel,
             account,
@@ -245,6 +248,7 @@ impl HostSession {
             opening_error,
             failed: false,
             pending_host_call: None,
+            creation_pending,
         })
     }
 
@@ -308,6 +312,7 @@ impl HostSession {
                 }
             };
         let program = meter.insert_program(program);
+        let creation_pending = execution.is_some();
         Ok(Self {
             kernel,
             account,
@@ -318,6 +323,7 @@ impl HostSession {
             opening_error,
             failed: false,
             pending_host_call: None,
+            creation_pending,
         })
     }
 
@@ -371,7 +377,56 @@ impl HostSession {
         Ok(())
     }
 
-    pub fn view(&self) -> Result<SessionView, Error> {
+    fn emit_created(&mut self) -> Result<(), Error> {
+        let Some(execution) = &self.execution else {
+            return Ok(());
+        };
+        let handle = execution.home_handle();
+        let Ok(route) = self.kernel.route(&[self.account]) else {
+            return Ok(());
+        };
+        let meter = self.kernel.meter(route);
+        let Ok(home) = meter.heap.home(handle) else {
+            return Ok(());
+        };
+        let state = home.state();
+        let home = state.borrow();
+        let limits = meter.ledger.account(home.account)?.limits();
+        let filename = home
+            .program
+            .and_then(|id| meter.programs.get(id).ok())
+            .map(|program| program.metadata().logical_path().to_owned())
+            .unwrap_or_else(|| "<sericite>".to_owned());
+        let addons = home
+            .addons
+            .iter()
+            .filter_map(|(name, _)| String::from_utf8(meter.string(*name).ok()?.bytes.clone()).ok())
+            .collect();
+        let state = if execution.is_done() {
+            crate::heap::VmState::Done
+        } else {
+            crate::heap::VmState::Ready
+        };
+        meter.heap.observation.push(crate::observation::HostEvent {
+            account_id: home.account,
+            parent_id: None,
+            depth: 0,
+            handle,
+            data: crate::observation::HostEventData::Created {
+                filename,
+                limits,
+                addons,
+                state,
+            },
+        });
+        Ok(())
+    }
+
+    pub fn view(&mut self) -> Result<SessionView, Error> {
+        if self.creation_pending {
+            self.emit_created()?;
+            self.creation_pending = false;
+        }
         let stdout = self
             .execution
             .as_ref()
@@ -389,6 +444,7 @@ impl HostSession {
             live_heap_bytes,
             retired: execution.map_or(0, RegisterVm::instructions_retired),
             frame_depth: execution.map_or(0, RegisterVm::frame_depth),
+            events: self.kernel.take_events(),
             done: execution.is_some_and(RegisterVm::is_done),
             waiting_input: execution.is_some_and(RegisterVm::waiting_input),
             paused: execution.is_some_and(RegisterVm::paused),

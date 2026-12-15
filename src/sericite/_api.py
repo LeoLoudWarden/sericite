@@ -5,6 +5,7 @@ from typing import Self
 
 from ._errors import ERROR_KINDS, SericiteError
 from ._limits import CompileLimits, SericiteLimits
+from ._observation import VmRegistry
 from ._wasm.codec import (
     ContractFailure,
     HostCall,
@@ -41,9 +42,11 @@ class VMHandle:
         host: WasmHost,
         result: Result,
         addons: dict[int, object],
+        engine: SericiteEngine,
     ) -> None:
         self._host = host
         self._result = result
+        self._engine = engine
         self._disposed = False
         self._driving = False
         self._addons = addons
@@ -80,6 +83,7 @@ class VMHandle:
 
     def _update(self, result: Result) -> Result:
         self._result = result
+        self._engine._dispatch_result(result)
         if result.status != 0:
             raise SericiteError.from_result(result)
         return result
@@ -226,6 +230,9 @@ class SericiteEngine:
         self._limits = limits or SericiteLimits()
         self._compile_limits = compile_limits or CompileLimits()
         self._module = WasmModule()
+        self._root: VMHandle | None = None
+        self._registry = VmRegistry()
+        self._pending_events = []
 
     def create_root(
         self,
@@ -239,6 +246,8 @@ class SericiteEngine:
         compile_limits: CompileLimits | None = None,
         buffer_output: bool = True,
     ) -> VMHandle:
+        if self._root is not None:
+            raise SericiteError("this engine already has a root", kind="runtime_error")
         if (source is None) == (entry_file is None):
             raise SericiteError(
                 "exactly one of source or entry_file is required", kind="type_error"
@@ -299,4 +308,12 @@ class SericiteEngine:
         if result.status != 0:
             host.close_session()
             raise SericiteError.from_result(result)
-        return VMHandle(host, result, callbacks)
+        handle = VMHandle(host, result, callbacks, self)
+        self._root = handle
+        self._registry.register_root(host, result)
+        self._dispatch_result(result)
+        return handle
+
+    def _dispatch_result(self, result: Result) -> None:
+        for raw in result.events:
+            self._pending_events.append(self._registry.apply(raw))

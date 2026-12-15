@@ -2822,6 +2822,33 @@ impl<'a> Meter<'a> {
         vm.addons = grants.addons;
         vm.output_writer = grants.output_writer;
         vm.state = VmState::Ready;
+        let parent = self.ledger.account(child)?.parent;
+        let depth = self.ledger.account(child)?.nesting_level;
+        let filename = self
+            .programs
+            .get(program)?
+            .metadata()
+            .logical_path()
+            .to_owned();
+        let limits = self.ledger.account(child)?.limits();
+        let addon_handles: Vec<Handle> = vm.addons.iter().map(|(name, _)| *name).collect();
+        let _ = vm;
+        let addons = addon_handles
+            .iter()
+            .filter_map(|name| String::from_utf8(self.string(*name).ok()?.bytes.clone()).ok())
+            .collect();
+        self.heap.observation.push(crate::observation::HostEvent {
+            account_id: child,
+            parent_id: parent,
+            depth,
+            handle,
+            data: crate::observation::HostEventData::Created {
+                filename,
+                limits,
+                addons,
+                state: VmState::Ready,
+            },
+        });
         Ok(())
     }
 

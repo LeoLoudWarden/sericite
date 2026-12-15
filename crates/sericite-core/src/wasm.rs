@@ -2,6 +2,7 @@ use crate::Kernel;
 use crate::accounting::ResourceLimits;
 use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
+use crate::observation::encode_event;
 use crate::session::{HostSession, SessionView};
 use crate::snapshot_codec::{encode_breakpoints, encode_snapshot};
 
@@ -12,6 +13,8 @@ static mut OUTPUT_LEN: usize = 0;
 static mut STDOUT: Vec<u8> = Vec::new();
 static mut STDOUT_LEN: usize = 0;
 static mut HOST_CALL: Vec<u8> = Vec::new();
+static mut EVENTS: Vec<u8> = Vec::new();
+static mut EVENTS_LEN: usize = 0;
 static mut HOST_CALL_LEN: usize = 0;
 static mut LAST_WORK: u64 = 0;
 static mut LAST_COMPILE_WORK: u64 = 0;
@@ -75,6 +78,16 @@ pub extern "C" fn sericite_host_call_ptr() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_host_call_len() -> u32 {
     unsafe { std::ptr::addr_of!(HOST_CALL_LEN).read() as u32 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_events_ptr() -> *const u8 {
+    unsafe { (&*std::ptr::addr_of!(EVENTS)).as_ptr() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_events_len() -> u32 {
+    unsafe { std::ptr::addr_of!(EVENTS_LEN).read() as u32 }
 }
 
 #[unsafe(no_mangle)]
@@ -158,7 +171,13 @@ fn record_session(view: &SessionView) -> Result<(), Error> {
     if let Some(call) = &view.host_call {
         host_call.extend_from_slice(&call.payload);
     }
+    let events = unsafe { &mut *std::ptr::addr_of_mut!(EVENTS) };
+    events.clear();
+    for event in &view.events {
+        events.extend_from_slice(&encode_event(event));
+    }
     unsafe {
+        std::ptr::addr_of_mut!(EVENTS_LEN).write(events.len());
         std::ptr::addr_of_mut!(HOST_CALL_LEN).write(host_call.len());
         std::ptr::addr_of_mut!(LAST_WORK).write(view.work);
         std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(view.compile_work);
@@ -213,6 +232,7 @@ pub extern "C" fn sericite_parse_decimal(
     unsafe {
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
         std::ptr::addr_of_mut!(STDOUT_LEN).write(0);
+        std::ptr::addr_of_mut!(EVENTS_LEN).write(0);
         std::ptr::addr_of_mut!(HOST_CALL_LEN).write(0);
         std::ptr::addr_of_mut!(LAST_WORK).write(0);
         std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(0);
@@ -321,6 +341,7 @@ fn reset_observations() {
     unsafe {
         std::ptr::addr_of_mut!(OUTPUT_LEN).write(0);
         std::ptr::addr_of_mut!(STDOUT_LEN).write(0);
+        std::ptr::addr_of_mut!(EVENTS_LEN).write(0);
         std::ptr::addr_of_mut!(HOST_CALL_LEN).write(0);
         std::ptr::addr_of_mut!(LAST_WORK).write(0);
         std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(0);
@@ -356,7 +377,7 @@ fn resource_limits(max_work: u64, max_integer_bits: u32, max_output_octets: u64)
 }
 
 fn install_session(session: Result<HostSession, Error>) -> u32 {
-    let session = match session {
+    let mut session = match session {
         Ok(session) => session,
         Err(error) => return fail(error),
     };
