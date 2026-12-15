@@ -1069,6 +1069,10 @@ enum StatementKind {
         target: Target,
         value: Expression,
     },
+    ChainAssignment {
+        targets: Vec<Target>,
+        value: Expression,
+    },
     AugmentedAssignment {
         target: Expression,
         operator: AugmentedOperator,
@@ -1270,6 +1274,9 @@ impl Parser<'_, '_, '_, '_> {
                 let method = self.token();
                 if method.kind != TokenKind::Name {
                     return Err(Error::syntax("expected a method name after '.'"));
+                }
+                if self.text(method).starts_with("__") {
+                    return Err(Error::syntax("dunder attributes are not available"));
                 }
                 self.advance();
                 self.allocate_node(method.end - method.start)?;
@@ -2102,15 +2109,43 @@ impl Parser<'_, '_, '_, '_> {
         Ok(Target::Tuple(targets))
     }
 
+    fn chain_target(expression: Expression) -> Result<Target, Error> {
+        match expression {
+            Expression::Name(name) => Ok(Target::Name(name)),
+            Expression::Sequence {
+                kind: SequenceKind::Tuple,
+                elements,
+            } => elements
+                .into_iter()
+                .map(Self::chain_target)
+                .collect::<Result<Vec<_>, _>>()
+                .map(Target::Tuple),
+            _ => Err(Error::syntax("chain assignment targets must be names")),
+        }
+    }
+
     fn parse_assignment_with_target(&mut self, target: Target) -> Result<StatementKind, Error> {
         if self.token().kind != TokenKind::Equal {
             return Err(Error::syntax("expected '=' after an unpack target"));
         }
         self.advance();
-        let value = self.parse_expression()?;
+        let mut targets = vec![target];
+        let mut value = self.parse_expression()?;
+        while self.token().kind == TokenKind::Equal {
+            targets.push(Self::chain_target(value)?);
+            self.advance();
+            value = self.parse_expression()?;
+        }
         self.finish_statement()?;
         self.allocate_node(0)?;
-        Ok(StatementKind::Assignment { target, value })
+        if targets.len() == 1 {
+            Ok(StatementKind::Assignment {
+                target: targets.pop().expect("one assignment target"),
+                value,
+            })
+        } else {
+            Ok(StatementKind::ChainAssignment { targets, value })
+        }
     }
 
     fn parenthesized_assignment(&mut self) -> Result<bool, Error> {
@@ -2967,13 +3002,23 @@ impl Parser<'_, '_, '_, '_> {
             return Err(Error::syntax("expected '=' after a name"));
         }
         self.advance();
-        let value = self.parse_expression()?;
+        let mut targets = vec![Target::Name(self.text(name).to_owned())];
+        let mut value = self.parse_expression()?;
+        while self.token().kind == TokenKind::Equal {
+            targets.push(Self::chain_target(value)?);
+            self.advance();
+            value = self.parse_expression()?;
+        }
         self.finish_statement()?;
         self.allocate_node(name.end - name.start)?;
-        Ok(StatementKind::Assignment {
-            target: Target::Name(self.text(name).to_owned()),
-            value,
-        })
+        if targets.len() == 1 {
+            Ok(StatementKind::Assignment {
+                target: targets.pop().expect("one assignment target"),
+                value,
+            })
+        } else {
+            Ok(StatementKind::ChainAssignment { targets, value })
+        }
     }
 
     fn parse_statements(&mut self, stop: TokenKind) -> Result<Vec<Statement>, Error> {
@@ -3366,6 +3411,11 @@ impl CodeGenerator<'_, '_> {
                 StatementKind::Assignment { target, .. } => {
                     self.clear_target_labels(target)?;
                 }
+                StatementKind::ChainAssignment { targets, .. } => {
+                    for target in targets {
+                        self.clear_target_labels(target)?;
+                    }
+                }
                 StatementKind::AugmentedAssignment {
                     target: Expression::Name(name),
                     ..
@@ -3683,6 +3733,12 @@ impl CodeGenerator<'_, '_> {
                     self.scope_expression(usage, value)?;
                     self.scope_target(usage, target)?;
                 }
+                StatementKind::ChainAssignment { targets, value } => {
+                    self.scope_expression(usage, value)?;
+                    for target in targets {
+                        self.scope_target(usage, target)?;
+                    }
+                }
                 StatementKind::AugmentedAssignment { target, value, .. } => {
                     if let Expression::Name(name) = target {
                         self.scope_write(usage, name)?;
@@ -3978,6 +4034,11 @@ impl CodeGenerator<'_, '_> {
                     }
                 }
                 StatementKind::Assignment { target, .. } => self.predeclare_target(target)?,
+                StatementKind::ChainAssignment { targets, .. } => {
+                    for target in targets {
+                        self.predeclare_target(target)?;
+                    }
+                }
                 StatementKind::Function { name, .. } | StatementKind::Schema { name, .. } => {
                     self.declare_variable(name)?;
                 }
@@ -4799,7 +4860,10 @@ impl CodeGenerator<'_, '_> {
                     self.emit(Instruction::LoadGlobal { dst, source })?;
                     return Ok(dst);
                 }
-                Err(Error::name("undefined name in minimal compiler"))
+                let name = self.call_keyword(name)?;
+                let dst = self.temporary()?;
+                self.emit(Instruction::LoadName { dst, name })?;
+                Ok(dst)
             }
             Expression::Not(value) => {
                 let src = self.expression(value)?;
@@ -5694,6 +5758,16 @@ impl CodeGenerator<'_, '_> {
                     self.set_label(name, label)?;
                 }
             }
+            StatementKind::ChainAssignment { targets, value } => {
+                let label = self.expression_label(value)?;
+                let value = self.expression(value)?;
+                for target in targets {
+                    self.bind_target(target, value)?;
+                    if let Target::Name(name) = target {
+                        self.set_label(name, label)?;
+                    }
+                }
+            }
             StatementKind::AugmentedAssignment {
                 target,
                 operator,
@@ -6372,6 +6446,7 @@ fn for_each_read(
         | Instruction::ImportModule { .. }
         | Instruction::LoadCell { .. }
         | Instruction::LoadGlobal { .. }
+        | Instruction::LoadName { .. }
         | Instruction::Jump { .. }
         | Instruction::IterReset { .. }
         | Instruction::IterDrop { .. }
@@ -6582,6 +6657,7 @@ fn for_each_definition(
         | Instruction::ImportAddon { dst, .. }
         | Instruction::LoadCell { dst, .. }
         | Instruction::LoadGlobal { dst, .. }
+        | Instruction::LoadName { dst, .. }
         | Instruction::Move { dst, .. }
         | Instruction::Add { dst, .. }
         | Instruction::Subtract { dst, .. }

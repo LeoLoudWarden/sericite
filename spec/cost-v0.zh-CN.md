@@ -62,7 +62,8 @@ size_of::<CodeUnit>()
 - `LOAD_CONST`、`MOVE`、`JUMP` 等简单指令各收基础成本 1。
 - 条件跳转另收真值判断 1；循环重新执行的指令每次重新计费并计入退休数。
 - 条件表达式复用条件跳转和结果写回，只有实际经过的分支产生运行 work；两个分支的 AST、代码生成和活性分析仍计入编译 work。
-- `LOAD_CELL`、`STORE_CELL`、`LOAD_GLOBAL`、`STORE_GLOBAL` 都是 O(1) 指令，各收基础成本 1。
+- `LOAD_CELL`、`STORE_CELL`、`LOAD_GLOBAL`、`STORE_GLOBAL` 都是 O(1) 指令，各收基础成本 1。`LOAD_NAME` 同样只收一次分发基础成本，随后按命名环境实际查找工作计费；完全未定义的名字在执行时产生 `name_error`，不在编译期冒充语法错误。
+- 链式赋值只生成一次右侧求值；各名字目标按源码从左到右写回，每个目标的查找、解构和移动分别计量。多目标混入下标或属性仍在编译期拒绝。
 - root 停止时，命名槽前缀及其收据以 O(1) 的 `truncate` 接管到 Home 的 ModuleEnvironment，临时后缀被丢弃；不改变原 STOP 基础成本。
 - 原生参数寄存器槽在 CodeUnit 中按每项 4 字节计，编译期每个实际生成槽计 work 1。
 - 实参表达式从左到右求值；编译器重排到固定参数槽的每个关键字比较和写入各计 compile work 1。未提供槽的哨兵不进入活性位图。

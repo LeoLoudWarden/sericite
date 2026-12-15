@@ -3395,6 +3395,20 @@ impl RegisterVm {
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
+            Instruction::LoadName { dst, name } => {
+                let global = active_program
+                    .code
+                    .call_keywords
+                    .get(name as usize)
+                    .ok_or_else(|| Error::internal("dynamic name index is out of bounds"))?;
+                let home = self.home().state.clone();
+                let value =
+                    Self::named_global_binding(&home, active_program.identity(), global, meter)?
+                        .ok_or_else(|| Error::name("undefined global name at runtime"))?;
+                write_register!(dst, value);
+                self.pc += 1;
+                self.instructions_retired += 1;
+            }
             Instruction::StoreGlobal { target, src } => {
                 let value = self.operand(src)?;
                 self.store_global(current, active_program, target, value, meter)?;

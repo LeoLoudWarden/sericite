@@ -105,14 +105,21 @@ fn comprehension_targets_are_not_visible_or_permanent_program_variables() {
     program.dispose(&mut meter).unwrap();
     assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
 
-    let error = kernel
+    let program = kernel
         .compile_root(
             root,
             "result = [item for item in [1]]\nprint(item)\n",
             CompileLimits::default(),
         )
-        .unwrap_err();
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    let error = vm.run(&program, &mut meter).unwrap_err();
     assert_eq!(error.kind, ErrorKind::NameError);
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    drop(meter);
     assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
 }
 

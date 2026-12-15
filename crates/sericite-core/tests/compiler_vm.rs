@@ -145,12 +145,8 @@ fn compile_work_has_an_exact_independent_boundary() {
 }
 
 #[test]
-fn invalid_source_and_undefined_names_leave_no_live_objects() {
-    for source in [
-        "result = (1 + 2\n",
-        "result = missing + 1\n",
-        "print(1 2)\n",
-    ] {
+fn invalid_source_leaves_no_live_objects() {
+    for source in ["result = (1 + 2\n", "print(1 2)\n"] {
         let mut kernel = Kernel::default();
         let root = kernel.root();
         kernel
@@ -159,6 +155,23 @@ fn invalid_source_and_undefined_names_leave_no_live_objects() {
         assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
         assert_eq!(kernel.account(root).unwrap().work_used(), 0);
     }
+}
+
+#[test]
+fn undefined_names_fail_at_runtime_and_clean_up() {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, "result = missing + 1\n", CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    let error = vm.run(&program, &mut meter).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::NameError);
+    drop(meter);
+    dispose(&mut kernel, vm, program);
+    assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
 }
 
 #[test]

@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "matrix_variadic_expansion_preserves_binding_order",
+      "source": "def collect(a, *args, **kwargs):\n    print(a, args, kwargs)\ncollect(*[1, 2], **{'x': 3})\n",
+      "expected": {"state": "done", "stdout": "1 (2,) {'x': 3}\n"}
+    },
+    {
+      "name": "matrix_duplicate_positional_keyword_binding_is_arity_error",
+      "source": "def value(a):\n    return a\nvalue(1, a=2)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}
+    },
+    {
+      "name": "matrix_closure_loop_variables_are_latest_shared_bindings",
+      "source": "def make():\n    functions = []\n    for i in range(3):\n        def get():\n            return i\n        functions.append(get)\n    return functions\nvalues = make()\nprint(values[0](), values[1](), values[2]())\n",
+      "expected": {"state": "done", "stdout": "2 2 2\n"}
+    },
+    {
+      "name": "matrix_default_argument_snapshots_loop_value",
+      "source": "functions = []\nfor i in range(3):\n    def get(i=i):\n        return i\n    functions.append(get)\nprint(functions[0](), functions[1](), functions[2]())\n",
+      "expected": {"state": "done", "stdout": "0 1 2\n"}
+    },
+    {
+      "name": "matrix_exec_old_function_reads_latest_global_binding",
+      "source": "vm = VM('x = 1\\ndef get():\\n    return x')\nvm.run()\nprint(vm.exec('x = 7\\nprint(get())'), end='')\n",
+      "expected": {"state": "done", "stdout": "7\n"}
+    },
+    {
+      "name": "matrix_exec_failure_preserves_waiting_scene_and_bindings",
+      "source": "vm = VM('x = 1\\nvalue = input()\\nprint(value + str(x))')\nvm.run()\ntry:\n    vm.exec('bad = lambda: 1')\nexcept syntax_error:\n    print('rejected')\nvm.feed_input('ok')\nprint(vm.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "rejected\nok1\n"}
+    },
+    {
+      "name": "matrix_granted_closure_reads_current_definition_globals",
+      "source": "x = 10\ndef get():\n    return x\nchild = VM('from __addon__ import get\\nprint(get())', addons={'get': get})\nx = 20\nprint(child.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "20\n"}
+    },
+    {
+      "name": "matrix_repeated_grant_preserves_original_home",
+      "source": "x = 40\ndef get():\n    return x + 2\nchild = VM(\"from __addon__ import get\\nnested = VM('from __addon__ import get\\\\nprint(get())', addons={'get': get})\\nprint(nested.run(), end='')\\n\", addons={'get': get})\nprint(child.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "42\n"}
+    },
+    {
+      "name": "matrix_foreign_arity_hides_definition_parameter_name",
+      "source": "def value(secret_parameter):\n    return secret_parameter\nchild = VM('from __addon__ import value\\nvalue()', addons={'value': value})\nchild.run()\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error", "error_message_excludes": ["secret_parameter"]}
+    },
+    {
+      "name": "matrix_function_return_contract_runs_after_body",
+      "source": "def value() -> int:\n    return 'bad'\nvalue()\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "contract_error"}
+    },
+    {
+      "name": "matrix_annotated_assignment_checks_value",
+      "source": "value: int = 'bad'\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "contract_error"}
+    },
+    {
+      "name": "matrix_default_argument_errors_point_to_call_without_mutation",
+      "source": "def value(items=[]):\n    items.append(1)\n    return items\nprint(value())\nprint(value())\n",
+      "expected": {"state": "done", "stdout": "[1]\n[1, 1]\n"}
+    }
+  ]
+}

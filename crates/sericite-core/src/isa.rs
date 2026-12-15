@@ -523,6 +523,10 @@ pub enum Instruction {
         dst: u32,
         source: u32,
     },
+    LoadName {
+        dst: u32,
+        name: u32,
+    },
     StoreGlobal {
         target: u32,
         src: u32,

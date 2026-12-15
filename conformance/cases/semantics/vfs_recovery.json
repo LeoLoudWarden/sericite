@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "matrix_write_conflict_preserves_existing_file",
+      "source": "write_file('/value', 'old')\ntry:\n    write_file('/value/child', 'new')\nexcept not_directory:\n    print('rejected')\nprint(read_file('/value'))\n",
+      "expected": {"state": "done", "stdout": "rejected\nold\n"}
+    },
+    {
+      "name": "matrix_rename_existing_target_preserves_source_and_target",
+      "source": "write_file('/a', 'a')\nwrite_file('/b', 'b')\ntry:\n    rename_file('/a', '/b')\nexcept file_exists:\n    print('rejected')\nprint(read_file('/a'), read_file('/b'))\n",
+      "expected": {"state": "done", "stdout": "rejected\na b\n"}
+    },
+    {
+      "name": "matrix_recursive_copy_into_own_child_preserves_tree",
+      "source": "make_dir('/tree')\nwrite_file('/tree/value', 'ok')\ntry:\n    copy_dir('/tree', '/tree/child')\nexcept runtime_error:\n    print('rejected')\nprint(read_file('/tree/value'), list_dir('/tree'))\n",
+      "expected": {"state": "done", "stdout": "rejected\nok ['value']\n"}
+    },
+    {
+      "name": "matrix_delete_file_prunes_empty_implicit_directories",
+      "source": "write_file('/a/b/value', 'x')\ndelete_file('/a/b/value')\nprint(path_exists('/a'), path_exists('/a/b'), list_dir('/'))\n",
+      "expected": {"state": "done", "stdout": "False False []\n"}
+    },
+    {
+      "name": "matrix_explicit_directory_survives_child_delete",
+      "source": "make_dir('/a/b')\nwrite_file('/a/b/value', 'x')\ndelete_file('/a/b/value')\nprint(path_exists('/a'), path_exists('/a/b'), list_dir('/a/b'))\n",
+      "expected": {"state": "done", "stdout": "True True []\n"}
+    },
+    {
+      "name": "matrix_failed_child_compile_preserves_detached_workspace",
+      "source": "fs = VFS()\nfs.write_file('/main.sericite', 'bad = lambda: 1')\ntry:\n    VM(entry_file='/main.sericite', fs=fs)\nexcept syntax_error:\n    print('rejected')\nfs.write_file('/main.sericite', \"write_file('/ok', 'yes')\")\nvm = VM(entry_file='/main.sericite', fs=fs)\nvm.run()\nresult = vm.take_fs()\nprint(result.read_file('/ok'))\n",
+      "expected": {"state": "done", "stdout": "rejected\nyes\n"}
+    },
+    {
+      "name": "matrix_take_fs_rejects_ready_vm_and_preserves_ownership",
+      "source": "vm = VM('value = 1')\ntry:\n    vm.take_fs()\nexcept runtime_error:\n    print('rejected')\nprint(vm.run(), 'ready')\nvm.run()\nprint(vm.take_fs().list_dir('/'))\n",
+      "expected": {"state": "done", "stdout": "rejected\n ready\n[]\n"}
+    }
+  ]
+}
