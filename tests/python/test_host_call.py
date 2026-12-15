@@ -155,6 +155,33 @@ class HostCallDriverTests(unittest.TestCase):
         self.assertEqual(host.resume_session().status, 26)
         self.assertEqual(host.close_session().status, 0)
 
+    def test_malformed_pending_responses_are_addon_errors_and_closable(self) -> None:
+        responses = [
+            b"",
+            b"SCV1\x00\x03\x00\x04",
+            encode_response(1) + b"trailing",
+            b"SCV1\xffinvalid",
+        ]
+        for response in responses:
+            with self.subTest(response=response):
+                host = self.open_host(
+                    "from __addon__ import identity\nidentity(1)\n", {"identity": 1}
+                )
+                call = decode_host_call(host.resume_session().host_call)
+                completed = host.complete_host_call(call.call_id, response)
+                failed = completed if completed.status != 0 else host.resume_session()
+                self.assertEqual(failed.status, 24, failed)
+                self.assertEqual(host.close_session().status, 0)
+
+    def test_host_value_structural_budget_is_enforced(self) -> None:
+        value = 0
+        for _ in range(65):
+            value = [value]
+        with self.assertRaises(ValueError):
+            encode_value(value)
+        with self.assertRaises(ValueError):
+            decode_value(b"\x03\x02\x04\x00\x00\x00")
+
 
 if __name__ == "__main__":
     unittest.main()

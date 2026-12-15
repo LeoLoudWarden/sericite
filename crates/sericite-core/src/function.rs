@@ -160,6 +160,11 @@ impl Frame {
         for receipt in self.receipts.drain(..) {
             meter.release_scratch(receipt);
         }
+        let mut caller = self.caller.take();
+        while let Some(mut frame) = caller {
+            caller = frame.caller.take();
+            frame.abort(meter)?;
+        }
         Ok(())
     }
 }
@@ -1712,8 +1717,13 @@ impl FrameReturnJob {
             self.frame.registers.pop();
             return Ok(Progress::Continue);
         }
-        if let Some(receipt) = self.frame.receipts.pop() {
+        if !self.frame.receipts.is_empty() {
             meter.work(1)?;
+            let receipt = self
+                .frame
+                .receipts
+                .pop()
+                .ok_or_else(|| Error::internal("frame receipt disappeared during return"))?;
             meter.release_scratch(receipt);
             return Ok(Progress::Continue);
         }

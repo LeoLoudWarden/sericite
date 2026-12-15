@@ -19,6 +19,7 @@ python conformance/run_reference.py
 ```bash
 python scripts/build_wasm.py
 uv run --locked python conformance/run_next.py
+uv run --locked python conformance/differential_fuzz.py
 python -m unittest discover -s conformance -p 'test_*.py'
 ```
 

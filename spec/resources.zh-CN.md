@@ -91,6 +91,7 @@ VM 树创建先检查全部祖先的相对嵌套深度和当前后代数量，�
 - 原生绑定方法不增加独立值或对象通道。函数对象保存原生实现 ID，receiver 保存在普通 Cell/captures；函数和 Cell 均进入所有权批次，Trace、授予、跨 exec 与销毁复用普通函数规则。调用时不固化旧 Meter；按当前 caller 与本次操作实际需要的 Home/target 重建 AccountRoute。
 - VM 的显式分配清单只负责清理，不冒充 GC root。批次逆序销毁；空批次的自身容量收据保留到最终释放。
 - `Trace` 只表达 GC 可达性，不表达销毁所有权。Job 的 abort 只释放自身创建的输出、快照、临时容器和收据；操作数、程序常量、定义 Home 等借用引用不得因此进入释放队列。deferred Meter 将 abort 明确请求的 release 逐对象排入 DisposalQueue，与直接释放使用同一所有权语义。
+- FrameReturn 清理寄存器、迭代器和收据时，先收取下一片 work，再执行弹出/释放；尤其不得在收费失败后丢失已 pop 的收据。帧 abort 迭代清理 caller 链，不依赖宿主递归。
 
 ## 编译配额
 

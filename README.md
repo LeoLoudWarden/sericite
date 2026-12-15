@@ -8,7 +8,7 @@ Sericite is a scripting language and execution engine built around cheap, arbitr
 
 This `develop` workspace contains the experimental, self-owned 0.x implementation. It is not a stable release and is not ready to replace the Python reference engine. The root builds the Rust core, WASM, and an experimental Python distribution, not a stable release.
 
-The owned core now covers compilation, register execution, functions and exceptions, containers, nested VMs, virtual IO, VFS, incremental GC, and persistent host sessions. The full language semantics are not complete; see the [current implementation status](spec/status.zh-CN.md) for exact interfaces and gaps. The detailed working specifications are currently maintained in Chinese.
+The owned core now covers compilation, register execution, functions and exceptions, containers, nested VMs, virtual IO, VFS, incremental GC, and persistent host sessions. The 3.33 semantic evidence pass is complete: 39 public topics have a coverage matrix, 354 shared cases run on both engines, all 13 governance scenarios map to executable tests, and deterministic differential and per-budget adversarial checks are in place. This is not a release-readiness claim; see the [current implementation status](spec/status.zh-CN.md) for exact interfaces and remaining host gaps. The detailed working specifications are currently maintained in Chinese.
 
 The reference directory remains unchanged by new engine development. Intentional differences from host-dependent Python behavior must be explicit specification decisions, not implementation drift.
 
