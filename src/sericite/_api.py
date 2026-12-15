@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import weakref
 from dataclasses import dataclass
 from typing import Self
 
 from ._errors import ERROR_KINDS, SericiteError
 from ._limits import CompileLimits, SericiteLimits
-from ._observation import VmRegistry
+from ._observation import SericiteEvent, VmRegistry
 from ._wasm.codec import (
     ContractFailure,
     HostCall,
@@ -210,6 +211,17 @@ class VMHandle:
         if result.status != 0:
             raise SericiteError.from_result(result)
 
+    def __del__(self) -> None:
+        if getattr(self, "_disposed", True):
+            return
+        self._disposed = True
+        try:
+            self._addons.clear()
+            result = self._host.collect_session()
+            self._engine._dispatch_result(result)
+        except Exception:  # noqa: BLE001, S110
+            pass
+
     def __enter__(self) -> Self:
         self._require_live()
         return self
@@ -232,7 +244,7 @@ class SericiteEngine:
         self._limits = limits or SericiteLimits()
         self._compile_limits = compile_limits or CompileLimits()
         self._module = WasmModule()
-        self._root: VMHandle | None = None
+        self._root: weakref.ref[VMHandle] | None = None
         self._registry = VmRegistry()
         self._pending_events = []
 
@@ -311,7 +323,7 @@ class SericiteEngine:
             host.close_session()
             raise SericiteError.from_result(result)
         handle = VMHandle(host, result, callbacks, self)
-        self._root = handle
+        self._root = weakref.ref(handle)
         self._registry.register_root(host, result)
         self._dispatch_result(result)
         return handle
@@ -341,3 +353,8 @@ class SericiteEngine:
             child_count=record.child_count,
         )
         return snapshot
+
+    def _poll_events(self) -> list[SericiteEvent]:
+        events = self._pending_events
+        self._pending_events = []
+        return events

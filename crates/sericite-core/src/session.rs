@@ -818,9 +818,18 @@ impl HostSession {
         self.kernel.meter(route).breakpoints(target)
     }
 
-    pub fn dispose(mut self) -> Result<SessionView, Error> {
+    pub fn dispose(self) -> Result<SessionView, Error> {
+        self.dispose_with_reason(StateReason::Dispose)
+    }
+
+    pub fn collect(self) -> Result<SessionView, Error> {
+        self.dispose_with_reason(StateReason::Gc)
+    }
+
+    fn dispose_with_reason(mut self, reason: StateReason) -> Result<SessionView, Error> {
         let handle = self.execution.as_ref().map(RegisterVm::home_handle);
-        if handle.is_some()
+        if reason == StateReason::Dispose
+            && handle.is_some()
             && !matches!(
                 self.observed_state,
                 crate::heap::VmState::Done
@@ -837,7 +846,7 @@ impl HostSession {
         }
         let route = self.kernel.route(&[self.account])?;
         let mut meter = self.kernel.meter(route);
-        meter.set_disposal_reason(StateReason::Dispose);
+        meter.set_disposal_reason(reason);
         if let Some(execution) = self.execution.take() {
             meter.dispose_debug_target(execution.home_handle());
             execution.dispose(&mut meter)?;
@@ -855,8 +864,12 @@ impl HostSession {
                 depth: 0,
                 handle,
                 data: HostEventData::Disposed {
-                    reason: StateReason::Dispose,
-                    state: crate::heap::VmState::Terminated,
+                    reason,
+                    state: if reason == StateReason::Dispose {
+                        crate::heap::VmState::Terminated
+                    } else {
+                        self.observed_state
+                    },
                 },
             });
         }

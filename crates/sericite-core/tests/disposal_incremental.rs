@@ -3,6 +3,7 @@ use sericite_core::accounting::ResourceLimits;
 use sericite_core::compiler::CompileLimits;
 use sericite_core::engine::{EngineError, EngineRoots};
 use sericite_core::job::Progress;
+use sericite_core::observation::{HostEventData, StateReason};
 use sericite_core::session::HostSession;
 use sericite_core::vm::RegisterVm;
 
@@ -56,6 +57,30 @@ fn deep_vm_tree_charges_every_disposed_object_and_finishes_cleanly() {
     };
     assert!(report.reclaimed() >= depth);
     assert!(report.work() >= report.reclaimed() as u64);
+    let events = kernel.take_events();
+    let disposed: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.data {
+            HostEventData::Disposed { reason, state } => {
+                Some((event.account_id, *reason, *state))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(disposed.len(), depth + 1);
+    assert_eq!(
+        disposed
+            .iter()
+            .map(|(account, _, _)| *account)
+            .collect::<Vec<_>>(),
+        (1..=depth + 1).rev().collect::<Vec<_>>()
+    );
+    assert!(
+        disposed
+            .iter()
+            .all(|(_, reason, state)| *reason == StateReason::Gc
+                && *state == sericite_core::heap::VmState::Done)
+    );
     assert_eq!(kernel.account(kernel.root()).unwrap().live_descendants(), 0);
     let root = kernel.root();
     let mut meter = kernel.meter(kernel.route(&[root]).unwrap());

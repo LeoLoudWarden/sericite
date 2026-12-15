@@ -642,3 +642,5 @@ SCE1 为每个事件分别编码并携带魔数，解码时逐事件校验，不
 显式销毁先对非终态 VM 提交 `→ terminated(dispose)`，再按后代先于祖先产生 `vm.disposed`；已完成或已出错 VM 不增加虚假的状态迁移，销毁载荷统一为 `state="terminated"`。重复销毁不重复通知，构造尚未提交的 `allocated` 半成品只清理资源。通知应用前从宿主注册表注销 ID，因此收到通知时已不能再读取目标快照。
 
 宿主按 `vm_id` 的只读快照复用目标 VM 的快照准备路径：首次只初始化执行器而不推进 PC，暂停、输入等待和错误现场保持原状，快照本身不产生状态事件。返回数据附带当前 `vm_id`、`parent_id`、`depth` 和 `child_count`，修改宿主副本不会回写 VM。
+
+自动回收使用独立 collect 路径，不伪造 `dispose` 状态迁移，`vm.disposed(reason="gc")` 保留回收前状态。root 的 Python finalizer 只关闭核心会话并入队纯数据 tombstone，不执行脚本或 sink；引擎不再强引用 root handle。通知在入队时取得单调序号并注销注册表，内部 poll 按序取出后清空队列，显式销毁不会产生重复 GC 通知。公开观察会话的投递资格、异常与重入规则由后续接口层实现。

@@ -343,6 +343,10 @@ class WasmHost:
         status = self.exports["sericite_session_close"](self.store)
         return self._result(status)
 
+    def collect_session(self) -> Result:
+        status = self.exports["sericite_session_collect"](self.store)
+        return self._result(status)
+
     def run(
         self,
         source: str | None,
