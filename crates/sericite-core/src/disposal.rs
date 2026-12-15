@@ -240,13 +240,7 @@ impl DisposalJob {
 
     fn disassemble_next(&mut self, job: NextJob, meter: &mut Meter<'_>) -> Result<(), EngineError> {
         let queue = &mut self.queue;
-        job.abort(&mut Meter::new_deferred(
-            &mut *meter.ledger,
-            &mut *meter.heap,
-            &mut *meter.programs,
-            meter.route.clone(),
-            queue,
-        ))?;
+        job.abort(&mut meter.reborrow_deferred(queue))?;
         self.queue.take_failure()
     }
 
@@ -258,57 +252,27 @@ impl DisposalJob {
         match pending {
             PendingOperation::Arithmetic(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::Concat(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::Deep(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::Contains(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::Import(mut pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
                 for (handle, program) in pending.job.take_retired() {
                     if let Some(handle) = handle {
@@ -330,13 +294,7 @@ impl DisposalJob {
                     }
                 }
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::Sequence(mut pending) => {
@@ -349,112 +307,52 @@ impl DisposalJob {
                     }
                 }
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::FunctionBuild(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::SchemaBuild(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::Attribute(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::Contract(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ));
+                pending.job.abort(&mut meter.reborrow_deferred(queue));
                 self.queue.take_failure()?;
             }
             PendingOperation::Call(job) => {
                 let queue = &mut self.queue;
-                job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::FrameReturn(job) => {
                 let queue = &mut self.queue;
-                job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::ListAppend(job) => {
                 let queue = &mut self.queue;
-                job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::DictAccess(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::DictBuild(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::Iteration(pending) => {
@@ -465,13 +363,7 @@ impl DisposalJob {
             }
             PendingOperation::Print(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
             PendingOperation::Compare(_)
@@ -482,13 +374,7 @@ impl DisposalJob {
             | PendingOperation::Capture(_) => {}
             PendingOperation::ExceptionRecord(pending) => {
                 let queue = &mut self.queue;
-                pending.job.abort(&mut Meter::new_deferred(
-                    &mut *meter.ledger,
-                    &mut *meter.heap,
-                    &mut *meter.programs,
-                    meter.route.clone(),
-                    queue,
-                ))?;
+                pending.job.abort(&mut meter.reborrow_deferred(queue))?;
                 self.queue.take_failure()?;
             }
         }
@@ -528,13 +414,7 @@ impl DisposalJob {
                 if let Some(writer) = execution.take_output_writer() {
                     self.queue.execution(execution)?;
                     let queue = &mut self.queue;
-                    writer.abort(&mut Meter::new_deferred(
-                        &mut *meter.ledger,
-                        &mut *meter.heap,
-                        &mut *meter.programs,
-                        meter.route.clone(),
-                        queue,
-                    ))?;
+                    writer.abort(&mut meter.reborrow_deferred(queue))?;
                     self.queue.take_failure()?;
                 } else if let Some((handle, program)) = execution.pop_retired_import() {
                     self.queue.execution(execution)?;
@@ -567,13 +447,7 @@ impl DisposalJob {
                         self.queue.object(home.handle)?;
                     }
                     let queue = &mut self.queue;
-                    frame.abort(&mut Meter::new_deferred(
-                        &mut *meter.ledger,
-                        &mut *meter.heap,
-                        &mut *meter.programs,
-                        meter.route.clone(),
-                        queue,
-                    ))?;
+                    frame.abort(&mut meter.reborrow_deferred(queue))?;
                     self.queue.take_failure()?;
                 } else if let Some(workspace) = execution.take_workspace() {
                     self.queue.execution(execution)?;
@@ -649,6 +523,7 @@ impl DisposalJob {
             &mut kernel.ledger,
             &mut kernel.heap,
             &mut kernel.programs,
+            &mut kernel.debug,
             route,
         );
         let spare = self.required_spare(&meter);

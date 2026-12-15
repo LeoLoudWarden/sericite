@@ -436,6 +436,8 @@ pub struct RegisterVm {
     trace: Vec<TraceFrame>,
     waiting_input: bool,
     paused_breakpoint: Option<DebugPosition>,
+    skip_breakpoint_once: Option<DebugPosition>,
+    debug_target: Handle,
     terminal_error: Option<Error>,
     last_line: Option<u32>,
     receipts: MeteredVec<AllocationReceipt>,
@@ -554,7 +556,7 @@ impl RegisterVm {
         Ok(Self {
             session_home: home.handle,
             preserved_home: None,
-            home: Some(home),
+            home: Some(home.clone()),
             program: root.program,
             route: None,
             code: FrameCode::Root(program.identity()),
@@ -579,6 +581,8 @@ impl RegisterVm {
             trace,
             waiting_input: false,
             paused_breakpoint: None,
+            skip_breakpoint_once: None,
+            debug_target: home.handle,
             terminal_error: None,
             last_line: None,
             receipts,
@@ -600,11 +604,23 @@ impl RegisterVm {
     }
 
     pub fn pause_at(&mut self, position: DebugPosition) {
+        self.skip_breakpoint_once = None;
         self.paused_breakpoint = Some(position);
     }
 
     pub fn resume_from_pause(&mut self) -> Option<DebugPosition> {
-        self.paused_breakpoint.take()
+        let position = self.paused_breakpoint.take();
+        self.skip_breakpoint_once = position.clone();
+        position
+    }
+
+    pub fn clear_paused_position(&mut self) {
+        self.paused_breakpoint = None;
+        self.skip_breakpoint_once = None;
+    }
+
+    pub fn set_debug_target(&mut self, target: Handle) {
+        self.debug_target = target;
     }
 
     pub fn terminal_error(&self) -> Option<&Error> {
@@ -2385,6 +2401,39 @@ impl RegisterVm {
         result
     }
 
+    fn check_debug_breakpoint(
+        &mut self,
+        active: &CompiledProgram,
+        meter: &Meter<'_>,
+    ) -> Result<bool, Error> {
+        if self.pending.is_some() || self.unwinding.is_some() || self.foreign() {
+            return Ok(false);
+        }
+        let unit = self.active_code(active)?;
+        if !unit.is_statement_start(self.pc) {
+            return Ok(false);
+        }
+        let Some(line) = unit.source_lines.get(self.pc).copied() else {
+            return Ok(false);
+        };
+        let main = self.home().state.borrow().program;
+        let skipped = self.skip_breakpoint_once.take();
+        let Some(position) = meter.debug_hit(
+            self.debug_target,
+            main,
+            active.identity(),
+            active.metadata().logical_path(),
+            line,
+        ) else {
+            return Ok(false);
+        };
+        if skipped == Some(position.clone()) {
+            return Ok(false);
+        }
+        self.pause_at(position);
+        Ok(true)
+    }
+
     fn step_resolved(
         &mut self,
         current: &CompiledProgram,
@@ -2414,6 +2463,9 @@ impl RegisterVm {
                 foreign,
                 display_name,
             };
+        }
+        if self.check_debug_breakpoint(active, meter)? {
+            return Ok(Progress::Continue);
         }
         if let Some(job) = self.unwinding.take() {
             return match self.advance_unwind(job, active, context, meter) {

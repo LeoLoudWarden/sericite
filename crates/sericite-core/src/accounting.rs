@@ -1,3 +1,4 @@
+use crate::debug::{DebugPosition, DebugRegistry};
 use crate::disposal::{DisposalJob, DisposalQueue};
 use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::heap::{
@@ -897,6 +898,7 @@ pub struct Meter<'a> {
     pub(crate) ledger: &'a mut Ledger,
     pub(crate) heap: &'a mut Heap,
     pub(crate) programs: &'a mut ProgramStore,
+    pub(crate) debug: &'a mut DebugRegistry,
     pub(crate) route: AccountRoute,
     pub(crate) deferred: Option<&'a mut DisposalQueue>,
     pub(crate) workspace_owner: Option<AccountId>,
@@ -907,30 +909,30 @@ impl<'a> Meter<'a> {
         ledger: &'a mut Ledger,
         heap: &'a mut Heap,
         programs: &'a mut ProgramStore,
+        debug: &'a mut DebugRegistry,
         route: AccountRoute,
     ) -> Self {
         Self {
             ledger,
             heap,
             programs,
+            debug,
             route,
             deferred: None,
             workspace_owner: None,
         }
     }
 
-    pub(crate) fn new_deferred(
-        ledger: &'a mut Ledger,
-        heap: &'a mut Heap,
-        programs: &'a mut ProgramStore,
-        route: AccountRoute,
-        deferred: &'a mut DisposalQueue,
-    ) -> Self {
-        Self {
-            ledger,
-            heap,
-            programs,
-            route,
+    pub(crate) fn reborrow_deferred<'b>(
+        &'b mut self,
+        deferred: &'b mut DisposalQueue,
+    ) -> Meter<'b> {
+        Meter {
+            ledger: self.ledger,
+            heap: self.heap,
+            programs: self.programs,
+            debug: self.debug,
+            route: self.route.clone(),
             deferred: Some(deferred),
             workspace_owner: None,
         }
@@ -946,6 +948,7 @@ impl<'a> Meter<'a> {
             &mut *self.ledger,
             &mut *self.heap,
             &mut *self.programs,
+            &mut *self.debug,
             self.route.clone(),
         )
     }
@@ -2911,7 +2914,7 @@ impl<'a> Meter<'a> {
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         let valid = matches!(
             vm.state,
-            VmState::Ready | VmState::WaitingInput | VmState::Done
+            VmState::Ready | VmState::WaitingInput | VmState::Paused | VmState::Done
         ) || (exec && matches!(vm.state, VmState::Error | VmState::ResourceExhausted));
         if !valid {
             return Err(Error::new(
@@ -3040,7 +3043,10 @@ impl<'a> Meter<'a> {
                 crate::error::ErrorKind::RuntimeError,
                 "VM handle is disposed",
             )),
-            VmState::Ready | VmState::WaitingInput => {
+            VmState::Ready | VmState::WaitingInput | VmState::Paused => {
+                if let Some(execution) = vm.execution.as_deref_mut() {
+                    execution.clear_paused_position();
+                }
                 vm.state = VmState::Terminated;
                 Ok(())
             }
@@ -3053,6 +3059,7 @@ impl<'a> Meter<'a> {
     }
 
     pub(crate) fn detach_vm(&mut self, handle: Handle) -> Result<VmDisposalParts, Error> {
+        self.dispose_debug_target(handle);
         let (addon_values, addon_receipt) = {
             let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
             std::mem::take(&mut vm.addons).into_parts()
@@ -3356,5 +3363,50 @@ impl PrimitiveContext for Meter<'_> {
 
     fn release_scratch(&mut self, receipt: AllocationReceipt) {
         Meter::release_scratch(self, receipt);
+    }
+}
+
+impl Meter<'_> {
+    pub fn add_breakpoint(&mut self, target: Handle, position: DebugPosition) -> Result<(), Error> {
+        let mut debug = std::mem::take(self.debug);
+        let result = debug.add(target, position, self);
+        *self.debug = debug;
+        result
+    }
+
+    pub fn remove_breakpoint(
+        &mut self,
+        target: Handle,
+        position: &DebugPosition,
+    ) -> Result<(), Error> {
+        let mut debug = std::mem::take(self.debug);
+        let result = debug.remove(target, position, self);
+        *self.debug = debug;
+        result
+    }
+
+    pub fn breakpoints(&mut self, target: Handle) -> Result<Vec<DebugPosition>, Error> {
+        let positions = self.debug.positions(target);
+        for _ in &positions {
+            self.work(1)?;
+        }
+        Ok(positions)
+    }
+
+    pub fn dispose_debug_target(&mut self, target: Handle) {
+        let mut debug = std::mem::take(self.debug);
+        debug.dispose_target(target, self);
+        *self.debug = debug;
+    }
+
+    pub fn debug_hit(
+        &self,
+        target: Handle,
+        main: Option<ProgramId>,
+        active: ProgramId,
+        metadata_path: &str,
+        line: u32,
+    ) -> Option<DebugPosition> {
+        self.debug.hit(target, main, active, metadata_path, line)
     }
 }

@@ -58,6 +58,7 @@ mod import_test;
 mod module_registry_test;
 
 use accounting::{Account, AccountId, AccountRoute, Ledger, Meter, ResourceLimits};
+use debug::DebugRegistry;
 use engine::EngineLedger;
 use error::Error;
 use gc::CollectionPolicy;
@@ -69,6 +70,7 @@ pub struct Kernel {
     ledger: Ledger,
     heap: Heap,
     programs: ProgramStore,
+    pub(crate) debug: DebugRegistry,
     engine: EngineLedger,
     collection_policy: CollectionPolicy,
     last_collection_allocation: u64,
@@ -86,6 +88,7 @@ impl Kernel {
             ledger: Ledger::new(limits),
             heap: Heap::default(),
             programs: ProgramStore::default(),
+            debug: DebugRegistry::default(),
             engine: EngineLedger::default(),
             collection_policy: CollectionPolicy::default(),
             last_collection_allocation: 0,
@@ -113,7 +116,13 @@ impl Kernel {
     }
 
     pub fn meter(&mut self, route: AccountRoute) -> Meter<'_> {
-        Meter::new(&mut self.ledger, &mut self.heap, &mut self.programs, route)
+        Meter::new(
+            &mut self.ledger,
+            &mut self.heap,
+            &mut self.programs,
+            &mut self.debug,
+            route,
+        )
     }
 
     pub fn object(&self, handle: Handle) -> Result<&Object, Error> {

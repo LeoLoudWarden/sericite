@@ -3,6 +3,7 @@ use crate::accounting::{
 };
 use crate::compiler::{CompileLimits, CompiledProgram};
 use crate::conversion::{ConversionJob, ConversionKind};
+use crate::debug::DebugPosition;
 use crate::deep::SequenceSearchJob;
 use crate::dict::{DictAccessJob, DictBuildJob, DictViewJob};
 use crate::error::{Error, ErrorKind};
@@ -20,7 +21,7 @@ use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::range::RangeJob;
 use crate::record::{UnwrapJob, WrapJob};
 use crate::sequence::{ListAppendJob, ListPopJob};
-use crate::snapshot::SnapshotJob;
+use crate::snapshot::{SnapshotJob, SnapshotState, debug_position_value};
 use crate::text_method::StringMethodJob;
 use crate::trace::Trace;
 use crate::unicode_identifiers::is_identifier_text;
@@ -151,7 +152,17 @@ impl VmSnapshotJob {
             state,
             VmState::Paused | VmState::Error | VmState::ResourceExhausted | VmState::Terminated
         ) {
-            let input = meter.snapshot_vm(target)?;
+            let mut input = meter.snapshot_vm(target)?;
+            input.state = match meter.vm(target)?.state() {
+                VmState::Allocated | VmState::Running | VmState::Ready => SnapshotState::Ready,
+                VmState::WaitingInput => SnapshotState::WaitingInput,
+                VmState::Paused => SnapshotState::Paused,
+                VmState::Done => SnapshotState::Done,
+                VmState::Error => SnapshotState::Error,
+                VmState::ResourceExhausted => SnapshotState::ResourceExhausted,
+                VmState::Terminated | VmState::Disposed => SnapshotState::Terminated,
+            };
+            let input = input;
             return Ok(Self {
                 target,
                 job: Some(SnapshotJob::new(input)),
@@ -208,6 +219,151 @@ impl Trace for VmSnapshotJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
         self.job.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BreakpointEditKind {
+    Add,
+    Remove,
+}
+
+#[derive(Debug)]
+struct BreakpointEditJob {
+    target: Handle,
+    line: u32,
+    path: Option<Handle>,
+    normalize: Option<PathNormalizeJob>,
+    kind: BreakpointEditKind,
+    output: Option<Value>,
+}
+
+impl BreakpointEditJob {
+    fn new(
+        target: Handle,
+        line: Value,
+        path: Option<Value>,
+        kind: BreakpointEditKind,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        let Value::BigInt(handle) = line else {
+            return Err(Error::type_error("breakpoint line must be a positive int"));
+        };
+        let bigint = meter.bigint(handle)?;
+        if bigint.negative || bigint.is_zero() || bigint.bit_length() > 32 {
+            return Err(Error::type_error("breakpoint line must be a positive int"));
+        }
+        let line = bigint.limbs[0];
+        let path = match path {
+            None | Some(Value::None) => None,
+            Some(Value::String(handle)) => Some(handle),
+            Some(_) => return Err(Error::type_error("breakpoint path must be str or None")),
+        };
+        let normalize = match path {
+            Some(handle) => Some(PathNormalizeJob::new(handle, meter)?),
+            None => None,
+        };
+        Ok(Self {
+            target,
+            line,
+            path,
+            normalize,
+            kind,
+            output: None,
+        })
+    }
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if let Some(normalizer) = &mut self.normalize {
+            if let Progress::Done(normalized) = normalizer.step(meter)? {
+                let path = self
+                    .path
+                    .take()
+                    .ok_or_else(|| Error::internal("breakpoint path is missing"))?;
+                meter.release(path)?;
+                let position = DebugPosition::new(self.line, Some(normalized.into_string(meter)));
+                match self.kind {
+                    BreakpointEditKind::Add => meter.add_breakpoint(self.target, position)?,
+                    BreakpointEditKind::Remove => {
+                        meter.remove_breakpoint(self.target, &position)?
+                    }
+                }
+                self.normalize = None;
+                self.output = Some(Value::None);
+            }
+            return Ok(Progress::Continue);
+        }
+        if self.output.is_none() {
+            let position = DebugPosition::new(self.line, None);
+            match self.kind {
+                BreakpointEditKind::Add => meter.add_breakpoint(self.target, position)?,
+                BreakpointEditKind::Remove => meter.remove_breakpoint(self.target, &position)?,
+            }
+            self.output = Some(Value::None);
+        }
+        Ok(Progress::Done(Value::None))
+    }
+
+    fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(normalizer) = self.normalize.take() {
+            normalizer.abort(meter);
+        }
+        if let Some(path) = self.path.take() {
+            meter.release(path)?;
+        }
+        Ok(())
+    }
+}
+
+impl Trace for BreakpointEditJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.path.trace_handles(visitor);
+        self.normalize.trace_handles(visitor);
+        self.output.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug)]
+struct BreakpointListJob {
+    target: Handle,
+    positions: Vec<DebugPosition>,
+    index: usize,
+    output: Handle,
+}
+
+impl BreakpointListJob {
+    fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
+        let positions = meter.breakpoints(target)?;
+        let output = meter.allocate_sequence(SequenceKind::List, positions.len())?;
+        Ok(Self {
+            target,
+            positions,
+            index: 0,
+            output,
+        })
+    }
+
+    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if self.index < self.positions.len() {
+            let position = self.positions[self.index].clone();
+            self.index += 1;
+            let value = debug_position_value(position, meter)?;
+            meter.sequence_mut(self.output)?.elements.push(value);
+            return Ok(Progress::Continue);
+        }
+        Ok(Progress::Done(Value::List(self.output)))
+    }
+
+    fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        meter.release(self.output)
+    }
+}
+
+impl Trace for BreakpointListJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
         self.output.trace_handles(visitor);
     }
 }
@@ -472,6 +628,9 @@ impl VmRunJob {
                 }
             }
         };
+        if let Some(execution) = execution.as_deref_mut() {
+            execution.set_debug_target(target);
+        }
         if addons.has_receipt() || !addons.is_empty() {
             execution
                 .as_deref_mut()
@@ -512,6 +671,7 @@ impl VmRunJob {
     ) -> Self {
         let mut execution = execution;
         execution.set_buffer_output(buffer_output);
+        execution.set_debug_target(target);
         Self {
             target,
             route,
@@ -1224,6 +1384,8 @@ enum NativePhase {
     RunVmInputs(VmRunInputsJob),
     ReadVmStdout(VmStdoutJob),
     SnapshotVm(VmSnapshotJob),
+    BreakpointEdit(BreakpointEditJob),
+    BreakpointList(BreakpointListJob),
     ExecVm(VmExecJob),
     WorkspaceQuery(WorkspaceQueryJob),
     WorkspaceMutation(WorkspaceMutationJob),
@@ -2308,6 +2470,39 @@ impl NativeCallJob {
                 workspace_override: None,
             });
         }
+        if matches!(
+            method,
+            NativeMethod::VmAddBreakpoint | NativeMethod::VmRemoveBreakpoint
+        ) {
+            meter.work(1)?;
+            if arguments.len() > 2 {
+                return Err(Error::type_error(
+                    "breakpoint accepts line and optional path",
+                ));
+            }
+            let target = target
+                .as_vm()
+                .ok_or_else(|| Error::type_error("native method requires a VM handle"))?;
+            let line = Self::argument(arguments, registers, 0)?;
+            let path = if arguments.len() < 2 || arguments[1] == NATIVE_MISSING_ARGUMENT {
+                None
+            } else {
+                Some(Self::argument(arguments, registers, 1)?)
+            };
+            let kind = if method == NativeMethod::VmAddBreakpoint {
+                BreakpointEditKind::Add
+            } else {
+                BreakpointEditKind::Remove
+            };
+            return Ok(Self {
+                phase: NativePhase::BreakpointEdit(BreakpointEditJob::new(
+                    target, line, path, kind, meter,
+                )?),
+                finished: false,
+                waiting_input: false,
+                workspace_override: None,
+            });
+        }
         if method == NativeMethod::VmRun {
             meter.work(1)?;
             if arguments.len() > 1 {
@@ -2356,6 +2551,9 @@ impl NativeCallJob {
         let phase = match method {
             NativeMethod::VmStdout => NativePhase::ReadVmStdout(VmStdoutJob::new(target, meter)?),
             NativeMethod::VmSnapshot => NativePhase::SnapshotVm(VmSnapshotJob::new(target, meter)?),
+            NativeMethod::VmBreakpoints => {
+                NativePhase::BreakpointList(BreakpointListJob::new(target, meter)?)
+            }
             NativeMethod::VmStep => {
                 NativePhase::RunVm(VmRunJob::new_debug(target, VmDrive::Step, meter)?)
             }
@@ -2500,6 +2698,8 @@ impl NativeCallJob {
             NativePhase::RunVmInputs(job) => job.abort(meter),
             NativePhase::ReadVmStdout(job) => job.abort(meter),
             NativePhase::SnapshotVm(job) => job.abort(meter),
+            NativePhase::BreakpointEdit(job) => job.abort(meter),
+            NativePhase::BreakpointList(job) => job.abort(meter),
             NativePhase::ExecVm(mut job) => job.abort(meter),
             NativePhase::WorkspaceQuery(job) => job.abort(meter),
             NativePhase::WorkspaceMutation(job) => job.abort(meter),
@@ -2750,6 +2950,20 @@ impl NativeCallJob {
                 }
             },
             NativePhase::SnapshotVm(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
+            NativePhase::BreakpointEdit(ref mut job) => match job.step(meter)? {
+                Progress::Continue => Ok(Progress::Continue),
+                Progress::Done(value) => {
+                    self.finished = true;
+                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                }
+            },
+            NativePhase::BreakpointList(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
@@ -3053,6 +3267,8 @@ impl NativeCallJob {
             NativePhase::RunVmInputs(job) => job.trace_with(programs, visitor),
             NativePhase::ReadVmStdout(job) => job.trace_handles(visitor),
             NativePhase::SnapshotVm(job) => job.trace_handles(visitor),
+            NativePhase::BreakpointEdit(job) => job.trace_handles(visitor),
+            NativePhase::BreakpointList(job) => job.trace_handles(visitor),
             NativePhase::ExecVm(job) => job.trace_with(programs, visitor),
             NativePhase::WorkspaceQuery(job) => job.trace_handles(visitor),
             NativePhase::WorkspaceMutation(job) => job.trace_handles(visitor),

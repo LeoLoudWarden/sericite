@@ -618,3 +618,9 @@ CodeUnit 使用与指令对齐的语句入口 bitset。每 64 条指令使用一
 `step()` 记录起始帧深度和是否已退休指令，在同一或更浅帧深度遇到显式语句入口时停止。函数内部语句和断点可以影响停止位置，但不会把函数内第一条语句错误地当成根语句结束。单步返回 Snapshot，而不是 stdout。
 
 脚本 `snapshot()` 对尚未初始化的目标只创建执行器和 Home 配置，不推进 PC。Error、ResourceExhausted、Paused 和 Terminated 直接读取既有现场，不经过可运行入口。每次 snapshot 与后续 step 都恢复目标 execution、workspace 和状态，禁止因临时取出执行器而丢失现场。
+
+## 断点管理
+
+断点表位于引擎的 DebugRegistry，而不是目标 Home。每个位置按固定 32 字节加实际路径字节计入控制方 AllocationReceipt；重复添加不分配新收据，删除和销毁目标时释放对应收据。路径仍由 VFS 规范化 Job 处理，枚举按实际位置数收费，命中查询只读，不消耗目标 work。
+
+`path=None` 只匹配当前主 ProgramId，exec 因而自然重绑定；显式路径必须等于目标程序的逻辑路径。只有显式语句入口、目标 VM 自己的非 foreign 代码和对应行号同时满足时才暂停。暂停不移动 PC、不触发异常展开或 finally，恢复只豁免下一次可命中入口，循环再次到达仍可暂停。Terminated 会清除暂停标记但不恢复执行。

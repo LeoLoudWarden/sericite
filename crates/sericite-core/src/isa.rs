@@ -71,6 +71,9 @@ pub enum NativeMethod {
     VmRun,
     VmExec,
     VmFeedInput,
+    VmAddBreakpoint,
+    VmRemoveBreakpoint,
+    VmBreakpoints,
     VmStep,
     VmStepInstruction,
     VmSnapshot,
@@ -119,6 +122,9 @@ impl NativeMethod {
                 "run" => Self::VmRun,
                 "exec" => Self::VmExec,
                 "feed_input" => Self::VmFeedInput,
+                "add_breakpoint" => Self::VmAddBreakpoint,
+                "remove_breakpoint" => Self::VmRemoveBreakpoint,
+                "breakpoints" => Self::VmBreakpoints,
                 "step" => Self::VmStep,
                 "step_instruction" => Self::VmStepInstruction,
                 "snapshot" => Self::VmSnapshot,
@@ -183,12 +189,14 @@ impl NativeMethod {
         match self {
             Self::VmRun => &["inputs"],
             Self::VmFeedInput => &["value"],
+            Self::VmAddBreakpoint | Self::VmRemoveBreakpoint => &["line", "path"],
             Self::VmExec => &["source"],
             Self::VmTerminate
             | Self::VmDispose
             | Self::VmTakeFs
             | Self::VmStdout
             | Self::VmSnapshot
+            | Self::VmBreakpoints
             | Self::VmStep
             | Self::VmStepInstruction => &[],
             Self::VfsReadFile

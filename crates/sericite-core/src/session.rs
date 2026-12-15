@@ -1,6 +1,7 @@
 use crate::Kernel;
 use crate::accounting::{AccountId, Meter, ResourceLimits};
 use crate::compiler::CompileLimits;
+use crate::debug::DebugPosition;
 use crate::error::{Error, ErrorKind};
 use crate::function::HostCallView;
 use crate::heap::Handle;
@@ -52,6 +53,31 @@ fn host_string(text: &str, meter: &mut Meter<'_>) -> Result<Handle, Error> {
         }
     }
     Ok(output)
+}
+
+fn normalize_debug_path(
+    path: Option<&str>,
+    meter: &mut Meter<'_>,
+) -> Result<Option<String>, Error> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let handle = host_string(path, meter)?;
+    let mut job = PathNormalizeJob::new(handle, meter)?;
+    let result = (|| {
+        loop {
+            match job.step(meter)? {
+                Progress::Continue => {}
+                Progress::Done(normalized) => return Ok(Some(normalized.into_string(meter))),
+            }
+        }
+    })();
+    if result.is_err() {
+        job.abort(meter);
+    }
+    let released = meter.release(handle);
+    released?;
+    result
 }
 
 fn seed_file(
@@ -563,10 +589,61 @@ impl HostSession {
         Ok(())
     }
 
+    pub fn add_breakpoint(&mut self, line: u32, path: Option<&str>) -> Result<(), Error> {
+        if line == 0 {
+            return Err(Error::type_error("breakpoint line must be a positive int"));
+        }
+        let target = self
+            .execution
+            .as_ref()
+            .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no execution state"))?
+            .home_handle();
+        let path = {
+            let route = self.kernel.route(&[self.account])?;
+            let mut meter = self.kernel.meter(route);
+            normalize_debug_path(path, &mut meter)?
+        };
+        let route = self.kernel.route(&[self.account])?;
+        self.kernel
+            .meter(route)
+            .add_breakpoint(target, DebugPosition::new(line, path))
+    }
+
+    pub fn remove_breakpoint(&mut self, line: u32, path: Option<&str>) -> Result<(), Error> {
+        if line == 0 {
+            return Err(Error::type_error("breakpoint line must be a positive int"));
+        }
+        let target = self
+            .execution
+            .as_ref()
+            .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no execution state"))?
+            .home_handle();
+        let position = {
+            let route = self.kernel.route(&[self.account])?;
+            let mut meter = self.kernel.meter(route);
+            DebugPosition::new(line, normalize_debug_path(path, &mut meter)?)
+        };
+        let route = self.kernel.route(&[self.account])?;
+        self.kernel
+            .meter(route)
+            .remove_breakpoint(target, &position)
+    }
+
+    pub fn breakpoints(&mut self) -> Result<Vec<DebugPosition>, Error> {
+        let target = self
+            .execution
+            .as_ref()
+            .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no execution state"))?
+            .home_handle();
+        let route = self.kernel.route(&[self.account])?;
+        self.kernel.meter(route).breakpoints(target)
+    }
+
     pub fn dispose(mut self) -> Result<SessionView, Error> {
         let route = self.kernel.route(&[self.account])?;
         let mut meter = self.kernel.meter(route);
         if let Some(execution) = self.execution.take() {
+            meter.dispose_debug_target(execution.home_handle());
             execution.dispose(&mut meter)?;
         }
         if let Some(program) = self.program.take() {

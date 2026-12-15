@@ -529,6 +529,29 @@ pub struct Snapshot {
     pub work: u64,
 }
 
+pub fn debug_position_value(
+    position: DebugPosition,
+    meter: &mut Meter<'_>,
+) -> Result<Value, Error> {
+    SafeValue::Dict(vec![
+        (
+            SafeValue::String("line".to_owned()),
+            SafeValue::BigInt {
+                negative: false,
+                limbs: vec![position.line],
+            },
+        ),
+        (
+            SafeValue::String("path".to_owned()),
+            match position.path {
+                Some(path) => SafeValue::String(path),
+                None => SafeValue::None,
+            },
+        ),
+    ])
+    .into_value(meter)
+}
+
 impl Snapshot {
     pub fn into_value(self, meter: &mut Meter<'_>) -> Result<Value, Error> {
         let fields = vec![

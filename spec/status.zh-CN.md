@@ -12,7 +12,7 @@
 | 数值与文本 | 任意精度整数、binary64、自有解析/渲染、严格 Unicode 标量字符串及十个封闭 str 方法已接入；f-string 支持嵌套、转换、调试、动态 spec、字符串格式、整数 b/c/d/o/x/X，以及浮点 e/E/f/F/g/G/%、精确舍入、符号、分组、对齐和零填充；整数可直接使用浮点 presentation | `c` 按新规则拒绝孤立代理和越界标量 |
 | 容器与深语义 | list/tuple/dict、任意精度 `range`、迭代、解构、推导式、深比较和安全渲染已接入；list/tuple 方法与 dict keys/values/items/get/pop 已接入 | NaN dict 键当前明确拒绝，不模拟参考实现的键身份特例 |
 | 函数与契约 | 闭包、完整参数、装饰器、record/schema、注解和诊断标签已接入 | 跨投递函数 home、混合代码帧、addon 授予函数及 caller/home 联合路由已接入；文件/包绝对与相对导入、完整循环链、独立环境、成功缓存及跨 VM 脱敏与配额治理已接入 |
-| 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入；VM/VFS 原生方法以普通函数值绑定 receiver，直接调用、保存、授予和销毁共用 CALL；执行器保留暂停现场与目标终态错误，脚本安全快照、语句单步和指令单步已接入 | Home 与 output writer 跨 exec 保持；断点管理与观察尚未接入 |
+| 嵌套 VM | 构造时编译、运行、完整 `exec` 状态替换、`stdout`、`run(inputs)`、输入、终止、销毁和祖先配额已接入；VM/VFS 原生方法以普通函数值绑定 receiver，直接调用、保存、授予和销毁共用 CALL；执行器保留暂停现场与目标终态错误，脚本安全快照、语句/指令单步和断点管理已接入 | Home 与 output writer 跨 exec 保持；观察事件与宿主调试编码尚未接入 |
 | IO 与工作区 | 虚拟输入/输出、脚本 output writer、可选非缓冲输出、每 VM 独立 VFS、全部脚本文件/目录方法和排他移交已接入；渲染仅压缩祖先链循环，无环共享逐位置展开 | input/stdout/writer/VFS 已归共享 Home 持有；宿主 output 回调和完整宿主 VFS 句柄 API 尚未接入 |
 | 对象图与回收 | 统一 Value/Object/Trace、共享 Home、增量 GC、增量销毁、Engine work/scratch 已接入 | 收集由宿主在安全点驱动，策略仍是实验接口 |
 | 宿主与 WASM | HostSession 支持持久现场、逐片推进、恢复、喂输入和关闭；动态 ABI v2 使用按需增长的缓冲和完整配置段；`SericiteEngine` 共享 Module，每个 root `VMHandle` 使用独立实例；`SCV1` 值编码和 HostCall 挂起/恢复已接入；Python addon 自动注册、调用、错误映射与生命周期已接入；wheel/sdist 内容、构件一致性和多 Python 版本安装均有 CI 验证 | 完整宿主 VFS 句柄、CLI 和 JS 宿主接口尚未接入 |
@@ -37,7 +37,7 @@
 | `step()` | 已接入 | 按语句入口和起始帧深度推进，返回安全快照；终态不推进 |
 | `step_instruction()` | 已接入 | 推进到恰好一条逻辑指令退休，长 continuation 不跳过 |
 | `snapshot()` | 已接入 | 返回当前状态、last/next line、安全 locals、stdout、目标终态错误、断点位置和 work 的纯数据副本；拒绝 Running/Disposed 目标 |
-| 断点接口 | 未接入 | 安全断点管理尚未接入 |
+| 断点接口 | 已接入 | `add_breakpoint`/`remove_breakpoint`/`breakpoints` 支持去重、顺序、显式路径、暂停恢复和 exec 主源码重绑定；foreign 代码不误命中 |
 | `buffer_output` | 已接入 | 默认 true；false 时仍计 output octets，但不保留文本，run/exec/stdout 返回空串，配置跨 exec 保留 |
 | 自定义子限额选项 | 已接入 | 15 个资源字段均可按名覆盖；只能收紧，三个累计字段接受 `-1`；内联源码与 `entry_file` 共用同一配置 |
 | `addons` | 已接入 | 支持 `from __addon__ import`、别名、闭包与定义环境共享、重复授予、caller/home 联合限额、跨 exec 保留及诊断脱敏 |
@@ -88,7 +88,7 @@
 
 按后续实现顺序，优先处理：
 
-1. 单步、断点与观察；
-2. 宿主 output 回调、宿主快照编码等完整嵌入接口。
+1. 观察事件与宿主调试编码；
+2. 宿主 output 回调等其余完整嵌入接口。
 
 这份列表描述当前开发顺序，不改变[语义基线](semantics.zh-CN.md)已经确定的目标行为。
