@@ -206,6 +206,7 @@ class VMHandle:
         self._disposed = True
         self._addons.clear()
         result = self._host.close_session()
+        self._engine._dispatch_result(result)
         if result.status != 0:
             raise SericiteError.from_result(result)
 
@@ -318,3 +319,25 @@ class SericiteEngine:
     def _dispatch_result(self, result: Result) -> None:
         for raw in result.events:
             self._pending_events.append(self._registry.apply(raw))
+
+    def _snapshot(self, vm_id: int) -> dict[str, object]:
+        if type(vm_id) is not int or vm_id < 0:
+            raise SericiteError("VM id must be a non-negative int", kind="type_error")
+        record = self._registry.records.get(vm_id)
+        if record is None:
+            raise SericiteError("VM id is unknown or disposed", kind="runtime_error")
+        host = record.host()
+        if host is None:
+            raise SericiteError("VM host is unavailable", kind="runtime_error")
+        result = host.snapshot() if vm_id == 0 else host.snapshot_vm(record.handle)
+        self._dispatch_result(result)
+        if result.status != 0:
+            raise SericiteError.from_result(result)
+        snapshot = decode_snapshot(result.raw_output)
+        snapshot.update(
+            vm_id=record.vm_id,
+            parent_id=record.parent_id,
+            depth=record.depth,
+            child_count=record.child_count,
+        )
+        return snapshot

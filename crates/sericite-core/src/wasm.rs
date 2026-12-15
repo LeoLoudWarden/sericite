@@ -2,6 +2,7 @@ use crate::Kernel;
 use crate::accounting::ResourceLimits;
 use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
+use crate::heap::Handle;
 use crate::observation::encode_event;
 use crate::session::{HostSession, SessionView};
 use crate::snapshot_codec::{encode_breakpoints, encode_snapshot};
@@ -164,13 +165,7 @@ fn set_stdout_bytes(bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-fn record_session(view: &SessionView) -> Result<(), Error> {
-    set_stdout_bytes(&view.stdout)?;
-    let host_call = unsafe { &mut *std::ptr::addr_of_mut!(HOST_CALL) };
-    host_call.clear();
-    if let Some(call) = &view.host_call {
-        host_call.extend_from_slice(&call.payload);
-    }
+fn record_events(view: &SessionView) {
     let events = unsafe { &mut *std::ptr::addr_of_mut!(EVENTS) };
     events.clear();
     for event in &view.events {
@@ -178,6 +173,18 @@ fn record_session(view: &SessionView) -> Result<(), Error> {
     }
     unsafe {
         std::ptr::addr_of_mut!(EVENTS_LEN).write(events.len());
+    }
+}
+
+fn record_session(view: &SessionView) -> Result<(), Error> {
+    set_stdout_bytes(&view.stdout)?;
+    let host_call = unsafe { &mut *std::ptr::addr_of_mut!(HOST_CALL) };
+    host_call.clear();
+    if let Some(call) = &view.host_call {
+        host_call.extend_from_slice(&call.payload);
+    }
+    record_events(view);
+    unsafe {
         std::ptr::addr_of_mut!(HOST_CALL_LEN).write(host_call.len());
         std::ptr::addr_of_mut!(LAST_WORK).write(view.work);
         std::ptr::addr_of_mut!(LAST_COMPILE_WORK).write(view.compile_work);
@@ -699,10 +706,16 @@ pub extern "C" fn sericite_session_close() -> u32 {
     let session = unsafe { (&mut *std::ptr::addr_of_mut!(HOST_SESSION)).take() };
     match session {
         Some(session) => match session.dispose() {
-            Ok(_) => 0,
+            Ok(view) => {
+                record_events(&view);
+                0
+            }
             Err(error) => fail(error),
         },
-        None => 0,
+        None => {
+            unsafe { std::ptr::addr_of_mut!(EVENTS_LEN).write(0) };
+            0
+        }
     }
 }
 
@@ -841,6 +854,21 @@ pub extern "C" fn sericite_session_snapshot() -> u32 {
         ));
     };
     let result = session.snapshot();
+    debug_result(session, result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_snapshot_vm(index: u64, generation: u32) -> u32 {
+    let Some(session) = (unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) }).as_mut() else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    let Ok(index) = usize::try_from(index) else {
+        return fail(Error::type_error("VM handle index is out of range"));
+    };
+    let result = session.snapshot_vm(Handle { index, generation });
     debug_result(session, result)
 }
 

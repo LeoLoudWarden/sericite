@@ -424,22 +424,29 @@ impl Ledger {
     }
 
     pub(crate) fn process_pending_retirements(&mut self) {
-        let mut pending = std::mem::take(&mut self.pending_retirements);
-        pending.retain(|&id| {
-            let account = &self.accounts[id];
-            if !account.live {
-                return false;
+        loop {
+            let mut pending = std::mem::take(&mut self.pending_retirements);
+            let before = pending.len();
+            pending.retain(|&id| {
+                let account = &self.accounts[id];
+                if !account.live {
+                    return false;
+                }
+                if account.live_heap_bytes == 0
+                    && account.heap_objects == 0
+                    && account.live_descendants == 0
+                {
+                    self.retire_account(id).is_ok()
+                } else {
+                    true
+                }
+            });
+            let progressed = pending.len() != before;
+            self.pending_retirements = pending;
+            if !progressed {
+                break;
             }
-            if account.live_heap_bytes == 0
-                && account.heap_objects == 0
-                && account.live_descendants == 0
-            {
-                self.retire_account(id).is_ok()
-            } else {
-                true
-            }
-        });
-        self.pending_retirements = pending;
+        }
     }
 
     pub fn account(&self, id: AccountId) -> Result<&Account, Error> {
@@ -904,6 +911,7 @@ pub struct Meter<'a> {
     pub(crate) route: AccountRoute,
     pub(crate) deferred: Option<&'a mut DisposalQueue>,
     pub(crate) workspace_owner: Option<AccountId>,
+    disposal_reason: StateReason,
 }
 
 impl<'a> Meter<'a> {
@@ -922,6 +930,7 @@ impl<'a> Meter<'a> {
             route,
             deferred: None,
             workspace_owner: None,
+            disposal_reason: StateReason::Gc,
         }
     }
 
@@ -937,6 +946,7 @@ impl<'a> Meter<'a> {
             route: self.route.clone(),
             deferred: Some(deferred),
             workspace_owner: None,
+            disposal_reason: self.disposal_reason,
         }
     }
 
@@ -946,13 +956,19 @@ impl<'a> Meter<'a> {
 
     pub(crate) fn reborrow(&mut self) -> Meter<'_> {
         debug_assert!(self.deferred.is_none());
-        Meter::new(
+        let mut meter = Meter::new(
             &mut *self.ledger,
             &mut *self.heap,
             &mut *self.programs,
             &mut *self.debug,
             self.route.clone(),
-        )
+        );
+        meter.disposal_reason = self.disposal_reason;
+        meter
+    }
+
+    pub(crate) fn set_disposal_reason(&mut self, reason: StateReason) {
+        self.disposal_reason = reason;
     }
 
     pub(crate) fn insert_program(
@@ -2909,6 +2925,25 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    pub(crate) fn emit_vm_disposed(
+        &mut self,
+        account: AccountId,
+        handle: Handle,
+        state: VmState,
+        reason: StateReason,
+    ) -> Result<(), Error> {
+        let parent = self.ledger.account(account)?.parent();
+        let depth = self.ledger.account(account)?.nesting_level();
+        self.heap.observation.push(HostEvent {
+            account_id: account,
+            parent_id: parent,
+            depth,
+            handle,
+            data: HostEventData::Disposed { reason, state },
+        });
+        Ok(())
+    }
+
     pub(crate) fn feed_vm_input(
         &mut self,
         handle: Handle,
@@ -3341,7 +3376,10 @@ impl<'a> Meter<'a> {
             self.heap.object(handle)?,
             Object::Vm(_) | Object::Home(_) | Object::Module(_)
         ) {
-            return DisposalJob::new(handle, false).run(self).map(|_| ());
+            return DisposalJob::new(handle, false)
+                .with_reason(self.disposal_reason)
+                .run(self)
+                .map(|_| ());
         }
         let object = self.heap.remove(handle)?;
         self.ledger.release(&object.receipt);

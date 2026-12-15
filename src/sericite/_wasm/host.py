@@ -297,6 +297,12 @@ class WasmHost:
         status = self.exports["sericite_session_snapshot"](self.store)
         return self._result(status)
 
+    def snapshot_vm(self, handle: dict[str, int]) -> Result:
+        status = self.exports["sericite_session_snapshot_vm"](
+            self.store, handle["index"], handle["generation"]
+        )
+        return self._result(status)
+
     def step_statement(self) -> Result:
         status = self.exports["sericite_session_step_statement"](self.store)
         return self._result(status)

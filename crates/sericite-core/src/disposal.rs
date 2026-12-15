@@ -11,6 +11,7 @@ use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::module::ModuleEnvironment;
 use crate::output::VirtualStdout;
+use crate::observation::StateReason;
 use crate::vm::{PendingOperation, RegisterVm};
 
 #[derive(Debug, Default)]
@@ -30,7 +31,12 @@ enum DisposalPart {
     Input(VirtualInput),
     Stdout(VirtualStdout),
     Scratch(AllocationReceipt),
-    Retire(AccountId),
+    Retire {
+        account: AccountId,
+        handle: Handle,
+        state: VmState,
+        reason: StateReason,
+    },
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +50,8 @@ pub struct DisposalJob {
     queue: DisposalQueue,
     initial: Option<Handle>,
     retain_tombstone: bool,
+    reason: StateReason,
+    pending_disposals: Vec<(AccountId, Handle, VmState, StateReason)>,
     report: DisposalReport,
 }
 
@@ -127,8 +135,19 @@ impl DisposalQueue {
         self.push_part(DisposalPart::Stdout(stdout))
     }
 
-    fn retire(&mut self, account: AccountId) -> Result<(), EngineError> {
-        self.push_part(DisposalPart::Retire(account))
+    fn retire(
+        &mut self,
+        account: AccountId,
+        handle: Handle,
+        state: VmState,
+        reason: StateReason,
+    ) -> Result<(), EngineError> {
+        self.push_part(DisposalPart::Retire {
+            account,
+            handle,
+            state,
+            reason,
+        })
     }
 }
 
@@ -138,8 +157,19 @@ impl DisposalJob {
             queue: DisposalQueue::default(),
             initial: Some(handle),
             retain_tombstone,
+            reason: if retain_tombstone {
+                StateReason::Dispose
+            } else {
+                StateReason::Gc
+            },
+            pending_disposals: Vec::new(),
             report: DisposalReport::default(),
         }
+    }
+
+    pub fn with_reason(mut self, reason: StateReason) -> Self {
+        self.reason = reason;
+        self
     }
 
     fn release_object(&mut self, handle: Handle, meter: &mut Meter<'_>) -> Result<(), EngineError> {
@@ -190,16 +220,33 @@ impl DisposalJob {
             return Ok(());
         }
         if matches!(meter.heap.object(handle)?, crate::heap::Object::Vm(_)) {
-            let state = meter.vm(handle)?.state();
+            let mut state = meter.vm(handle)?.state();
             if state == VmState::Disposed && self.retain_tombstone {
                 return Ok(());
             }
             if state != VmState::Disposed {
+                if self.reason == StateReason::Dispose
+                    && matches!(
+                        state,
+                        VmState::Ready | VmState::WaitingInput | VmState::Paused
+                    )
+                {
+                    meter.heap.vm_with_receipt_mut(handle)?.0.state = VmState::Terminated;
+                    meter.emit_vm_state(
+                        handle,
+                        state,
+                        VmState::Terminated,
+                        StateReason::Dispose,
+                        None,
+                        None,
+                    )?;
+                    state = VmState::Terminated;
+                }
                 let parts = meter.detach_vm(handle)?;
                 self.report.bytes += parts.released_bytes;
-                if let Some(account) = parts.child_account {
-                    self.queue.retire(account)?;
-                }
+                let retirement = parts
+                    .child_account
+                    .map(|account| (account, state, self.reason));
                 for (_, value) in parts.addon_values {
                     if let Some(handle) = value.as_handle() {
                         self.queue.object(handle)?;
@@ -218,6 +265,14 @@ impl DisposalJob {
                 }
                 if let Some(execution) = parts.execution {
                     self.queue.execution(execution)?;
+                }
+                if let Some((account, state, reason)) = retirement {
+                    let event_state = if reason == StateReason::Dispose && state != VmState::Allocated {
+                        VmState::Terminated
+                    } else {
+                        state
+                    };
+                    self.queue.retire(account, handle, event_state, reason)?;
                 }
             }
             if !self.retain_tombstone {
@@ -387,6 +442,9 @@ impl DisposalJob {
             return Ok(Progress::Continue);
         }
         let Some(part) = self.queue.parts.pop() else {
+            for (account, handle, state, reason) in self.pending_disposals.drain(..).rev() {
+                meter.emit_vm_disposed(account, handle, state, reason)?;
+            }
             meter.process_pending_retirements();
             return Ok(Progress::Done(self.report));
         };
@@ -479,7 +537,17 @@ impl DisposalJob {
                 }
             }
             DisposalPart::Scratch(receipt) => self.release_receipt(receipt, meter),
-            DisposalPart::Retire(account) => meter.defer_nested_retirement(account),
+            DisposalPart::Retire {
+                account,
+                handle,
+                state,
+                reason,
+            } => {
+                meter.defer_nested_retirement(account);
+                if state != VmState::Allocated {
+                    self.pending_disposals.push((account, handle, state, reason));
+                }
+            }
         }
         Ok(Progress::Continue)
     }
@@ -506,7 +574,7 @@ impl DisposalJob {
                 | DisposalPart::Input(_)
                 | DisposalPart::Stdout(_)
                 | DisposalPart::Scratch(_)
-                | DisposalPart::Retire(_),
+                | DisposalPart::Retire { .. },
             )
             | None => 0,
         }

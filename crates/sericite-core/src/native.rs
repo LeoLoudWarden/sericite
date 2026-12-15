@@ -130,6 +130,54 @@ impl Trace for VmStdoutJob {
     }
 }
 
+pub(crate) fn vm_snapshot_input(
+    target: Handle,
+    meter: &mut Meter<'_>,
+) -> Result<crate::snapshot::SnapshotInput, Error> {
+    let state = meter.vm(target)?.state();
+    if matches!(
+        state,
+        VmState::Running | VmState::Disposed | VmState::Allocated
+    ) {
+        return Err(Error::new(
+            ErrorKind::RuntimeError,
+            "VM snapshot is unavailable in the current state",
+        ));
+    }
+    if matches!(
+        state,
+        VmState::Paused | VmState::Error | VmState::ResourceExhausted | VmState::Terminated
+    ) {
+        let mut input = meter.snapshot_vm(target)?;
+        input.state = match meter.vm(target)?.state() {
+            VmState::Allocated | VmState::Running | VmState::Ready => SnapshotState::Ready,
+            VmState::WaitingInput => SnapshotState::WaitingInput,
+            VmState::Paused => SnapshotState::Paused,
+            VmState::Done => SnapshotState::Done,
+            VmState::Error => SnapshotState::Error,
+            VmState::ResourceExhausted => SnapshotState::ResourceExhausted,
+            VmState::Terminated | VmState::Disposed => SnapshotState::Terminated,
+        };
+        return Ok(input);
+    }
+    let state = meter.vm(target)?.state();
+    let run = VmRunJob::with_resume(target, false, meter)?;
+    let program = run
+        .program
+        .ok_or_else(|| Error::internal("VM snapshot program is missing"))?;
+    let execution = run
+        .execution
+        .ok_or_else(|| Error::internal("VM execution is missing"))?;
+    let id = program;
+    let program = meter.take_program(id)?;
+    let result = execution.snapshot(&program, meter);
+    meter.restore_program(program);
+    let settle = meter.finish_vm_run(target, id, Some(execution), run.workspace, state);
+    let input = result?;
+    settle?;
+    Ok(input)
+}
+
 #[derive(Debug)]
 struct VmSnapshotJob {
     target: Handle,
@@ -139,55 +187,9 @@ struct VmSnapshotJob {
 
 impl VmSnapshotJob {
     fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        let state = meter.vm(target)?.state();
-        if matches!(
-            state,
-            VmState::Running | VmState::Disposed | VmState::Allocated
-        ) {
-            return Err(Error::new(
-                ErrorKind::RuntimeError,
-                "VM snapshot is unavailable in the current state",
-            ));
-        }
-        if matches!(
-            state,
-            VmState::Paused | VmState::Error | VmState::ResourceExhausted | VmState::Terminated
-        ) {
-            let mut input = meter.snapshot_vm(target)?;
-            input.state = match meter.vm(target)?.state() {
-                VmState::Allocated | VmState::Running | VmState::Ready => SnapshotState::Ready,
-                VmState::WaitingInput => SnapshotState::WaitingInput,
-                VmState::Paused => SnapshotState::Paused,
-                VmState::Done => SnapshotState::Done,
-                VmState::Error => SnapshotState::Error,
-                VmState::ResourceExhausted => SnapshotState::ResourceExhausted,
-                VmState::Terminated | VmState::Disposed => SnapshotState::Terminated,
-            };
-            let input = input;
-            return Ok(Self {
-                target,
-                job: Some(SnapshotJob::new(input)),
-                output: None,
-            });
-        }
-        let state = meter.vm(target)?.state();
-        let run = VmRunJob::with_resume(target, false, meter)?;
-        let program = run
-            .program
-            .ok_or_else(|| Error::internal("VM snapshot program is missing"))?;
-        let execution = run
-            .execution
-            .ok_or_else(|| Error::internal("VM execution is missing"))?;
-        let id = program;
-        let program = meter.take_program(id)?;
-        let result = execution.snapshot(&program, meter);
-        meter.restore_program(program);
-        let settle = meter.finish_vm_run(target, id, Some(execution), run.workspace, state);
-        let input = result?;
-        settle?;
         Ok(Self {
             target,
-            job: Some(SnapshotJob::new(input)),
+            job: Some(SnapshotJob::new(vm_snapshot_input(target, meter)?)),
             output: None,
         })
     }

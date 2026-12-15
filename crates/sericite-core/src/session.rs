@@ -579,6 +579,16 @@ impl HostSession {
         })
     }
 
+    pub fn snapshot_vm(&mut self, handle: Handle) -> Result<SnapshotInput, Error> {
+        let route = {
+            let route = self.kernel.route(&[self.account])?;
+            let meter = self.kernel.meter(route);
+            meter.vm_target_route(handle)?
+        };
+        let mut meter = self.kernel.meter(route);
+        crate::native::vm_snapshot_input(handle, &mut meter)
+    }
+
     pub fn finish_snapshot(
         &mut self,
         input: SnapshotInput,
@@ -809,8 +819,25 @@ impl HostSession {
     }
 
     pub fn dispose(mut self) -> Result<SessionView, Error> {
+        let handle = self.execution.as_ref().map(RegisterVm::home_handle);
+        if handle.is_some()
+            && !matches!(
+                self.observed_state,
+                crate::heap::VmState::Done
+                    | crate::heap::VmState::Error
+                    | crate::heap::VmState::ResourceExhausted
+                    | crate::heap::VmState::Terminated
+            )
+        {
+            self.emit_root_state(
+                crate::heap::VmState::Terminated,
+                StateReason::Dispose,
+                None,
+            )?;
+        }
         let route = self.kernel.route(&[self.account])?;
         let mut meter = self.kernel.meter(route);
+        meter.set_disposal_reason(StateReason::Dispose);
         if let Some(execution) = self.execution.take() {
             meter.dispose_debug_target(execution.home_handle());
             execution.dispose(&mut meter)?;
@@ -819,6 +846,20 @@ impl HostSession {
             meter.dispose_program(program)?;
         }
         drop(meter);
+        if let Some(handle) = handle {
+            let route = self.kernel.route(&[self.account])?;
+            let meter = self.kernel.meter(route);
+            meter.heap.observation.push(HostEvent {
+                account_id: self.account,
+                parent_id: None,
+                depth: 0,
+                handle,
+                data: HostEventData::Disposed {
+                    reason: StateReason::Dispose,
+                    state: crate::heap::VmState::Terminated,
+                },
+            });
+        }
         self.view()
     }
 }

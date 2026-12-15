@@ -638,3 +638,7 @@ SCS1 是独立于 SCV1 的版本化快照编码，覆盖状态、last/next line�
 每次 `print()` 的完整文本在 stdout 计量和可选缓冲提交后、writer 调用前产生一个 `vm.output`；长输出不按内部 chunk 截断，`buffer_output=False` 也保留事件文本，writer 失败不回滚事件。输出归属实际写入自身 stdout 的 VM，嵌套转发在各层分别产生事件。观察缓冲与分发不计入脚本执行账户。
 
 SCE1 为每个事件分别编码并携带魔数，解码时逐事件校验，不把事件序号或 Handle 当作公开身份。
+
+显式销毁先对非终态 VM 提交 `→ terminated(dispose)`，再按后代先于祖先产生 `vm.disposed`；已完成或已出错 VM 不增加虚假的状态迁移，销毁载荷统一为 `state="terminated"`。重复销毁不重复通知，构造尚未提交的 `allocated` 半成品只清理资源。通知应用前从宿主注册表注销 ID，因此收到通知时已不能再读取目标快照。
+
+宿主按 `vm_id` 的只读快照复用目标 VM 的快照准备路径：首次只初始化执行器而不推进 PC，暂停、输入等待和错误现场保持原状，快照本身不产生状态事件。返回数据附带当前 `vm_id`、`parent_id`、`depth` 和 `child_count`，修改宿主副本不会回写 VM。
