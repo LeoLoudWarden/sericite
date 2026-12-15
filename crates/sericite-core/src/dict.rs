@@ -82,7 +82,7 @@ impl KeyHashJob {
             Value::Bool(false) => KeyHashKind::Scalar(0x0066_616c_7365),
             Value::Bool(true) => KeyHashKind::Scalar(0x7472_7565),
             Value::Float(bits) if f64::from_bits(bits).is_nan() => {
-                return Err(Error::type_error("NaN dict keys are not implemented yet"));
+                return Err(Error::type_error("NaN dict keys are not allowed"));
             }
             Value::Float(bits) => KeyHashKind::Scalar(float_hash(bits)),
             Value::BigInt(handle) => KeyHashKind::BigInt {

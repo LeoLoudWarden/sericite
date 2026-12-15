@@ -1,6 +1,6 @@
 # 当前实现状态
 
-本文记录自有 0.x 引擎**当前实际具备的能力和接口**，服务需要修改或评审实现的读者。目标行为由[语义基线](semantics.zh-CN.md)和[资源契约](resources.zh-CN.md)定义，具体成本公式见[成本模型](cost-v0.zh-CN.md)，测试证据按主题见[覆盖视图](../conformance/coverage.zh-CN.md)。
+本文记录自有 0.x 引擎**当前实际具备的能力和接口**，服务需要修改或评审实现的读者。目标行为由[语义基线](semantics.zh-CN.md)和[资源契约](resources.zh-CN.md)定义，新旧差异的接受决定见[已接受语义差异](differences.zh-CN.md)，具体成本公式见[成本模型](cost-v0.zh-CN.md)，测试证据按主题见[覆盖视图](../conformance/coverage.zh-CN.md)。
 
 当前接口全部是实验性开发接口，不构成正式版或稳定 ABI 承诺。
 
