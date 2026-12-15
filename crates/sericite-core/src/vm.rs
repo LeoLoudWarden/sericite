@@ -1705,6 +1705,29 @@ impl RegisterVm {
             .is_some_and(|state| state.depth == self.frame_depth)
     }
 
+    fn emit_output(&self, text: Option<Handle>, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let bytes = match text {
+            Some(handle) => {
+                self.home().state.borrow_mut().stdout.take_output_event();
+                meter.string(handle)?.bytes.clone()
+            }
+            None => self.home().state.borrow_mut().stdout.take_output_event(),
+        };
+        let text = String::from_utf8(bytes)
+            .map_err(|_| Error::internal("output event is not valid UTF-8"))?;
+        let account = self.home().state.borrow().account;
+        let parent = meter.ledger.account(account)?.parent();
+        let depth = meter.ledger.account(account)?.nesting_level();
+        meter.heap.observation.push(crate::observation::HostEvent {
+            account_id: account,
+            parent_id: parent,
+            depth,
+            handle: self.debug_target,
+            data: crate::observation::HostEventData::Output { text },
+        });
+        Ok(())
+    }
+
     fn start_output_writer(
         &mut self,
         text: Handle,
@@ -3037,6 +3060,7 @@ impl RegisterVm {
                         Progress::Done(text) => {
                             let continuation = pending.continuation;
                             self.pending = None;
+                            self.emit_output(text, meter)?;
                             if let Some(text) = text {
                                 self.start_output_writer(
                                     text,
@@ -3850,6 +3874,7 @@ impl RegisterVm {
                 operands_len,
             } => {
                 let capture_output = home.borrow().output_writer.is_some();
+                home.borrow_mut().stdout.begin_output_event();
                 let job = PrintCallJob::new(operands_start, operands_len, capture_output, meter)?;
                 self.pending = Some(PendingOperation::Print(PendingPrint { job, continuation }));
             }

@@ -17,6 +17,7 @@ use crate::job::Progress;
 use crate::metered::{CreatedObjects, MeteredVec};
 use crate::module::{ModuleEnvironment, ModuleMetadata};
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
+use crate::observation::StateReason;
 use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::range::RangeJob;
 use crate::record::{UnwrapJob, WrapJob};
@@ -574,6 +575,7 @@ struct VmRunJob {
     output: Option<Handle>,
     output_offset: usize,
     settle_state: VmState,
+    initial_state: VmState,
     host_call: Option<HostCallView>,
     drive: VmDrive,
     snapshot: Option<SnapshotJob>,
@@ -590,6 +592,7 @@ impl VmRunJob {
         let execution = parts.execution;
         let input = parts.input;
         let workspace = parts.workspace;
+        let initial_state = parts.initial_state;
         let buffer_output = parts.buffer_output;
         let addons = parts.addons;
         let output_writer = parts.output_writer;
@@ -622,7 +625,16 @@ impl VmRunJob {
                             VmState::Error
                         };
                         meter.restore_vm_input(target, input)?;
-                        meter.finish_vm_run(target, program, None, workspace, state)?;
+                        meter.finish_vm_run_observed(
+                            target,
+                            program,
+                            None,
+                            workspace,
+                            state,
+                            initial_state,
+                            StateReason::Error,
+                            Some(error.kind),
+                        )?;
                         return Err(error);
                     }
                 }
@@ -654,12 +666,14 @@ impl VmRunJob {
             output: None,
             output_offset: 0,
             settle_state: VmState::Done,
+            initial_state,
             host_call: None,
             drive: VmDrive::Run,
             snapshot: None,
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_exec(
         target: Handle,
         route: AccountRoute,
@@ -668,6 +682,7 @@ impl VmRunJob {
         workspace: Handle,
         output_offset: usize,
         buffer_output: bool,
+        initial_state: VmState,
     ) -> Self {
         let mut execution = execution;
         execution.set_buffer_output(buffer_output);
@@ -682,6 +697,7 @@ impl VmRunJob {
             output: None,
             output_offset,
             settle_state: VmState::Done,
+            initial_state,
             host_call: None,
             drive: VmDrive::Run,
             snapshot: None,
@@ -715,6 +731,22 @@ impl VmRunJob {
     }
 
     fn settle(&mut self, meter: &mut Meter<'_>, state: VmState) -> Result<(), Error> {
+        let reason = match state {
+            VmState::Paused => StateReason::Breakpoint,
+            VmState::WaitingInput => StateReason::Input,
+            VmState::Error | VmState::ResourceExhausted => StateReason::Error,
+            _ => StateReason::Return,
+        };
+        self.settle_with(meter, state, reason, None)
+    }
+
+    fn settle_with(
+        &mut self,
+        meter: &mut Meter<'_>,
+        state: VmState,
+        reason: StateReason,
+        error_kind: Option<ErrorKind>,
+    ) -> Result<(), Error> {
         if let Some(reader) = self.reader.take() {
             self.execution
                 .as_mut()
@@ -725,12 +757,15 @@ impl VmRunJob {
             .program
             .take()
             .ok_or_else(|| Error::internal("VM run program is missing"))?;
-        meter.finish_vm_run(
+        meter.finish_vm_run_observed(
             self.target,
             program,
             self.execution.take(),
             self.workspace,
             state,
+            self.initial_state,
+            reason,
+            error_kind,
         )
     }
 
@@ -963,7 +998,7 @@ impl VmRunJob {
                 } else {
                     VmState::Error
                 };
-                self.settle(meter, state)?;
+                self.settle_with(meter, state, StateReason::Error, Some(error.kind))?;
                 error.frames = std::rc::Rc::new(Vec::new());
                 error.trace_captured = false;
                 if matches!(
@@ -1138,6 +1173,7 @@ impl VmExecJob {
             parts.workspace,
             self.output_offset,
             parts.buffer_output,
+            parts.initial_state,
         ));
         Ok(())
     }

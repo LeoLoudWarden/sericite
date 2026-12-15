@@ -633,4 +633,8 @@ SCS1 是独立于 SCV1 的版本化快照编码，覆盖状态、last/next line�
 
 每个 `SericiteEngine` 只有一个 root 和一套账户/观察序号空间。root 的 `vm_id` 为 0，后代直接使用单调递增且永不复用的 AccountId；`parent_id` 来自账户树，`child_count` 只增不减。另一个 root 必须属于另一个引擎。
 
-`ObservationBuffer` 按运行时保存事实事件。root 创建事件在第一次视图读取时产生，嵌套创建事件在账户、程序、工作区和 addon 全部提交后产生；失败创建不产生事件。SCE1 为每个事件分别编码并携带魔数，解码时逐事件校验，不把事件序号或 Handle 当作公开身份。观察缓冲与分发不计入脚本执行账户。
+`ObservationBuffer` 按运行时保存事实事件。root 创建事件在第一次视图读取时产生，嵌套创建事件在账户、程序、工作区和 addon 全部提交后产生；失败创建不产生事件。状态事件只在外部可观察状态真实变化后产生：断点恢复先提交 `paused → ready(resume)`，`exec` 先提交到新程序的可驱动状态，输入等待与恢复分别提交，普通完成使用 `return`，终态错误附带稳定 `error_kind`。只读快照不推进状态，也不产生事件。
+
+每次 `print()` 的完整文本在 stdout 计量和可选缓冲提交后、writer 调用前产生一个 `vm.output`；长输出不按内部 chunk 截断，`buffer_output=False` 也保留事件文本，writer 失败不回滚事件。输出归属实际写入自身 stdout 的 VM，嵌套转发在各层分别产生事件。观察缓冲与分发不计入脚本执行账户。
+
+SCE1 为每个事件分别编码并携带魔数，解码时逐事件校验，不把事件序号或 Handle 当作公开身份。

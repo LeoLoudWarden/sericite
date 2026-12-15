@@ -108,6 +108,7 @@ class VMHandle:
             if result.status != 26:
                 return self._update(result)
             self._result = result
+            self._engine._dispatch_result(result)
             call = decode_host_call(result.host_call)
             try:
                 response = self._invoke(call)

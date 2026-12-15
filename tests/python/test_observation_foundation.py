@@ -28,7 +28,9 @@ class ObservationFoundationTests(unittest.TestCase):
         engine = SericiteEngine()
         root = engine.create_root("child = VM('x = 1')\n")
         root.run()
-        events = engine._pending_events
+        events = [
+            event for event in engine._pending_events if event.kind == "vm.created"
+        ]
         self.assertEqual([event.kind for event in events], ["vm.created", "vm.created"])
         root_event, child_event = events
         self.assertEqual(
@@ -48,7 +50,12 @@ class ObservationFoundationTests(unittest.TestCase):
         root = engine.create_root("child = VM('x = (')\n")
         with self.assertRaises(SericiteError):
             root.run()
-        self.assertEqual(len(engine._pending_events), 1)
+        created = [
+            event for event in engine._pending_events if event.kind == "vm.created"
+        ]
+        self.assertEqual(len(created), 1)
+        self.assertEqual(engine._pending_events[-1].kind, "vm.state_changed")
+        self.assertEqual(engine._pending_events[-1].data["new_state"], "error")
         self.assertEqual(set(engine._registry.records), {0})
         root.dispose()
 

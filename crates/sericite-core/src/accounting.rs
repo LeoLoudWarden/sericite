@@ -14,6 +14,7 @@ use crate::module::{
     ModuleReference,
 };
 use crate::output::VirtualStdout;
+use crate::observation::{HostEvent, HostEventData, StateReason};
 use crate::program::{ProgramId, ProgramStore};
 use crate::snapshot::SnapshotInput;
 use crate::value::{SequenceKind, Value};
@@ -787,6 +788,7 @@ pub(crate) struct VmRunParts {
     pub(crate) input: crate::input::VirtualInput,
     pub(crate) workspace: Handle,
     pub(crate) route: AccountRoute,
+    pub(crate) initial_state: VmState,
     pub(crate) buffer_output: bool,
     pub(crate) addons: crate::metered::MeteredVec<(Handle, crate::value::Value)>,
     pub(crate) output_writer: Option<crate::home::OutputWriter>,
@@ -2872,6 +2874,41 @@ impl<'a> Meter<'a> {
         self.ledger.route(&seeds)
     }
 
+    pub(crate) fn emit_vm_state(
+        &mut self,
+        handle: Handle,
+        old_state: VmState,
+        new_state: VmState,
+        reason: StateReason,
+        error_kind: Option<ErrorKind>,
+        breakpoint: Option<DebugPosition>,
+    ) -> Result<(), Error> {
+        if old_state == new_state {
+            return Ok(());
+        }
+        let account = self
+            .heap
+            .vm(handle)?
+            .child_account
+            .ok_or_else(|| Error::internal("VM child account is missing"))?;
+        let parent = self.ledger.account(account)?.parent();
+        let depth = self.ledger.account(account)?.nesting_level();
+        self.heap.observation.push(HostEvent {
+            account_id: account,
+            parent_id: parent,
+            depth,
+            handle,
+            data: HostEventData::StateChanged {
+                old_state,
+                new_state,
+                reason,
+                error_kind,
+                breakpoint,
+            },
+        });
+        Ok(())
+    }
+
     pub(crate) fn feed_vm_input(
         &mut self,
         handle: Handle,
@@ -2890,8 +2927,19 @@ impl<'a> Meter<'a> {
         let result = input.feed_metered(line, self);
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         vm.input = input;
-        if result.is_ok() && vm.state == VmState::WaitingInput {
+        let changed = result.is_ok() && vm.state == VmState::WaitingInput;
+        if changed {
             vm.state = VmState::Ready;
+        }
+        if changed {
+            self.emit_vm_state(
+                handle,
+                VmState::WaitingInput,
+                VmState::Ready,
+                StateReason::Input,
+                None,
+                None,
+            )?;
         }
         result
     }
@@ -2914,8 +2962,19 @@ impl<'a> Meter<'a> {
         let result = input.append_metered(lines, self);
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         vm.input = input;
-        if result.is_ok() && vm.state == VmState::WaitingInput {
+        let changed = result.is_ok() && vm.state == VmState::WaitingInput;
+        if changed {
             vm.state = VmState::Ready;
+        }
+        if changed {
+            self.emit_vm_state(
+                handle,
+                VmState::WaitingInput,
+                VmState::Ready,
+                StateReason::Input,
+                None,
+                None,
+            )?;
         }
         result
     }
@@ -2958,6 +3017,19 @@ impl<'a> Meter<'a> {
         let child = vm
             .child_account
             .ok_or_else(|| Error::internal("VM child account is missing"))?;
+        let old_state = vm.state;
+        let mut initial_state = old_state;
+        let state_change = if exec && old_state != VmState::Ready {
+            vm.state = VmState::Ready;
+            initial_state = VmState::Ready;
+            Some((old_state, StateReason::Exec))
+        } else if !exec && old_state == VmState::Paused {
+            vm.state = VmState::Ready;
+            initial_state = VmState::Ready;
+            Some((old_state, StateReason::Resume))
+        } else {
+            None
+        };
         let program = vm
             .program
             .take()
@@ -2971,16 +3043,23 @@ impl<'a> Meter<'a> {
             )
         })?;
         vm.state = VmState::Running;
+        let buffer_output = vm.buffer_output;
+        let addons = std::mem::take(&mut vm.addons);
+        let output_writer = vm.output_writer;
         let route = self.ledger.route(&[child])?;
+        if let Some((old_state, reason)) = state_change {
+            self.emit_vm_state(handle, old_state, VmState::Ready, reason, None, None)?;
+        }
         Ok(VmRunParts {
             program,
             execution,
             input,
             workspace,
             route,
-            buffer_output: vm.buffer_output,
-            addons: std::mem::take(&mut vm.addons),
-            output_writer: vm.output_writer,
+            initial_state,
+            buffer_output,
+            addons,
+            output_writer,
         })
     }
 
@@ -2988,10 +3067,37 @@ impl<'a> Meter<'a> {
         &mut self,
         handle: Handle,
         program: ProgramId,
-        mut execution: Option<Box<crate::vm::RegisterVm>>,
+        execution: Option<Box<crate::vm::RegisterVm>>,
         workspace: Handle,
         state: VmState,
     ) -> Result<(), Error> {
+        self.finish_vm_run_observed(
+            handle,
+            program,
+            execution,
+            workspace,
+            state,
+            state,
+            StateReason::Return,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_vm_run_observed(
+        &mut self,
+        handle: Handle,
+        program: ProgramId,
+        mut execution: Option<Box<crate::vm::RegisterVm>>,
+        workspace: Handle,
+        state: VmState,
+        initial_state: VmState,
+        reason: StateReason,
+        error_kind: Option<ErrorKind>,
+    ) -> Result<(), Error> {
+        let breakpoint = execution
+            .as_deref()
+            .and_then(|execution| execution.paused_position().cloned());
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         vm.program = Some(program);
         if let Some(execution) = execution.as_mut() {
@@ -3000,7 +3106,14 @@ impl<'a> Meter<'a> {
         vm.execution = execution;
         vm.workspace = Some(workspace);
         vm.state = state;
-        Ok(())
+        self.emit_vm_state(
+            handle,
+            initial_state,
+            state,
+            reason,
+            error_kind,
+            breakpoint,
+        )
     }
 
     pub fn snapshot_vm(&mut self, handle: Handle) -> Result<SnapshotInput, Error> {
@@ -3064,21 +3177,34 @@ impl<'a> Meter<'a> {
     }
 
     pub fn terminate_vm(&mut self, handle: Handle) -> Result<(), Error> {
-        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
-        match vm.state {
-            VmState::Disposed => Err(Error::new(
-                crate::error::ErrorKind::RuntimeError,
-                "VM handle is disposed",
-            )),
-            VmState::Ready | VmState::WaitingInput | VmState::Paused => {
-                if let Some(execution) = vm.execution.as_deref_mut() {
-                    execution.clear_paused_position();
+        let old_state = {
+            let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+            match vm.state {
+                VmState::Disposed => {
+                    return Err(Error::new(
+                        crate::error::ErrorKind::RuntimeError,
+                        "VM handle is disposed",
+                    ));
                 }
-                vm.state = VmState::Terminated;
-                Ok(())
+                VmState::Ready | VmState::WaitingInput | VmState::Paused => {
+                    if let Some(execution) = vm.execution.as_deref_mut() {
+                        execution.clear_paused_position();
+                    }
+                    let old_state = vm.state;
+                    vm.state = VmState::Terminated;
+                    old_state
+                }
+                _ => return Ok(()),
             }
-            _ => Ok(()),
-        }
+        };
+        self.emit_vm_state(
+            handle,
+            old_state,
+            VmState::Terminated,
+            StateReason::Terminate,
+            None,
+            None,
+        )
     }
 
     pub fn dispose_vm(&mut self, handle: Handle) -> Result<(), Error> {

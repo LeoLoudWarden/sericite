@@ -22,10 +22,12 @@ fn repeated_resume_preserves_stdout_and_does_not_recompile_or_charge_done_work()
     let opened = session.view().unwrap();
     assert!(opened.compile_work > 0);
     session.resume().unwrap();
-    let completed = session.view().unwrap();
+    let mut completed = session.view().unwrap();
     assert!(completed.done);
     assert_eq!(completed.stdout, b"40\n");
     assert_eq!(completed.compile_work, opened.compile_work);
+    assert_eq!(completed.events.len(), 2);
+    completed.events.clear();
     session.resume().unwrap();
     let repeated = session.view().unwrap();
     assert_eq!(repeated, completed);

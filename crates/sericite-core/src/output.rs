@@ -24,6 +24,7 @@ pub struct VirtualStdout {
     newest: Option<Box<OutputChunk>>,
     len: usize,
     buffer_output: bool,
+    output_event: Vec<u8>,
 }
 
 impl Default for VirtualStdout {
@@ -32,6 +33,7 @@ impl Default for VirtualStdout {
             newest: None,
             len: 0,
             buffer_output: true,
+            output_event: Vec::new(),
         }
     }
 }
@@ -60,6 +62,14 @@ impl VirtualStdout {
         self.len == 0
     }
 
+    pub fn begin_output_event(&mut self) {
+        self.output_event.clear();
+    }
+
+    pub fn take_output_event(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.output_event)
+    }
+
     pub fn bytes(&self) -> Vec<u8> {
         let mut chunks = Vec::new();
         let mut current = self.newest.as_deref();
@@ -84,6 +94,7 @@ impl VirtualStdout {
     }
 
     pub(crate) fn write_byte(&mut self, byte: u8) {
+        self.output_event.push(byte);
         if !self.buffer_output {
             return;
         }
@@ -113,6 +124,7 @@ pub(crate) struct StdoutReader {
     len: usize,
     restore_len: usize,
     buffer_output: bool,
+    output_event: Vec<u8>,
     skip: usize,
     chunk_position: usize,
 }
@@ -128,6 +140,7 @@ impl StdoutReader {
             len: stdout.len - offset,
             restore_len: stdout.len,
             buffer_output,
+            output_event: stdout.output_event,
             skip: offset,
             chunk_position: 0,
         }
@@ -210,6 +223,7 @@ impl StdoutReader {
             newest,
             len: self.restore_len,
             buffer_output: self.buffer_output,
+            output_event: self.output_event,
         }
     }
 }

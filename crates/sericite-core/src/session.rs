@@ -7,6 +7,7 @@ use crate::function::HostCallView;
 use crate::heap::Handle;
 use crate::home::HomeReference;
 use crate::job::Progress;
+use crate::observation::{HostEvent, HostEventData, StateReason};
 use crate::module::ModuleMetadata;
 use crate::program::ProgramId;
 use crate::snapshot::{ErrorSnapshot, SnapshotInput, SnapshotState};
@@ -28,6 +29,7 @@ pub struct HostSession {
     failed: bool,
     pending_host_call: Option<HostCallView>,
     creation_pending: bool,
+    observed_state: crate::heap::VmState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,6 +240,13 @@ impl HostSession {
         };
         let program = meter.insert_program(program);
         let creation_pending = execution.is_some();
+        let observed_state = if execution.as_ref().is_some_and(RegisterVm::is_done) {
+            crate::heap::VmState::Done
+        } else if opening_error.is_some() {
+            crate::heap::VmState::Error
+        } else {
+            crate::heap::VmState::Ready
+        };
         Ok(Self {
             kernel,
             account,
@@ -249,6 +258,7 @@ impl HostSession {
             failed: false,
             pending_host_call: None,
             creation_pending,
+            observed_state,
         })
     }
 
@@ -313,6 +323,13 @@ impl HostSession {
             };
         let program = meter.insert_program(program);
         let creation_pending = execution.is_some();
+        let observed_state = if execution.as_ref().is_some_and(RegisterVm::is_done) {
+            crate::heap::VmState::Done
+        } else if opening_error.is_some() {
+            crate::heap::VmState::Error
+        } else {
+            crate::heap::VmState::Ready
+        };
         Ok(Self {
             kernel,
             account,
@@ -324,6 +341,7 @@ impl HostSession {
             failed: false,
             pending_host_call: None,
             creation_pending,
+            observed_state,
         })
     }
 
@@ -419,6 +437,83 @@ impl HostSession {
                 state,
             },
         });
+        Ok(())
+    }
+
+    fn emit_root_state(
+        &mut self,
+        new_state: crate::heap::VmState,
+        reason: StateReason,
+        error_kind: Option<ErrorKind>,
+    ) -> Result<(), Error> {
+        let old_state = self.observed_state;
+        if old_state == new_state {
+            return Ok(());
+        }
+        let execution = self
+            .execution
+            .as_ref()
+            .ok_or_else(|| Error::internal("host session execution is missing"))?;
+        let handle = execution.home_handle();
+        let breakpoint = if new_state == crate::heap::VmState::Paused {
+            execution.paused_position().cloned()
+        } else {
+            None
+        };
+        let route = self.kernel.route(&[self.account])?;
+        let meter = self.kernel.meter(route);
+        meter.heap.observation.push(HostEvent {
+            account_id: self.account,
+            parent_id: None,
+            depth: 0,
+            handle,
+            data: HostEventData::StateChanged {
+                old_state,
+                new_state,
+                reason,
+                error_kind,
+                breakpoint,
+            },
+        });
+        self.observed_state = new_state;
+        Ok(())
+    }
+
+    fn sync_root_execution(&mut self, error: Option<ErrorKind>) -> Result<(), Error> {
+        let execution = self
+            .execution
+            .as_ref()
+            .ok_or_else(|| Error::internal("host session execution is missing"))?;
+        let (new_state, reason) = if let Some(kind) = error {
+            (
+                if kind == ErrorKind::ResourceExhausted {
+                    crate::heap::VmState::ResourceExhausted
+                } else {
+                    crate::heap::VmState::Error
+                },
+                StateReason::Error,
+            )
+        } else if execution.paused() {
+            (crate::heap::VmState::Paused, StateReason::Breakpoint)
+        } else if execution.waiting_input() {
+            (crate::heap::VmState::WaitingInput, StateReason::Input)
+        } else if execution.is_done() {
+            (crate::heap::VmState::Done, StateReason::Return)
+        } else {
+            return Ok(());
+        };
+        self.emit_root_state(new_state, reason, error)
+    }
+
+    fn resume_root_pause(&mut self) -> Result<(), Error> {
+        if self.observed_state == crate::heap::VmState::Paused {
+            self.emit_root_state(crate::heap::VmState::Ready, StateReason::Resume, None)?;
+        }
+        if let Some(execution) = self.execution.as_mut()
+            && execution.paused()
+        {
+            execution.resume_from_pause();
+        }
         Ok(())
     }
 
@@ -540,6 +635,7 @@ impl HostSession {
             }
             result
         };
+        self.sync_root_execution(result.as_ref().err().map(|error| error.kind))?;
         if result.is_err() {
             self.failed = true;
         }
@@ -548,11 +644,7 @@ impl HostSession {
 
     pub fn resume(&mut self) -> Result<(), Error> {
         self.take_opening_error()?;
-        if let Some(execution) = self.execution.as_mut()
-            && execution.paused()
-        {
-            execution.resume_from_pause();
-        }
+        self.resume_root_pause()?;
         while self.pending_host_call.is_none()
             && self.execution.as_ref().is_some_and(|execution| {
                 !execution.is_done() && !execution.waiting_input() && !execution.paused()
@@ -598,27 +690,31 @@ impl HostSession {
 
     fn debug_step(&mut self, statement: bool) -> Result<SnapshotInput, Error> {
         self.take_opening_error()?;
-        if self.pending_host_call.is_none()
-            && let Some(execution) = self.execution.as_mut()
-        {
-            if execution.paused() {
-                execution.resume_from_pause();
-            }
-            let route = self.kernel.route(&[self.account])?;
-            let mut meter = self.kernel.meter(route);
-            let id = self
-                .program
-                .ok_or_else(|| Error::internal("host session program is missing"))?;
-            let program = meter.take_program(id)?;
-            let result = if statement {
-                execution.step_statement_debug_with_context(&program, None, &mut meter)
-            } else {
-                execution.step_instruction_debug_with_context(&program, None, &mut meter)
+        if self.pending_host_call.is_none() {
+            self.resume_root_pause()?;
+            let result = {
+                let execution = self
+                    .execution
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("host session execution is missing"))?;
+                let route = self.kernel.route(&[self.account])?;
+                let mut meter = self.kernel.meter(route);
+                let id = self
+                    .program
+                    .ok_or_else(|| Error::internal("host session program is missing"))?;
+                let program = meter.take_program(id)?;
+                let result = if statement {
+                    execution.step_statement_debug_with_context(&program, None, &mut meter)
+                } else {
+                    execution.step_instruction_debug_with_context(&program, None, &mut meter)
+                };
+                meter.restore_program(program);
+                if let Some(call) = execution.host_call() {
+                    self.pending_host_call = Some(call);
+                }
+                result
             };
-            meter.restore_program(program);
-            if let Some(call) = execution.host_call() {
-                self.pending_host_call = Some(call);
-            }
+            self.sync_root_execution(result.as_ref().err().map(|error| error.kind))?;
             if let Err(error) = result {
                 self.failed = true;
                 return Err(error);
@@ -659,7 +755,7 @@ impl HostSession {
             .as_mut()
             .ok_or_else(|| Error::internal("host session execution is missing"))?;
         execution.feed_input(value);
-        Ok(())
+        self.emit_root_state(crate::heap::VmState::Ready, StateReason::Input, None)
     }
 
     pub fn add_breakpoint(&mut self, line: u32, path: Option<&str>) -> Result<(), Error> {
