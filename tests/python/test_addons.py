@@ -229,15 +229,16 @@ workspace = target.take_fs()
 print(workspace.read_file("/secret.txt"))
 consumer = VM("""
 from __addon__ import read_target_file
-print(read_target_file("/secret.txt"))
+try:
+    read_target_file("/secret.txt")
+except runtime_error as error:
+    print(error.kind)
+print("consumer alive")
 """, addons={"read_target_file": granted})
-consumer.run()
+print(consumer.run(), end="")
 '''
         vm = SericiteEngine().create_root(source)
-        with self.assertRaises(SericiteError) as caught:
-            vm.run()
-        self.assertEqual(caught.exception.kind, "internal_error")
-        self.assertEqual(vm.stdout(), "target secret\n")
+        self.assertEqual(vm.run(), "target secret\nruntime_error\nconsumer alive\n")
         vm.dispose()
 
     def test_callback_error_contract(self) -> None:

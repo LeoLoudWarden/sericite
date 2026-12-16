@@ -3014,7 +3014,7 @@ impl NativeCallJob {
         meter: &mut Meter<'_>,
     ) -> Result<Progress<ReturnPayload>, Error> {
         let context = ProgramContext::new(program, None);
-        self.step_with_context(program, &context, input, workspace, meter)
+        self.step_with_context(program, &context, input, Some(workspace), meter)
     }
 
     pub(crate) fn step_with_context(
@@ -3022,10 +3022,10 @@ impl NativeCallJob {
         program: &CompiledProgram,
         context: &ProgramContext<'_>,
         input: &mut VirtualInput,
-        workspace: Handle,
+        workspace: Option<Handle>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<ReturnPayload>, Error> {
-        self.step_with_optional_workspace(program, context, input, Some(workspace), meter)
+        self.step_with_optional_workspace(program, context, input, workspace, meter)
     }
 
     fn step_with_optional_workspace(
@@ -3250,7 +3250,8 @@ impl NativeCallJob {
                 }
             },
             NativePhase::WorkspaceQuery(ref mut job) => match job.step(
-                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                workspace
+                    .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no attached VFS"))?,
                 meter,
             )? {
                 Progress::Continue => Ok(Progress::Continue),
@@ -3260,7 +3261,8 @@ impl NativeCallJob {
                 }
             },
             NativePhase::WorkspaceMutation(ref mut job) => match job.step(
-                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                workspace
+                    .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no attached VFS"))?,
                 meter,
             )? {
                 Progress::Continue => Ok(Progress::Continue),
@@ -3270,7 +3272,8 @@ impl NativeCallJob {
                 }
             },
             NativePhase::MakeDir(ref mut job) => match job.step(
-                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                workspace
+                    .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no attached VFS"))?,
                 meter,
             )? {
                 Progress::Continue => Ok(Progress::Continue),
@@ -3280,7 +3283,8 @@ impl NativeCallJob {
                 }
             },
             NativePhase::ListDir(ref mut job) => match job.step(
-                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                workspace
+                    .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no attached VFS"))?,
                 meter,
             )? {
                 Progress::Continue => Ok(Progress::Continue),
@@ -3290,7 +3294,8 @@ impl NativeCallJob {
                 }
             },
             NativePhase::FileTransfer(ref mut job) => match job.step(
-                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                workspace
+                    .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no attached VFS"))?,
                 meter,
             )? {
                 Progress::Continue => Ok(Progress::Continue),
@@ -3300,7 +3305,8 @@ impl NativeCallJob {
                 }
             },
             NativePhase::TreeOperation(ref mut job) => match job.step(
-                workspace.ok_or_else(|| Error::internal("native workspace is missing"))?,
+                workspace
+                    .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no attached VFS"))?,
                 meter,
             )? {
                 Progress::Continue => Ok(Progress::Continue),

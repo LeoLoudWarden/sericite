@@ -150,6 +150,18 @@ fn disposed_home_is_rejected_cleanly() {
 }
 
 #[test]
+fn detached_home_file_access_is_catchable_without_blocking_pure_functions() {
+    let view = execute(
+        "box = [None]\ndef capture(value):\n    box[0] = value\ntarget = VM(\"def pure():\\n    return 42\\ndef operate(choice):\\n    if choice == 0:\\n        return read_file('/secret')\\n    if choice == 1:\\n        return path_exists('/secret')\\n    if choice == 2:\\n        return write_file('/new', 'x')\\n    if choice == 3:\\n        return delete_file('/secret')\\n    if choice == 4:\\n        return rename_file('/secret', '/other')\\n    if choice == 5:\\n        return copy_file('/secret', '/copy')\\n    if choice == 6:\\n        return make_dir('/dir')\\n    if choice == 7:\\n        return list_dir('/')\\n    if choice == 8:\\n        return delete_dir('/dir')\\n    if choice == 9:\\n        return rename_dir('/dir', '/other')\\n    if choice == 10:\\n        return copy_dir('/dir', '/copy')\\n    if choice == 11:\\n        import missing\\nfrom __addon__ import capture\\ncapture([pure, operate])\", addons={'capture': capture})\ntarget.run()\ntarget.take_fs()\nconsumer = VM(\"from __addon__ import pure, operate\\nprint(pure())\\nfor choice in range(12):\\n    try:\\n        operate(choice)\\n    except runtime_error as error:\\n        print(error.kind)\", addons={'pure': box[0][0], 'operate': box[0][1]})\nprint(consumer.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(view.stdout).unwrap(),
+        format!("42\n{}", "runtime_error\n".repeat(12))
+    );
+}
+
+#[test]
 fn foreign_frames_use_grant_name_and_hide_definition_lines() {
     let view = execute(
         "def fail():\n    global definition_only_name\n    return definition_only_name\nvm = VM(\"from __addon__ import fail as public\\ntry:\\n    public()\\nexcept name_error as error:\\n    for frame in error.frames:\\n        print(frame.function, frame.line)\", addons={'fail': fail})\nprint(vm.run(), end='')\n",

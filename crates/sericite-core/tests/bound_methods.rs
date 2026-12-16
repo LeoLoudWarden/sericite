@@ -33,6 +33,15 @@ fn bound_vfs_methods_retain_the_receiver_and_accept_keywords() {
 }
 
 #[test]
+fn bound_vfs_method_rejects_a_consumed_receiver_as_runtime_error() {
+    let output = execute(
+        "fs = VFS()\nfs.write_file('/secret.txt', 'target secret')\nread = fs.read_file\nvm = VM('', fs=fs)\nvm.run()\nreturned = vm.take_fs()\ntry:\n    read('/secret.txt')\nexcept runtime_error as error:\n    print(error.kind)\nprint(returned.read_file('/secret.txt'))\n",
+    )
+    .unwrap();
+    assert_eq!(output, "runtime_error\ntarget secret\n");
+}
+
+#[test]
 fn bound_exec_preserves_the_target_session() {
     let output = execute(
         "vm = VM('value = 1')\nvm.run()\ndeliver = vm.exec\ndeliver(source='value += 1\\nprint(value)')\nread = vm.stdout\nprint(read(), end='')\n",

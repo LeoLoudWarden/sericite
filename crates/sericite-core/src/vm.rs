@@ -2596,12 +2596,7 @@ impl RegisterVm {
             return Err(Error::internal("frame home program is unavailable"));
         }
         let active_program = active;
-        let workspace = self
-            .home()
-            .state
-            .borrow()
-            .workspace
-            .ok_or_else(|| Error::internal("VM workspace is missing"))?;
+        let workspace = self.home().state.borrow().workspace;
         let home = std::rc::Rc::clone(&self.home().state);
         macro_rules! write_register {
             ($destination:expr, $value:expr) => {
@@ -3213,12 +3208,10 @@ impl RegisterVm {
                 let allow_loading = level != 0 && name.is_empty();
                 let name = resolve_module_name(active.metadata(), &name, level, meter)?;
                 let circular_chain = self.circular_import_chain(&name, allow_loading, meter)?;
-                let workspace = self
-                    .home()
-                    .state
-                    .borrow()
-                    .workspace
-                    .ok_or_else(|| Error::internal("VM workspace is missing"))?;
+                let workspace =
+                    self.home().state.borrow().workspace.ok_or_else(|| {
+                        Error::new(ErrorKind::RuntimeError, "VM has no attached VFS")
+                    })?;
                 let job = ModuleImportJob::new(
                     name,
                     self.home_handle(),
@@ -3274,12 +3267,9 @@ impl RegisterVm {
                         )
                         .with_diagnostic(format!("cannot import name '{name}'")));
                     }
-                    let workspace = self
-                        .home()
-                        .state
-                        .borrow()
-                        .workspace
-                        .ok_or_else(|| Error::internal("VM workspace is missing"))?;
+                    let workspace = self.home().state.borrow().workspace.ok_or_else(|| {
+                        Error::new(ErrorKind::RuntimeError, "VM has no attached VFS")
+                    })?;
                     let child_name = format!("{full_name}.{name}");
                     let circular_chain = self.circular_import_chain(&child_name, false, meter)?;
                     let job = ModuleImportJob::new(
