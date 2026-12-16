@@ -424,6 +424,7 @@ pub struct RegisterVm {
     cells: Vec<Handle>,
     errors: Vec<Option<Error>>,
     finally_exit: Option<FinallyExit>,
+    finally_body: Option<(u32, u32)>,
     unwinding: Option<UnwindJob>,
     continuation: Option<CallContinuation>,
     module_import: Option<Box<ModuleImportJob>>,
@@ -570,6 +571,7 @@ impl RegisterVm {
             cells: root.cells,
             errors: root.errors,
             finally_exit: None,
+            finally_body: None,
             unwinding: None,
             continuation: None,
             module_import: None,
@@ -2201,6 +2203,9 @@ impl RegisterVm {
                         ExceptionFilter::Any => true,
                         ExceptionFilter::Kind(kind) => kind == error.kind,
                     },
+                    UnwindReason::Exit(ExitReason::Continue(target)) => {
+                        handler.finally && !(handler.start <= *target && *target < handler.end)
+                    }
                     UnwindReason::Exit(_) => handler.finally,
                 };
             if applies {
@@ -2231,6 +2236,7 @@ impl RegisterVm {
                     }
                 }
                 UnwindReason::Exit(reason) => {
+                    self.finally_body = Some((handler.start, handler.end));
                     self.finally_exit = Some(FinallyExit::Exit(reason));
                 }
             }
@@ -3987,6 +3993,14 @@ impl RegisterVm {
                         self.unwinding = Some(UnwindJob::new(UnwindReason::Error(error)));
                     }
                     FinallyExit::Exit(reason) => {
+                        let reason = match (reason, self.finally_body.take()) {
+                            (ExitReason::Break(target), Some((start, end)))
+                                if start <= target && target < end =>
+                            {
+                                ExitReason::Break(next)
+                            }
+                            (reason, _) => reason,
+                        };
                         self.unwinding = Some(UnwindJob::new(UnwindReason::Exit(reason)));
                     }
                 }

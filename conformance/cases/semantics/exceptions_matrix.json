@@ -22,6 +22,21 @@
       "expected": {"state": "done", "stdout": "cleanup 1\ncleanup 2\n"}
     },
     {
+      "name": "matrix_outer_finally_runs_once_after_continue_and_break",
+      "source": "i = 0\ntry:\n    while i < 3:\n        i += 1\n        if i < 3:\n            continue\n        break\nfinally:\n    print('cleanup')\nprint('done')\n",
+      "expected": {"state": "done", "stdout": "cleanup\ndone\n"}
+    },
+    {
+      "name": "matrix_outer_finally_break_skips_try_else",
+      "source": "try:\n    while True:\n        break\nexcept ...:\n    pass\nelse:\n    print('wrong')\nfinally:\n    print('cleanup')\n",
+      "expected": {"state": "done", "stdout": "cleanup\n"}
+    },
+    {
+      "name": "matrix_outer_finally_runs_once_after_for_break",
+      "source": "try:\n    for value in [1, 2]:\n        break\nfinally:\n    print('cleanup')\n",
+      "expected": {"state": "done", "stdout": "cleanup\n"}
+    },
+    {
       "name": "matrix_nested_finally_preserves_error_order",
       "source": "try:\n    try:\n        raise 'bad'\n    finally:\n        print('inner')\nexcept raise_error as error:\n    print('caught', error.message)\nfinally:\n    print('outer')\n",
       "expected": {"state": "done", "stdout": "inner\ncaught bad\nouter\n"}
