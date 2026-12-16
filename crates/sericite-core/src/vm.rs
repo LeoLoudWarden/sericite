@@ -443,6 +443,7 @@ pub struct RegisterVm {
     receipts: MeteredVec<AllocationReceipt>,
     instructions_retired: u64,
     done: bool,
+    terminated: bool,
 }
 
 impl RegisterVm {
@@ -588,6 +589,7 @@ impl RegisterVm {
             receipts,
             instructions_retired: 0,
             done: false,
+            terminated: false,
         })
     }
 
@@ -661,7 +663,7 @@ impl RegisterVm {
         meter: &mut Meter<'_>,
     ) -> Result<SnapshotInput, Error> {
         let alive = self.home().state.borrow().alive;
-        let state = if !alive {
+        let state = if !alive || self.terminated {
             SnapshotState::Terminated
         } else if self.done {
             SnapshotState::Done
@@ -772,6 +774,40 @@ impl RegisterVm {
 
     pub fn is_done(&self) -> bool {
         self.done
+    }
+
+    pub fn is_terminated(&self) -> bool {
+        self.terminated
+    }
+
+    pub fn terminate(&mut self) {
+        self.terminated = true;
+        self.waiting_input = false;
+        self.clear_paused_position();
+    }
+
+    pub fn close_input(&mut self) {
+        self.home().state.borrow_mut().input.close();
+        self.waiting_input = false;
+    }
+
+    pub fn install_argv(&mut self, argv: Handle, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let code = self.home().state.borrow().code;
+        let base_names = meter.programs.get(code)?.code.variables.clone();
+        self.home()
+            .state
+            .borrow_mut()
+            .module
+            .install_named_binding(&base_names, "argv", Value::List(argv), meter)?;
+        Ok(())
+    }
+
+    pub fn debug_target_handle(&self) -> Handle {
+        self.debug_target
+    }
+
+    pub fn workspace_handle(&self) -> Option<Handle> {
+        self.home().state.borrow().workspace
     }
 
     pub fn waiting_input(&self) -> bool {
@@ -1629,6 +1665,10 @@ impl RegisterVm {
                 .ok_or_else(|| Error::name("undefined global name at runtime"));
         }
         let name = Self::global_name(active, source)?;
+        if self.done {
+            return Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
+                .ok_or_else(|| Error::name("undefined global name at runtime"));
+        }
         if let Some(register) = Self::current_global_register(current, name, meter)?
             && let Some(value) = self
                 .root_registers()?
@@ -1673,7 +1713,9 @@ impl RegisterVm {
             return Ok(());
         }
         let name = Self::global_name(active, target)?;
-        if let Some(register) = Self::current_global_register(current, name, meter)? {
+        if !self.done
+            && let Some(register) = Self::current_global_register(current, name, meter)?
+        {
             let slot = self
                 .root_registers_mut()
                 .get_mut(register as usize)

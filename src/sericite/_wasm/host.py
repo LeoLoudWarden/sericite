@@ -27,6 +27,7 @@ class Result:
     waiting_input: bool
     paused: bool
     failed: bool
+    terminated: bool
     frame_depth: int
     events: list[dict[str, Any]]
     host_call: bytes | None
@@ -129,6 +130,7 @@ class WasmHost:
             waiting_input=bool(self.exports["sericite_last_waiting_input"](self.store)),
             paused=bool(self.exports["sericite_last_paused"](self.store)),
             failed=bool(self.exports["sericite_last_failed"](self.store)),
+            terminated=bool(self.exports["sericite_last_terminated"](self.store)),
             frame_depth=self.exports["sericite_last_frame_depth"](self.store),
             events=events,
             host_call=host_call,
@@ -213,6 +215,8 @@ class WasmHost:
         buffer_output: bool = True,
         inputs: list[str] | None = None,
         host_addons: dict[str, int] | None = None,
+        workspace: tuple[int, int] | None = None,
+        argv: list[str] | None = None,
     ) -> Result:
         configuration = bytearray()
 
@@ -265,20 +269,180 @@ class WasmHost:
         input_length, program_kind, file_count = self._write_workspace_request(
             source, entry_file, files, bytes(configuration)
         )
-        status = self.exports["sericite_session_open_workspace_v2"](
-            self.store,
-            input_length,
-            program_kind,
-            file_count,
-            int(debug_result),
-            int(buffer_output),
-            len(host_addons or {}),
-        )
+        if workspace is None:
+            status = self.exports["sericite_session_open_workspace_v2"](
+                self.store,
+                input_length,
+                program_kind,
+                file_count,
+                int(debug_result),
+                int(buffer_output),
+                len(host_addons or {}),
+            )
+        else:
+            index, generation = workspace
+            status = self.exports["sericite_session_open_workspace_handle_v2"](
+                self.store,
+                input_length,
+                program_kind,
+                file_count,
+                index,
+                generation,
+                int(debug_result),
+                int(buffer_output),
+                len(host_addons or {}),
+            )
         result = self._result(status)
-        if status == 0:
+        if result.status == 0 and argv is not None:
+            result = self.install_argv(argv)
+        if result.status == 0:
             for value in inputs or []:
                 result = self.feed_input(value)
         return result
+
+    def _write_text_list(self, values: list[str]) -> int:
+        request = bytearray()
+        for value in values:
+            encoded = value.encode("utf-8")
+            request.extend(len(encoded).to_bytes(4, "little"))
+            request.extend(encoded)
+        input_pointer = self.exports["sericite_input_resize"](self.store, len(request))
+        self.memory.write(self.store, request, input_pointer)
+        return len(request)
+
+    def _write_pair(self, first: str, second: str) -> tuple[int, int]:
+        first_bytes = first.encode("utf-8")
+        second_bytes = second.encode("utf-8")
+        request = first_bytes + second_bytes
+        input_pointer = self.exports["sericite_input_resize"](self.store, len(request))
+        self.memory.write(self.store, request, input_pointer)
+        return len(first_bytes), len(second_bytes)
+
+    def _last_handle(self) -> tuple[int, int]:
+        index = self.exports["sericite_last_handle_index"](self.store)
+        generation = self.exports["sericite_last_handle_generation"](self.store)
+        return index, generation
+
+    def exec(self, source: str) -> Result:
+        input_length = self._write_input(source)
+        status = self.exports["sericite_session_exec"](self.store, input_length)
+        return self._result(status)
+
+    def terminate(self) -> Result:
+        status = self.exports["sericite_session_terminate"](self.store)
+        return self._result(status)
+
+    def close_input(self) -> Result:
+        status = self.exports["sericite_session_close_input"](self.store)
+        return self._result(status)
+
+    def install_argv(self, values: list[str]) -> Result:
+        input_length = self._write_text_list(values)
+        status = self.exports["sericite_session_install_argv"](self.store, input_length)
+        return self._result(status)
+
+    def create_vfs(self) -> Result:
+        status = self.exports["sericite_session_create_vfs"](self.store)
+        return self._result(status)
+
+    def take_fs(self) -> Result:
+        status = self.exports["sericite_session_take_fs"](self.store)
+        return self._result(status)
+
+    def dispose_vfs(self, handle: tuple[int, int]) -> Result:
+        index, generation = handle
+        status = self.exports["sericite_session_vfs_dispose"](
+            self.store, index, generation
+        )
+        return self._result(status)
+
+    def read_file(self, handle: tuple[int, int], path: str) -> Result:
+        index, generation = handle
+        input_length = self._write_input(path)
+        status = self.exports["sericite_session_vfs_read_file"](
+            self.store, index, generation, input_length
+        )
+        return self._result(status)
+
+    def path_exists(self, handle: tuple[int, int], path: str) -> Result:
+        index, generation = handle
+        input_length = self._write_input(path)
+        status = self.exports["sericite_session_vfs_path_exists"](
+            self.store, index, generation, input_length
+        )
+        return self._result(status)
+
+    def list_dir(self, handle: tuple[int, int], path: str) -> Result:
+        index, generation = handle
+        input_length = self._write_input(path)
+        status = self.exports["sericite_session_vfs_list_dir"](
+            self.store, index, generation, input_length
+        )
+        return self._result(status)
+
+    def write_file(self, handle: tuple[int, int], path: str, text: str) -> Result:
+        index, generation = handle
+        path_length, text_length = self._write_pair(path, text)
+        status = self.exports["sericite_session_vfs_write_file"](
+            self.store, index, generation, path_length, text_length
+        )
+        return self._result(status)
+
+    def delete_file(self, handle: tuple[int, int], path: str) -> Result:
+        index, generation = handle
+        input_length = self._write_input(path)
+        status = self.exports["sericite_session_vfs_delete_file"](
+            self.store, index, generation, input_length
+        )
+        return self._result(status)
+
+    def rename_file(self, handle: tuple[int, int], old: str, new: str) -> Result:
+        index, generation = handle
+        old_length, new_length = self._write_pair(old, new)
+        status = self.exports["sericite_session_vfs_rename_file"](
+            self.store, index, generation, old_length, new_length
+        )
+        return self._result(status)
+
+    def copy_file(self, handle: tuple[int, int], old: str, new: str) -> Result:
+        index, generation = handle
+        old_length, new_length = self._write_pair(old, new)
+        status = self.exports["sericite_session_vfs_copy_file"](
+            self.store, index, generation, old_length, new_length
+        )
+        return self._result(status)
+
+    def make_dir(self, handle: tuple[int, int], path: str) -> Result:
+        index, generation = handle
+        input_length = self._write_input(path)
+        status = self.exports["sericite_session_vfs_make_dir"](
+            self.store, index, generation, input_length
+        )
+        return self._result(status)
+
+    def delete_dir(self, handle: tuple[int, int], path: str) -> Result:
+        index, generation = handle
+        input_length = self._write_input(path)
+        status = self.exports["sericite_session_vfs_delete_dir"](
+            self.store, index, generation, input_length
+        )
+        return self._result(status)
+
+    def rename_dir(self, handle: tuple[int, int], old: str, new: str) -> Result:
+        index, generation = handle
+        old_length, new_length = self._write_pair(old, new)
+        status = self.exports["sericite_session_vfs_rename_dir"](
+            self.store, index, generation, old_length, new_length
+        )
+        return self._result(status)
+
+    def copy_dir(self, handle: tuple[int, int], old: str, new: str) -> Result:
+        index, generation = handle
+        old_length, new_length = self._write_pair(old, new)
+        status = self.exports["sericite_session_vfs_copy_dir"](
+            self.store, index, generation, old_length, new_length
+        )
+        return self._result(status)
 
     def feed_input(self, value: str) -> Result:
         input_length = self._write_input(value)

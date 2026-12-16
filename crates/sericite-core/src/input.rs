@@ -18,6 +18,7 @@ pub(crate) struct InputLine {
 pub struct VirtualInput {
     lines: VecDeque<InputLine>,
     queue_receipts: Vec<AllocationReceipt>,
+    closed: bool,
 }
 
 impl VirtualInput {
@@ -114,6 +115,14 @@ impl VirtualInput {
 
     pub(crate) fn has_lines(&self) -> bool {
         !self.lines.is_empty()
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.closed = true;
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
     }
 
     pub(crate) fn has_storage(&self) -> bool {
@@ -390,6 +399,9 @@ impl InputJob {
         meter: &mut Meter<'_>,
     ) -> Result<Progress<Value>, Error> {
         if self.output.is_none() {
+            if self.line.is_none() && input.is_closed() && !input.has_lines() {
+                return Err(Error::new(ErrorKind::InputError, "input source is closed"));
+            }
             let Some(line) = self.line.take().or_else(|| input.pop()) else {
                 return Ok(Progress::Continue);
             };

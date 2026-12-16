@@ -30,6 +30,20 @@ pub struct Handle {
     pub(crate) generation: u32,
 }
 
+impl Handle {
+    pub fn new(index: usize, generation: u32) -> Self {
+        Self { index, generation }
+    }
+
+    pub fn index(self) -> usize {
+        self.index
+    }
+
+    pub fn generation(self) -> u32 {
+        self.generation
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BigInt {
     pub(crate) negative: bool,

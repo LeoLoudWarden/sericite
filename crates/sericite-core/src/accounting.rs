@@ -459,9 +459,13 @@ impl Ledger {
         self.accounts.len()
     }
 
+    pub(crate) fn set_limits(&mut self, id: AccountId, limits: ResourceLimits) {
+        self.accounts[id].limits = limits;
+    }
+
     #[cfg(test)]
     pub(crate) fn set_limits_for_test(&mut self, id: AccountId, limits: ResourceLimits) {
-        self.accounts[id].limits = limits;
+        self.set_limits(id, limits);
     }
 
     pub fn route(&self, seeds: &[AccountId]) -> Result<AccountRoute, Error> {

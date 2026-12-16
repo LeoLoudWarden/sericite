@@ -4,7 +4,7 @@ use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::observation::encode_event;
-use crate::session::{HostSession, SessionView};
+use crate::session::{HostSession, HostSessionOptions, SessionView};
 use crate::snapshot_codec::{encode_breakpoints, encode_snapshot};
 
 const HOST_HEAP_BYTES: u64 = 64 * 1024 * 1024;
@@ -26,8 +26,10 @@ static mut LAST_DONE: u32 = 0;
 static mut LAST_WAITING_INPUT: u32 = 0;
 static mut LAST_PAUSED: u32 = 0;
 static mut LAST_FAILED: u32 = 0;
+static mut LAST_TERMINATED: u32 = 0;
 static mut LAST_FRAME_DEPTH: u32 = 0;
 static mut HOST_SESSION: Option<HostSession> = None;
+static mut LAST_HANDLE: Option<Handle> = None;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_abi_version() -> u32 {
@@ -137,6 +139,11 @@ pub extern "C" fn sericite_last_failed() -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_terminated() -> u32 {
+    unsafe { std::ptr::addr_of!(LAST_TERMINATED).read() }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sericite_last_frame_depth() -> u32 {
     unsafe { std::ptr::addr_of!(LAST_FRAME_DEPTH).read() }
 }
@@ -194,6 +201,7 @@ fn record_session(view: &SessionView) -> Result<(), Error> {
         std::ptr::addr_of_mut!(LAST_WAITING_INPUT).write(view.waiting_input as u32);
         std::ptr::addr_of_mut!(LAST_PAUSED).write(view.paused as u32);
         std::ptr::addr_of_mut!(LAST_FAILED).write(view.failed as u32);
+        std::ptr::addr_of_mut!(LAST_TERMINATED).write(view.terminated as u32);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(view.frame_depth);
     }
     Ok(())
@@ -227,6 +235,389 @@ fn fail(error: Error) -> u32 {
         ErrorKind::FileLimitError => 23,
         ErrorKind::AddonError => 24,
         ErrorKind::HostError => 25,
+    }
+}
+
+fn record_handle(handle: Handle) {
+    unsafe {
+        std::ptr::addr_of_mut!(LAST_HANDLE).write(Some(handle));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_handle_index() -> u64 {
+    unsafe {
+        std::ptr::addr_of!(LAST_HANDLE)
+            .read()
+            .map_or(u64::MAX, |handle| handle.index() as u64)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_handle_generation() -> u32 {
+    unsafe {
+        std::ptr::addr_of!(LAST_HANDLE)
+            .read()
+            .map_or(0, |handle| handle.generation())
+    }
+}
+
+fn input_strings(input_len: u32) -> Result<Vec<String>, Error> {
+    let input = input_bytes(input_len)?;
+    let mut result = Vec::new();
+    let mut position = 0;
+    while position < input.len() {
+        if position + 4 > input.len() {
+            return Err(Error::type_error("truncated text list header"));
+        }
+        let length = u32::from_le_bytes(input[position..position + 4].try_into().unwrap()) as usize;
+        position += 4;
+        if position + length > input.len() {
+            return Err(Error::type_error("truncated text list item"));
+        }
+        let text = std::str::from_utf8(&input[position..position + length])
+            .map_err(|_| Error::type_error("text list item is not valid UTF-8"))?;
+        result.push(text.to_owned());
+        position += length;
+    }
+    Ok(result)
+}
+
+fn encode_strings(values: &[String]) -> Vec<u8> {
+    let mut output = Vec::new();
+    for value in values {
+        output.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        output.extend_from_slice(value.as_bytes());
+    }
+    output
+}
+
+fn session_input(input_len: u32) -> Result<String, Error> {
+    let input = input_bytes(input_len)?;
+    Ok(std::str::from_utf8(input)
+        .map_err(|_| Error::type_error("host input is not valid UTF-8"))?
+        .to_owned())
+}
+
+fn with_session<R>(
+    operation: impl FnOnce(&mut HostSession) -> Result<R, Error>,
+) -> Result<R, Error> {
+    let session = unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) };
+    let session = session
+        .as_mut()
+        .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "host session is not open"))?;
+    operation(session)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_exec(input_len: u32) -> u32 {
+    let source = match session_input(input_len) {
+        Ok(source) => source,
+        Err(error) => return fail(error),
+    };
+    match with_session(|session| session.exec(&source)) {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_terminate() -> u32 {
+    match with_session(|session| {
+        session.terminate()?;
+        session.view()
+    }) {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_close_input() -> u32 {
+    match with_session(|session| {
+        session.close_input();
+        session.view()
+    }) {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_install_argv(input_len: u32) -> u32 {
+    let values = match input_strings(input_len) {
+        Ok(values) => values,
+        Err(error) => return fail(error),
+    };
+    match with_session(|session| session.install_argv(&values)) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_create_vfs() -> u32 {
+    match with_session(HostSession::create_vfs) {
+        Ok(handle) => {
+            record_handle(handle);
+            0
+        }
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_take_fs() -> u32 {
+    match with_session(HostSession::take_fs) {
+        Ok(handle) => {
+            record_handle(handle);
+            0
+        }
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_dispose(index: u64, generation: u32) -> u32 {
+    match with_session(|session| session.dispose_vfs(Handle::new(index as usize, generation))) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+fn with_vfs_handle<R>(
+    index: u64,
+    generation: u32,
+    operation: impl FnOnce(&mut HostSession) -> Result<R, Error>,
+) -> Result<R, Error> {
+    with_session(|session| {
+        if index == u64::MAX {
+            session.set_vfs_override(None);
+        } else {
+            session.set_vfs_override(Some(Handle::new(index as usize, generation)));
+        }
+        let result = operation(session);
+        session.set_vfs_override(None);
+        result
+    })
+}
+
+fn input_pair(first_len: u32, second_len: u32) -> Result<(String, String), Error> {
+    let input = input_bytes(
+        first_len
+            .checked_add(second_len)
+            .ok_or_else(|| Error::type_error("host input lengths overflow"))?,
+    )?;
+    if input.len() != (first_len + second_len) as usize {
+        return Err(Error::type_error("host text pair length mismatch"));
+    }
+    let first = std::str::from_utf8(&input[..first_len as usize])
+        .map_err(|_| Error::type_error("host text is not valid UTF-8"))?
+        .to_owned();
+    let second = std::str::from_utf8(&input[first_len as usize..])
+        .map_err(|_| Error::type_error("host text is not valid UTF-8"))?
+        .to_owned();
+    Ok((first, second))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_read_file(
+    index: u64,
+    generation: u32,
+    path_len: u32,
+) -> u32 {
+    let path = match session_input(path_len) {
+        Ok(path) => path,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| session.read_file(&path)) {
+        Ok(text) => {
+            let _ = set_output(&text);
+            0
+        }
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_path_exists(
+    index: u64,
+    generation: u32,
+    path_len: u32,
+) -> u32 {
+    let path = match session_input(path_len) {
+        Ok(path) => path,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| session.path_exists(&path)) {
+        Ok(value) => {
+            let _ = set_output(if value { "true" } else { "false" });
+            0
+        }
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_list_dir(index: u64, generation: u32, path_len: u32) -> u32 {
+    let path = match session_input(path_len) {
+        Ok(path) => path,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| session.list_dir(&path)) {
+        Ok(values) => {
+            let _ = set_output_bytes(&encode_strings(&values));
+            0
+        }
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_write_file(
+    index: u64,
+    generation: u32,
+    path_len: u32,
+    text_len: u32,
+) -> u32 {
+    let (path, text) = match input_pair(path_len, text_len) {
+        Ok(parts) => parts,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| {
+        session.write_file(&path, &text)
+    }) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_delete_file(
+    index: u64,
+    generation: u32,
+    path_len: u32,
+) -> u32 {
+    let path = match session_input(path_len) {
+        Ok(path) => path,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| session.delete_file(&path)) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_rename_file(
+    index: u64,
+    generation: u32,
+    old_len: u32,
+    new_len: u32,
+) -> u32 {
+    let (source, destination) = match input_pair(old_len, new_len) {
+        Ok(parts) => parts,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| {
+        session.rename_file(&source, &destination)
+    }) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_copy_file(
+    index: u64,
+    generation: u32,
+    old_len: u32,
+    new_len: u32,
+) -> u32 {
+    let (source, destination) = match input_pair(old_len, new_len) {
+        Ok(parts) => parts,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| {
+        session.copy_file(&source, &destination)
+    }) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_make_dir(index: u64, generation: u32, path_len: u32) -> u32 {
+    let path = match session_input(path_len) {
+        Ok(path) => path,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| session.make_dir(&path)) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_delete_dir(
+    index: u64,
+    generation: u32,
+    path_len: u32,
+) -> u32 {
+    let path = match session_input(path_len) {
+        Ok(path) => path,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| session.delete_dir(&path)) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_rename_dir(
+    index: u64,
+    generation: u32,
+    old_len: u32,
+    new_len: u32,
+) -> u32 {
+    let (source, destination) = match input_pair(old_len, new_len) {
+        Ok(parts) => parts,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| {
+        session.rename_dir(&source, &destination)
+    }) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_vfs_copy_dir(
+    index: u64,
+    generation: u32,
+    old_len: u32,
+    new_len: u32,
+) -> u32 {
+    let (source, destination) = match input_pair(old_len, new_len) {
+        Ok(parts) => parts,
+        Err(error) => return fail(error),
+    };
+    match with_vfs_handle(index, generation, |session| {
+        session.copy_dir(&source, &destination)
+    }) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
     }
 }
 
@@ -821,6 +1212,117 @@ pub extern "C" fn sericite_session_open_workspace_v2(
             source,
             entry_file,
             &files,
+            resource_limits,
+            compile_limits,
+            debug_result != 0,
+        )?;
+        session.set_buffer_output(buffer_output != 0);
+        for (name, callback_id) in host_addons {
+            session.install_host_addon(name, callback_id)?;
+        }
+        Ok(session)
+    })();
+    install_session(request)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_open_workspace_handle_v2(
+    input_len: u32,
+    program_kind: u32,
+    file_count: u32,
+    workspace_index: u64,
+    workspace_generation: u32,
+    debug_result: u32,
+    buffer_output: u32,
+    host_addon_count: u32,
+) -> u32 {
+    reset_observations();
+    let occupied = unsafe { (&*std::ptr::addr_of!(HOST_SESSION)).is_some() };
+    if file_count as usize > input_len as usize / 8 {
+        return fail(Error::type_error("workspace request file count is invalid"));
+    }
+    let input = match input_bytes(input_len) {
+        Ok(input) => input,
+        Err(error) => return fail(error),
+    };
+    let request = (|| {
+        let mut position = 0;
+        let program = request_text(input, &mut position)?;
+        let (source, entry_file) = match program_kind {
+            0 => (Some(program), None),
+            1 => (None, Some(program)),
+            _ => {
+                return Err(Error::type_error(
+                    "workspace request program kind is invalid",
+                ));
+            }
+        };
+        let mut files = Vec::new();
+        files
+            .try_reserve_exact(file_count as usize)
+            .map_err(|_| Error::type_error("workspace request file table allocation failed"))?;
+        for _ in 0..file_count {
+            let path = request_text(input, &mut position)?;
+            let text = request_text(input, &mut position)?;
+            files.push((path, text));
+        }
+        let (compile_limits, resource_limits) = request_limits(input, &mut position)?;
+        let mut host_addons = Vec::new();
+        host_addons
+            .try_reserve_exact(host_addon_count as usize)
+            .map_err(|_| Error::type_error("host addon table allocation failed"))?;
+        for _ in 0..host_addon_count {
+            let callback_id = request_u64(input, &mut position)?;
+            let name = request_text(input, &mut position)?;
+            host_addons.push((name, callback_id));
+        }
+        if position != input.len() {
+            return Err(Error::type_error("workspace request has trailing data"));
+        }
+        Ok((
+            source,
+            entry_file,
+            files,
+            resource_limits,
+            compile_limits,
+            host_addons,
+        ))
+    })();
+    let (source, entry_file, files, resource_limits, compile_limits, host_addons) = match request {
+        Ok(request) => request,
+        Err(error) => return fail(error),
+    };
+    let workspace = Handle::new(workspace_index as usize, workspace_generation);
+    let options = HostSessionOptions {
+        source,
+        entry_file,
+        files: &files,
+        limits: resource_limits,
+        compile_limits,
+        debug_result: debug_result != 0,
+    };
+    if occupied {
+        return match with_session(|session| {
+            session.reopen_with_workspace(options, workspace)?;
+            session.set_buffer_output(buffer_output != 0);
+            for (name, callback_id) in host_addons {
+                session.install_host_addon(name, callback_id)?;
+            }
+            session.view()
+        }) {
+            Ok(view) => match record_session(&view) {
+                Ok(()) => 0,
+                Err(error) => fail(error),
+            },
+            Err(error) => fail(error),
+        };
+    }
+    let request = (|| {
+        let mut session = HostSession::new_with_workspace(
+            source,
+            entry_file,
+            &files,
+            workspace,
             resource_limits,
             compile_limits,
             debug_result != 0,

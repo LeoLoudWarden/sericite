@@ -39,6 +39,112 @@ class SessionView:
     paused: bool
 
 
+MAX_PENDING_GC_EVENTS = 1024
+ATTACHED_VFS = (0xFFFFFFFFFFFFFFFF, 0)
+
+
+class VFSHandle:
+    def __init__(
+        self, engine: SericiteEngine, host: WasmHost, handle: tuple[int, int]
+    ) -> None:
+        self._engine = engine
+        self._host = host
+        self._index, self._generation = handle
+        self._disposed = False
+
+    @property
+    def disposed(self) -> bool:
+        return self._disposed
+
+    def _require_live(self) -> None:
+        self._engine._begin_operation()
+        if self._disposed:
+            raise SericiteError("VFS handle has been consumed")
+
+    def _update(self, result: Result) -> Result:
+        if result.status != 0:
+            raise SericiteError.from_result(result)
+        return result
+
+    def read_file(self, path: str) -> str:
+        self._require_live()
+        return self._update(self._host.read_file(self._raw, path)).text
+
+    def write_file(self, path: str, text: str) -> None:
+        self._require_live()
+        self._update(self._host.write_file(self._raw, path, text))
+
+    def delete_file(self, path: str) -> None:
+        self._require_live()
+        self._update(self._host.delete_file(self._raw, path))
+
+    def rename_file(self, old_path: str, new_path: str) -> None:
+        self._require_live()
+        self._update(self._host.rename_file(self._raw, old_path, new_path))
+
+    def copy_file(self, source_path: str, destination_path: str) -> None:
+        self._require_live()
+        self._update(self._host.copy_file(self._raw, source_path, destination_path))
+
+    def make_dir(self, path: str) -> None:
+        self._require_live()
+        self._update(self._host.make_dir(self._raw, path))
+
+    def delete_dir(self, path: str) -> None:
+        self._require_live()
+        self._update(self._host.delete_dir(self._raw, path))
+
+    def rename_dir(self, old_path: str, new_path: str) -> None:
+        self._require_live()
+        self._update(self._host.rename_dir(self._raw, old_path, new_path))
+
+    def copy_dir(self, source_path: str, destination_path: str) -> None:
+        self._require_live()
+        self._update(self._host.copy_dir(self._raw, source_path, destination_path))
+
+    def list_dir(self, path: str) -> list[str]:
+        self._require_live()
+        result = self._update(self._host.list_dir(self._raw, path))
+        return _decode_text_list(result.raw_output)
+
+    def path_exists(self, path: str) -> bool:
+        self._require_live()
+        return self._update(self._host.path_exists(self._raw, path)).text == "true"
+
+    @property
+    def _raw(self) -> tuple[int, int]:
+        return self._index, self._generation
+
+    def dispose(self) -> None:
+        if self._disposed:
+            return
+        self._disposed = True
+        self._update(self._host.dispose_vfs(self._raw))
+
+    def __enter__(self) -> Self:
+        self._require_live()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.dispose()
+
+
+def _decode_text_list(data: bytes) -> list[str]:
+    values = []
+    position = 0
+    while position < len(data):
+        if position + 4 > len(data):
+            raise ValueError("truncated text list header")
+        length = int.from_bytes(data[position : position + 4], "little")
+        position += 4
+        end = position + length
+        if end > len(data):
+            raise ValueError("truncated text list item")
+        values.append(data[position:end].decode("utf-8"))
+        position = end
+    return values
+
+
 class VMHandle:
     def __init__(
         self,
@@ -70,6 +176,8 @@ class VMHandle:
             if self._result.status == 1:
                 return "resource_exhausted"
             return "error"
+        if self._result.terminated:
+            return "terminated"
         if self._result.paused:
             return "paused"
         if self._result.done:
@@ -109,6 +217,25 @@ class VMHandle:
     def _drive(self) -> Result:
         while True:
             observed = self._engine._has_observations()
+            if self._result.waiting_input and self._engine._input_provider is not None:
+                try:
+                    value = self._engine._input_provider()
+                except (EOFError, StopIteration):
+                    value = None
+                except Exception as error:  # noqa: BLE001
+                    raise SericiteError(
+                        f"host input provider failed with {type(error).__name__}",
+                        kind="host_error",
+                    ) from None
+                if value is None:
+                    self._update(self._host.close_input())
+                    continue
+                if not isinstance(value, str):
+                    raise SericiteError(
+                        "input provider must return str or None", kind="type_error"
+                    )
+                self._update(self._host.feed_input(value))
+                continue
             if self._result.paused or not observed:
                 result = self._host.resume_session()
             else:
@@ -134,6 +261,10 @@ class VMHandle:
             ):
                 self._update(result)
                 continue
+            if result.waiting_input and self._engine._input_provider is not None:
+                self._result = result
+                self._engine._dispatch_result(result)
+                continue
             return self._update(result)
 
     def run(self, inputs: list[str] | tuple[str, ...] | None = None) -> str:
@@ -152,6 +283,71 @@ class VMHandle:
             return self._drive().stdout
         finally:
             self._driving = False
+
+    def exec(self, source: str) -> str:
+        self._require_live()
+        if not isinstance(source, str):
+            raise SericiteError("VM.exec source must be a string", kind="type_error")
+        self._driving = True
+        try:
+            return self._update(self._host.exec(source)).stdout
+        finally:
+            self._driving = False
+
+    def terminate(self) -> None:
+        self._require_live()
+        self._update(self._host.terminate())
+
+    def take_fs(self) -> VFSHandle:
+        self._require_live()
+        self._update(self._host.take_fs())
+        handle = self._host._last_handle()
+        return VFSHandle(self._engine, self._host, handle)
+
+    def read_file(self, path: str) -> str:
+        self._require_live()
+        return self._update(self._host.read_file(ATTACHED_VFS, path)).text
+
+    def write_file(self, path: str, text: str) -> None:
+        self._require_live()
+        self._update(self._host.write_file(ATTACHED_VFS, path, text))
+
+    def delete_file(self, path: str) -> None:
+        self._require_live()
+        self._update(self._host.delete_file(ATTACHED_VFS, path))
+
+    def rename_file(self, old_path: str, new_path: str) -> None:
+        self._require_live()
+        self._update(self._host.rename_file(ATTACHED_VFS, old_path, new_path))
+
+    def copy_file(self, source_path: str, destination_path: str) -> None:
+        self._require_live()
+        self._update(self._host.copy_file(ATTACHED_VFS, source_path, destination_path))
+
+    def make_dir(self, path: str) -> None:
+        self._require_live()
+        self._update(self._host.make_dir(ATTACHED_VFS, path))
+
+    def delete_dir(self, path: str) -> None:
+        self._require_live()
+        self._update(self._host.delete_dir(ATTACHED_VFS, path))
+
+    def rename_dir(self, old_path: str, new_path: str) -> None:
+        self._require_live()
+        self._update(self._host.rename_dir(ATTACHED_VFS, old_path, new_path))
+
+    def copy_dir(self, source_path: str, destination_path: str) -> None:
+        self._require_live()
+        self._update(self._host.copy_dir(ATTACHED_VFS, source_path, destination_path))
+
+    def list_dir(self, path: str) -> list[str]:
+        self._require_live()
+        result = self._update(self._host.list_dir(ATTACHED_VFS, path))
+        return _decode_text_list(result.raw_output)
+
+    def path_exists(self, path: str) -> bool:
+        self._require_live()
+        return self._update(self._host.path_exists(ATTACHED_VFS, path)).text == "true"
 
     def feed_input(self, value: str) -> None:
         self._require_live()
@@ -264,7 +460,10 @@ class SericiteEngine:
         self._registry = VmRegistry()
         self._observations: list[SericiteObservation] = []
         self._delivery_queue: list[SericiteEvent] = []
+        self._input_provider = None
+        self._output_writer = None
         self._in_observation = False
+        self._in_output_writer = False
 
     def observe(self, sink: object) -> SericiteObservation:
         self._begin_operation()
@@ -279,7 +478,7 @@ class SericiteEngine:
             self._observations.remove(observation)
 
     def _reject_observation_reentry(self) -> None:
-        if self._in_observation:
+        if self._in_observation or self._in_output_writer:
             raise SericiteError(
                 "engine operations cannot reenter an observation sink",
                 kind="runtime_error",
@@ -309,6 +508,21 @@ class SericiteEngine:
     def _has_observations(self) -> bool:
         return any(not observation.closed for observation in self._observations)
 
+    def create_vfs(self) -> VFSHandle:
+        self._begin_operation()
+        host = self._module.create_host()
+        opened = host.open_root(
+            "",
+            limits=self._limits.to_abi(),
+            compile_limits=self._compile_limits.to_abi(),
+        )
+        if opened.status != 0:
+            raise SericiteError.from_result(opened)
+        result = host.create_vfs()
+        if result.status != 0:
+            raise SericiteError.from_result(result)
+        return VFSHandle(self, host, host._last_handle())
+
     def create_root(
         self,
         source: str | None = None,
@@ -320,6 +534,10 @@ class SericiteEngine:
         limits: SericiteLimits | None = None,
         compile_limits: CompileLimits | None = None,
         buffer_output: bool = True,
+        fs: VFSHandle | None = None,
+        argv: object = None,
+        input_provider: object = None,
+        output_writer: object = None,
     ) -> VMHandle:
         self._begin_operation()
         if self._root is not None:
@@ -355,6 +573,25 @@ class SericiteEngine:
             raise TypeError("compile_limits must be CompileLimits or None")
         if type(buffer_output) is not bool:
             raise SericiteError("buffer_output must be a bool", kind="type_error")
+        if fs is not None and (
+            not isinstance(fs, VFSHandle) or fs._engine is not self or fs.disposed
+        ):
+            raise SericiteError("fs must be a valid detached VFS", kind="type_error")
+        if argv is not None:
+            if isinstance(argv, str):
+                raise SericiteError("argv must contain strings", kind="type_error")
+            try:
+                argv = list(argv)
+            except TypeError:
+                raise SericiteError("argv must be an iterable of strings") from None
+            if any(not isinstance(value, str) for value in argv):
+                raise SericiteError("argv must contain strings", kind="type_error")
+        if input_provider is not None and not callable(input_provider):
+            raise SericiteError("input_provider must be callable", kind="type_error")
+        if output_writer is not None and not callable(output_writer):
+            raise SericiteError("output_writer must be callable", kind="type_error")
+        self._input_provider = input_provider
+        self._output_writer = output_writer
         if addons is not None and not isinstance(addons, dict):
             raise SericiteError("addons must be a dict of callables", kind="type_error")
         callbacks: dict[int, object] = {}
@@ -370,7 +607,7 @@ class SericiteEngine:
                 host_addons[name] = callback_id
         effective_limits = limits or self._limits
         effective_compile_limits = compile_limits or self._compile_limits
-        host = self._module.create_host()
+        host = fs._host if fs is not None else self._module.create_host()
         result = host.open_root(
             source,
             limits=effective_limits.to_abi(),
@@ -380,10 +617,15 @@ class SericiteEngine:
             buffer_output=buffer_output,
             inputs=list(inputs) if inputs is not None else None,
             host_addons=host_addons,
+            workspace=(fs._index, fs._generation) if fs is not None else None,
+            argv=argv,
         )
         if result.status != 0:
-            host.close_session()
+            if fs is None:
+                host.close_session()
             raise SericiteError.from_result(result)
+        if fs is not None:
+            fs._disposed = True
         handle = VMHandle(host, result, callbacks, self)
         self._root = weakref.ref(handle)
         self._registry.register_root(host, result)
@@ -404,6 +646,23 @@ class SericiteEngine:
                 self._delivery_queue.append(event)
             else:
                 self._publish(event)
+                if (
+                    event.kind == "vm.output"
+                    and event.vm_id == 0
+                    and self._output_writer is not None
+                ):
+                    self._in_output_writer = True
+                    try:
+                        self._output_writer(event.data["text"])
+                    except SericiteError:
+                        raise
+                    except Exception as error:  # noqa: BLE001
+                        raise SericiteError(
+                            f"host output writer failed with {type(error).__name__}",
+                            kind="host_error",
+                        ) from None
+                    finally:
+                        self._in_output_writer = False
 
     def _snapshot(self, vm_id: int) -> dict[str, object]:
         if not self._in_observation:

@@ -93,6 +93,26 @@ impl ModuleEnvironment {
         Ok(false)
     }
 
+    pub(crate) fn install_named_binding(
+        &mut self,
+        base_names: &[String],
+        name: &str,
+        value: Value,
+        meter: &mut dyn ScratchContext,
+    ) -> Result<bool, Error> {
+        if self.names.is_none() {
+            if self.bindings.is_empty() {
+                self.names = Some(Vec::new());
+                for base_name in base_names {
+                    self.append_named(base_name, None, meter)?;
+                }
+            } else {
+                self.names = Some(base_names.to_vec());
+            }
+        }
+        self.attach_named_binding(name, value, meter)
+    }
+
     pub(crate) fn attach_named_binding(
         &mut self,
         name: &str,

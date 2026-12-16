@@ -12,10 +12,23 @@ use crate::observation::{HostEvent, HostEventData, StateReason};
 use crate::program::ProgramId;
 use crate::snapshot::{ErrorSnapshot, SnapshotInput, SnapshotState};
 use crate::unicode_identifiers::is_identifier_text;
-use crate::value::Value;
+use crate::value::{SequenceKind, Value};
+use crate::vfs::directory::{ListDirJob, MakeDirJob};
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
+use crate::vfs::transfer::{FileTransferJob, FileTransferKind};
+use crate::vfs::tree::{TreeOperationJob, TreeOperationKind};
 use crate::vfs::{PathNormalizeJob, WorkspaceQueryJob, WorkspaceQueryKind};
 use crate::vm::RegisterVm;
+
+#[derive(Debug)]
+pub struct HostSessionOptions<'a> {
+    pub source: Option<&'a str>,
+    pub entry_file: Option<&'a str>,
+    pub files: &'a [(&'a str, &'a str)],
+    pub limits: ResourceLimits,
+    pub compile_limits: CompileLimits,
+    pub debug_result: bool,
+}
 
 #[derive(Debug)]
 pub struct HostSession {
@@ -30,6 +43,8 @@ pub struct HostSession {
     pending_host_call: Option<HostCallView>,
     creation_pending: bool,
     observed_state: crate::heap::VmState,
+    terminated: bool,
+    vfs_override: Option<Handle>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +61,7 @@ pub struct SessionView {
     pub waiting_input: bool,
     pub paused: bool,
     pub failed: bool,
+    pub terminated: bool,
     pub host_call: Option<HostCallView>,
 }
 
@@ -259,6 +275,8 @@ impl HostSession {
             pending_host_call: None,
             creation_pending,
             observed_state,
+            terminated: false,
+            vfs_override: None,
         })
     }
 
@@ -342,7 +360,189 @@ impl HostSession {
             pending_host_call: None,
             creation_pending,
             observed_state,
+            terminated: false,
+            vfs_override: None,
         })
+    }
+
+    pub fn new_with_workspace(
+        source: Option<&str>,
+        entry_file: Option<&str>,
+        files: &[(&str, &str)],
+        workspace: Handle,
+        limits: ResourceLimits,
+        compile_limits: CompileLimits,
+        debug_result: bool,
+    ) -> Result<Self, Error> {
+        if source.is_some() == entry_file.is_some() {
+            return Err(Error::type_error(
+                "exactly one of source and entry_file is required",
+            ));
+        }
+        let mut kernel = Kernel::new(limits);
+        let account = kernel.root();
+        {
+            let route = kernel.route(&[account])?;
+            kernel.meter(route).require_detached_workspace(workspace)?;
+        }
+        let prepared = {
+            let route = kernel.route(&[account])?;
+            let mut meter = kernel.meter(route);
+            (|| {
+                for &(path, text) in files {
+                    seed_file(workspace, path, text, &mut meter)?;
+                }
+                match entry_file {
+                    Some(path) => read_entry_file(workspace, path, &mut meter),
+                    None => Ok((
+                        source.expect("source presence was checked").to_owned(),
+                        ModuleMetadata::default(),
+                    )),
+                }
+            })()
+        };
+        let (source, metadata) = prepared?;
+        let program =
+            match kernel.compile_root_with_metadata(account, &source, metadata, compile_limits) {
+                Ok(program) => program,
+                Err(error) => {
+                    return Err(error);
+                }
+            };
+        let compile_work = program.compile_work();
+        let route = kernel.route(&[account])?;
+        let mut meter = kernel.meter(route);
+        let (execution, opening_error) =
+            match RegisterVm::with_workspace(&program, workspace, &mut meter) {
+                Ok(execution) => (Some(execution), None),
+                Err(error) => {
+                    meter.release(workspace)?;
+                    (None, Some(error))
+                }
+            };
+        let program = meter.insert_program(program);
+        let creation_pending = execution.is_some();
+        let observed_state = if execution.as_ref().is_some_and(RegisterVm::is_done) {
+            crate::heap::VmState::Done
+        } else if opening_error.is_some() {
+            crate::heap::VmState::Error
+        } else {
+            crate::heap::VmState::Ready
+        };
+        Ok(Self {
+            kernel,
+            account,
+            program: Some(program),
+            execution,
+            compile_work,
+            debug_result,
+            opening_error,
+            failed: false,
+            pending_host_call: None,
+            creation_pending,
+            observed_state,
+            terminated: false,
+            vfs_override: None,
+        })
+    }
+
+    pub fn reopen_with_workspace(
+        &mut self,
+        options: HostSessionOptions<'_>,
+        workspace: Handle,
+    ) -> Result<(), Error> {
+        let HostSessionOptions {
+            source,
+            entry_file,
+            files,
+            limits,
+            compile_limits,
+            debug_result,
+        } = options;
+        if source.is_some() == entry_file.is_some() {
+            return Err(Error::type_error(
+                "exactly one of source and entry_file is required",
+            ));
+        }
+        self.vfs_override = Some(workspace);
+        let previous_execution = self.execution.take();
+        let previous_program = self.program.take();
+        {
+            let route = self.kernel.route(&[self.account])?;
+            let mut meter = self.kernel.meter(route);
+            if let Some(execution) = previous_execution {
+                meter.dispose_debug_target(execution.home_handle());
+                execution.dispose(&mut meter)?;
+            }
+            if let Some(program) = previous_program {
+                meter.dispose_program(program)?;
+            }
+        }
+        self.kernel.take_events();
+        self.pending_host_call = None;
+        self.creation_pending = false;
+        self.opening_error = None;
+        self.failed = false;
+        self.terminated = false;
+        self.compile_work = 0;
+        self.debug_result = debug_result;
+        self.kernel.ledger.set_limits(self.account, limits);
+        let prepared = {
+            let route = self.kernel.route(&[self.account])?;
+            let mut meter = self.kernel.meter(route);
+            (|| {
+                meter.require_detached_workspace(workspace)?;
+                for &(path, text) in files {
+                    seed_file(workspace, path, text, &mut meter)?;
+                }
+                match entry_file {
+                    Some(path) => read_entry_file(workspace, path, &mut meter),
+                    None => Ok((
+                        source.expect("source presence was checked").to_owned(),
+                        ModuleMetadata::default(),
+                    )),
+                }
+            })()
+        };
+        let (source, metadata) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.opening_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        let program = match self.kernel.compile_root_with_metadata(
+            self.account,
+            &source,
+            metadata,
+            compile_limits,
+        ) {
+            Ok(program) => program,
+            Err(error) => {
+                self.opening_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        self.compile_work = program.compile_work();
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let execution = match RegisterVm::with_workspace(&program, workspace, &mut meter) {
+            Ok(execution) => execution,
+            Err(error) => {
+                self.opening_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        self.observed_state = if execution.is_done() {
+            crate::heap::VmState::Done
+        } else {
+            crate::heap::VmState::Ready
+        };
+        self.program = Some(meter.insert_program(program));
+        self.execution = Some(execution);
+        self.creation_pending = true;
+        self.vfs_override = None;
+        Ok(())
     }
 
     pub fn set_buffer_output(&mut self, value: bool) {
@@ -544,6 +744,7 @@ impl HostSession {
             waiting_input: execution.is_some_and(RegisterVm::waiting_input),
             paused: execution.is_some_and(RegisterVm::paused),
             failed: self.failed || self.opening_error.is_some(),
+            terminated: self.terminated,
             host_call: self.pending_host_call.clone(),
         })
     }
@@ -776,7 +977,7 @@ impl HostSession {
             .execution
             .as_ref()
             .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no execution state"))?
-            .home_handle();
+            .debug_target_handle();
         let path = {
             let route = self.kernel.route(&[self.account])?;
             let mut meter = self.kernel.meter(route);
@@ -796,7 +997,7 @@ impl HostSession {
             .execution
             .as_ref()
             .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no execution state"))?
-            .home_handle();
+            .debug_target_handle();
         let position = {
             let route = self.kernel.route(&[self.account])?;
             let mut meter = self.kernel.meter(route);
@@ -813,9 +1014,369 @@ impl HostSession {
             .execution
             .as_ref()
             .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no execution state"))?
-            .home_handle();
+            .debug_target_handle();
         let route = self.kernel.route(&[self.account])?;
         self.kernel.meter(route).breakpoints(target)
+    }
+
+    pub fn install_argv(&mut self, values: &[String]) -> Result<(), Error> {
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let argv = meter.allocate_sequence(SequenceKind::List, values.len())?;
+        for value in values {
+            let text = host_string(value, &mut meter)?;
+            meter.sequence_mut(argv)?.elements.push(Value::String(text));
+        }
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or_else(|| Error::internal("host session execution is missing"))?;
+        execution.install_argv(argv, &mut meter)
+    }
+
+    pub fn close_input(&mut self) {
+        if let Some(execution) = self.execution.as_mut() {
+            execution.close_input();
+        }
+    }
+
+    fn with_native_vm<R>(
+        &mut self,
+        operation: impl FnOnce(Handle, &mut Meter<'_>) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let handle = meter.allocate_vm(0)?;
+        let mut execution = self
+            .execution
+            .take()
+            .ok_or_else(|| Error::internal("host session execution is missing"))?;
+        let (vm, _) = meter.heap.vm_with_receipt_mut(handle)?;
+        let replaced_handle = execution.home_handle();
+        vm.state = self.observed_state;
+        vm.child_account = Some(self.account);
+        vm.program = self.program;
+        vm.workspace = execution.workspace_handle();
+        vm.buffer_output = execution.stdout().buffer_output();
+        vm.input = execution.take_input();
+        vm.execution = Some(Box::new(execution));
+        let result = operation(handle, &mut meter);
+        drop(meter);
+        let events = self.kernel.take_events();
+        for event in events {
+            if matches!(event.data, HostEventData::Disposed { .. })
+                && (event.handle == handle || event.handle == replaced_handle)
+            {
+                continue;
+            }
+            self.kernel.heap.observation.push(event);
+        }
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let (vm, _) = meter.heap.vm_with_receipt_mut(handle)?;
+        self.program = vm.program;
+        self.execution = vm.execution.take().map(|execution| *execution);
+        self.pending_host_call = self.execution.as_ref().and_then(RegisterVm::host_call);
+        let released = meter.remove_detached(handle);
+        drop(meter);
+        let events = self.kernel.take_events();
+        for event in events {
+            if matches!(event.data, HostEventData::Disposed { .. })
+                && (event.handle == handle || event.handle == replaced_handle)
+            {
+                continue;
+            }
+            self.kernel.heap.observation.push(event);
+        }
+        match (result, released) {
+            (Ok(value), Ok(_)) => Ok(value),
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+        }
+    }
+
+    pub fn exec(&mut self, source: &str) -> Result<SessionView, Error> {
+        self.failed = false;
+        self.opening_error = None;
+        if self.terminated {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM cannot accept exec in its current state",
+            ));
+        }
+        let output_offset = self
+            .execution
+            .as_ref()
+            .map(|execution| execution.stdout().len())
+            .unwrap_or(0);
+        let current_id = self
+            .program
+            .ok_or_else(|| Error::internal("host session program is missing"))?;
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let source_handle = host_string(source, &mut meter)?;
+        drop(meter);
+        let result = self.with_native_vm(|target, meter| {
+            let current = meter.take_program(current_id)?;
+            let result = crate::native::exec_host_vm(target, source_handle, &current, meter);
+            meter.restore_program(current);
+            result
+        });
+        let release = {
+            let route = self.kernel.route(&[self.account])?;
+            let mut meter = self.kernel.meter(route);
+            meter.release(source_handle)
+        };
+        let (program, execution) = match result {
+            Ok(parts) => parts,
+            Err(error) => {
+                let _ = release;
+                self.failed = true;
+                self.opening_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        release?;
+        self.program = Some(program);
+        self.execution = Some(*execution);
+        self.pending_host_call = self.execution.as_ref().and_then(RegisterVm::host_call);
+        self.emit_root_state(crate::heap::VmState::Ready, StateReason::Exec, None)?;
+        self.sync_root_execution(None)?;
+        let mut view = self.view()?;
+        view.stdout = view.stdout.split_off(output_offset);
+        Ok(view)
+    }
+
+    pub fn terminate(&mut self) -> Result<(), Error> {
+        if !matches!(
+            self.observed_state,
+            crate::heap::VmState::Ready
+                | crate::heap::VmState::WaitingInput
+                | crate::heap::VmState::Paused
+        ) {
+            return Ok(());
+        }
+        if let Some(execution) = self.execution.as_mut() {
+            execution.terminate();
+        }
+        self.terminated = true;
+        self.emit_root_state(
+            crate::heap::VmState::Terminated,
+            StateReason::Terminate,
+            None,
+        )
+    }
+
+    pub fn take_fs(&mut self) -> Result<Handle, Error> {
+        self.with_native_vm(|target, meter| meter.take_vm_workspace(target))
+    }
+
+    pub fn set_vfs_override(&mut self, handle: Option<Handle>) {
+        self.vfs_override = handle;
+    }
+
+    fn active_vfs(&self) -> Result<Handle, Error> {
+        if let Some(handle) = self.vfs_override {
+            return Ok(handle);
+        }
+        self.execution
+            .as_ref()
+            .ok_or_else(|| Error::internal("host session execution is missing"))?
+            .workspace_handle()
+            .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no attached VFS"))
+    }
+
+    pub fn create_vfs(&mut self) -> Result<Handle, Error> {
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        meter.allocate_detached_workspace()
+    }
+
+    pub fn dispose_vfs(&mut self, handle: Handle) -> Result<(), Error> {
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        meter.require_detached_workspace(handle)?;
+        meter.release(handle)
+    }
+
+    fn query_vfs(&mut self, kind: WorkspaceQueryKind, path: &str) -> Result<Value, Error> {
+        let workspace = self.active_vfs()?;
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let source = host_string(path, &mut meter)?;
+        let mut job = WorkspaceQueryJob::new(kind, source, &mut meter)?;
+        let result = (|| {
+            loop {
+                match job.step(workspace, &mut meter)? {
+                    Progress::Continue => {}
+                    Progress::Done(value) => return Ok(value),
+                }
+            }
+        })();
+        if result.is_err() {
+            let _ = job.abort(&mut meter);
+        }
+        result
+    }
+
+    pub fn read_file(&mut self, path: &str) -> Result<String, Error> {
+        let output = self.query_vfs(WorkspaceQueryKind::ReadFile, path)?;
+        let Value::String(output) = output else {
+            return Err(Error::internal("workspace read returned a non-string"));
+        };
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let text = std::str::from_utf8(&meter.string(output)?.bytes)
+            .map(str::to_owned)
+            .map_err(|_| Error::internal("workspace text is not valid UTF-8"))?;
+        meter.release(output)?;
+        Ok(text)
+    }
+
+    pub fn path_exists(&mut self, path: &str) -> Result<bool, Error> {
+        match self.query_vfs(WorkspaceQueryKind::PathExists, path)? {
+            Value::Bool(value) => Ok(value),
+            _ => Err(Error::internal("workspace existence returned a non-bool")),
+        }
+    }
+
+    pub fn list_dir(&mut self, path: &str) -> Result<Vec<String>, Error> {
+        let workspace = self.active_vfs()?;
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let path = host_string(path, &mut meter)?;
+        let mut job = ListDirJob::new(path, &mut meter)?;
+        let output = loop {
+            match job.step(workspace, &mut meter)? {
+                Progress::Continue => {}
+                Progress::Done(value) => break value,
+            }
+        };
+        let Value::List(output) = output else {
+            return Err(Error::internal("directory listing returned a non-sequence"));
+        };
+        let elements = meter.sequence(output)?.elements();
+        let mut result = Vec::new();
+        for value in elements {
+            let Value::String(text) = value else {
+                return Err(Error::internal("directory entry returned a non-string"));
+            };
+            result.push(
+                std::str::from_utf8(&meter.string(*text)?.bytes)
+                    .map(str::to_owned)
+                    .map_err(|_| Error::internal("directory entry is not valid UTF-8"))?,
+            );
+        }
+        meter.release(output)?;
+        Ok(result)
+    }
+
+    fn mutate_vfs(
+        &mut self,
+        kind: WorkspaceMutationKind,
+        path: &str,
+        text: Option<&str>,
+    ) -> Result<(), Error> {
+        let workspace = self.active_vfs()?;
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let path = host_string(path, &mut meter)?;
+        let text = match text {
+            Some(text) => Some(host_string(text, &mut meter)?),
+            None => None,
+        };
+        let mut job = WorkspaceMutationJob::new(kind, path, text, &mut meter)?;
+        loop {
+            match job.step(workspace, &mut meter)? {
+                Progress::Continue => {}
+                Progress::Done(_) => return Ok(()),
+            }
+        }
+    }
+
+    pub fn write_file(&mut self, path: &str, text: &str) -> Result<(), Error> {
+        self.mutate_vfs(WorkspaceMutationKind::WriteFile, path, Some(text))
+    }
+
+    pub fn delete_file(&mut self, path: &str) -> Result<(), Error> {
+        self.mutate_vfs(WorkspaceMutationKind::DeleteFile, path, None)
+    }
+
+    fn transfer_file(
+        &mut self,
+        kind: FileTransferKind,
+        source: &str,
+        destination: &str,
+    ) -> Result<(), Error> {
+        let workspace = self.active_vfs()?;
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let source = host_string(source, &mut meter)?;
+        let destination = host_string(destination, &mut meter)?;
+        let mut job = FileTransferJob::new(kind, source, destination, &mut meter)?;
+        loop {
+            match job.step(workspace, &mut meter)? {
+                Progress::Continue => {}
+                Progress::Done(_) => return Ok(()),
+            }
+        }
+    }
+
+    pub fn rename_file(&mut self, source: &str, destination: &str) -> Result<(), Error> {
+        self.transfer_file(FileTransferKind::Rename, source, destination)
+    }
+
+    pub fn copy_file(&mut self, source: &str, destination: &str) -> Result<(), Error> {
+        self.transfer_file(FileTransferKind::Copy, source, destination)
+    }
+
+    pub fn make_dir(&mut self, path: &str) -> Result<(), Error> {
+        let workspace = self.active_vfs()?;
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let path = host_string(path, &mut meter)?;
+        let mut job = MakeDirJob::new(path, &mut meter)?;
+        loop {
+            match job.step(workspace, &mut meter)? {
+                Progress::Continue => {}
+                Progress::Done(_) => return Ok(()),
+            }
+        }
+    }
+
+    fn transfer_directory(
+        &mut self,
+        kind: TreeOperationKind,
+        source: &str,
+        destination: Option<&str>,
+    ) -> Result<(), Error> {
+        let workspace = self.active_vfs()?;
+        let route = self.kernel.route(&[self.account])?;
+        let mut meter = self.kernel.meter(route);
+        let source = host_string(source, &mut meter)?;
+        let destination = match destination {
+            Some(value) => Some(host_string(value, &mut meter)?),
+            None => None,
+        };
+        let mut job = TreeOperationJob::new(kind, source, destination, &mut meter)?;
+        loop {
+            match job.step(workspace, &mut meter)? {
+                Progress::Continue => {}
+                Progress::Done(_) => return Ok(()),
+            }
+        }
+    }
+
+    pub fn delete_dir(&mut self, path: &str) -> Result<(), Error> {
+        self.transfer_directory(TreeOperationKind::Delete, path, None)
+    }
+
+    pub fn rename_dir(&mut self, source: &str, destination: &str) -> Result<(), Error> {
+        self.transfer_directory(TreeOperationKind::Rename, source, Some(destination))
+    }
+
+    pub fn copy_dir(&mut self, source: &str, destination: &str) -> Result<(), Error> {
+        self.transfer_directory(TreeOperationKind::Copy, source, Some(destination))
     }
 
     pub fn dispose(self) -> Result<SessionView, Error> {

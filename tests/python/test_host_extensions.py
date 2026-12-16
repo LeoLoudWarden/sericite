@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+import unittest
+
+from sericite import SericiteEngine, SericiteError
+
+
+class HostExecutionTests(unittest.TestCase):
+    def test_exec_preserves_environment_and_returns_only_new_output(self):
+        engine = SericiteEngine()
+        vm = engine.create_root("value = 40\n", argv=["program", "arg"])
+        vm.run()
+        self.assertEqual(
+            vm.exec("value += 2\nprint(value, argv)\n"), "42 ['program', 'arg']\n"
+        )
+        self.assertEqual(vm.exec("print(value)\n"), "42\n")
+        self.assertEqual(vm.state, "done")
+        with self.assertRaises(SericiteError):
+            vm.exec("print(missing)\n")
+        self.assertEqual(vm.exec("print(value)\n"), "42\n")
+
+    def test_terminate_and_take_fs_have_distinct_lifetimes(self):
+        engine = SericiteEngine()
+        vm = engine.create_root("x = 1\n", files={"/a": "old"})
+        vm.terminate()
+        self.assertEqual(vm.state, "terminated")
+        self.assertEqual(vm.run(), "")
+        with self.assertRaises(SericiteError):
+            vm.exec("print('new')")
+        returned = vm.take_fs()
+        self.assertEqual(returned.read_file("/a"), "old")
+        with self.assertRaises(SericiteError):
+            vm.read_file("/a")
+        returned.dispose()
+
+    def test_take_fs_requires_a_terminal_state(self):
+        engine = SericiteEngine()
+        vm = engine.create_root("x = 1\n")
+        with self.assertRaises(SericiteError):
+            vm.take_fs()
+
+
+class HostWorkspaceTests(unittest.TestCase):
+    def test_detached_workspace_moves_only_after_success(self):
+        engine = SericiteEngine()
+        fs = engine.create_vfs()
+        fs.write_file("/main.sericite", "print(read_file('/data'))\n")
+        fs.write_file("/data", "payload")
+        vm = engine.create_root(entry_file="/main.sericite", fs=fs)
+        self.assertTrue(fs.disposed)
+        self.assertEqual(vm.run(), "payload\n")
+        with self.assertRaises(SericiteError):
+            fs.read_file("/data")
+        returned = vm.take_fs()
+        self.assertEqual(returned.read_file("/data"), "payload")
+        returned.dispose()
+
+    def test_failed_creation_preserves_detached_workspace(self):
+        engine = SericiteEngine()
+        fs = engine.create_vfs()
+        fs.write_file("/main.sericite", "print(read_file('/data'))\n")
+        fs.write_file("/data", "kept")
+        with self.assertRaises(SericiteError):
+            engine.create_root(entry_file="/missing.sericite", fs=fs)
+        self.assertFalse(fs.disposed)
+        self.assertEqual(fs.read_file("/data"), "kept")
+        vm = engine.create_root(entry_file="/main.sericite", fs=fs)
+        self.assertEqual(vm.run(), "kept\n")
+
+    def test_file_and_directory_methods_cover_transfer_and_listing(self):
+        engine = SericiteEngine()
+        fs = engine.create_vfs()
+        fs.make_dir("/tree/nested")
+        fs.write_file("/tree/a", "A")
+        fs.write_file("/tree/nested/b", "B")
+        self.assertTrue(fs.path_exists("/tree/a"))
+        self.assertEqual(fs.read_file("/tree/a"), "A")
+        self.assertEqual(fs.list_dir("/tree"), ["a", "nested"])
+        fs.rename_file("/tree/a", "/tree/c")
+        fs.copy_file("/tree/c", "/tree/d")
+        self.assertEqual(fs.read_file("/tree/d"), "A")
+        fs.copy_dir("/tree/nested", "/copy")
+        self.assertEqual(fs.read_file("/copy/b"), "B")
+        fs.rename_dir("/copy", "/moved")
+        self.assertEqual(fs.list_dir("/moved"), ["b"])
+        fs.delete_file("/tree/d")
+        fs.delete_dir("/moved")
+        self.assertFalse(fs.path_exists("/moved/b"))
+        fs.dispose()
+
+
+class HostIoTests(unittest.TestCase):
+    def test_input_provider_feeds_lines_and_closes_on_eof(self):
+        values = iter(["first", "second"])
+        engine = SericiteEngine()
+        vm = engine.create_root(
+            "try:\n"
+            "    print(input())\n"
+            "    print(input())\n"
+            "    print(input())\n"
+            "except input_error:\n"
+            "    print('closed')\n",
+            input_provider=lambda: next(values),
+        )
+        self.assertEqual(vm.run(), "first\nsecond\nclosed\n")
+
+    def test_none_provider_closes_input(self):
+        engine = SericiteEngine()
+        vm = engine.create_root(
+            "try:\n    input()\nexcept input_error:\n    print('closed')\n",
+            input_provider=lambda: None,
+        )
+        self.assertEqual(vm.run(), "closed\n")
+
+    def test_output_writer_receives_complete_root_chunks_only(self):
+        chunks = []
+        engine = SericiteEngine()
+        vm = engine.create_root(
+            "print('one', end='')\n"
+            "print('two')\n"
+            "child = VM(\"print('child')\")\n"
+            "child.run()\n",
+            output_writer=chunks.append,
+        )
+        self.assertEqual(vm.run(), "onetwo\n")
+        self.assertEqual(chunks, ["one", "two\n"])
+
+    def test_output_writer_failure_is_host_error(self):
+        def fail(_text):
+            raise RuntimeError("writer failed")
+
+        engine = SericiteEngine()
+        vm = engine.create_root("print('x')\n", output_writer=fail)
+        with self.assertRaises(SericiteError) as caught:
+            vm.run()
+        self.assertEqual(caught.exception.kind, "host_error")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8,18 +8,20 @@ __all__ = [
     "SericiteLimits",
     "SericiteObservation",
     "SessionView",
+    "VFSHandle",
     "VMHandle",
     "__version__",
 ]
 
 
 def __getattr__(name: str) -> object:
-    if name in {"SericiteEngine", "SessionView", "VMHandle"}:
-        from ._api import SericiteEngine, SessionView, VMHandle
+    if name in {"SericiteEngine", "SessionView", "VMHandle", "VFSHandle"}:
+        from ._api import SericiteEngine, SessionView, VFSHandle, VMHandle
 
         return {
             "SericiteEngine": SericiteEngine,
             "SessionView": SessionView,
+            "VFSHandle": VFSHandle,
             "VMHandle": VMHandle,
         }[name]
     if name in {"CompileLimits", "SericiteLimits"}:

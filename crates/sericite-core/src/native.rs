@@ -1080,7 +1080,11 @@ impl VmExecJob {
         })
     }
 
-    fn prepare_execution(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+    fn prepare_execution(
+        &mut self,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
         let mut route = meter.vm_target_route(self.target)?;
         meter.swap_route(&mut route);
         let prepared = (|| {
@@ -1096,7 +1100,10 @@ impl VmExecJob {
                 let program = self
                     .program
                     .ok_or_else(|| Error::internal("exec program is missing"))?;
-                let old_program = programs.get(old_program)?;
+                let old_program = match context.get(old_program) {
+                    Some(program) => program,
+                    None => programs.get(old_program)?,
+                };
                 let program = programs.get(program)?;
                 let mut scratch = ScratchMeter::new(ledger, route);
                 match vm.execution.as_deref() {
@@ -1258,7 +1265,7 @@ impl VmExecJob {
             return Ok(Progress::Continue);
         }
         if self.execution.is_none() {
-            self.prepare_execution(meter)?;
+            self.prepare_execution(context, meter)?;
             return Ok(Progress::Continue);
         }
         self.commit(meter)?;
@@ -1296,6 +1303,42 @@ impl VmExecJob {
         }
         execution.and(program)
     }
+}
+
+pub(crate) fn exec_host_vm(
+    target: Handle,
+    source: Handle,
+    program: &CompiledProgram,
+    meter: &mut Meter<'_>,
+) -> Result<(ProgramId, Box<RegisterVm>), Error> {
+    let context = ProgramContext::new(program, None);
+    let mut job = VmExecJob::new(target, source, meter)?;
+    let result = (|| {
+        loop {
+            let progress = job.step(&context, meter);
+            match progress {
+                Ok(Progress::Continue) => {}
+                Ok(Progress::Done(_)) => {
+                    let (vm, _) = meter.heap.vm_with_receipt_mut(target)?;
+                    let program = vm
+                        .program
+                        .ok_or_else(|| Error::internal("exec program is missing"))?;
+                    let execution = vm
+                        .execution
+                        .take()
+                        .ok_or_else(|| Error::internal("exec execution is missing"))?;
+                    return Ok((program, execution));
+                }
+                Err(error) => {
+                    return Err(error);
+                }
+            }
+        }
+    })();
+    if result.is_err() {
+        job.abort(meter)?;
+    }
+    result
 }
 
 impl VmExecJob {
