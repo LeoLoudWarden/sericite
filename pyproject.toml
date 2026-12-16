@@ -65,4 +65,4 @@ artifacts = ["src/sericite/_wasm/artifacts"]
 
 [tool.ruff]
 target-version = "py312"
-extend-exclude = ["*.md", "sericite-0.23.1"]
+extend-exclude = ["*.md"]

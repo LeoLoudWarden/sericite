@@ -8,7 +8,7 @@ Sericite is a scripting language and execution engine built around cheap, arbitr
 
 This `develop` workspace contains the experimental, self-owned 0.x implementation. It is not a stable release and is not ready to replace the Python reference engine. The root builds the Rust core, WASM, and an experimental Python distribution, not a stable release.
 
-The owned core now covers compilation, register execution, functions and exceptions, containers, nested VMs, virtual IO, VFS, incremental GC, and persistent host sessions. The 3.33 semantic evidence pass is complete: 39 public topics have a coverage matrix, 354 shared cases run on both engines, all 13 governance scenarios map to executable tests, and deterministic differential and per-budget adversarial checks are in place. This is not a release-readiness claim; see the [language and resource specification](spec/README.zh-CN.md) and the host manual for the supported interfaces. The detailed working specifications are currently maintained in Chinese.
+The owned core covers compilation, register execution, functions and exceptions, containers, nested VMs, virtual IO, VFS, incremental GC, and persistent host sessions. All 354 semantic cases execute on the current engine, with Rust and Python governance tests covering resources, collection, and host boundaries. This is not a stable API or release-version claim.
 
 The reference directory remains unchanged by new engine development. Intentional differences from host-dependent Python behavior must be explicit specification decisions, not implementation drift.
 
@@ -17,21 +17,19 @@ The reference directory remains unchanged by new engine development. Intentional
 - [Language and resource specification](spec/README.zh-CN.md): language semantics, quotas, ownership, cost, and compatibility boundaries.
 - [Owned implementation specifications](spec/README.zh-CN.md): target semantics, resource governance, and the cost model.
 - [Accepted semantic differences](spec/differences.zh-CN.md): decisions and executable evidence for intentional differences from the reference engine.
-- [Conformance guide](conformance/README.zh-CN.md), [coverage view](conformance/coverage.zh-CN.md), and [public behavior matrix](conformance/public_coverage.zh-CN.md): shared cases, execution rules, evidence, and remaining semantic gaps.
-- [Sericite 0.23.1 reference implementation](sericite-0.23.1/README.md): frozen Python source, manuals, tests, and historical release configuration.
+- [Conformance guide](conformance/README.zh-CN.md): language-neutral cases, real execution entry points, and the optional differential tool.
 
 ## Verification
 
 Use Rust and Python 3.12 or newer:
 
 ```bash
-python conformance/run_reference.py
 python -m unittest discover -s conformance -p 'test_*.py'
 
 cargo test --workspace --locked
 python scripts/build_wasm.py
 uv run --locked python tests/python/smoke.py
-uv run --locked python conformance/run_next.py
+uv run --locked python conformance/run_conformance.py
 uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
 ```
 

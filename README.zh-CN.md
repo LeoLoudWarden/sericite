@@ -8,30 +8,26 @@ Sericite 是一门脚本语言及其执行引擎，围绕廉价、可任意嵌�
 
 这个 `develop` 工作区用于实验性的自有 0.x 实现，不是稳定版本，也尚不能替代 Python 参考引擎。根目录构建 Rust 核心、WASM 和实验性 Python 包，不作为正式发布。
 
-自有核心已经打通编译、寄存器执行、函数与异常、容器、嵌套 VM、虚拟 IO、VFS、增量 GC 和宿主持久会话。3.33 已完成公开语义证据收口：39 个主题有覆盖矩阵，354 个共享用例由新旧引擎共同执行，13 个治理目标均有真实测试映射，并加入确定性差分与逐预算对抗验证。这不等于发布就绪；具体接口以[语言与资源规范](spec/README.zh-CN.md)及宿主手册为准。
-
-新引擎开发不修改参考目录。凡是有意改变 Python 宿主相关行为的地方，都必须写入规范，不能成为实现漂移。
+自有核心已经打通编译、寄存器执行、函数与异常、容器、嵌套 VM、虚拟 IO、VFS、增量 GC 和宿主持久会话。354 个语义用例由当前引擎全部执行，配套 Rust/Python 治理测试覆盖资源、回收和宿主边界。这不等于稳定 API 或正式版承诺。
 
 ## 文档
 
 - [语言与资源规范](spec/README.zh-CN.md)：语言语义、配额、所有权、成本与兼容边界。
 - [自有实现规范](spec/README.zh-CN.md)：目标语义、资源治理和成本模型。
 - [已接受语义差异](spec/differences.zh-CN.md)：新旧行为的差异决定与逐项测试证据。
-- [一致性说明](conformance/README.zh-CN.md)、[覆盖视图](conformance/coverage.zh-CN.md)与[公开行为覆盖矩阵](conformance/public_coverage.zh-CN.md)：共享用例、公开行为证据和收口缺口。
-- [Sericite 0.23.1 参考实现](sericite-0.23.1/README.zh-CN.md)：冻结的 Python 源码、手册、测试和历史发布配置。
+- [一致性测试](conformance/README.zh-CN.md)：语言中立用例、真实执行入口和可选差分工具。
 
 ## 验证
 
 使用 Rust 和 Python 3.12 或更新版本：
 
 ```bash
-python conformance/run_reference.py
 python -m unittest discover -s conformance -p 'test_*.py'
 
 cargo test --workspace --locked
 python scripts/build_wasm.py
 uv run --locked python tests/python/smoke.py
-uv run --locked python conformance/run_next.py
+uv run --locked python conformance/run_conformance.py
 uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
 ```
 

@@ -1,60 +1,9 @@
 from __future__ import annotations
 
-import copy
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 
-from case_format import CaseError
-from run_next import actual_from_result, execute, validate_support
-
-CASES = [
-    (Path("one.json"), {"name": "one"}),
-    (Path("two.json"), {"name": "two"}),
-]
-VALID_SUPPORT = {
-    "format": 1,
-    "supported": ["one"],
-    "unsupported": {"two": "missing_modules"},
-}
-
-
-class SupportManifestTests(unittest.TestCase):
-    def test_exact_classification_is_accepted(self) -> None:
-        self.assertEqual(validate_support(VALID_SUPPORT, CASES), {"one"})
-
-    def test_unknown_unsupported_reason_is_rejected(self) -> None:
-        document = copy.deepcopy(VALID_SUPPORT)
-        document["unsupported"]["two"] = "missing_feature"
-        with self.assertRaisesRegex(CaseError, "unknown reason code"):
-            validate_support(document, CASES)
-
-    def test_incomplete_or_ambiguous_classification_is_rejected(self) -> None:
-        invalid_documents = []
-
-        duplicate = copy.deepcopy(VALID_SUPPORT)
-        duplicate["supported"] = ["one", "one"]
-        invalid_documents.append(duplicate)
-
-        overlap = copy.deepcopy(VALID_SUPPORT)
-        overlap["unsupported"]["one"] = "missing_modules"
-        invalid_documents.append(overlap)
-
-        unknown = copy.deepcopy(VALID_SUPPORT)
-        unknown["unsupported"]["missing"] = "missing_modules"
-        invalid_documents.append(unknown)
-
-        unclassified = copy.deepcopy(VALID_SUPPORT)
-        del unclassified["unsupported"]["two"]
-        invalid_documents.append(unclassified)
-
-        empty_reason = copy.deepcopy(VALID_SUPPORT)
-        empty_reason["unsupported"]["two"] = ""
-        invalid_documents.append(empty_reason)
-
-        for document in invalid_documents:
-            with self.subTest(document=document), self.assertRaises(CaseError):
-                validate_support(document, CASES)
+from run_conformance import actual_from_result, execute
 
 
 class ExecutionRequestTests(unittest.TestCase):

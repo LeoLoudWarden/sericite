@@ -1,4 +1,5 @@
 .idea/
+.awb/
 .venv/
 .package-test/
 __pycache__/

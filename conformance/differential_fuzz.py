@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import subprocess
 import sys
@@ -105,9 +106,55 @@ def invalid_cases(seed: int) -> list[dict[str, Any]]:
     return cases
 
 
-def reference_results(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def execute_reference(case: dict[str, Any]) -> dict[str, Any]:
+    from sericite.errors import SericiteError
+
+    from sericite import SericiteEngine
+
+    engine = SericiteEngine()
+    handle = None
+    error = None
+    stdout = ""
+    try:
+        files = case.get("files", {})
+        fs = engine.create_vfs() if files or "entry_file" in case else None
+        if fs is not None:
+            for path, text in files.items():
+                fs.write_file(path, text)
+        request: dict[str, Any] = {}
+        if "source" in case:
+            request["source"] = case["source"]
+        else:
+            request["entry_file"] = case["entry_file"]
+        if fs is not None:
+            request["fs"] = fs
+        if "inputs" in case:
+            request["inputs"] = case["inputs"]
+        handle = engine.create_root(**request)
+        stdout = handle.run()
+    except SericiteError as exc:
+        error = exc
+        if handle is not None:
+            stdout = handle.stdout()
+    return {
+        "state": handle.snapshot()["state"] if handle is not None else None,
+        "stdout": stdout,
+        "error_kind": error.kind if error is not None else None,
+        "error_message": error.message if error is not None else None,
+    }
+
+
+def reference_results(
+    cases: list[dict[str, Any]], reference: Path
+) -> list[dict[str, Any]]:
     process = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--reference-worker"],
+        [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--reference-worker",
+            "--reference",
+            str(reference),
+        ],
         input=json.dumps(cases).encode("utf-8"),
         capture_output=True,
         check=False,
@@ -117,18 +164,16 @@ def reference_results(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return json.loads(process.stdout)
 
 
-def reference_worker() -> int:
-    sys.path.insert(0, str(ROOT / "sericite-0.23.1" / "src"))
-    from run_reference import execute
-
+def reference_worker(reference: Path) -> int:
+    sys.path.insert(0, str(reference / "src"))
     cases = json.load(sys.stdin)
-    json.dump([execute(case) for case in cases], sys.stdout)
+    json.dump([execute_reference(case) for case in cases], sys.stdout)
     return 0
 
 
 def next_results(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
     sys.path.insert(0, str(ROOT / "src"))
-    from run_next import (
+    from run_conformance import (
         COMPILE_WORK,
         INTEGER_BITS,
         OUTPUT_OCTETS,
@@ -155,16 +200,26 @@ def next_results(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--reference-worker", action="store_true")
+    parser.add_argument(
+        "--reference",
+        type=Path,
+        default=os.environ.get("SERICITE_REFERENCE"),
+        help="path to a Sericite 0.23.1 checkout containing src/sericite",
+    )
     parser.add_argument("--seed", type=int, default=3335)
     parser.add_argument("--cases", type=int, default=120)
     args = parser.parse_args()
     if args.reference_worker:
-        return reference_worker()
+        if args.reference is None:
+            parser.error("--reference is required")
+        return reference_worker(args.reference)
+    if args.reference is None:
+        parser.error("--reference or SERICITE_REFERENCE is required")
     if args.cases <= 0 or args.cases % 6:
         parser.error("--cases must be a positive multiple of 6")
 
     cases = valid_cases(args.cases, args.seed) + invalid_cases(args.seed)
-    reference = reference_results(cases)
+    reference = reference_results(cases, args.reference)
     owned = next_results(cases)
     failures = 0
     for case, expected, actual in zip(cases, reference, owned, strict=True):
