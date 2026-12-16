@@ -78,6 +78,109 @@ class PythonAddonTests(unittest.TestCase):
         self.assertEqual(vm.run(), "42\n84\n")
         vm.dispose()
 
+    def test_script_addon_uses_definition_home_for_all_workspace_operations(
+        self,
+    ) -> None:
+        source = '''write_file("/secret.txt", "parent secret")
+
+def use_parent_workspace():
+    make_dir("/tree/nested")
+    write_file("/tree/nested/a.txt", "A")
+    rename_file("/tree/nested/a.txt", "/tree/nested/b.txt")
+    copy_file("/tree/nested/b.txt", "/tree/nested/c.txt")
+    delete_file("/tree/nested/b.txt")
+    copy_dir("/tree", "/copy")
+    rename_dir("/copy", "/moved")
+    delete_dir("/tree")
+    write_file("/from-addon.txt", "written")
+    return [read_file("/secret.txt"), path_exists("/from-addon.txt"), list_dir("/moved/nested"), read_file("/moved/nested/c.txt")]
+
+child = VM("""
+from __addon__ import use_parent_workspace
+write_file("/secret.txt", "child secret")
+print(use_parent_workspace())
+print(read_file("/secret.txt"))
+print(path_exists("/from-addon.txt"))
+""", addons={"use_parent_workspace": use_parent_workspace})
+print(child.run(), end="")
+child.dispose()
+print(read_file("/secret.txt"))
+print(read_file("/from-addon.txt"))
+print(read_file("/moved/nested/c.txt"))
+print(path_exists("/tree"))
+'''
+        vm = SericiteEngine().create_root(source)
+        self.assertEqual(
+            vm.run(),
+            "['parent secret', True, ['c.txt'], 'A']\n"
+            "child secret\n"
+            "False\n"
+            "parent secret\n"
+            "written\n"
+            "A\n"
+            "False\n",
+        )
+        vm.dispose()
+
+    def test_regranted_script_addon_keeps_original_workspace(self) -> None:
+        second_source = (
+            "from __addon__ import read_parent_file\n"
+            "write_file('/secret.txt', 'second secret')\n"
+            "print(read_parent_file('/secret.txt'))\n"
+            "print(read_file('/secret.txt'))\n"
+        )
+        first_source = (
+            "from __addon__ import read_parent_file as granted\n"
+            "write_file('/secret.txt', 'first secret')\n"
+            f"second = VM({second_source!r}, "
+            "addons={'read_parent_file': granted})\n"
+            "print(second.run(), end='')\n"
+            "second.dispose()\n"
+        )
+        source = (
+            "write_file('/secret.txt', 'parent secret')\n"
+            "def read_parent_file(path):\n"
+            "    return read_file(path)\n"
+            f"first = VM({first_source!r}, "
+            "addons={'read_parent_file': read_parent_file})\n"
+            "print(first.run(), end='')\n"
+            "first.dispose()\n"
+            "print(read_file('/secret.txt'))\n"
+        )
+        vm = SericiteEngine().create_root(source)
+        self.assertEqual(vm.run(), "parent secret\nsecond secret\nparent secret\n")
+        vm.dispose()
+
+    def test_regranted_script_addon_cannot_use_detached_home_workspace(self) -> None:
+        source = '''granted = None
+
+def install(function):
+    global granted
+    granted = function
+
+target = VM("""
+write_file("/secret.txt", "target secret")
+def read_target_file(path):
+    return read_file(path)
+from __addon__ import install
+install(read_target_file)
+""", addons={"install": install})
+target.run()
+workspace = target.take_fs()
+print(workspace.read_file("/secret.txt"))
+consumer = VM("""
+from __addon__ import read_target_file
+print(read_target_file("/secret.txt"))
+""", addons={"read_target_file": granted})
+consumer.run()
+'''
+        vm = SericiteEngine().create_root(source)
+        with self.assertRaises(SericiteError) as caught:
+            vm.run()
+        self.assertEqual(caught.exception.kind, "internal_error")
+        self.assertEqual(vm.stdout(), "target secret\n")
+        vm.dispose()
+
     def test_callback_error_contract(self) -> None:
         engine = SericiteEngine()
 

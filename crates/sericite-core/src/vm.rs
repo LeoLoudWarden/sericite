@@ -2666,6 +2666,8 @@ impl RegisterVm {
                         reserve_owned(&mut self.owned, 1, meter)?;
                     }
                     let mut input = std::mem::take(&mut home.borrow_mut().input);
+                    let previous_workspace_owner =
+                        meter.workspace_owner.replace(home.borrow().account);
                     let progress = pending.job.step_with_context(
                         active_program,
                         context,
@@ -2673,6 +2675,7 @@ impl RegisterVm {
                         workspace,
                         meter,
                     );
+                    meter.workspace_owner = previous_workspace_owner;
                     home.borrow_mut().input = input;
                     let progress = progress?;
                     if pending.job.waiting_input() {

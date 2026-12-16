@@ -2146,6 +2146,15 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    fn adopt_workspace_allocation(
+        &mut self,
+        target_route: &AccountRoute,
+        prepared: &AllocationReceipt,
+    ) -> Result<(), Error> {
+        self.ledger
+            .migrate_allocation(prepared, 0, 0, target_route, prepared.bytes, 0, 0)
+    }
+
     pub(crate) fn commit_workspace_file(
         &mut self,
         handle: Handle,
@@ -2157,13 +2166,8 @@ impl<'a> Meter<'a> {
         let prepared_ref = prepared
             .as_ref()
             .ok_or_else(|| Error::internal("prepared workspace file is missing"))?;
-        let (old, receipt_route, old_bytes) = {
+        let (old_bytes, new_bytes, receipt_route) = {
             let (workspace, target_receipt) = self.heap.vfs_with_receipt_mut(handle)?;
-            if target_receipt.route != prepared_ref.receipt.route {
-                return Err(Error::internal(
-                    "workspace file allocation route changed before commit",
-                ));
-            }
             let old_bytes = index
                 .map(|index| {
                     workspace
@@ -2174,11 +2178,17 @@ impl<'a> Meter<'a> {
                 })
                 .transpose()?
                 .unwrap_or(0);
-            target_receipt.bytes = target_receipt
+            let new_bytes = target_receipt
                 .bytes
                 .checked_add(prepared_ref.receipt.bytes)
                 .and_then(|bytes| bytes.checked_sub(old_bytes))
                 .ok_or_else(|| Error::internal("workspace file receipt overflow"))?;
+            (old_bytes, new_bytes, target_receipt.route.clone())
+        };
+        self.adopt_workspace_allocation(&receipt_route, &prepared_ref.receipt)?;
+        let old = {
+            let (workspace, target_receipt) = self.heap.vfs_with_receipt_mut(handle)?;
+            target_receipt.bytes = new_bytes;
             let PreparedWorkspaceFile { file, .. } = prepared
                 .take()
                 .expect("prepared workspace file was checked above");
@@ -2190,7 +2200,7 @@ impl<'a> Meter<'a> {
                 }
             };
             workspace.storage_octets = storage_octets;
-            (old, target_receipt.route.clone(), old_bytes)
+            old
         };
         if old_bytes != 0 {
             self.ledger.release_bytes(&receipt_route, old_bytes);
@@ -2207,39 +2217,36 @@ impl<'a> Meter<'a> {
         storage_octets: u64,
     ) -> Result<(), Error> {
         self.workspace(handle)?;
-        let path_ref = path
+        let new_receipt = path
             .as_ref()
-            .ok_or_else(|| Error::internal("rename destination path is missing"))?;
-        let new_receipt = path_ref
+            .ok_or_else(|| Error::internal("rename destination path is missing"))?
             .receipt
-            .as_ref()
+            .clone()
             .ok_or_else(|| Error::internal("rename destination receipt is missing"))?;
-        let (route, old_path_bytes) = {
+        let (route, old_path_bytes, new_bytes) = {
             let (workspace, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
-            if receipt.route != new_receipt.route {
-                return Err(Error::internal(
-                    "workspace rename allocation route changed before commit",
-                ));
-            }
             let file = workspace
                 .files
                 .get(index)
                 .ok_or_else(|| Error::internal("workspace rename index is invalid"))?;
             let old_path_bytes = file.path.capacity() as u64;
-            receipt.bytes = receipt
+            let new_bytes = receipt
                 .bytes
                 .checked_add(new_receipt.bytes)
                 .and_then(|bytes| bytes.checked_sub(old_path_bytes))
                 .ok_or_else(|| Error::internal("workspace rename receipt overflow"))?;
-            let mut path = path
-                .take()
-                .expect("rename destination path was checked above");
-            let new_path = std::mem::take(&mut path.bytes);
-            path.receipt.take();
-            workspace.files[index].path = new_path;
-            workspace.storage_octets = storage_octets;
-            (receipt.route.clone(), old_path_bytes)
+            (receipt.route.clone(), old_path_bytes, new_bytes)
         };
+        self.adopt_workspace_allocation(&route, &new_receipt)?;
+        let (workspace, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
+        receipt.bytes = new_bytes;
+        let mut path = path
+            .take()
+            .expect("rename destination path was checked above");
+        let new_path = std::mem::take(&mut path.bytes);
+        path.receipt.take();
+        workspace.files[index].path = new_path;
+        workspace.storage_octets = storage_octets;
         self.ledger.release_bytes(&route, old_path_bytes);
         Ok(())
     }
@@ -2335,16 +2342,17 @@ impl<'a> Meter<'a> {
         let prepared_ref = prepared
             .as_ref()
             .ok_or_else(|| Error::internal("prepared workspace directories are missing"))?;
+        let (route, new_bytes) = {
+            let (_, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
+            let new_bytes = receipt
+                .bytes
+                .checked_add(prepared_ref.receipt.bytes)
+                .ok_or_else(|| Error::internal("workspace directory receipt overflow"))?;
+            (receipt.route.clone(), new_bytes)
+        };
+        self.adopt_workspace_allocation(&route, &prepared_ref.receipt)?;
         let (workspace, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
-        if receipt.route != prepared_ref.receipt.route {
-            return Err(Error::internal(
-                "workspace directory allocation route changed before commit",
-            ));
-        }
-        receipt.bytes = receipt
-            .bytes
-            .checked_add(prepared_ref.receipt.bytes)
-            .ok_or_else(|| Error::internal("workspace directory receipt overflow"))?;
+        receipt.bytes = new_bytes;
         let prepared = prepared
             .take()
             .expect("prepared workspace directories were checked above");
@@ -2362,31 +2370,29 @@ impl<'a> Meter<'a> {
         let prepared_ref = prepared
             .as_ref()
             .ok_or_else(|| Error::internal("prepared workspace tree is missing"))?;
-        let (route, old_bytes) = {
-            let (workspace, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
-            if receipt.route != prepared_ref.receipt.route {
-                return Err(Error::internal(
-                    "workspace tree allocation route changed before commit",
-                ));
-            }
+        let (route, old_bytes, new_bytes) = {
+            let (_, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
             let old_bytes = receipt
                 .bytes
                 .checked_sub(WORKSPACE_OVERHEAD_BYTES)
                 .ok_or_else(|| Error::internal("workspace tree receipt is too small"))?;
-            receipt.bytes = WORKSPACE_OVERHEAD_BYTES
+            let new_bytes = WORKSPACE_OVERHEAD_BYTES
                 .checked_add(prepared_ref.receipt.bytes)
                 .ok_or_else(|| Error::internal("workspace tree receipt overflow"))?;
-            let mut prepared = prepared
-                .take()
-                .expect("prepared workspace tree was checked above");
-            std::mem::swap(&mut workspace.files, &mut prepared.files);
-            std::mem::swap(
-                &mut workspace.directory_batches,
-                &mut prepared.directory_batches,
-            );
-            workspace.storage_octets = prepared.storage_octets;
-            (receipt.route.clone(), old_bytes)
+            (receipt.route.clone(), old_bytes, new_bytes)
         };
+        self.adopt_workspace_allocation(&route, &prepared_ref.receipt)?;
+        let (workspace, receipt) = self.heap.vfs_with_receipt_mut(handle)?;
+        receipt.bytes = new_bytes;
+        let mut prepared = prepared
+            .take()
+            .expect("prepared workspace tree was checked above");
+        std::mem::swap(&mut workspace.files, &mut prepared.files);
+        std::mem::swap(
+            &mut workspace.directory_batches,
+            &mut prepared.directory_batches,
+        );
+        workspace.storage_octets = prepared.storage_octets;
         self.ledger.release_bytes(&route, old_bytes);
         Ok(())
     }
