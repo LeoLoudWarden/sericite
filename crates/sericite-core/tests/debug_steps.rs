@@ -214,5 +214,5 @@ fn script_step_and_step_instruction_return_snapshots() {
     .unwrap();
     session.resume().unwrap();
     assert_eq!(session.view().unwrap().stdout, b"10\n15\ndone 15\n\n");
-    session.dispose().unwrap();
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }

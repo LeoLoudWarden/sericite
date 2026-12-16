@@ -15,7 +15,7 @@ fn run(source: &str) -> String {
     .unwrap();
     session.resume().unwrap();
     let stdout = String::from_utf8(session.view().unwrap().stdout).unwrap();
-    session.dispose().unwrap();
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
     stdout
 }
 

@@ -94,7 +94,24 @@ fn script_snapshot_uses_the_closed_native_method_path() {
     .unwrap();
     session.resume().unwrap();
     assert_eq!(session.view().unwrap().stdout, b"done 1\n");
-    session.dispose().unwrap();
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn paused_snapshot_releases_materialized_graph_after_resume() {
+    let mut session = sericite_core::session::HostSession::new(
+        "child = VM('x = 1\\nprint(x)')\nchild.add_breakpoint(2)\nchild.run()\nprint(child.snapshot()['state'], child.snapshot()['breakpoint'])\nprint(child.run(), end='')\n",
+        sericite_core::accounting::ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.resume().unwrap();
+    assert_eq!(
+        session.view().unwrap().stdout,
+        b"paused {'line': 2, 'path': None}\n1\n"
+    );
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
 
 #[test]

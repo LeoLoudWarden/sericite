@@ -183,6 +183,7 @@ struct VmSnapshotJob {
     target: Handle,
     job: Option<SnapshotJob>,
     output: Option<Value>,
+    created: Vec<Handle>,
 }
 
 impl VmSnapshotJob {
@@ -191,6 +192,7 @@ impl VmSnapshotJob {
             target,
             job: Some(SnapshotJob::new(vm_snapshot_input(target, meter)?)),
             output: None,
+            created: Vec::new(),
         })
     }
 
@@ -203,16 +205,33 @@ impl VmSnapshotJob {
             .as_mut()
             .ok_or_else(|| Error::internal("VM snapshot job is missing"))?;
         if let Progress::Done(snapshot) = job.step(meter)? {
-            self.output = Some(snapshot.into_value(meter)?);
+            let (output, created) = snapshot.into_value(meter)?;
+            self.output = Some(output);
+            self.created = created;
             self.job = None;
         }
         Ok(Progress::Continue)
     }
-    fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        if let Some(value) = self.output
-            && let Some(handle) = value.as_handle()
-        {
-            return meter.release(handle);
+
+    fn created_len(&self) -> usize {
+        self.created.len()
+    }
+
+    fn take_created(&mut self) -> Option<CreatedObjects> {
+        if self.created.is_empty() {
+            return None;
+        }
+        Some(CreatedObjects {
+            handles: std::mem::take(&mut self.created),
+            receipt: None,
+        })
+    }
+
+    fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        for handle in self.created.drain(..) {
+            if meter.is_live(handle) {
+                meter.release(handle)?;
+            }
         }
         Ok(())
     }
@@ -223,6 +242,9 @@ impl Trace for VmSnapshotJob {
         self.target.trace_handles(visitor);
         self.job.trace_handles(visitor);
         self.output.trace_handles(visitor);
+        for handle in &self.created {
+            handle.trace_handles(visitor);
+        }
     }
 }
 
@@ -334,6 +356,7 @@ struct BreakpointListJob {
     positions: Vec<DebugPosition>,
     index: usize,
     output: Handle,
+    created: Vec<Handle>,
 }
 
 impl BreakpointListJob {
@@ -345,6 +368,7 @@ impl BreakpointListJob {
             positions,
             index: 0,
             output,
+            created: vec![output],
         })
     }
 
@@ -352,15 +376,32 @@ impl BreakpointListJob {
         if self.index < self.positions.len() {
             let position = self.positions[self.index].clone();
             self.index += 1;
-            let value = debug_position_value(position, meter)?;
+            let (value, created) = debug_position_value(position, meter)?;
+            self.created.extend(created);
             meter.sequence_mut(self.output)?.elements.push(value);
             return Ok(Progress::Continue);
         }
         Ok(Progress::Done(Value::List(self.output)))
     }
 
-    fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        meter.release(self.output)
+    fn created_len(&self) -> usize {
+        self.created.len()
+    }
+
+    fn take_created(&mut self) -> Option<CreatedObjects> {
+        Some(CreatedObjects {
+            handles: std::mem::take(&mut self.created),
+            receipt: None,
+        })
+    }
+
+    fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        for handle in self.created.drain(..) {
+            if meter.is_live(handle) {
+                meter.release(handle)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -368,6 +409,9 @@ impl Trace for BreakpointListJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
         self.output.trace_handles(visitor);
+        for handle in &self.created {
+            handle.trace_handles(visitor);
+        }
     }
 }
 
@@ -581,6 +625,7 @@ struct VmRunJob {
     host_call: Option<HostCallView>,
     drive: VmDrive,
     snapshot: Option<SnapshotJob>,
+    created: Vec<Handle>,
 }
 
 impl VmRunJob {
@@ -672,6 +717,7 @@ impl VmRunJob {
             host_call: None,
             drive: VmDrive::Run,
             snapshot: None,
+            created: Vec::new(),
         })
     }
 
@@ -703,6 +749,7 @@ impl VmRunJob {
             host_call: None,
             drive: VmDrive::Run,
             snapshot: None,
+            created: Vec::new(),
         }
     }
 
@@ -729,6 +776,29 @@ impl VmRunJob {
             .ok_or_else(|| Error::internal("VM execution is missing"))?;
         execution.complete_host_call(call_id, response)?;
         self.host_call = None;
+        Ok(())
+    }
+
+    fn created_len(&self) -> usize {
+        self.created.len()
+    }
+
+    fn take_created(&mut self) -> Option<CreatedObjects> {
+        if self.created.is_empty() {
+            return None;
+        }
+        Some(CreatedObjects {
+            handles: std::mem::take(&mut self.created),
+            receipt: None,
+        })
+    }
+
+    fn release_created(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        for handle in self.created.drain(..) {
+            if meter.is_live(handle) {
+                meter.release(handle)?;
+            }
+        }
         Ok(())
     }
 
@@ -839,7 +909,8 @@ impl VmRunJob {
                 .as_mut()
                 .ok_or_else(|| Error::internal("VM snapshot job is missing"))?;
             if let Progress::Done(snapshot) = job.step(meter)? {
-                let output = snapshot.into_value(meter)?;
+                let (output, created) = snapshot.into_value(meter)?;
+                self.created = created;
                 self.snapshot = None;
                 self.settle(meter, self.settle_state)?;
                 return Ok(Progress::Done(output));
@@ -847,6 +918,7 @@ impl VmRunJob {
             Ok(Progress::Continue)
         })();
         if let Err(error) = result {
+            self.release_created(meter)?;
             if let Some(output) = self.output.take() {
                 meter.release(output)?;
             }
@@ -1020,6 +1092,7 @@ impl VmRunJob {
         } else {
             VmState::Ready
         };
+        self.release_created(meter)?;
         if let Some(output) = self.output.take() {
             meter.release(output)?;
         }
@@ -2749,6 +2822,9 @@ impl NativeCallJob {
             NativePhase::SequenceSearch(job) => job.created_len(),
             NativePhase::DictView(job) => job.created_len(),
             NativePhase::Text(job) => job.created_len(),
+            NativePhase::RunVm(job) => job.created_len(),
+            NativePhase::SnapshotVm(job) => job.created_len(),
+            NativePhase::BreakpointList(job) => job.created_len(),
             NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
             _ => 0,
         }
@@ -2791,6 +2867,9 @@ impl NativeCallJob {
             NativePhase::SequenceSearch(job) => job.take_created(),
             NativePhase::DictView(job) => job.take_created(),
             NativePhase::Text(job) => job.take_created(),
+            NativePhase::RunVm(job) => job.take_created(),
+            NativePhase::SnapshotVm(job) => job.take_created(),
+            NativePhase::BreakpointList(job) => job.take_created(),
             _ => None,
         }
     }
@@ -3316,6 +3395,9 @@ impl NativeCallJob {
 impl VmRunJob {
     fn trace_with(&self, programs: Option<&ProgramStore>, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
+        for handle in &self.created {
+            handle.trace_handles(visitor);
+        }
         if let (Some(programs), Some(id)) = (programs, self.program)
             && let Ok(program) = programs.get(id)
         {

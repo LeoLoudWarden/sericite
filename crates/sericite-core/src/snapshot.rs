@@ -30,13 +30,31 @@ impl SafeValue {
         Self::Display(text.to_owned())
     }
 
-    pub fn into_value(self, meter: &mut Meter<'_>) -> Result<Value, Error> {
+    pub fn into_value(self, meter: &mut Meter<'_>) -> Result<(Value, Vec<Handle>), Error> {
+        let mut created = Vec::new();
+        let result = self.into_value_with_created(meter, &mut created);
+        if result.is_err() {
+            for handle in created.drain(..) {
+                if meter.is_live(handle) {
+                    let _ = meter.release(handle);
+                }
+            }
+        }
+        result.map(|value| (value, created))
+    }
+
+    fn into_value_with_created(
+        self,
+        meter: &mut Meter<'_>,
+        created: &mut Vec<Handle>,
+    ) -> Result<Value, Error> {
         meter.work(1)?;
         match self {
             Self::None => Ok(Value::None),
             Self::Bool(value) => Ok(Value::Bool(value)),
             Self::BigInt { negative, limbs } => {
                 let handle = meter.allocate_bigint(limbs.len())?;
+                created.push(handle);
                 {
                     let value = meter.bigint_mut(handle)?;
                     value.negative = negative;
@@ -46,15 +64,15 @@ impl SafeValue {
             }
             Self::Float(bits) => Ok(Value::Float(bits)),
             Self::String(text) | Self::Display(text) => {
-                string_value(&text, meter).map(Value::String)
+                string_value(&text, meter, created).map(Value::String)
             }
             Self::List(values) => {
-                sequence_value(SequenceKind::List, values, meter).map(Value::List)
+                sequence_value(SequenceKind::List, values, meter, created).map(Value::List)
             }
             Self::Tuple(values) => {
-                sequence_value(SequenceKind::Tuple, values, meter).map(Value::Tuple)
+                sequence_value(SequenceKind::Tuple, values, meter, created).map(Value::Tuple)
             }
-            Self::Dict(entries) => dict_value(entries, meter).map(Value::Dict),
+            Self::Dict(entries) => dict_value(entries, meter, created).map(Value::Dict),
             Self::Record(fields) => {
                 let entries = fields
                     .into_iter()
@@ -64,6 +82,7 @@ impl SafeValue {
                 dict_value(
                     vec![(SafeValue::String("<record>".to_owned()), inner)],
                     meter,
+                    created,
                 )
                 .map(Value::Dict)
             }
@@ -71,13 +90,15 @@ impl SafeValue {
     }
 }
 
-fn string_value(text: &str, meter: &mut Meter<'_>) -> Result<Handle, Error> {
+fn string_value(
+    text: &str,
+    meter: &mut Meter<'_>,
+    created: &mut Vec<Handle>,
+) -> Result<Handle, Error> {
     let handle = meter.allocate_string(text.len())?;
+    created.push(handle);
     for byte in text.bytes() {
-        if let Err(error) = meter.write_render_byte(handle, byte) {
-            meter.release(handle)?;
-            return Err(error);
-        }
+        meter.write_render_byte(handle, byte)?;
     }
     Ok(handle)
 }
@@ -86,30 +107,22 @@ fn sequence_value(
     kind: SequenceKind,
     values: Vec<SafeValue>,
     meter: &mut Meter<'_>,
+    created: &mut Vec<Handle>,
 ) -> Result<Handle, Error> {
     let handle = meter.allocate_sequence(kind, values.len())?;
-    let mut created = Vec::new();
-    let result = (|| {
-        for value in values {
-            let value = value.into_value(meter)?;
-            created.push(value.as_handle());
-            meter.work(1)?;
-            meter.sequence_mut(handle)?.elements.push(value);
-        }
-        Ok(handle)
-    })();
-    if result.is_err() {
-        for child in created.into_iter().flatten() {
-            let _ = meter.release(child);
-        }
-        let _ = meter.release(handle);
+    created.push(handle);
+    for value in values {
+        let value = value.into_value_with_created(meter, created)?;
+        meter.work(1)?;
+        meter.sequence_mut(handle)?.elements.push(value);
     }
-    result
+    Ok(handle)
 }
 
 fn dict_value(
     entries: Vec<(SafeValue, SafeValue)>,
     meter: &mut Meter<'_>,
+    created: &mut Vec<Handle>,
 ) -> Result<Handle, Error> {
     let pairs = entries.len();
     let table_capacity = pairs
@@ -118,33 +131,22 @@ fn dict_value(
         .checked_next_power_of_two()
         .ok_or_else(|| Error::internal("snapshot dict capacity overflow"))?;
     let handle = meter.allocate_dict(pairs, table_capacity)?;
-    let mut created = Vec::new();
-    let result = (|| {
-        for _ in 0..table_capacity {
-            meter.work(1)?;
-            meter.dict_mut(handle)?.table.push(None);
-        }
-        for (key, value) in entries {
-            let key = key.into_value(meter)?;
-            created.push(key.as_handle());
-            let value = value.into_value(meter)?;
-            created.push(value.as_handle());
-            let mut job = DictAccessJob::set(handle, key, value, meter)?;
-            loop {
-                if let Progress::Done(_) = job.step(meter)? {
-                    break;
-                }
+    created.push(handle);
+    for _ in 0..table_capacity {
+        meter.work(1)?;
+        meter.dict_mut(handle)?.table.push(None);
+    }
+    for (key, value) in entries {
+        let key = key.into_value_with_created(meter, created)?;
+        let value = value.into_value_with_created(meter, created)?;
+        let mut job = DictAccessJob::set(handle, key, value, meter)?;
+        loop {
+            if let Progress::Done(_) = job.step(meter)? {
+                break;
             }
         }
-        Ok(handle)
-    })();
-    if result.is_err() {
-        for child in created.into_iter().flatten() {
-            let _ = meter.release(child);
-        }
-        let _ = meter.release(handle);
     }
-    result
+    Ok(handle)
 }
 
 #[derive(Debug)]
@@ -532,7 +534,7 @@ pub struct Snapshot {
 pub fn debug_position_value(
     position: DebugPosition,
     meter: &mut Meter<'_>,
-) -> Result<Value, Error> {
+) -> Result<(Value, Vec<Handle>), Error> {
     SafeValue::Dict(vec![
         (
             SafeValue::String("line".to_owned()),
@@ -553,7 +555,7 @@ pub fn debug_position_value(
 }
 
 impl Snapshot {
-    pub fn into_value(self, meter: &mut Meter<'_>) -> Result<Value, Error> {
+    pub fn into_value(self, meter: &mut Meter<'_>) -> Result<(Value, Vec<Handle>), Error> {
         let fields = vec![
             (
                 SafeValue::String("state".to_owned()),
