@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from sericite import SericiteEngine, SericiteError
+from sericite import SericiteEngine, SericiteError, SericiteLimits
 
 
 class PythonAddonTests(unittest.TestCase):
@@ -24,6 +24,50 @@ class PythonAddonTests(unittest.TestCase):
             addons={"double": lambda value: value * 2},
         )
         self.assertEqual(vm.run(), f"{1 << 201}\n")
+        vm.dispose()
+
+    def test_returned_integer_bits_are_limited(self) -> None:
+        cases = {
+            "direct": 1024,
+            "negative": -(1 << 5000),
+            "nested": {"values": [1 << 5000]},
+        }
+        for name, returned in cases.items():
+            with self.subTest(name=name):
+                vm = SericiteEngine(
+                    limits=SericiteLimits(max_work=None, max_integer_bits=8)
+                ).create_root(
+                    "from __addon__ import produce\nproduce()\n",
+                    addons={"produce": lambda returned=returned: returned},
+                )
+                with self.assertRaises(SericiteError) as caught:
+                    vm.run()
+                self.assertEqual(caught.exception.kind, "resource_exhausted")
+                self.assertEqual(
+                    caught.exception.message, "integer size limit exceeded"
+                )
+                self.assertEqual(vm.state, "resource_exhausted")
+                vm.dispose()
+
+        vm = SericiteEngine(
+            limits=SericiteLimits(max_work=None, max_integer_bits=8)
+        ).create_root(
+            "from __addon__ import produce\nprint(produce())\n",
+            addons={"produce": lambda: [255, -255, 0]},
+        )
+        self.assertEqual(vm.run(), "[255, -255, 0]\n")
+        vm.dispose()
+
+    def test_returned_nan_dict_key_is_a_catchable_addon_error(self) -> None:
+        vm = SericiteEngine().create_root(
+            "from __addon__ import produce\n"
+            "try:\n"
+            "    produce()\n"
+            "except addon_error:\n"
+            "    print('caught')\n",
+            addons={"produce": lambda: {float("nan"): 1}},
+        )
+        self.assertEqual(vm.run(), "caught\n")
         vm.dispose()
 
     def test_unicode_addon_names_use_core_identifier_rules(self) -> None:

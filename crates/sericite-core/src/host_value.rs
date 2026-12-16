@@ -384,9 +384,13 @@ impl ValueDecoder {
                 meter.work(1)?;
                 meter.bigint_mut(handle)?.limbs.push(limb);
                 if index + 1 == count {
-                    let value = meter.bigint_mut(handle)?;
-                    value.negative = negative;
-                    value.normalize();
+                    let bits = {
+                        let value = meter.bigint_mut(handle)?;
+                        value.negative = negative;
+                        value.normalize();
+                        value.bit_length()
+                    };
+                    meter.check_integer_bits(bits)?;
                     self.values.push(Value::BigInt(handle));
                 } else {
                     self.tasks.push(DecodeTask::BigInt {
@@ -515,6 +519,9 @@ impl ValueDecoder {
                             .values
                             .pop()
                             .ok_or_else(|| Error::internal("host dict value is missing"))?;
+                        if matches!(key, Value::Float(bits) if f64::from_bits(bits).is_nan()) {
+                            return Err(addon_error("NaN dict keys are not allowed"));
+                        }
                         if !matches!(
                             key,
                             Value::None
