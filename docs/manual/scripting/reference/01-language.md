@@ -392,7 +392,11 @@ The format specifier is, in order:
 - Integer types: empty, `b`, `c`, `d`, `o`, `x`, `X`; integers using these integer forms cannot have a precision. Integers can also use float types.
 - Float types: empty, `e`, `E`, `f`, `F`, `g`, `G`, `%`.
 
-An invalid format specifier raises `conversion_error`; a presentation type not supported by that type raises `type_error`; a result over the limit raises `resource_exhausted`.
+Error kinds follow these boundaries:
+
+- Malformed specifiers and invalid option combinations raise `conversion_error`. This includes number-only options or non-string presentation types on strings (such as `f"{'x':d}"`), and precision combined with an integer presentation.
+- A non-empty specifier applied directly to an unsupported value type, or a presentation type unsupported by the given `int` or `float`, raises `type_error`. Examples include `f"{[1]:>3}"`, `f"{1:q}"`, and `f"{1.5:d}"`.
+- A result over the limit raises `resource_exhausted`.
 
 ## Modules and packages
 
