@@ -62,6 +62,28 @@ class HostExecutionTests(unittest.TestCase):
             vm.read_file("/a")
         returned.dispose()
 
+    def test_failed_root_debug_steps_return_unchanged_snapshots(self):
+        cases = [
+            ("error", "raise_error", SericiteLimits(), "raise 'boom'\n"),
+            (
+                "resource_exhausted",
+                "resource_exhausted",
+                SericiteLimits(max_work=20),
+                "while True:\n    pass\n",
+            ),
+        ]
+        for state, run_error, limits, source in cases:
+            with self.subTest(state=state):
+                vm = SericiteEngine(limits=limits).create_root(source)
+                with self.assertRaises(SericiteError) as caught:
+                    vm.run()
+                self.assertEqual(caught.exception.kind, run_error)
+                self.assertEqual(vm.state, state)
+                before = vm.snapshot()
+                for method in ("step", "step_instruction"):
+                    self.assertEqual(getattr(vm, method)(), before)
+                self.assertEqual(vm.snapshot(), before)
+
     def test_terminated_root_debug_steps_return_unchanged_snapshots(self):
         for method in ("step", "step_instruction"):
             with self.subTest(method=method):

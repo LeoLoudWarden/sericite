@@ -2664,6 +2664,7 @@ impl<'a> Meter<'a> {
             child_account: None,
             program: None,
             execution: None,
+            terminal_error: None,
             input: crate::input::VirtualInput::default(),
             workspace: None,
             buffer_output: true,

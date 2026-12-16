@@ -22,7 +22,9 @@ use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::range::RangeJob;
 use crate::record::{UnwrapJob, WrapJob};
 use crate::sequence::{ListAppendJob, ListPopJob};
-use crate::snapshot::{SnapshotJob, SnapshotState, debug_position_value};
+use crate::snapshot::{
+    ErrorSnapshot, SnapshotInput, SnapshotJob, SnapshotState, debug_position_value,
+};
 use crate::text_method::StringMethodJob;
 use crate::trace::Trace;
 use crate::unicode_identifiers::is_identifier_text;
@@ -148,8 +150,7 @@ pub(crate) fn vm_snapshot_input(
         state,
         VmState::Paused | VmState::Error | VmState::ResourceExhausted | VmState::Terminated
     ) {
-        let mut input = meter.snapshot_vm(target)?;
-        input.state = match meter.vm(target)?.state() {
+        let snapshot_state = match state {
             VmState::Allocated | VmState::Running | VmState::Ready => SnapshotState::Ready,
             VmState::WaitingInput => SnapshotState::WaitingInput,
             VmState::Paused => SnapshotState::Paused,
@@ -158,7 +159,35 @@ pub(crate) fn vm_snapshot_input(
             VmState::ResourceExhausted => SnapshotState::ResourceExhausted,
             VmState::Terminated | VmState::Disposed => SnapshotState::Terminated,
         };
-        return Ok(input);
+        if meter.vm(target)?.has_execution() {
+            let mut input = meter.snapshot_vm(target)?;
+            input.state = snapshot_state;
+            return Ok(input);
+        }
+        let (terminal_error, account) = {
+            let vm = meter.vm(target)?;
+            let account = vm
+                .child_account()
+                .ok_or_else(|| Error::internal("VM child account is missing"))?;
+            (vm.terminal_error.clone(), account)
+        };
+        let error = terminal_error.as_ref().map(|error| ErrorSnapshot {
+            kind: error.kind,
+            message: error.text().to_owned(),
+            line: error.frames.last().and_then(|frame| frame.line),
+            column: None,
+            frames: error.frames.as_ref().clone(),
+        });
+        return Ok(SnapshotInput {
+            state: snapshot_state,
+            last_line: None,
+            next_line: None,
+            locals: Vec::new(),
+            stdout: String::new(),
+            error,
+            breakpoint: None,
+            work: meter.account_work(account)?,
+        });
     }
     let state = meter.vm(target)?.state();
     let run = VmRunJob::with_resume(target, false, meter)?;
@@ -671,6 +700,8 @@ impl VmRunJob {
                         } else {
                             VmState::Error
                         };
+                        meter.heap.vm_with_receipt_mut(target)?.0.terminal_error =
+                            Some(error.clone());
                         meter.restore_vm_input(target, input)?;
                         meter.finish_vm_run_observed(
                             target,
@@ -2780,6 +2811,14 @@ impl NativeCallJob {
             NativeMethod::VmSnapshot => NativePhase::SnapshotVm(VmSnapshotJob::new(target, meter)?),
             NativeMethod::VmBreakpoints => {
                 NativePhase::BreakpointList(BreakpointListJob::new(target, meter)?)
+            }
+            NativeMethod::VmStep | NativeMethod::VmStepInstruction
+                if matches!(
+                    meter.vm(target)?.state(),
+                    VmState::Error | VmState::ResourceExhausted | VmState::Terminated
+                ) =>
+            {
+                NativePhase::SnapshotVm(VmSnapshotJob::new(target, meter)?)
             }
             NativeMethod::VmStep => {
                 NativePhase::RunVm(VmRunJob::new_debug(target, VmDrive::Step, meter)?)

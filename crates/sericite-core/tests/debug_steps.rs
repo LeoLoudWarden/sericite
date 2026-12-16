@@ -216,3 +216,23 @@ fn script_step_and_step_instruction_return_snapshots() {
     assert_eq!(session.view().unwrap().stdout, b"10\n15\ndone 15\n\n");
     assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
+
+#[test]
+fn terminal_steps_return_unchanged_snapshots() {
+    let mut session = sericite_core::session::HostSession::new(
+        "child = VM(\"print('before')\\nraise 'boom'\")\ntry:\n    child.run()\nexcept raise_error:\n    pass\nbefore = child.snapshot()\nprint(child.step() == before, child.step_instruction() == before)\nprint(child.stdout(), end='')\nchild.dispose()\nchild = VM('while True:\\n    pass', max_work=20)\ntry:\n    child.run()\nexcept resource_exhausted:\n    pass\nbefore = child.snapshot()\nprint(child.step() == before, child.step_instruction() == before)\nchild.dispose()\nchild = VM('while True:\\n    pass', max_work=0)\ntry:\n    child.run()\nexcept resource_exhausted:\n    pass\nbefore = child.snapshot()\nprint(before['error']['kind'])\nprint(child.step() == before, child.step_instruction() == before)\nchild.dispose()\nchild = VM(\"print('unexpected')\")\nchild.terminate()\nbefore = child.snapshot()\nprint(child.step() == before, child.step_instruction() == before)\nchild.dispose()\n",
+        sericite_core::accounting::ResourceLimits {
+            max_work: None,
+            ..sericite_core::accounting::ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.resume().unwrap();
+    assert_eq!(
+        session.view().unwrap().stdout,
+        b"True True\nbefore\nTrue True\nresource_exhausted\nTrue True\nTrue True\n"
+    );
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}

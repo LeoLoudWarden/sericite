@@ -159,6 +159,7 @@ pub struct VmObject {
     pub(crate) child_account: Option<AccountId>,
     pub(crate) program: Option<ProgramId>,
     pub(crate) execution: Option<Box<RegisterVm>>,
+    pub(crate) terminal_error: Option<crate::error::Error>,
     pub(crate) input: VirtualInput,
     pub(crate) workspace: Option<Handle>,
     pub(crate) buffer_output: bool,

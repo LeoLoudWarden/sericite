@@ -908,6 +908,9 @@ impl HostSession {
     }
 
     fn debug_step(&mut self, statement: bool) -> Result<SnapshotInput, Error> {
+        if self.failed || self.opening_error.is_some() {
+            return self.snapshot();
+        }
         self.take_opening_error()?;
         if self.terminated {
             return self.snapshot();
