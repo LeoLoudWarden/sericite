@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import unittest
 
 from sericite import SericiteEngine, SericiteError
@@ -54,6 +55,39 @@ class HostWorkspaceTests(unittest.TestCase):
         returned = vm.take_fs()
         self.assertEqual(returned.read_file("/data"), "payload")
         returned.dispose()
+
+    def test_taken_workspace_survives_vm_disposal(self):
+        engine = SericiteEngine()
+        vm = engine.create_root("write_file('/result.txt', 'payload')\n")
+        vm.run()
+        fs = vm.take_fs()
+        vm.dispose()
+
+        self.assertEqual(fs.read_file("/result.txt"), "payload")
+        self.assertTrue(fs.path_exists("/result.txt"))
+        fs.write_file("/tree/a", "A")
+        fs.copy_file("/tree/a", "/tree/b")
+        fs.rename_file("/tree/b", "/tree/c")
+        self.assertEqual(fs.list_dir("/tree"), ["a", "c"])
+        fs.copy_dir("/tree", "/copy")
+        fs.rename_dir("/copy", "/moved")
+        self.assertEqual(fs.read_file("/moved/c"), "A")
+        fs.delete_file("/tree/c")
+        fs.delete_dir("/moved")
+        self.assertFalse(fs.path_exists("/moved/c"))
+        fs.dispose()
+        self.assertTrue(fs.disposed)
+
+    def test_taken_workspace_survives_vm_collection(self):
+        engine = SericiteEngine()
+        vm = engine.create_root("write_file('/result.txt', 'payload')\n")
+        vm.run()
+        fs = vm.take_fs()
+        del vm
+        gc.collect()
+
+        self.assertEqual(fs.read_file("/result.txt"), "payload")
+        fs.dispose()
 
     def test_failed_creation_preserves_detached_workspace(self):
         engine = SericiteEngine()

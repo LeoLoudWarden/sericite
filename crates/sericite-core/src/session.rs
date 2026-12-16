@@ -44,6 +44,7 @@ pub struct HostSession {
     creation_pending: bool,
     observed_state: crate::heap::VmState,
     terminated: bool,
+    disposed: bool,
     vfs_override: Option<Handle>,
 }
 
@@ -276,6 +277,7 @@ impl HostSession {
             creation_pending,
             observed_state,
             terminated: false,
+            disposed: false,
             vfs_override: None,
         })
     }
@@ -361,6 +363,7 @@ impl HostSession {
             creation_pending,
             observed_state,
             terminated: false,
+            disposed: false,
             vfs_override: None,
         })
     }
@@ -442,6 +445,7 @@ impl HostSession {
             creation_pending,
             observed_state,
             terminated: false,
+            disposed: false,
             vfs_override: None,
         })
     }
@@ -1379,15 +1383,23 @@ impl HostSession {
         self.transfer_directory(TreeOperationKind::Copy, source, Some(destination))
     }
 
-    pub fn dispose(self) -> Result<SessionView, Error> {
+    pub fn dispose(&mut self) -> Result<SessionView, Error> {
         self.dispose_with_reason(StateReason::Dispose)
     }
 
-    pub fn collect(self) -> Result<SessionView, Error> {
+    pub fn collect(&mut self) -> Result<SessionView, Error> {
         self.dispose_with_reason(StateReason::Gc)
     }
 
-    fn dispose_with_reason(mut self, reason: StateReason) -> Result<SessionView, Error> {
+    pub fn is_disposed(&self) -> bool {
+        self.disposed
+    }
+
+    pub fn has_detached_workspaces(&self) -> bool {
+        self.kernel.heap.has_detached_workspaces()
+    }
+
+    fn dispose_with_reason(&mut self, reason: StateReason) -> Result<SessionView, Error> {
         let handle = self.execution.as_ref().map(RegisterVm::home_handle);
         if reason == StateReason::Dispose
             && handle.is_some()
@@ -1430,6 +1442,7 @@ impl HostSession {
                 },
             });
         }
+        self.disposed = true;
         self.view()
     }
 }

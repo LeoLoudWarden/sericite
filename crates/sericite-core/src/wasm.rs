@@ -394,7 +394,16 @@ pub extern "C" fn sericite_session_take_fs() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_vfs_dispose(index: u64, generation: u32) -> u32 {
     match with_session(|session| session.dispose_vfs(Handle::new(index as usize, generation))) {
-        Ok(()) => 0,
+        Ok(()) => {
+            let session = unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) };
+            if session
+                .as_ref()
+                .is_some_and(|session| session.is_disposed() && !session.has_detached_workspaces())
+            {
+                session.take();
+            }
+            0
+        }
         Err(error) => fail(error),
     }
 }
@@ -1099,22 +1108,26 @@ pub extern "C" fn sericite_session_complete_host_call(call_id: u64, input_len: u
 
 fn close_host_session(collect: bool) -> u32 {
     let session = unsafe { (&mut *std::ptr::addr_of_mut!(HOST_SESSION)).take() };
-    let result = match session {
-        Some(session) => {
-            if collect {
-                session.collect()
-            } else {
-                session.dispose()
-            }
-        }
+    let mut session = match session {
+        Some(session) => session,
         None => {
             unsafe { std::ptr::addr_of_mut!(EVENTS_LEN).write(0) };
             return 0;
         }
     };
+    let result = if collect {
+        session.collect()
+    } else {
+        session.dispose()
+    };
     match result {
         Ok(view) => {
             record_events(&view);
+            if session.has_detached_workspaces() {
+                unsafe {
+                    std::ptr::addr_of_mut!(HOST_SESSION).write(Some(session));
+                }
+            }
             0
         }
         Err(error) => fail(error),

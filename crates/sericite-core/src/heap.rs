@@ -9,7 +9,7 @@ use crate::observation::ObservationBuffer;
 use crate::program::{ProgramId, ProgramStore};
 use crate::trace::Trace;
 use crate::value::{Contract, SequenceKind, Value};
-use crate::vfs::VirtualFileSystem;
+use crate::vfs::{VirtualFileSystem, WorkspaceAttachment};
 use crate::vm::RegisterVm;
 
 pub const BIGINT_OVERHEAD_BYTES: u64 = 64;
@@ -531,6 +531,15 @@ impl Heap {
             .iter()
             .filter(|slot| slot.object.is_some())
             .count()
+    }
+
+    pub fn has_detached_workspaces(&self) -> bool {
+        self.slots.iter().any(|slot| {
+            matches!(
+                slot.object.as_ref().map(|object| &object.object),
+                Some(Object::Vfs(vfs)) if vfs.attachment() == WorkspaceAttachment::Detached
+            )
+        })
     }
 
     pub fn slot_handle(&self, index: usize) -> Option<Handle> {
