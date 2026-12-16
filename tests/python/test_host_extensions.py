@@ -20,6 +20,33 @@ class HostExecutionTests(unittest.TestCase):
             vm.exec("print(missing)\n")
         self.assertEqual(vm.exec("print(value)\n"), "42\n")
 
+    def test_exec_replaces_paused_program(self):
+        vm = SericiteEngine().create_root("x = 1\nprint('old')\nx = 2\n")
+        vm.add_breakpoint(2)
+        vm.run()
+        self.assertEqual(vm.state, "paused")
+
+        self.assertEqual(vm.exec("print('new')\n"), "new\n")
+        self.assertEqual(vm.state, "done")
+        self.assertEqual(vm.stdout(), "new\n")
+
+    def test_failed_exec_compilation_preserves_waiting_program(self):
+        vm = SericiteEngine().create_root("x = 5\nvalue = input()\nx = 6\n")
+        vm.run()
+        before = vm.snapshot()
+        with self.assertRaises(SericiteError) as caught:
+            vm.exec("x =")
+        self.assertEqual(caught.exception.kind, "syntax_error")
+
+        after = vm.snapshot()
+        before.pop("work")
+        after.pop("work")
+        self.assertEqual(after, before)
+        self.assertEqual(vm.state, "waiting_input")
+        vm.feed_input("ok")
+        vm.run()
+        self.assertEqual(vm.exec("print(x)\n"), "6\n")
+
     def test_terminate_and_take_fs_have_distinct_lifetimes(self):
         engine = SericiteEngine()
         vm = engine.create_root("print('unexpected')\n", files={"/a": "old"})

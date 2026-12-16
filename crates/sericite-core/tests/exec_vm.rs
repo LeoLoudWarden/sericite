@@ -282,6 +282,24 @@ fn exec_replaces_waiting_function_and_preserves_root_bindings_without_finally() 
 }
 
 #[test]
+fn exec_replaces_paused_scene() {
+    let stdout = execute(
+        "vm = VM(\"x = 1\\nprint('old')\\nx = 2\")\nvm.add_breakpoint(2)\nvm.run()\nprint(vm.exec(\"print('new')\"), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "new\n");
+}
+
+#[test]
+fn compile_failure_preserves_paused_scene() {
+    let stdout = execute(
+        "vm = VM(\"x = 1\\nprint('old')\\nx = 2\")\nvm.add_breakpoint(2)\nvm.run()\ntry:\n    vm.exec('(')\nexcept syntax_error:\n    print('syntax')\nprint(vm.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "syntax\nold\n");
+}
+
+#[test]
 fn compile_failure_preserves_waiting_scene_and_input_resume() {
     let stdout = execute(
         "vm = VM(\"x = 5\\nvalue = input()\\nx = 6\")\nvm.run()\ntry:\n    vm.exec('(')\nexcept syntax_error:\n    print('syntax')\nvm.feed_input('ok')\nvm.run()\nprint(vm.exec('print(x)'), end='')\n",

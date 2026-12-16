@@ -1047,6 +1047,7 @@ impl VmExecJob {
             vm.state(),
             VmState::Ready
                 | VmState::WaitingInput
+                | VmState::Paused
                 | VmState::Done
                 | VmState::Error
                 | VmState::ResourceExhausted

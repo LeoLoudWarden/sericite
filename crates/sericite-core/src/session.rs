@@ -1107,8 +1107,6 @@ impl HostSession {
     }
 
     pub fn exec(&mut self, source: &str) -> Result<SessionView, Error> {
-        self.failed = false;
-        self.opening_error = None;
         if self.terminated {
             return Err(Error::new(
                 ErrorKind::RuntimeError,
@@ -1142,12 +1140,16 @@ impl HostSession {
             Ok(parts) => parts,
             Err(error) => {
                 let _ = release;
-                self.failed = true;
-                self.opening_error = Some(error.clone());
+                if self.program != Some(current_id) {
+                    self.failed = true;
+                    self.opening_error = Some(error.clone());
+                }
                 return Err(error);
             }
         };
         release?;
+        self.failed = false;
+        self.opening_error = None;
         self.program = Some(program);
         self.execution = Some(*execution);
         self.pending_host_call = self.execution.as_ref().and_then(RegisterVm::host_call);
