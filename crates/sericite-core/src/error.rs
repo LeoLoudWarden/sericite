@@ -136,6 +136,7 @@ impl DiagnosticData {
 pub struct ErrorFrame {
     pub function: String,
     pub line: Option<u32>,
+    pub filename: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

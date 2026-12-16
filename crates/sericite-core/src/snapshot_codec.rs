@@ -50,6 +50,7 @@ fn encode_error(output: &mut Vec<u8>, error: &ErrorSnapshot) {
     for frame in &error.frames {
         text(output, &frame.function);
         optional_line(output, frame.line);
+        optional_text(output, frame.filename.as_deref());
     }
 }
 

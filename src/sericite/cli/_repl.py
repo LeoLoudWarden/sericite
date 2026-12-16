@@ -1,0 +1,37 @@
+import sys
+
+from .._api import VMHandle
+from .._errors import SericiteError
+from ._diagnostics import _format_error
+from ._hostio import _write_stdout
+from ._sources import _CombinedSource
+from ._syntax import expression_delivery, is_complete
+
+
+def _repl(root: VMHandle, startup_source: _CombinedSource) -> int:
+    buffer: list[str] = []
+    while True:
+        _write_stdout("... " if buffer else ">>> ")
+        line = sys.stdin.readline()
+        if not line:
+            return 0
+        if not buffer and not line.strip():
+            continue
+        buffer.append(line.rstrip("\n"))
+        source_text = "\n".join(buffer)
+        if not is_complete(source_text):
+            continue
+        buffer.clear()
+        if not source_text.strip():
+            continue
+        delivery, line_offset = expression_delivery(source_text)
+        source = _CombinedSource([("<stdin>", source_text)])
+        try:
+            root.exec(delivery)
+        except SericiteError as exc:
+            print(
+                _format_error(
+                    exc, source, snapshot=root.snapshot(), line_offset=line_offset
+                ),
+                file=sys.stderr,
+            )

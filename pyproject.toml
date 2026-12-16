@@ -25,6 +25,9 @@ classifiers = [
 ]
 dependencies = ["wasmtime>=51,<52"]
 
+[project.scripts]
+sericite = "sericite.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/LeoLoudWarden/sericite"
 Documentation = "https://sericite.readthedocs.io/"

@@ -2030,7 +2030,12 @@ impl RegisterVm {
                 .copied()
                 .and_then(|line| (line != 0).then_some(line))
         };
-        std::rc::Rc::make_mut(&mut error.frames).push(ErrorFrame { function, line });
+        let filename = (!frame.foreign).then(|| program.metadata().logical_path().to_owned());
+        std::rc::Rc::make_mut(&mut error.frames).push(ErrorFrame {
+            function,
+            line,
+            filename,
+        });
         Ok(())
     }
 
@@ -3438,8 +3443,7 @@ impl RegisterVm {
                 self.instructions_retired += 1;
             }
             Instruction::LoadName { dst, name } => {
-                let global = active_program
-                    .code
+                let global = Self::code_for(active_program, self.code)?
                     .call_keywords
                     .get(name as usize)
                     .ok_or_else(|| Error::internal("dynamic name index is out of bounds"))?;

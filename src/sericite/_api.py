@@ -290,7 +290,16 @@ class VMHandle:
             raise SericiteError("VM.exec source must be a string", kind="type_error")
         self._driving = True
         try:
-            return self._update(self._host.exec(source)).stdout
+            output_offset = len(self._result.stdout)
+            result = self._host.exec(source)
+            if result.status == 26:
+                self._result = result
+                self._engine._dispatch_result(result)
+                return self._drive().stdout[output_offset:]
+            result = self._update(result)
+            if result.waiting_input:
+                return self._drive().stdout[output_offset:]
+            return result.stdout
         finally:
             self._driving = False
 

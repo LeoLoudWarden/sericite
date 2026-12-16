@@ -79,7 +79,11 @@ class Reader:
             "line": self.optional_line(),
             "column": self.optional_line(),
             "frames": [
-                {"function": self.text(), "line": self.optional_line()}
+                {
+                    "function": self.text(),
+                    "line": self.optional_line(),
+                    "filename": self.optional_text(),
+                }
                 for _ in range(self.u32())
             ],
         }

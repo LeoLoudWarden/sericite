@@ -320,7 +320,12 @@ pub extern "C" fn sericite_session_exec(input_len: u32) -> u32 {
             Ok(()) => 0,
             Err(error) => fail(error),
         },
-        Err(error) => fail(error),
+        Err(error) => {
+            if let Ok(view) = with_session(|session| session.view()) {
+                let _ = record_session(&view);
+            }
+            fail(error)
+        }
     }
 }
 
