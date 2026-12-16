@@ -192,6 +192,9 @@ impl DisposalJob {
             for function in parts.owned_functions {
                 self.queue.object(function)?;
             }
+            for output in parts.owned_output {
+                self.queue.object(output)?;
+            }
             for module in parts.modules {
                 self.queue.object(module.handle)?;
             }
@@ -563,7 +566,10 @@ impl DisposalJob {
                 Ok(crate::heap::Object::Home(home)) => {
                     let home = home.state();
                     let home = home.borrow();
-                    8 + home.owned_functions.len() + home.addons.len() + home.modules.len()
+                    8 + home.owned_functions.len()
+                        + home.owned_output.len()
+                        + home.addons.len()
+                        + home.modules.len()
                 }
                 Ok(crate::heap::Object::Module(_)) => 4,
                 Ok(crate::heap::Object::Vm(vm)) => 4 + vm.addons.len(),

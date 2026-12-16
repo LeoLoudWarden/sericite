@@ -255,6 +255,20 @@ impl CreatedBatch {
         self.handles.pop()
     }
 
+    pub fn disown(&mut self, handle: Handle) -> bool {
+        if let Some(index) = self
+            .handles
+            .iter()
+            .position(|candidate| *candidate == handle)
+        {
+            self.handles.remove(index);
+            return true;
+        }
+        self.next
+            .as_deref_mut()
+            .is_some_and(|next| next.disown(handle))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.handles.is_empty()
     }

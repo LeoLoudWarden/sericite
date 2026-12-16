@@ -95,6 +95,12 @@ fn reserve_owned(
     owned.as_mut().unwrap().try_reserve(additional, meter)
 }
 
+fn disown_owned(owned: &mut Option<Box<CreatedBatch>>, handle: Handle) -> bool {
+    owned
+        .as_deref_mut()
+        .is_some_and(|owned| owned.disown(handle))
+}
+
 fn adopt_created(
     owned: &mut Option<Box<CreatedBatch>>,
     objects: CreatedObjects,
@@ -1786,6 +1792,7 @@ impl RegisterVm {
             .borrow()
             .output_writer
             .ok_or_else(|| Error::internal("output writer configuration is missing"))?;
+        let writer_home = meter.function(writer.function)?.home_ref.clone();
         let spec = FunctionCallSpec {
             caller_home: self.home_handle(),
             foreign: self.foreign(),
@@ -1825,6 +1832,16 @@ impl RegisterVm {
             aborted.and(released)?;
             return Err(error);
         }
+        if let Err(error) = meter.own_home_output_text(&writer_home, text) {
+            disown_owned(&mut self.owned, text);
+            let aborted = call.abort(meter);
+            let released = meter.release(text);
+            meter.release_scratch(receipt);
+            aborted.and(released)?;
+            return Err(error);
+        }
+        let disowned = disown_owned(&mut self.owned, text);
+        debug_assert!(disowned);
         let state = Box::new(OutputWriterState {
             text,
             continuation,

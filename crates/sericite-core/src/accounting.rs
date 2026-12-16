@@ -803,6 +803,7 @@ pub(crate) struct HomeDisposalParts {
     pub(crate) addon_values: Vec<(Handle, Value)>,
     pub(crate) output_writer: Option<crate::home::OutputWriter>,
     pub(crate) owned_functions: Vec<Handle>,
+    pub(crate) owned_output: Vec<Handle>,
     pub(crate) module: crate::module::ModuleEnvironment,
     pub(crate) modules: Vec<crate::module::ModuleReference>,
     pub(crate) module_root_receipt: Option<AllocationReceipt>,
@@ -1618,6 +1619,38 @@ impl<'a> Meter<'a> {
         let result = home.state.borrow_mut().owned_functions.push(handle, self);
         self.swap_route(&mut route);
         result
+    }
+
+    pub(crate) fn own_home_output_text(
+        &mut self,
+        home: &HomeReference,
+        handle: Handle,
+    ) -> Result<(), Error> {
+        if !home.state.borrow().alive {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM home has been disposed",
+            ));
+        }
+        let account = home.state.borrow().account;
+        let mut target_route = self.ledger.route(&[account])?;
+        self.swap_route(&mut target_route);
+        let reserved = home.state.borrow_mut().owned_output.try_reserve(1, self);
+        self.swap_route(&mut target_route);
+        reserved?;
+        let old_receipt = self.heap.string_with_receipt_mut(handle)?.1.clone();
+        self.ledger.migrate_allocation(
+            &old_receipt,
+            0,
+            0,
+            &target_route,
+            old_receipt.bytes,
+            old_receipt.objects,
+            0,
+        )?;
+        self.heap.string_with_receipt_mut(handle)?.1.route = target_route;
+        home.state.borrow_mut().owned_output.push_reserved(handle);
+        Ok(())
     }
 
     pub fn allocate_schema(&mut self, field_capacity: usize) -> Result<Handle, Error> {
@@ -2517,8 +2550,9 @@ impl<'a> Meter<'a> {
         let code = state.code;
         let (addon_values, addon_receipt) = std::mem::take(&mut state.addons).into_parts();
         let (owned_functions, receipt) = std::mem::take(&mut state.owned_functions).into_parts();
+        let (owned_output, output_receipt) = std::mem::take(&mut state.owned_output).into_parts();
         let (modules, modules_receipt) = std::mem::take(&mut state.modules).into_parts();
-        for receipt in [addon_receipt, receipt, modules_receipt]
+        for receipt in [addon_receipt, receipt, output_receipt, modules_receipt]
             .into_iter()
             .flatten()
         {
@@ -2528,6 +2562,7 @@ impl<'a> Meter<'a> {
             addon_values,
             output_writer: state.output_writer.take(),
             owned_functions,
+            owned_output,
             module: std::mem::replace(
                 &mut state.module,
                 crate::module::ModuleEnvironment::new(code),

@@ -55,6 +55,20 @@ fn unbuffered_writer_and_configuration_survive_exec() {
 }
 
 #[test]
+fn writer_text_saved_by_parent_survives_child_disposal() {
+    let mut session = HostSession::new(
+        "received = []\ndef writer(text):\n    received.append(text)\nchild = VM(\"print('hello')\", output_writer=writer)\nchild.run()\nchild.dispose()\nprint(received)\n",
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, b"['hello\\n']\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
 fn nested_writers_chain_but_grandchildren_do_not_inherit() {
     let stdout = execute(
         "def layer_1_output(text):\n    print(text, end='')\nsub = VM(\"def layer_2_output(text):\\n    print(text, end='')\\ninner = VM('print(\\\"deep\\\")', output_writer=layer_2_output)\\nout = inner.run()\\nprint(out, end='')\", output_writer=layer_1_output)\nsub.run()\n",

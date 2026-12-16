@@ -32,6 +32,11 @@
       "expected": {"state": "done", "stdout": "ab\nab\nc\nc\n"}
     },
     {
+      "name": "output_writer_saved_text_survives_child_disposal",
+      "source": "received = []\ndef writer(text):\n    received.append(text)\nchild = VM(\"print('hello')\", output_writer=writer)\nchild.run()\nchild.dispose()\nprint(received)\n",
+      "expected": {"state": "done", "stdout": "['hello\\n']\n"}
+    },
+    {
       "name": "output_writer_error_is_caught_by_triggering_print",
       "source": "def forward(text):\n    if text == 'bad\\n':\n        raise 'boom'\nvm = VM(\"try:\\n    print('bad')\\nexcept raise_error:\\n    print('caught')\", output_writer=forward)\nprint(vm.run(), end='')\n",
       "expected": {"state": "done", "stdout": "bad\ncaught\n"}
