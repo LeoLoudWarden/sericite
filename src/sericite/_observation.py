@@ -68,21 +68,24 @@ class SericiteObservation:
             raise SericiteError("engine is unavailable", kind="runtime_error")
         return engine._snapshot(vm_id)
 
+    def _fail(self, failure: str) -> None:
+        self._failed = True
+        self._failure = failure
+        self.close()
+
     def _deliver(self, event: SericiteEvent) -> None:
         if self._closed or event.sequence <= self._after_sequence:
             return
         try:
             self._sink(copy.deepcopy(event))
         except Exception as error:  # noqa: BLE001
-            self._failed = True
             try:
                 detail = str(error)
             except Exception:  # noqa: BLE001
                 detail = ""
-            self._failure = (
+            self._fail(
                 f"{type(error).__name__}: {detail}" if detail else type(error).__name__
             )
-            self.close()
 
     def __enter__(self) -> Self:
         return self

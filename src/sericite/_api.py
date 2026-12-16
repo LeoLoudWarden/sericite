@@ -19,6 +19,8 @@ from ._wasm.codec import (
 from ._wasm.host import Result, WasmHost, WasmModule
 from ._wasm.snapshot import decode_breakpoints, decode_snapshot
 
+MAX_PENDING_GC_EVENTS = 1024
+
 CONTRACT_ERROR_KINDS = set(ERROR_KINDS.values()) - {
     "compile_resource_exhausted",
     "host_error",
@@ -107,9 +109,10 @@ class VMHandle:
     def _drive(self) -> Result:
         while True:
             observed = self._engine._has_observations()
-            result = (
-                self._host.step_session() if observed else self._host.resume_session()
-            )
+            if self._result.paused or not observed:
+                result = self._host.resume_session()
+            else:
+                result = self._host.step_session()
             if result.status == 26:
                 self._result = result
                 self._engine._dispatch_result(result)
@@ -259,7 +262,6 @@ class SericiteEngine:
         self._module = WasmModule()
         self._root: weakref.ref[VMHandle] | None = None
         self._registry = VmRegistry()
-        self._pending_events = []
         self._observations: list[SericiteObservation] = []
         self._delivery_queue: list[SericiteEvent] = []
         self._in_observation = False
@@ -391,8 +393,14 @@ class SericiteEngine:
     def _dispatch_result(self, result: Result) -> None:
         for raw in result.events:
             event = self._registry.apply(raw)
-            self._pending_events.append(event)
             if event.kind == "vm.disposed" and event.data["reason"] == "gc":
+                if not self._has_observations():
+                    continue
+                if len(self._delivery_queue) >= MAX_PENDING_GC_EVENTS:
+                    self._delivery_queue.clear()
+                    for observation in list(self._observations):
+                        observation._fail("observation event queue overflow")
+                    continue
                 self._delivery_queue.append(event)
             else:
                 self._publish(event)
@@ -420,8 +428,3 @@ class SericiteEngine:
             child_count=record.child_count,
         )
         return snapshot
-
-    def _poll_events(self) -> list[SericiteEvent]:
-        events = self._pending_events
-        self._pending_events = []
-        return events

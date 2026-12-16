@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import unittest
 from dataclasses import FrozenInstanceError
+from unittest.mock import patch
 
 from sericite import (
     SericiteEngine,
@@ -211,6 +212,19 @@ class ObservationSessionTests(unittest.TestCase):
         self.assertEqual(third_events, [])
         first.close()
         second.close()
+
+    def test_gc_queue_overflow_fails_observers_instead_of_growing_history(self):
+        engine = SericiteEngine()
+        observation = engine.observe(lambda event: None)
+        root = engine.create_root("child = VM('x = 1')")
+        root.run()
+        with patch("sericite._api.MAX_PENDING_GC_EVENTS", 1):
+            del root
+            gc.collect()
+        self.assertTrue(observation.closed)
+        self.assertTrue(observation.failed)
+        self.assertEqual(observation.failure, "observation event queue overflow")
+        self.assertEqual(engine._delivery_queue, [])
 
     def test_observation_does_not_change_execution_work(self):
         source = "child = VM('x = 1\\nprint(x)')\nchild.run()\n"

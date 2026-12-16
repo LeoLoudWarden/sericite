@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import unittest
 
+from observation_helpers import capture_events
+
 from sericite import SericiteEngine, SericiteError
 
 
 class ObservationDisposalTests(unittest.TestCase):
     def test_snapshot_by_id_is_readonly_and_does_not_drive_the_target(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root("child = VM('x = 40\\nprint(x)')\n")
         root.run()
-        before = len(engine._pending_events)
+        before = len(events)
 
         snapshot = engine._snapshot(1)
         self.assertEqual(snapshot["state"], "ready")
@@ -24,7 +27,7 @@ class ObservationDisposalTests(unittest.TestCase):
         self.assertEqual(snapshot["child_count"], 0)
         snapshot["locals"]["x"] = 99
         self.assertEqual(engine._snapshot(1)["locals"], {})
-        self.assertEqual(len(engine._pending_events), before)
+        self.assertEqual(len(events), before)
 
         root_snapshot = engine._snapshot(0)
         self.assertEqual(root_snapshot["state"], "done")
@@ -44,22 +47,24 @@ class ObservationDisposalTests(unittest.TestCase):
 
     def test_waiting_snapshot_does_not_change_state(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root("child = VM('value = input()')\nchild.run()\n")
         root.run()
-        before = len(engine._pending_events)
+        before = len(events)
         snapshot = engine._snapshot(1)
         self.assertEqual(snapshot["state"], "waiting_input")
         self.assertIsNone(snapshot["error"])
-        self.assertEqual(len(engine._pending_events), before)
+        self.assertEqual(len(events), before)
         root.dispose()
 
     def test_explicit_dispose_is_idempotent_and_unregisters_before_notification(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root(
             "child = VM('x = 1')\nchild.dispose()\nchild.dispose()\n"
         )
         root.run()
-        child_events = [event for event in engine._pending_events if event.vm_id == 1]
+        child_events = [event for event in events if event.vm_id == 1]
         self.assertEqual(
             [(event.kind, event.data) for event in child_events[1:]],
             [
@@ -83,14 +88,13 @@ class ObservationDisposalTests(unittest.TestCase):
 
     def test_tree_disposal_notifies_descendants_before_ancestors(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root(
             "child = VM(\"grandchild = VM('x = 1')\")\nchild.run()\n"
         )
         root.run()
         root.dispose()
-        disposed = [
-            event for event in engine._pending_events if event.kind == "vm.disposed"
-        ]
+        disposed = [event for event in events if event.kind == "vm.disposed"]
         self.assertEqual([event.vm_id for event in disposed], [2, 1, 0])
         self.assertTrue(
             all(
@@ -100,7 +104,7 @@ class ObservationDisposalTests(unittest.TestCase):
         )
         transitions = [
             event
-            for event in engine._pending_events
+            for event in events
             if event.kind == "vm.state_changed" and event.data["reason"] == "dispose"
         ]
         self.assertEqual([event.vm_id for event in transitions], [2])
@@ -112,13 +116,14 @@ class ObservationDisposalTests(unittest.TestCase):
 
     def test_unrun_root_dispose_and_wasm_close_deliver_events_once(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root("x = 1\n")
         root.dispose()
         root.dispose()
         self.assertEqual(
             [
                 (event.kind, event.data)
-                for event in engine._pending_events
+                for event in events
                 if event.kind != "vm.created"
             ],
             [

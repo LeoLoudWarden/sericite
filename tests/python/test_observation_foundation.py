@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import unittest
 
+from observation_helpers import capture_events
+
 from sericite import SericiteEngine, SericiteError
 
 
@@ -26,11 +28,10 @@ class ObservationFoundationTests(unittest.TestCase):
 
     def test_nested_creation_uses_account_identity_and_parent_links(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root("child = VM('x = 1')\n")
         root.run()
-        events = [
-            event for event in engine._pending_events if event.kind == "vm.created"
-        ]
+        events = [event for event in events if event.kind == "vm.created"]
         self.assertEqual([event.kind for event in events], ["vm.created", "vm.created"])
         root_event, child_event = events
         self.assertEqual(
@@ -47,15 +48,14 @@ class ObservationFoundationTests(unittest.TestCase):
 
     def test_failed_nested_creation_does_not_register_a_child(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root("child = VM('x = (')\n")
         with self.assertRaises(SericiteError):
             root.run()
-        created = [
-            event for event in engine._pending_events if event.kind == "vm.created"
-        ]
+        created = [event for event in events if event.kind == "vm.created"]
         self.assertEqual(len(created), 1)
-        self.assertEqual(engine._pending_events[-1].kind, "vm.state_changed")
-        self.assertEqual(engine._pending_events[-1].data["new_state"], "error")
+        self.assertEqual(events[-1].kind, "vm.state_changed")
+        self.assertEqual(events[-1].data["new_state"], "error")
         self.assertEqual(set(engine._registry.records), {0})
         root.dispose()
 

@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import unittest
 
+from observation_helpers import capture_events
+
 from sericite import SericiteEngine, SericiteError
 
 
 class ObservationEventTests(unittest.TestCase):
     def test_breakpoint_resume_output_and_return_are_ordered(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         vm = engine.create_root("x = 1\nx += 1\nprint(x)\n")
         vm.add_breakpoint(2)
         self.assertEqual(vm.run(), "")
         self.assertEqual(vm.run(), "2\n")
 
-        events = engine._pending_events
         self.assertEqual(
             [event.kind for event in events],
             [
@@ -55,15 +57,15 @@ class ObservationEventTests(unittest.TestCase):
 
     def test_unbuffered_long_output_and_forwarding_belong_to_real_writers(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root("print('x' * 100)\n", buffer_output=False)
         self.assertEqual(root.run(), "")
-        output = next(
-            event for event in engine._pending_events if event.kind == "vm.output"
-        )
+        output = next(event for event in events if event.kind == "vm.output")
         self.assertEqual(output.data, {"text": "x" * 100 + "\n"})
         root.dispose()
 
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root(
             "def forward(text):\n"
             "    print(text, end='')\n"
@@ -73,7 +75,7 @@ class ObservationEventTests(unittest.TestCase):
         root.run()
         relevant = [
             (event.kind, event.vm_id, event.data)
-            for event in engine._pending_events
+            for event in events
             if event.kind != "vm.created"
         ]
         self.assertEqual(
@@ -97,6 +99,7 @@ class ObservationEventTests(unittest.TestCase):
 
     def test_output_is_committed_before_writer_failure(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root(
             "def writer(text):\n"
             "    raise 'failed'\n"
@@ -108,7 +111,7 @@ class ObservationEventTests(unittest.TestCase):
         self.assertEqual(caught.exception.kind, "raise_error")
         relevant = [
             (event.kind, event.vm_id, event.data)
-            for event in engine._pending_events
+            for event in events
             if event.kind != "vm.created"
         ]
         self.assertEqual(relevant[0], ("vm.output", 1, {"text": "committed\n"}))
@@ -141,18 +144,15 @@ class ObservationEventTests(unittest.TestCase):
 
     def test_input_exec_terminate_and_readonly_snapshot_transitions(self):
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root("print(input())\n")
         self.assertEqual(root.run(), "")
-        before = len(engine._pending_events)
+        before = len(events)
         root.snapshot()
-        self.assertEqual(len(engine._pending_events), before)
+        self.assertEqual(len(events), before)
         root.feed_input("hello")
         self.assertEqual(root.run(), "hello\n")
-        states = [
-            event.data
-            for event in engine._pending_events
-            if event.kind == "vm.state_changed"
-        ]
+        states = [event.data for event in events if event.kind == "vm.state_changed"]
         self.assertEqual(
             states,
             [
@@ -168,6 +168,7 @@ class ObservationEventTests(unittest.TestCase):
         root.dispose()
 
         engine = SericiteEngine()
+        events = capture_events(engine)
         root = engine.create_root(
             "child = VM('x = 1')\n"
             "child.snapshot()\n"
@@ -180,7 +181,7 @@ class ObservationEventTests(unittest.TestCase):
         root.run()
         states = [
             (event.vm_id, event.data)
-            for event in engine._pending_events
+            for event in events
             if event.kind == "vm.state_changed"
         ]
         self.assertEqual(
