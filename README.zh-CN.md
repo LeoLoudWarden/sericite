@@ -1,39 +1,49 @@
 # Sericite
 
-Sericite 是一门脚本语言及其执行引擎：**在语言内部创建廉价、可任意嵌套的隔离 VM，并由创建方观察、限制和销毁它们。**
+[![CI](https://github.com/LeoLoudWarden/sericite/actions/workflows/ci.yml/badge.svg)](https://github.com/LeoLoudWarden/sericite/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/sericite)](https://pypi.org/project/sericite/)
+[![Python](https://img.shields.io/pypi/pyversions/sericite)](https://pypi.org/project/sericite/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/LeoLoudWarden/sericite/blob/main/LICENSE)
 
-源码由自有 Rust 编译器生成寄存器指令，经 WASM 执行；Python 宿主通过 `wasmtime` 加载，不使用 PyO3，也不需要宿主 `exec`/`eval`。
+**Sericite** 是一门脚本语言及其执行引擎，围绕一个想法构建：**创建一个完全隔离、可以任意嵌套的 VM，应当是语言自身的一种廉价的第一类操作。**
 
-当前版本为 **0.24.0a0（Pre-Alpha）**，API 和 ABI 仍可能变化。
+语法借用 Python 的一个子集，但源码会被编译为 Sericite 自己的指令流执行——不经过 Python `exec`/`eval`。
+
+[English documentation](https://github.com/LeoLoudWarden/sericite/blob/main/README.md)
+
+## 状态
+
+1.0 之前的原型。引擎是 Python 参考实现（代号 **Sericite-PY**），零运行时依赖，需要 Python ≥ 3.12。API 与语义在 1.0 之前可能变化。
+
+> **安全提示。** Sericite 为隔离而设计，但当前原型与宿主同进程运行，未经正式安全审计。执行对抗性代码时，不要把 Sericite 当作**唯一**的隔离边界。引擎保证什么、不保证什么，见[安全模型](https://github.com/LeoLoudWarden/sericite/blob/main/docs/security.zh-CN.md)。
 
 ## 安装
-
-支持 Python 3.12 及更新版本：
 
 ```bash
 pip install sericite
 ```
 
-wheel 自带平台无关的 WASM 构件，运行时不需要 Rust 工具链。
+## 你的第一个隔离程序
 
-## 第一个隔离程序
+创建 `play.sericite`。新建的 VM 会查找一个在它创建前写入的文件，再把答案留在自己的工作区：
 
 ```python
-from sericite import SericiteEngine
+write_file("/before.txt", "already here")
 
-engine = SericiteEngine()
-vm = engine.create_root("""
-write_file('/before.txt', 'already here')
-child = VM('''
-print(path_exists('/before.txt'))
-print('42')
-''')
-print(child.run(), end='')
-print(read_file('/before.txt'))
+vm = VM("""
+print(path_exists("/before.txt"))
+write_file("/answer.txt", "42")
 """)
 
 print(vm.run(), end="")
-vm.dispose()
+workspace = vm.take_fs()
+print(workspace.read_file("/answer.txt"))
+```
+
+运行：
+
+```bash
+sericite play.sericite
 ```
 
 输出：
@@ -41,41 +51,69 @@ vm.dispose()
 ```text
 False
 42
-already here
 ```
 
-root 可以访问自己的文件，子 VM 默认得到空白工作区，不继承父级变量、文件或输入。需要另一个独立 root 时，创建另一个 `SericiteEngine`。
+## 不可信代码竞技场
 
-## 当前支持范围
+九份互不信任的程序参加排序比赛。正确的算法按指令数排名；偷答案、死循环和输出洪泛只会导致当前提交出局，裁判继续运行。
 
-- 自有编译器、寄存器 VM、任意精度整数、binary64、Unicode 文本和封闭容器方法；
-- 函数、闭包、record/schema、异常、f-string、模块和 addon；
-- 嵌套 VM、exec、虚拟输入输出、VFS 和增量 GC；
-- 单 root Python 引擎、宿主 addon、断点、单步、快照和有界观察会话。
+```bash
+git clone https://github.com/LeoLoudWarden/sericite.git
+cd sericite
+sericite demos/sorting-arena/arena.sericite
+```
 
-当前不提供 CLI、宿主 VFS 句柄、宿主 output/input 回调或其他语言宿主。不要把 Sericite 当作不可信代码的唯一 OS 隔离边界。
+输出节选（每次运行都会生成新的随机测试）：
+
+```text
+  RANK  CONTESTANT                  TOTAL INSTRUCTIONS
+  1     quicksort               15,383
+  ...
+  DQ    answer-thief            file_not_found
+  DQ    output-flood            resource_exhausted
+  DQ    infinite-loop           resource_exhausted
+  ...
+  The arena survived every submission. The scoreboard only counts correct code.
+```
+
+[它是怎么做到的](https://github.com/LeoLoudWarden/sericite/blob/main/demos/sorting-arena/README.zh-CN.md)
+
+## 了解更多
+
+| 下一步 | 中文 | English |
+|---|---|---|
+| 阅读在线手册 | [Sericite 手册](https://sericite.readthedocs.io/en/latest/zh-CN/) | [Sericite manual](https://sericite.readthedocs.io/en/latest/) |
+| 看更多完整应用 | [更多演示](https://github.com/LeoLoudWarden/sericite/blob/main/demos/README.zh-CN.md) | [More demos](https://github.com/LeoLoudWarden/sericite/blob/main/demos/README.md) |
+| 学习编写 Sericite 程序 | [Sericite 脚本手册](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/scripting/README.zh-CN.md) | [Sericite scripting manual](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/scripting/README.md) |
+| 从终端运行程序 | [Sericite 命令行手册](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/cli/README.zh-CN.md) | [Sericite CLI manual](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/cli/README.md) |
+| 嵌入 Python 应用 | [Sericite-PY 手册](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/host-python/README.zh-CN.md) | [Sericite-PY manual](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/host-python/README.md) |
 
 ## 文档
 
-- [文档索引](docs/README.zh-CN.md)
-- [脚本手册](docs/manual/scripting/README.zh-CN.md)
-- [Python 宿主手册](docs/manual/host-python/README.zh-CN.md)
-- [语言与资源规范](spec/README.zh-CN.md)
-- [架构说明](docs/architecture.zh-CN.md)与[安全模型](docs/security.zh-CN.md)
-- [从 0.23.1 迁移](docs/migration.zh-CN.md)
+| 中文 | English |
+|---|---|
+| [设计说明](https://github.com/LeoLoudWarden/sericite/blob/main/docs/design.zh-CN.md) | [Design notes](https://github.com/LeoLoudWarden/sericite/blob/main/docs/design.md) |
+| [先例与相关工作](https://github.com/LeoLoudWarden/sericite/blob/main/docs/prior-art.zh-CN.md) | [Prior art](https://github.com/LeoLoudWarden/sericite/blob/main/docs/prior-art.md) |
+| [架构说明](https://github.com/LeoLoudWarden/sericite/blob/main/docs/architecture.zh-CN.md) | [Architecture](https://github.com/LeoLoudWarden/sericite/blob/main/docs/architecture.md) |
+| [安全模型](https://github.com/LeoLoudWarden/sericite/blob/main/docs/security.zh-CN.md) | [Security model](https://github.com/LeoLoudWarden/sericite/blob/main/docs/security.md) |
+| [性能基准](https://github.com/LeoLoudWarden/sericite/tree/main/benchmarks) | [Benchmarks](https://github.com/LeoLoudWarden/sericite/tree/main/benchmarks) |
+| [构建手记](https://github.com/LeoLoudWarden/sericite/blob/main/docs/stages/README.zh-CN.md) | [Build journal](https://github.com/LeoLoudWarden/sericite/blob/main/docs/stages/README.md) |
+| [幕后](https://github.com/LeoLoudWarden/sericite/blob/main/docs/behind-the-scenes/README.zh-CN.md) | [Behind the scenes](https://github.com/LeoLoudWarden/sericite/blob/main/docs/behind-the-scenes/README.md) |
+| [AI 辅助开发](https://github.com/LeoLoudWarden/sericite/blob/main/docs/behind-the-scenes/ai-assisted-development.zh-CN.md) | [AI-assisted development](https://github.com/LeoLoudWarden/sericite/blob/main/docs/behind-the-scenes/ai-assisted-development.md) |
 
-## 构建与验证
+每篇文档的定位与读者指引集中在[文档索引](https://github.com/LeoLoudWarden/sericite/blob/main/docs/README.zh-CN.md)维护。
 
-```bash
-cargo test --workspace --locked
-python scripts/build_wasm.py
-uv run --locked python tests/python/smoke.py
-uv run --locked python -m unittest discover -s tests/python -p 'test_*.py'
-uv run --locked python conformance/run_conformance.py
-uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
-uv run --project docs/site --locked mkdocs build -f docs/site/mkdocs.yml --strict
-uv build --clear
-python scripts/check_distribution.py
-```
+## 路线图
 
-详细开发、文档和发布纪律见 `CONTRIBUTING.md`。
+- 更多列表/字典方法、字符串方法与易用性语法
+- 覆盖更多工作负载的性能基准
+- 规范化的语言规范与一致性测试套件，供未来引擎对照验证
+- 原生引擎评估
+
+## 名字由来
+
+Sericite 即绢云母，一种晶粒细小的云母：丝绢般的薄片层层叠置，而且绝缘。这个名字对应层叠、隔离与轻量。
+
+## 许可证
+
+[Apache-2.0](https://github.com/LeoLoudWarden/sericite/blob/main/LICENSE)——见 [NOTICE](https://github.com/LeoLoudWarden/sericite/blob/main/NOTICE)。

@@ -1,39 +1,49 @@
 # Sericite
 
-Sericite is a scripting language and execution engine built around **cheap, arbitrarily nested VM isolation inside the language itself**, with parent-controlled observation, limits, and disposal.
+[![CI](https://github.com/LeoLoudWarden/sericite/actions/workflows/ci.yml/badge.svg)](https://github.com/LeoLoudWarden/sericite/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/sericite)](https://pypi.org/project/sericite/)
+[![Python](https://img.shields.io/pypi/pyversions/sericite)](https://pypi.org/project/sericite/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/LeoLoudWarden/sericite/blob/main/LICENSE)
 
-Its Rust compiler emits register instructions executed through WASM. The Python host loads the artifact with `wasmtime`, without PyO3 or host `exec`/`eval`.
+**Sericite** is a scripting language and execution engine built around one idea: creating a fully isolated, arbitrarily nestable VM should be a cheap, first-class operation in the language itself.
 
-Current version: **0.24.0a0 (Pre-Alpha)**. APIs and the ABI may still change.
+Its syntax is a Python subset, but source code runs as Sericite's own instruction stream — never through Python `exec`/`eval`.
 
-## Installation
+[中文文档](https://github.com/LeoLoudWarden/sericite/blob/main/README.zh-CN.md)
 
-Python 3.12 or newer:
+## Status
+
+Pre-1.0 prototype. The engine is a Python reference implementation (codename **Sericite-PY**) with zero runtime dependencies; Python ≥ 3.12 is required. APIs and semantics may change before 1.0.
+
+> **Security note.** Sericite is designed for isolation, but the current prototype runs in the host process and has not been formally audited. Do not rely on it as the *only* boundary when executing adversarial code. See the [security model](https://github.com/LeoLoudWarden/sericite/blob/main/docs/security.md) for exactly what is and is not guaranteed.
+
+## Install
 
 ```bash
 pip install sericite
 ```
 
-The wheel includes a platform-independent WASM artifact, so no Rust toolchain is needed at runtime.
+## Your first isolated program
 
-## A first isolated program
+Create `play.sericite`. A fresh VM looks for a file written before it existed, then leaves an answer in its own workspace:
 
 ```python
-from sericite import SericiteEngine
+write_file("/before.txt", "already here")
 
-engine = SericiteEngine()
-vm = engine.create_root("""
-write_file('/before.txt', 'already here')
-child = VM('''
-print(path_exists('/before.txt'))
-print('42')
-''')
-print(child.run(), end='')
-print(read_file('/before.txt'))
+vm = VM("""
+print(path_exists("/before.txt"))
+write_file("/answer.txt", "42")
 """)
 
 print(vm.run(), end="")
-vm.dispose()
+workspace = vm.take_fs()
+print(workspace.read_file("/answer.txt"))
+```
+
+Run it:
+
+```bash
+sericite play.sericite
 ```
 
 Output:
@@ -41,41 +51,69 @@ Output:
 ```text
 False
 42
-already here
 ```
 
-The root can read its own files. A child starts with an empty workspace and does not inherit parent variables, files, or input. Create another `SericiteEngine` when another independent root is needed.
+## An arena for untrusted code
 
-## Supported surface
+Nine mutually untrusted programs enter a sorting tournament. Correct algorithms compete on instruction count; attempts to steal the answer, infinite loops, and output floods are disqualified without stopping the judge.
 
-- Owned compiler and register VM, arbitrary-precision integers, binary64, Unicode text, and closed container methods;
-- Functions, closures, records/schemas, exceptions, f-strings, modules, and addons;
-- Nested VMs, exec, virtual IO, VFS, and incremental GC;
-- Single-root Python engine, host addons, breakpoints, stepping, snapshots, and bounded observation.
+```bash
+git clone https://github.com/LeoLoudWarden/sericite.git
+cd sericite
+sericite demos/sorting-arena/arena.sericite
+```
 
-There is currently no CLI, host VFS handle, host output/input callback, or host for other languages. Do not use Sericite as the only OS-level boundary for adversarial code.
+An output excerpt (each run uses fresh random test cases):
+
+```text
+  RANK  CONTESTANT                  TOTAL INSTRUCTIONS
+  1     quicksort               15,383
+  ...
+  DQ    answer-thief            file_not_found
+  DQ    output-flood            resource_exhausted
+  DQ    infinite-loop           resource_exhausted
+  ...
+  The arena survived every submission. The scoreboard only counts correct code.
+```
+
+[How it works](https://github.com/LeoLoudWarden/sericite/blob/main/demos/sorting-arena/README.md)
+
+## Learn more
+
+| Next step | English | 中文 |
+|---|---|---|
+|Read the online manual | [Sericite manual](https://sericite.readthedocs.io/en/latest/) | [Sericite 手册](https://sericite.readthedocs.io/en/latest/zh-CN/) |
+| Explore more complete applications | [More demos](https://github.com/LeoLoudWarden/sericite/blob/main/demos/README.md) | [更多演示](https://github.com/LeoLoudWarden/sericite/blob/main/demos/README.zh-CN.md) |
+| Write Sericite programs | [Sericite scripting manual](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/scripting/README.md) | [Sericite 脚本手册](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/scripting/README.zh-CN.md) |
+| Run programs from a terminal | [Sericite CLI manual](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/cli/README.md) | [Sericite 命令行手册](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/cli/README.zh-CN.md) |
+| Embed Sericite in a Python application | [Sericite-PY manual](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/host-python/README.md) | [Sericite-PY 手册](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/host-python/README.zh-CN.md) |
 
 ## Documentation
 
-- [Documentation index](docs/README.md)
-- [Scripting manual](docs/manual/scripting/README.md)
-- [Python host manual](docs/manual/host-python/README.md)
-- [Language and resource specification](spec/README.zh-CN.md)
-- [Architecture](docs/architecture.md) and [security model](docs/security.md)
-- [Migrating from 0.23.1](docs/migration.md)
+| English | 中文 |
+|---|---|
+| [Design notes](https://github.com/LeoLoudWarden/sericite/blob/main/docs/design.md) | [设计说明](https://github.com/LeoLoudWarden/sericite/blob/main/docs/design.zh-CN.md) |
+| [Prior art](https://github.com/LeoLoudWarden/sericite/blob/main/docs/prior-art.md) | [先例与相关工作](https://github.com/LeoLoudWarden/sericite/blob/main/docs/prior-art.zh-CN.md) |
+| [Architecture](https://github.com/LeoLoudWarden/sericite/blob/main/docs/architecture.md) | [架构说明](https://github.com/LeoLoudWarden/sericite/blob/main/docs/architecture.zh-CN.md) |
+| [Security model](https://github.com/LeoLoudWarden/sericite/blob/main/docs/security.md) | [安全模型](https://github.com/LeoLoudWarden/sericite/blob/main/docs/security.zh-CN.md) |
+| [Benchmarks](https://github.com/LeoLoudWarden/sericite/tree/main/benchmarks) | [性能基准](https://github.com/LeoLoudWarden/sericite/tree/main/benchmarks) |
+| [Build journal](https://github.com/LeoLoudWarden/sericite/blob/main/docs/stages/README.md) | [构建手记](https://github.com/LeoLoudWarden/sericite/blob/main/docs/stages/README.zh-CN.md) |
+| [Behind the scenes](https://github.com/LeoLoudWarden/sericite/blob/main/docs/behind-the-scenes/README.md) | [幕后](https://github.com/LeoLoudWarden/sericite/blob/main/docs/behind-the-scenes/README.zh-CN.md) |
+| [AI-assisted development](https://github.com/LeoLoudWarden/sericite/blob/main/docs/behind-the-scenes/ai-assisted-development.md) | [AI 辅助开发](https://github.com/LeoLoudWarden/sericite/blob/main/docs/behind-the-scenes/ai-assisted-development.zh-CN.md) |
 
-## Build and verify
+What each document covers and whom it serves is maintained in the [documentation index](https://github.com/LeoLoudWarden/sericite/blob/main/docs/README.md).
 
-```bash
-cargo test --workspace --locked
-python scripts/build_wasm.py
-uv run --locked python tests/python/smoke.py
-uv run --locked python -m unittest discover -s tests/python -p 'test_*.py'
-uv run --locked python conformance/run_conformance.py
-uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
-uv run --project docs/site --locked mkdocs build -f docs/site/mkdocs.yml --strict
-uv build --clear
-python scripts/check_distribution.py
-```
+## Roadmap
 
-See `CONTRIBUTING.md` for development, documentation, and release discipline.
+- More list/dict methods, string methods, and additional ergonomic syntax
+- Broader performance benchmark coverage
+- A normative language spec and a conformance test suite for future engines
+- Evaluation of a native engine
+
+## The name
+
+Sericite (绢云母) is a fine-grained mica: thin silky scales that stack into sheets and insulate. The name reflects layering, isolation, and lightness.
+
+## License
+
+[Apache-2.0](https://github.com/LeoLoudWarden/sericite/blob/main/LICENSE) — see [NOTICE](https://github.com/LeoLoudWarden/sericite/blob/main/NOTICE).

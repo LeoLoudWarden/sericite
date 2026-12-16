@@ -1,69 +1,64 @@
 # 贡献指南
 
-## 环境
+English readers: this project's development workflow is currently documented in Chinese. An English version is planned.
 
-- Rust stable，目标 `wasm32-unknown-unknown`，配置见 `rust-toolchain.toml`。
-- Python ≥ 3.12，包管理使用 [uv](https://docs.astral.sh/)。
-- Python 宿主通过 `wasmtime` 加载同一份 WASM，不使用 PyO3；Rust 核心不引入第三方依赖。
+## 开发环境
+
+- Python ≥ 3.12，包管理用 [uv](https://docs.astral.sh/uv/)。
+- 引擎本体零第三方依赖；`demo` 的依赖在 `pyproject.toml` 的 `demo` extra 里。
 
 ## 验证
 
-修改核心或宿主后，按影响范围运行：
+修改引擎、编译器或脚本接口后，必须先运行回归套件：
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-python scripts/build_wasm.py
-uv run --locked ruff check .
-uv run --locked ruff format --check .
-uv run --locked python tests/python/smoke.py
-uv run --locked python -m unittest discover -s tests/python -p 'test_*.py'
-uv run --locked python conformance/run_conformance.py
-uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
+uv sync --extra demo
+uv run ruff check .
+uv run ruff format --check .
+uv run python -m unittest discover -s tests
 ```
 
-`conformance/run_conformance.py` 必须执行全部语义用例，不维护默认跳过清单。与 0.23.1 的可选差分需要显式提供旧版 checkout，不得成为主 CI 的依赖。
+lint 与格式检查由 CI 强制执行（ruff，配置见 `pyproject.toml`）。仓库采用 `src/` 布局，直接运行 `python -m unittest` 前需要先安装本项目（`uv sync` 会自动处理）。
 
-## 文档
+CI 只在 Ubuntu 上运行。CLI 测试的子进程统一使用 `-X utf8` 和显式 UTF-8 管道，避免依赖开发者终端的 locale；在 Windows 等其他系统本地验证时仍运行上述同一组命令，不维护单独的测试流程。
 
-说明性文档可以由 AI 起草，但入库前必须由作者人工通读和修改。
+## 发版
 
-- 中文文档使用 `.zh-CN.md`，英文文档使用 `.md`，同一文件不混排两种语言。
-- 同名中英文版在所在目录 README 并列收录，不要求正文互链。
-- 新增、删除、重命名、拆分文档或改变定位时，同步更新相应 README；上级索引只保留必要入口。
-- 正文只保留理解论述或完成任务所必需的链接，不写语言切换、返回索引、上下篇导航或一般性的“相关文档”。
-- `spec/` 定义必须做到什么；`docs/architecture` 描述当前实现；手册面向具体使用任务，不互相复制全文。
+1. 更新 `src/sericite/__init__.py` 的 `__version__`。
+2. 在 `CHANGELOG.md` 的 `[Unreleased]` 下新增 `## [X.Y.Z] - YYYY-MM-DD` 节。
+3. 新 minor 版本在 `SECURITY.md` 的支持版本表加一行（patch 版本不动）。
+4. 打 tag 并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`。
 
-修改手册或站点配置后，必须严格构建：
+`release.yml` 会先校验 tag 与 `__version__`、CHANGELOG 节、`SECURITY.md` 的 minor 行是否一致；任一项不符则构建失败，不会发布。
+
+## 设计纪律
+
+- 理念问题以 [`docs/design.zh-CN.md`](docs/design.zh-CN.md) 为准。改理念先改它，不要在别处另造表述。
+- 架构不变量见 [`docs/architecture.zh-CN.md`](docs/architecture.zh-CN.md)。新语法必须先过编译器白名单，禁止引入 `exec`/`eval`。
+- 不给引擎加网络/设备等内建能力；能力的正确形态是 FFI 授予。安全边界见 [`docs/security.zh-CN.md`](docs/security.zh-CN.md)。
+- 修改 CLI 命令、项目加载、addon 配置或退出码时，同步更新中英文 CLI 参考（[英文](docs/manual/cli/reference/01-cli.md)、[中文](docs/manual/cli/reference/01-cli.zh-CN.md)）与端到端测试。完整验证需安装 `demo` extra；离线 root-agent 测试不得依赖真实 API。
+
+## 文档流程
+
+本项目的说明性文档遵循一条规则：**AI 可以起草，入库前必须经作者人工打磨**。如果你提交的 PR 改动文档，请确保文本由人通读并修改过，而不是直接提交模型输出。
+
+文档语言规范：**中文文档统一使用 `.zh-CN.md` 后缀，英文文档统一使用 `.md` 后缀，同一文件内不混排两种语言**。同名文档的中英文版在所在目录的 README 中并列收录，不要求正文互链。例外：`CHANGELOG.md`、`SECURITY.md`、`CONTRIBUTING.md` 等受平台或社区约定固定文件名的文档，保留固定文件名，正文以中文书写，不拆分双语版本。
+
+文档入口与导航由所在目录的 README 统一维护。新增、删除、重命名、拆分文档或调整其定位时，应同步更新相应 README；上级索引只提供必要的目录入口，不重复维护同一份文档清单。
+
+正文只保留理解当前论述或完成当前任务所必需的链接，例如精确契约、安全边界、外部一手资料及必须查阅的其他文档。语言切换、返回索引、上下篇导航和一般性的"相关文档"链接不写入正文。保留的正文引用在相关文件变动时仍须检查。
+
+在线手册只发布 `docs/manual/`，跟随 `main` 更新，不与 PyPI 发版同步。站点构建是 `docs/site/` 下独立、非打包的 uv 项目，其 `uv.lock` 需要纳入版本控制；根项目的 `/uv.lock` 仍保持本地忽略。修改手册或站点配置后运行：
 
 ```bash
+uv sync --project docs/site --locked
 uv run --project docs/site --locked mkdocs build -f docs/site/mkdocs.yml --strict
 ```
 
-同时检查相对链接、双语页面配对和示例真实输出。
+需要人工检查页面时可运行 `uv run --project docs/site --locked mkdocs serve -f docs/site/mkdocs.yml`。该命令默认使用本地 8000 端口，可用 `-a` 指定其他端口，例如 `-a 127.0.0.1:1234`。文档构建依赖变化时，通过 `uv lock --project docs/site` 单独更新文档锁文件。
 
-## 构建与发布检查
+代码语言规范：**Python 源码与示例中的注释和 docstring 统一使用英文**。字符串内容（demo 提示词、测试夹具数据等）不是注释，语言按内容需要保留。
 
-```bash
-uv build --clear
-uvx twine check dist/*
-python scripts/check_distribution.py
-```
+## 提交信息
 
-wheel 必须是通用 Python wheel，WASM 与当前核心逐字节一致。sdist 同样携带构件，安装时不应需要 Rust。发布物不得包含旧参考实现、`.awb`、IDE/虚拟环境、缓存、施工清单、生成的 `target` 或其他本地产物。
-
-发布前还需：
-
-1. 确认 `src/sericite/__init__.py` 的版本、`CHANGELOG.md` 的对应章节和 tag 一致。
-2. 确认 `SECURITY.md` 包含对应 minor 支持行。
-3. 在支持的 Python 版本上分别安装 wheel 和 sdist，并执行 `tests/python/smoke.py` 与宿主测试。
-4. 确认文档严格构建和全量测试均通过。
-
-发布工作流只负责构建、校验和发布，不替代人工审查版本说明、安全边界和变更记录。
-
-## 提交与历史
-
-提交信息使用中文，一句话说明本提交做了什么。开发过程可以保留细粒度提交；合并 main 的节点必须是文档、测试、分发和安全边界完整的交付形态。
-
-禁止提交真实 `.env`、凭据、个人隐私、IDE 配置、虚拟环境、缓存或生成的二进制构建物。发现敏感信息时先停止发布并评估历史影响，不能用后续删除掩盖已经公开的秘密。
+使用中文，一句话说明这次提交做了什么，格式参考已有历史（如 `docs: 文档初始化——设计理念、语言参考与构建手记框架`）。

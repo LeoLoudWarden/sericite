@@ -1,70 +1,61 @@
-# Security model
+# Sericite Security Model
 
-This document describes Sericite's guarantees, host responsibilities, and known boundaries when running partially trusted scripts. The current release is Pre-Alpha and has not undergone a formal external security audit. Do not use the language layer as the only defense.
+This document describes Sericite's threat model: what the engine guarantees, what it does not, known limitations, and how to report security issues. **If you plan to run untrusted code with Sericite, read this document first.**
 
-## Threat model and responsibilities
+## 1. Threat model
 
-A typical host receives partially trusted Sericite source and needs to constrain its information access, effects, and resource consumption.
+The target scenario: a host program receives a **not-fully-trusted script** (e.g. LLM-generated code, user-submitted scripts), needs to execute it, but must not allow it to read or write host state, consume unbounded resources, or learn anything about the environment it runs in.
 
-Responsibility is split:
+Defense comes in two layers, and so does responsibility:
 
-- **Engine:** zero ambient capabilities, isolated execution, explicit grants, safe diagnostics, resource quotas, and lifecycle governance.
-- **Capability providers and host:** addons, observation sinks, seeded files, embedding configuration, and every host callback's internal safety and external effects.
+- **The engine is responsible for isolation itself holding** (section 2).
+- **The capability's implementer is responsible for the capability's safety**: if you grant a VM a function via FFI, whether that function is safe inside is on you. The engine's philosophy is to keep its kernel minimal, to reduce exploitable surface inside the language itself.
 
-Sericite has no built-in network, model service, or OS device access. A host must grant such capabilities explicitly and evaluate the resulting risk itself.
+## 2. What the engine guarantees
 
-## Engine guarantees
+By design promise (and covered by regression tests), a script inside a VM:
 
-Without the corresponding grant, a script cannot:
+- **cannot see** ungranted parent variables, parent files, host objects, or Python reflection entry points;
+- **cannot tell** how deeply it is nested; error and debug views contain only logical source locations and safe values — no host tracebacks or real paths leak through;
+- **cannot bypass** configured resource quotas: a child VM's consumption is charged to all its ancestors, and requesting unlimited quotas cannot remove a finite ancestor ceiling — structural resources always remain capped;
+- **cannot swallow its own quotas** — a `resource_exhausted` originating in the current VM is not catchable by script try/except. A parent can catch a resource error only from another, terminated VM; this cannot lift its own or an ancestor's limits;
+- **cannot catch internal errors** — `internal_error` is not catchable by scripts;
+- **cannot receive** raw host exceptions: a host exception outside the FFI contract kills the VM with the uncatchable `host_error` — the message carries only the host exception's type name, never its text, the script cannot catch it, and it cannot be used to probe host exception types. The full FFI exception contract is in the [addon callback failure contract](manual/host-python/reference/04-addons.md#callback-failure);
+- **cannot see** other layers' names: records/schemas carry no names; compile-time labels such as class names and annotation names are visible only in the error messages of the VM that defined them. A granted function reporting an error inside your VM does so under its granted name with structural descriptions — definition-side function names and type labels never appear.
 
-- read parent variables, files, input, or host objects;
-- gain capabilities through Python reflection, `exec`, `eval`, or host tracebacks;
-- reset finite ancestor work, cumulative allocation, output, or structural limits by creating descendants;
-- swallow `resource_exhausted` from itself or an ancestor and continue;
-- read definition-side private names through foreign errors, function labels, or module names;
-- pass host objects, functions, VM/VFS handles, or mutable host containers through FFI as ordinary data.
+Isolation holds on the premise of a single execution path: all VMs are driven by the same engine through one dispatch loop, and scripts cannot reach the host around the compiler's whitelist.
 
-Each VM has independent virtual IO, module environments, and a plain-text VFS with logical paths, not direct host disk access. A granted function retains its definition Home: granting a function grants access to that environment, not merely a callable name.
+## 3. What the engine does not guarantee
 
-## Resource governance
+Each of the following matters equally; evaluate them before use:
 
-Work, live heap, cumulative allocation, object count, value sizes, output, the VM tree, and workspaces use separate accounting dimensions. Descendant costs follow caller/home/ancestor routes, and a shared ancestor is charged once per operation.
+1. **The current engine is implemented in Python and runs in the host's process.** Implementation flaws in the engine or CPython itself could, in theory, break isolation. Sericite has not been through a formal external security audit — before 0.1.0 it only received internal and third-party adversarial review (section 4). **Against truly adversarial code, do not treat Sericite as your only isolation boundary**: production deployments should add an OS-level layer (separate process, container, etc.) around Sericite. Sericite's job is language-level behavioral constraint and resource governance.
+2. **Host callback execution time and memory are not metered.** FFI functions and observation sinks are trusted code; their CPU, memory, blocking, and external side effects are the host's own discipline. Pending host-side GC tombstones are likewise outside script execution accounts. A malicious or runaway host callback is outside quota coverage; keep observation sinks bounded and nonblocking, close them when finished, and `poll()` when delayed GC notifications are needed. The observation contract is in the [Python host observation reference](manual/host-python/reference/05-observation.md).
+3. **The cost model is approximate.** Memory accounting uses approximate byte counts and only ever increases (high-water mark); O(n) operations are charged to the instruction count at a discounted rate. It defends against *unbounded growth*, not exact measurement.
+4. **Default quotas are not safe values.** Defaults target development and debugging; tighten them explicitly when running untrusted code.
+5. **Granting a function also grants its definition-side state.** A granted sericite function retains, by reference, its defining world — module variables, closure cells, IO/VFS, and child-VM capabilities. Records passed through a granted call are also shared by reference, exposing their mutable payload, and captured VM handles convey their `terminate()`/`dispose()` authority. Grant only functions and state the child VM is allowed to observe or influence. Full grant semantics are in the [script VM addon-granting reference](manual/scripting/reference/06-vm.md#addon-granting); the charging model is in the [architecture notes](architecture.md) §5.4.
+6. **CLI Python addon configuration lives entirely outside the sandbox.** An automatically discovered `__addon__.py`, an `--addons` file, and their third-party dependencies all have full host privileges. Running a file entry trusts its adjacent configuration by default, while `-c`, stdin, and the REPL trust the current-working-directory configuration; inspect unfamiliar projects first and use `--no-addon` when configuration must not execute. Models and scripts must not choose configurations, and external paths require an explicit operator choice through `--addons`. The behavioral contract is in the [CLI addon-configuration reference](manual/cli/reference/01-cli.md#addon-configuration).
+7. **Unlimited quotas do not create unlimited physical resources.** Setting any field that supports `-1` to unlimited transfers the corresponding CPU, memory, or output responsibility to the trusted host or parent. Never grant unlimited quotas to untrusted code; add an OS-level resource boundary as well when appropriate.
+8. **Automatic VM collection guarantees eventual, not immediate, release.** An unreachable reference island that contains a cycle waits for Python GC, and a context awaiting collection still counts toward every relevant ancestor's `max_descendant_vms` limit. Use `dispose()` for deterministic release; the engine does not trigger a full-heap GC to evade a quota.
 
-Long operations prepay bounded slices: completed work is not refunded and unexecuted slices are not charged. Memory accounting measures logical managed-object capacity, not Rust allocator, Wasmtime, or process RSS. Platform memory still needs an independent limit.
+## 4. Review so far
 
-Defaults are for development, not untrusted workloads. `None` or script `-1` removes only a local cumulative ceiling; it cannot override a finite ancestor or imply infinite physical resources.
+Before 0.1.0 the prototype went through one round of adversarial security review (independent internal audit plus a third-party perspective), with the scenario set as "an LLM produces arbitrary malicious code executed via `sericite_exec`". Coverage: isolation escape (whitelist / dunder / attribute access), denial of service (unbounded resource growth, snapshot amplification, compounding via tree-shaped child-VM creation), information leak (FFI messages, error views, snapshot contents), compile-time attacks (recursion stack overflow, oversized source). All findings were fixed and pinned with regression tests.
 
-Observation does not retain unbounded history: events are discarded without observers, and at most 1024 GC events wait for delivery. Overflow fails observation sessions. Hosts should still call `poll()` promptly and keep sinks bounded and nonblocking.
+The 0.4.0 release (records and annotation contracts) received a follow-up differential review to the same standard, covering: closedness of attribute dispatch, cross-VM label leakage, quota accounting of contract checks, and host-internal information leaks. Its findings were fixed in 0.4.1 and pinned with regression tests (see CHANGELOG).
 
-## WASM and process boundaries
+For responsible disclosure, concrete attack payloads are not listed in public documents. If you need to evaluate whether a class of attack is covered, open an issue or ask privately (next section).
 
-The Rust core is compiled to WASM and loaded by Python `wasmtime`, without PyO3. WASM linear memory and the runtime add isolation, but the core, Wasmtime, and Python host remain in one process.
+## 5. Known semantic deviations
 
-Implementation defects in WASM, Rust, or Python can still break isolation. Run genuinely adversarial code behind a separate process, container, or another OS boundary, with external CPU, memory, file, and network restrictions.
+The engine has a list of known semantic deviations — behaviors that differ from intuition or from Python as deliberate prototype trade-offs. They are not security holes, but you should know them before writing programs that depend on exact semantics. The full list is in the "known boundaries" section of the [architecture notes](architecture.md).
 
-Wasmtime fuel is not Sericite's cost model. Sericite's own sliced accounting governs normal execution; platform limits are only an outer safety net.
+## 6. Reporting security issues
 
-## Host callbacks and ABI
+Please use GitHub's private vulnerability reporting (repository page → Security → Report a vulnerability) and do not disclose details publicly before a fix is released. Examples of what falls within the engine's responsibility are in [SECURITY.md](../SECURITY.md) at the repository root.
 
-Addon arguments and results use versioned encoding and deep copies in both directions, restricted to pure data. Callback CPU, memory, blocking, and side effects are outside VM quotas; hosts must implement their own timeouts, cancellation, and input validation.
+## 7. Usage advice
 
-An ordinary callback exception outside the contract becomes an uncatchable `host_error`, exposing only a restricted type name to script. `BaseException` propagates to the host. Callback reentry into the same engine is rejected.
-
-ABI decoders must not turn malformed responses into host memory access, but they remain an attack surface requiring continuous review. Do not expose real paths, credentials, host tracebacks, or other ungranted information through callback messages, logs, or sinks.
-
-## Debugging, observation, and disposal
-
-Snapshots contain independent safe data and no drivable VM handles. Observation callbacks may only close sessions and take read-only snapshots, not reenter the engine. Ordinary sink exceptions fail only that session; `BaseException` propagates to the host.
-
-`dispose` and GC execute neither script finalizers nor host callbacks. Explicit and unreachable disposal are incremental. Accounts cannot retire while shared resources remain alive.
-
-Automatic GC is a host runtime-policy decision. Threshold-based collection is off by default; hosts must drive it at safe points according to their workload and cannot rely on untrusted programs to cooperate.
-
-## Explicit current boundaries
-
-- The Python engine is single-root. Use another engine or process for an additional independent root.
-- Host VFS handles, host output/input callbacks, and a CLI are not provided and must not be inferred from old manuals.
-- Compilation can be metered and aborted but is not an externally resumable continuation.
-- These are design guarantees and tested behaviors, not a formal security proof.
-
-See the root `SECURITY.md` for supported versions and vulnerability reporting.
+- When running untrusted code, set quotas explicitly at every VM layer; do not rely on defaults.
+- Grant only the capabilities a script actually needs; validate inputs and bound resources inside the functions you grant.
+- Treat Sericite as the language layer of a defense-in-depth setup, not the only boundary.

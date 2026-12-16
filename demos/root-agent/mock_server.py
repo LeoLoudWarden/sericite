@@ -4,7 +4,7 @@ The fixed conversation covers workspace files, run(path), imports, fresh module
 loading, preserved failure artifacts, and a model-written child agent with an
 independent workspace.
 
-Run: uv run --extra demo demos/root-agent/mock_server.py (listens on 127.0.0.1:8399)
+Run: uv run python demos/root-agent/mock_server.py (listens on 127.0.0.1:8399)
 """
 
 from __future__ import annotations
