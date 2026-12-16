@@ -40,6 +40,21 @@ class PythonAddonTests(unittest.TestCase):
                 SericiteEngine().create_root("", addons={name: lambda: None})
             self.assertEqual(caught.exception.kind, "type_error")
 
+    def test_builtin_addon_name_can_be_imported_with_alias(self) -> None:
+        engine = SericiteEngine()
+        vm = engine.create_root(
+            "from __addon__ import len as host_len\nprint(host_len([1, 2, 3]))\n",
+            addons={"len": len},
+        )
+        self.assertEqual(vm.run(), "3\n")
+        vm.dispose()
+
+        with self.assertRaises(SericiteError) as caught:
+            SericiteEngine().create_root(
+                "from __addon__ import len\n", addons={"len": len}
+            )
+        self.assertEqual(caught.exception.kind, "syntax_error")
+
     def test_bound_vm_run_resumes_nested_host_calls(self) -> None:
         engine = SericiteEngine()
         source = (

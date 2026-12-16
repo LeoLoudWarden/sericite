@@ -2778,7 +2778,7 @@ impl Parser<'_, '_, '_, '_> {
                 return Err(Error::syntax("expected an addon export name"));
             }
             let exported = self.text(self.token()).to_owned();
-            if exported.starts_with("__") || !Self::target_name_allowed(&exported) {
+            if exported.starts_with("__") {
                 return Err(Error::syntax("invalid addon export name"));
             }
             self.advance();
@@ -2793,6 +2793,8 @@ impl Parser<'_, '_, '_, '_> {
                     return Err(Error::syntax("invalid addon import alias"));
                 }
                 self.advance();
+            } else if !Self::target_name_allowed(&local) {
+                return Err(Error::syntax("invalid addon import name"));
             }
             bindings.push((exported, local));
             if self.token().kind != TokenKind::Comma {

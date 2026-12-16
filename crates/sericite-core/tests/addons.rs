@@ -66,6 +66,21 @@ fn missing_export_and_invalid_addon_tables_fail_without_leaks() {
     }
 }
 
+#[test]
+fn builtin_named_script_addon_uses_alias_and_preserves_builtin_binding_rule() {
+    let view = execute(
+        "def measure(value):\n    return 3\nchild = VM(\"from __addon__ import len as host_len\\nprint(host_len([1, 2, 3]))\", addons={'len': measure})\nprint(child.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(view.stdout, b"3\n");
+
+    let error = execute(
+        "def measure(value):\n    return 3\nchild = VM('from __addon__ import len', addons={'len': measure})\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SyntaxError);
+}
+
 fn capture_program(max_work: Option<u64>) -> Result<SessionView, Error> {
     let source = "box = [None]\ndef capture(value):\n    box[0] = value\na = VM(\"from __addon__ import capture\\ndef f():\\n    return 1\\ncapture(f)\", addons={'capture': capture}, max_work=-1)\na.run()\nbefore_b = True\nb = VM(\"from __addon__ import f\\nprint(f())\", addons={'f': box[0]})\nprint(b.run(), end='')\n";
     let mut kernel = Kernel::new(ResourceLimits {

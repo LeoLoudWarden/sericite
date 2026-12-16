@@ -42,6 +42,11 @@
       "expected": {"state": "done", "stdout": "42\n"}
     },
     {
+      "name": "matrix_builtin_named_addon_imports_with_alias",
+      "source": "def measure(value):\n    return 3\nchild = VM('from __addon__ import len as host_len\\nprint(host_len([1, 2, 3]))', addons={'len': measure})\nprint(child.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "3\n"}
+    },
+    {
       "name": "matrix_foreign_arity_hides_definition_parameter_name",
       "source": "def value(secret_parameter):\n    return secret_parameter\nchild = VM('from __addon__ import value\\nvalue()', addons={'value': value})\nchild.run()\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "arity_error", "error_message_excludes": ["secret_parameter"]}
