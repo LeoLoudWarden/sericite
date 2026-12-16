@@ -99,7 +99,7 @@ raise
 | `attribute_error` | 模块、record、VM、VFS 或容器的成员不存在或不可访问 |
 | `contract_error` | record 构造、字段写入、注解或 `wrap()` 契约失败 |
 | `file_not_found` | 文件或目录源不存在 |
-| `file_exists` | 不覆盖操作的目标已存在，或 `make_dir()` 目标已存在 |
+| `file_exists` | 不覆盖操作的目标已存在（文件操作的目标为目录时报 `is_directory`），或 `make_dir()` 目标已存在 |
 | `is_directory` | 文件操作遇到目录 |
 | `not_directory` | 目录操作遇到文件，或中间路径段是文件 |
 | `file_limit_error` | 文件内建的文件数、单文件大小或文件存储约束拒绝变更 |

@@ -54,7 +54,7 @@ addon 不会直接注入脚本的全局命名空间。每个需要它的 Sericit
 `--addons` 同样适用于 `-c`、stdin 和 REPL：
 
 ```bash
-sericite --addons project/__addon__.py -c 'from __addon__ import double; print(double(21))'
+sericite --addons project/__addon__.py -c 'from __addon__ import double\nprint(double(21))'
 ```
 
 ## 禁用或替换自动配置

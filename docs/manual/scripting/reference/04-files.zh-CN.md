@@ -80,7 +80,8 @@ rename_file(old_path, new_path) -> None
 
 - 源不存在：`file_not_found`。
 - 源是目录：`is_directory`。
-- 目标已存在，无论文件或目录：`file_exists`，不覆盖。
+- 目标已存在且是文件：`file_exists`，不覆盖。
+- 目标是目录：`is_directory`。
 - 目标中间路径段是文件：`not_directory`。
 - 规范化后源与目标相同：目标已经存在，因此报 `file_exists`。
 

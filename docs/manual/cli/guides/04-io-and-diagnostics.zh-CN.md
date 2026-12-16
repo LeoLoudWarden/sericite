@@ -62,7 +62,7 @@ REPL 的命令输入与脚本 `input()` 共用 stdin。交互输入一条调用 
 入口程序每次 `print()` 都会立即写入并刷新 stdout，包括 `end=""` 的无换行输出。调用方可以在程序结束前收到输出，不必等待进程退出。
 
 ```bash
-sericite -c 'print("first", end=""); input(); print("second")'
+sericite -c 'print("first", end="")\ninput()\nprint("second")'
 ```
 
 输入一行数据之前，`first` 已经写出。

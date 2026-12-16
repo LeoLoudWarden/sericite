@@ -54,7 +54,7 @@ An addon is not injected directly into the script's global namespace. Every Seri
 `--addons` works the same way with `-c`, stdin, and the REPL:
 
 ```bash
-sericite --addons project/__addon__.py -c 'from __addon__ import double; print(double(21))'
+sericite --addons project/__addon__.py -c 'from __addon__ import double\nprint(double(21))'
 ```
 
 ## Disabling or replacing automatic configuration

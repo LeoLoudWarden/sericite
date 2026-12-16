@@ -80,7 +80,8 @@ Renames or moves a file and implicitly creates missing target parent directories
 
 - Source does not exist: `file_not_found`.
 - Source is a directory: `is_directory`.
-- Target already exists, whether file or directory: `file_exists`, no overwrite.
+- Target already exists as a file: `file_exists`, no overwrite.
+- Target is a directory: `is_directory`.
 - A target intermediate path segment is a file: `not_directory`.
 - After normalization the source and target are the same: the target already exists, so `file_exists` is raised.
 
