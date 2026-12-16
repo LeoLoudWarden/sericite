@@ -257,6 +257,32 @@ class CliTests(unittest.TestCase):
             '  File "/runtime.sericite", line 2, in inner\n',
         )
 
+    def test_import_syntax_diagnostics_use_module_location(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:
+            directory = Path(tmp)
+            self.write(directory, "util.sericite", "\n\nif True print(1)\n")
+            main = self.write(directory, "main.sericite", "\nimport util\n")
+            result = self.run_cli(main)
+            main_name = str(main)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr,
+            "/util.sericite:3:9: syntax_error: expected ':' after a block header\n"
+            "Traceback (most recent call last):\n"
+            f'  File "{main_name}", line 2, in <module>\n',
+        )
+
+    def test_entry_syntax_diagnostics_include_location_without_traceback(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:
+            main = self.write(Path(tmp), "main.sericite", "\n\nif True print(1)\n")
+            result = self.run_cli(main)
+            main_name = str(main)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr,
+            f"{main_name}:3:9: syntax_error: expected ':' after a block header\n",
+        )
+
     def test_repl_echoes_expressions_preserves_state_and_recovers(self):
         result = self.run_cli(
             stdin=(

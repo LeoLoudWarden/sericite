@@ -51,6 +51,8 @@ pub struct CompileSession<'a> {
     owner: AccountId,
     identity: CodeIdentity,
     metadata: ModuleMetadata,
+    error_line: u32,
+    error_offset: Option<usize>,
     limits: CompileLimits,
     work_used: u64,
     emitted_instructions: u64,
@@ -82,6 +84,8 @@ impl<'a> CompileSession<'a> {
             owner,
             identity,
             metadata: ModuleMetadata::default(),
+            error_line: 1,
+            error_offset: Some(0),
             limits,
             work_used: 0,
             emitted_instructions: 0,
@@ -119,6 +123,26 @@ impl<'a> CompileSession<'a> {
 
     pub(crate) fn set_metadata(&mut self, metadata: ModuleMetadata) {
         self.metadata = metadata;
+    }
+
+    fn note_error_position(&mut self, line: u32, offset: usize) {
+        self.error_line = line;
+        self.error_offset = Some(offset);
+    }
+
+    fn locate_error(&self, source: &str, error: Error) -> Error {
+        if error.kind != ErrorKind::SyntaxError {
+            return error;
+        }
+        let column = self.error_offset.map(|offset| {
+            let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
+            u32::try_from(source[line_start..offset].chars().count() + 1).unwrap_or(u32::MAX)
+        });
+        error.with_location(
+            self.metadata.logical_path().to_owned(),
+            Some(self.error_line),
+            column,
+        )
     }
 
     fn intern_diagnostic_label(&mut self, name: &str) -> Result<u32, Error> {
@@ -572,6 +596,7 @@ fn lex_region(
     let mut line: u32 = initial_line;
     let mut indents = vec![0];
     while position < bytes.len() {
+        session.note_error_position(line, position);
         if line_start {
             let line_offset = position;
             while bytes.get(position) == Some(&b' ') {
@@ -1167,6 +1192,8 @@ impl Parser<'_, '_, '_, '_> {
 
     fn advance(&mut self) {
         self.position += 1;
+        let token = self.token();
+        self.session.note_error_position(token.line, token.start);
     }
 
     fn allocate_node(&mut self, text_len: usize) -> Result<(), Error> {
@@ -3042,7 +3069,7 @@ impl Parser<'_, '_, '_, '_> {
         Ok(statements)
     }
 
-    fn parse(mut self) -> Result<(Vec<Statement>, usize), Error> {
+    fn parse(&mut self) -> Result<(Vec<Statement>, usize), Error> {
         let statements = self.parse_statements(TokenKind::End)?;
         Ok((statements, self.nodes))
     }
@@ -6991,8 +7018,8 @@ fn reserve_code(
 }
 
 fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<CompiledProgram, Error> {
-    let tokens = lex(source, session)?;
-    let (statements, nodes) = Parser {
+    let tokens = lex(source, session).map_err(|error| session.locate_error(source, error))?;
+    let mut parser = Parser {
         source,
         tokens: &tokens,
         position: 0,
@@ -7001,9 +7028,15 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         function_depth: 0,
         nodes: 0,
         session,
-    }
-    .parse()?;
-    let (code, receipts) = reserve_code(nodes, session)?;
+    };
+    let token = parser.token();
+    parser.session.note_error_position(token.line, token.start);
+    let (statements, nodes) = match parser.parse() {
+        Ok(parsed) => parsed,
+        Err(error) => return Err(parser.session.locate_error(source, error)),
+    };
+    let (code, receipts) =
+        reserve_code(nodes, session).map_err(|error| session.locate_error(source, error))?;
     let mut generator = CodeGenerator {
         session,
         code,
@@ -7022,7 +7055,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         statement_pending: false,
         error_scopes: Vec::new(),
     };
-    let generated = (|| {
+    let generated: Result<(), Error> = (|| {
         generator.predeclare_declarations(&statements)?;
         generator.predeclare_root_globals(&statements)?;
         generator.validate_declaration_order(&statements, &[])?;
@@ -7039,6 +7072,11 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         Ok(())
     })();
     if let Err(error) = generated {
+        if error.kind == ErrorKind::SyntaxError && generator.current_line != 0 {
+            generator.session.error_line = generator.current_line;
+            generator.session.error_offset = None;
+        }
+        let error = generator.session.locate_error(source, error);
         for value in generator.code.constants.drain(..) {
             generator.session.meter.release_value(value)?;
         }

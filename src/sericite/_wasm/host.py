@@ -44,6 +44,9 @@ class Result:
     frame_depth: int
     events: list[dict[str, Any]]
     host_call: bytes | None
+    error_filename: str | None
+    error_line: int | None
+    error_column: int | None
 
 
 class WasmModule:
@@ -147,6 +150,22 @@ class WasmHost:
                 )
             )
         )
+        error_filename = None
+        error_line = None
+        error_column = None
+        if status != 0:
+            filename_length = self.exports["sericite_error_filename_len"](self.store)
+            if filename_length:
+                filename_pointer = self.exports["sericite_error_filename_ptr"](
+                    self.store
+                )
+                error_filename = self.memory.read(
+                    self.store, filename_pointer, filename_pointer + filename_length
+                ).decode("utf-8")
+            line = self.exports["sericite_last_error_line"](self.store)
+            column = self.exports["sericite_last_error_column"](self.store)
+            error_line = line or None
+            error_column = column or None
         return Result(
             status=status,
             text=output,
@@ -165,6 +184,9 @@ class WasmHost:
             frame_depth=self.exports["sericite_last_frame_depth"](self.store),
             events=events,
             host_call=host_call,
+            error_filename=error_filename,
+            error_line=error_line,
+            error_column=error_column,
         )
 
     def parse(self, text: str, work: int, bits: int) -> Result:

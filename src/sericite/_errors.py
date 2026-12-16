@@ -32,14 +32,31 @@ ERROR_KINDS = {
 
 
 class SericiteError(Exception):
-    def __init__(self, message: str, *, kind: str = "runtime_error") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        kind: str = "runtime_error",
+        filename: str | None = None,
+        line: int | None = None,
+        column: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.kind = kind
         self.message = message
+        self.filename = filename
+        self.line = line
+        self.column = column
 
     @classmethod
     def from_result(cls, result: Any) -> SericiteError:
         kind = ERROR_KINDS.get(result.status)
         if kind is None:
             return cls(f"unknown Sericite ABI error status {result.status}")
-        return cls(result.text, kind=kind)
+        return cls(
+            result.text,
+            kind=kind,
+            filename=result.error_filename,
+            line=result.error_line,
+            column=result.error_column,
+        )

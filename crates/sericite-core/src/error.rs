@@ -140,10 +140,18 @@ pub struct ErrorFrame {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorLocation {
+    pub filename: String,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub kind: ErrorKind,
     pub message: &'static str,
     pub diagnostic: Option<DiagnosticData>,
+    location: Option<Box<ErrorLocation>>,
     pub account: Option<AccountId>,
     pub resource: Option<ResourceKind>,
     pub frames: Rc<Vec<ErrorFrame>>,
@@ -156,6 +164,7 @@ impl Error {
             kind,
             message,
             diagnostic: None,
+            location: None,
             account: None,
             resource: None,
             frames: Rc::new(Vec::new()),
@@ -168,6 +177,7 @@ impl Error {
             kind: ErrorKind::ResourceExhausted,
             message,
             diagnostic: None,
+            location: None,
             account: Some(account),
             resource: Some(resource),
             frames: Rc::new(Vec::new()),
@@ -184,6 +194,7 @@ impl Error {
             kind: ErrorKind::CompileResourceExhausted,
             message,
             diagnostic: None,
+            location: None,
             account: None,
             resource: Some(resource),
             frames: Rc::new(Vec::new()),
@@ -248,6 +259,36 @@ impl Error {
     pub fn with_diagnostic(mut self, text: String) -> Self {
         self.diagnostic = Some(DiagnosticData::new(text));
         self
+    }
+
+    pub fn with_location(
+        mut self,
+        filename: String,
+        line: Option<u32>,
+        column: Option<u32>,
+    ) -> Self {
+        self.location = Some(Box::new(ErrorLocation {
+            filename,
+            line,
+            column,
+        }));
+        self
+    }
+
+    pub fn filename(&self) -> Option<&str> {
+        self.location
+            .as_deref()
+            .map(|location| location.filename.as_str())
+    }
+
+    pub fn line(&self) -> Option<u32> {
+        self.location.as_deref().and_then(|location| location.line)
+    }
+
+    pub fn column(&self) -> Option<u32> {
+        self.location
+            .as_deref()
+            .and_then(|location| location.column)
     }
 
     pub fn internal(message: &'static str) -> Self {

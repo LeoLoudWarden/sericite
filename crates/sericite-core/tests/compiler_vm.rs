@@ -4,6 +4,7 @@ use sericite_core::compiler::CompileLimits;
 use sericite_core::error::{ErrorKind, ResourceKind};
 use sericite_core::isa::Instruction;
 use sericite_core::job::{Job, Progress};
+use sericite_core::module::ModuleMetadata;
 use sericite_core::vm::{BigIntAddJob, RegisterVm};
 
 fn dispose(kernel: &mut Kernel, vm: RegisterVm, program: sericite_core::compiler::CompiledProgram) {
@@ -12,6 +13,29 @@ fn dispose(kernel: &mut Kernel, vm: RegisterVm, program: sericite_core::compiler
     let mut meter = kernel.meter(route);
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();
+}
+
+#[test]
+fn syntax_errors_keep_the_compiled_module_location() {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let error = kernel
+        .compile_root_with_metadata(
+            root,
+            "\n\nif True print(1)\n",
+            ModuleMetadata::new(
+                "/pkg/mod.sericite".to_owned(),
+                "pkg.mod".to_owned(),
+                "pkg".to_owned(),
+            ),
+            CompileLimits::default(),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SyntaxError);
+    assert_eq!(error.filename(), Some("/pkg/mod.sericite"));
+    assert_eq!(error.line(), Some(3));
+    assert_eq!(error.column(), Some(9));
+    assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
 }
 
 #[test]

@@ -28,9 +28,18 @@ def _format_error(
         return source.location(mapped)
 
     last = frames[-1] if frames else None
-    filename, line = location(last, details.get("line"))
+    if isinstance(error.filename, str) and not error.filename.startswith("<sericite"):
+        filename, line = error.filename, error.line
+    elif error.line is not None:
+        mapped = max(1, error.line - line_offset)
+        filename, line = source.location(mapped)
+    else:
+        filename, line = location(last, details.get("line"))
     shown_line = "?" if line is None else line
-    lines = [f"{filename}:{shown_line}: {kind}: {message}"]
+    shown_column = (
+        f":{error.column}" if line is not None and error.column is not None else ""
+    )
+    lines = [f"{filename}:{shown_line}{shown_column}: {kind}: {message}"]
     if frames:
         lines.append("Traceback (most recent call last):")
         for frame in frames:

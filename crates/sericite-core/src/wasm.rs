@@ -28,6 +28,9 @@ static mut LAST_PAUSED: u32 = 0;
 static mut LAST_FAILED: u32 = 0;
 static mut LAST_TERMINATED: u32 = 0;
 static mut LAST_FRAME_DEPTH: u32 = 0;
+static mut LAST_ERROR_LINE: u32 = 0;
+static mut LAST_ERROR_COLUMN: u32 = 0;
+static mut ERROR_FILENAME: Vec<u8> = Vec::new();
 static mut HOST_SESSION: Option<HostSession> = None;
 static mut LAST_HANDLE: Option<Handle> = None;
 
@@ -148,6 +151,26 @@ pub extern "C" fn sericite_last_frame_depth() -> u32 {
     unsafe { std::ptr::addr_of!(LAST_FRAME_DEPTH).read() }
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_error_line() -> u32 {
+    unsafe { std::ptr::addr_of!(LAST_ERROR_LINE).read() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_error_column() -> u32 {
+    unsafe { std::ptr::addr_of!(LAST_ERROR_COLUMN).read() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_error_filename_ptr() -> *const u8 {
+    unsafe { (&*std::ptr::addr_of!(ERROR_FILENAME)).as_ptr() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_error_filename_len() -> u32 {
+    unsafe { (&*std::ptr::addr_of!(ERROR_FILENAME)).len() as u32 }
+}
+
 fn set_output_bytes(bytes: &[u8]) -> Result<(), Error> {
     let output = unsafe { &mut *std::ptr::addr_of_mut!(OUTPUT) };
     output.clear();
@@ -209,6 +232,15 @@ fn record_session(view: &SessionView) -> Result<(), Error> {
 
 fn fail(error: Error) -> u32 {
     let _ = set_output(error.text());
+    let filename = unsafe { &mut *std::ptr::addr_of_mut!(ERROR_FILENAME) };
+    filename.clear();
+    if let Some(path) = error.filename() {
+        filename.extend_from_slice(path.as_bytes());
+    }
+    unsafe {
+        std::ptr::addr_of_mut!(LAST_ERROR_LINE).write(error.line().unwrap_or(0));
+        std::ptr::addr_of_mut!(LAST_ERROR_COLUMN).write(error.column().unwrap_or(0));
+    }
     match error.kind {
         ErrorKind::ResourceExhausted => 1,
         ErrorKind::ConversionError => 2,
