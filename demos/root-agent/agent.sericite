@@ -1,0 +1,7 @@
+from agentkit import display
+from agentkit.runtime import run_agent
+
+display.config["verbose"] = "--verbose" in argv
+final = run_agent("/control/prompt_outer.txt", "开始吧")
+print()
+display.print_tagged("FINAL", "final", final)

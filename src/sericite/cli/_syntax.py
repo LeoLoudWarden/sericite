@@ -99,7 +99,9 @@ def _scan_from(
     while position < len(items) and items[position].string in {".", "..."}:
         level += 3 if items[position].string == "..." else 1
         position += 1
-    module, position = _dotted(items, position)
+    module = ""
+    if position < len(items) and items[position].string != "import":
+        module, position = _dotted(items, position)
     if position >= len(items) or items[position].string != "import":
         return None
     position += 1
