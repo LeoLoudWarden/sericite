@@ -88,6 +88,84 @@ class PublicSessionTests(unittest.TestCase):
         self.assertEqual(vm.run(), "workspace\nline\n")
         vm.dispose()
 
+    def test_host_surrogate_source_and_input_use_contract_errors(self) -> None:
+        engine = SericiteEngine()
+        for source in ("\ud800", 'x = "\ud800"'):
+            with (
+                self.subTest(source=source),
+                self.assertRaises(SericiteError) as caught,
+            ):
+                engine.create_root(source)
+            self.assertEqual(caught.exception.kind, "syntax_error")
+            self.assertEqual(
+                caught.exception.message, "source cannot be encoded as UTF-8"
+            )
+
+        vm = engine.create_root("")
+        with self.assertRaises(SericiteError) as caught:
+            vm.exec("\ud800")
+        self.assertEqual(caught.exception.kind, "syntax_error")
+        with self.assertRaises(SericiteError) as caught:
+            vm.feed_input("\ud800")
+        self.assertEqual(caught.exception.kind, "conversion_error")
+        vm.dispose()
+
+    def test_host_surrogate_writes_are_atomic(self) -> None:
+        vm = SericiteEngine().create_root("")
+        workspace = SericiteEngine().create_vfs()
+        for handle in (vm, workspace):
+            handle.write_file("/a.txt", "old")
+            for path, text in (
+                ("/a.txt", "\ud800"),
+                ("/missing.txt", "\ud800"),
+                ("/\ud800", "x"),
+            ):
+                with (
+                    self.subTest(path=path, text=text),
+                    self.assertRaises(SericiteError) as caught,
+                ):
+                    handle.write_file(path, text)
+                self.assertEqual(caught.exception.kind, "conversion_error")
+                self.assertEqual(handle.read_file("/a.txt"), "old")
+                self.assertFalse(handle.path_exists("/missing.txt"))
+            handle.dispose()
+
+    def test_root_text_encoding_failures_allow_retry(self) -> None:
+        operations = (
+            lambda engine: engine.create_root(entry_file="/\ud800"),
+            lambda engine: engine.create_root("", files={"/\ud800": "x"}),
+            lambda engine: engine.create_root("", files={"/a.txt": "\ud800"}),
+            lambda engine: engine.create_root("", argv=["\ud800"]),
+            lambda engine: engine.create_root("", inputs=["\ud800"]),
+            lambda engine: engine.create_root("", addons={"\ud800": lambda: None}),
+        )
+        for operation in operations:
+            with self.subTest(operation=operation):
+                engine = SericiteEngine()
+                with self.assertRaises(SericiteError) as caught:
+                    operation(engine)
+                self.assertEqual(caught.exception.kind, "conversion_error")
+                engine.create_root("").dispose()
+
+        vm = SericiteEngine().create_root(
+            "print(argv[0])\nprint(input())\n", argv=["🙂"], inputs=["绢"]
+        )
+        self.assertEqual(vm.run(), "🙂\n绢\n")
+        vm.dispose()
+
+    def test_root_text_encoding_failure_preserves_detached_vfs(self) -> None:
+        for keyword in ("argv", "inputs"):
+            with self.subTest(keyword=keyword):
+                engine = SericiteEngine()
+                workspace = engine.create_vfs()
+                with self.assertRaises(SericiteError) as caught:
+                    engine.create_root("", fs=workspace, **{keyword: ["\ud800"]})
+                self.assertEqual(caught.exception.kind, "conversion_error")
+                self.assertFalse(workspace.disposed)
+                vm = engine.create_root("", fs=workspace)
+                self.assertTrue(workspace.disposed)
+                vm.dispose()
+
     def test_configuration_validation(self) -> None:
         with self.assertRaises(TypeError):
             SericiteLimits(max_work=-1)

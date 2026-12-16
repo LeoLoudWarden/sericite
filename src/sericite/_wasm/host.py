@@ -6,10 +6,23 @@ from typing import Any
 
 from wasmtime import Engine, Instance, Module, Store
 
+from .._errors import SericiteError
 from .events import decode_events
 
 WASM = Path(__file__).resolve().with_name("artifacts") / "sericite_core.wasm"
 ABI_VERSION = 2
+
+
+def _encode_utf8(
+    text: str,
+    *,
+    kind: str = "conversion_error",
+    message: str = "text cannot be encoded as UTF-8",
+) -> bytes:
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise SericiteError(message, kind=kind) from None
 
 
 @dataclass(frozen=True)
@@ -56,8 +69,14 @@ class WasmHost:
             )
         self.memory = self.exports["memory"]
 
-    def _write_input(self, text: str) -> int:
-        encoded = text.encode("utf-8")
+    def _write_input(
+        self,
+        text: str,
+        *,
+        kind: str = "conversion_error",
+        message: str = "text cannot be encoded as UTF-8",
+    ) -> int:
+        encoded = _encode_utf8(text, kind=kind, message=message)
         input_pointer = self.exports["sericite_input_resize"](self.store, len(encoded))
         self.memory.write(self.store, encoded, input_pointer)
         return len(encoded)
@@ -76,14 +95,26 @@ class WasmHost:
         items = (files or {}).items()
         request = bytearray()
 
-        def append_text(text: str) -> None:
-            encoded = text.encode("utf-8")
+        def append_text(
+            text: str,
+            *,
+            kind: str = "conversion_error",
+            message: str = "text cannot be encoded as UTF-8",
+        ) -> None:
+            encoded = _encode_utf8(text, kind=kind, message=message)
             request.extend(len(encoded).to_bytes(4, "little"))
             request.extend(encoded)
 
-        append_text(program)
+        if source is not None:
+            append_text(
+                program,
+                kind="syntax_error",
+                message="source cannot be encoded as UTF-8",
+            )
+        else:
+            append_text(program, message="path cannot be encoded as UTF-8")
         for path, text in items:
-            append_text(path)
+            append_text(path, message="path cannot be encoded as UTF-8")
             append_text(text)
         request.extend(configuration)
         input_pointer = self.exports["sericite_input_resize"](self.store, len(request))
@@ -152,7 +183,11 @@ class WasmHost:
         bits: int,
         output: int,
     ) -> Result:
-        input_length = self._write_input(source)
+        input_length = self._write_input(
+            source,
+            kind="syntax_error",
+            message="source cannot be encoded as UTF-8",
+        )
         status = self.exports[export](
             self.store, input_length, compile_work, work, bits, output
         )
@@ -188,7 +223,11 @@ class WasmHost:
         else:
             if source is None:
                 raise ValueError("source is required without entry_file")
-            input_length = self._write_input(source)
+            input_length = self._write_input(
+                source,
+                kind="syntax_error",
+                message="source cannot be encoded as UTF-8",
+            )
             status = self.exports["sericite_session_open"](
                 self.store,
                 input_length,
@@ -218,6 +257,10 @@ class WasmHost:
         workspace: tuple[int, int] | None = None,
         argv: list[str] | None = None,
     ) -> Result:
+        for values in (argv, inputs):
+            if values is not None:
+                for value in values:
+                    _encode_utf8(value)
         configuration = bytearray()
 
         def append_u64(value: int) -> None:
@@ -264,8 +307,11 @@ class WasmHost:
             append_u64(limits[name])
         for name, callback_id in (host_addons or {}).items():
             append_u64(callback_id)
-            configuration.extend(len(name.encode("utf-8")).to_bytes(4, "little"))
-            configuration.extend(name.encode("utf-8"))
+            encoded = _encode_utf8(
+                name, message="addon name cannot be encoded as UTF-8"
+            )
+            append_u32(len(encoded))
+            configuration.extend(encoded)
         input_length, program_kind, file_count = self._write_workspace_request(
             source, entry_file, files, bytes(configuration)
         )
@@ -303,16 +349,22 @@ class WasmHost:
     def _write_text_list(self, values: list[str]) -> int:
         request = bytearray()
         for value in values:
-            encoded = value.encode("utf-8")
+            encoded = _encode_utf8(value)
             request.extend(len(encoded).to_bytes(4, "little"))
             request.extend(encoded)
         input_pointer = self.exports["sericite_input_resize"](self.store, len(request))
         self.memory.write(self.store, request, input_pointer)
         return len(request)
 
-    def _write_pair(self, first: str, second: str) -> tuple[int, int]:
-        first_bytes = first.encode("utf-8")
-        second_bytes = second.encode("utf-8")
+    def _write_pair(
+        self,
+        first: str,
+        second: str,
+        *,
+        second_message: str = "path cannot be encoded as UTF-8",
+    ) -> tuple[int, int]:
+        first_bytes = _encode_utf8(first, message="path cannot be encoded as UTF-8")
+        second_bytes = _encode_utf8(second, message=second_message)
         request = first_bytes + second_bytes
         input_pointer = self.exports["sericite_input_resize"](self.store, len(request))
         self.memory.write(self.store, request, input_pointer)
@@ -324,7 +376,11 @@ class WasmHost:
         return index, generation
 
     def exec(self, source: str) -> Result:
-        input_length = self._write_input(source)
+        input_length = self._write_input(
+            source,
+            kind="syntax_error",
+            message="source cannot be encoded as UTF-8",
+        )
         status = self.exports["sericite_session_exec"](self.store, input_length)
         return self._result(status)
 
@@ -382,7 +438,9 @@ class WasmHost:
 
     def write_file(self, handle: tuple[int, int], path: str, text: str) -> Result:
         index, generation = handle
-        path_length, text_length = self._write_pair(path, text)
+        path_length, text_length = self._write_pair(
+            path, text, second_message="text cannot be encoded as UTF-8"
+        )
         status = self.exports["sericite_session_vfs_write_file"](
             self.store, index, generation, path_length, text_length
         )
