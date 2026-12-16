@@ -1,129 +1,120 @@
 # Sericite Design Notes
 
-This document explains what Sericite is, why it exists, and where its design boundaries are drawn. For the language itself see the [scripting manual](manual/scripting/README.md); for the engine's internal structure and current implementation status see the [architecture notes](architecture.md) ([中文](architecture.zh-CN.md)).
+Sericite is a scripting language and its execution engine. This document explains the problem it solves, its core ideas, and how those ideas shape its concrete design.
 
-## 1. What Sericite is
+## 1. The cost spectrum of virtualization
 
-Sericite is a scripting language, together with its execution engine. Its syntax borrows a subset of Python (it reads like Python), but source code is compiled into Sericite's own instruction stream and executed instruction by instruction by the Sericite engine — never through the host's `exec`/`eval`. (The *host* is the program running the Sericite engine.)
+Establishing an isolated execution space inside an already-running system is nothing new. Existing approaches spread across a cost spectrum: hardware virtualization emulates a complete machine and hosts a guest operating system; containers partition resources and permissions inside the operating system; process isolation places each program in a minimal execution unit managed by the kernel. They offer different isolation strengths, but the costs of creation, scheduling, and data exchange are always present.
 
-The language exists for exactly one reason: **to create fully isolated runtime environments, at very low cost, within the language's own domain — and to nest them arbitrarily.**
+| Approach | Where isolation comes from | Main costs |
+|---|---|---|
+| Hardware virtualization | Emulates a complete machine and runs a full operating system in the guest | Large disk, memory, and startup overhead; heavy to create and destroy |
+| Containers | Namespaces, resource controls, and security policies provided by the OS kernel | Still must initialize a runtime environment; creation authority belongs to an external facility; cross-boundary data must be copied or serialized |
+| Processes | The OS's management of address spaces and system calls | Creation and switching cost more than user-space execution units; inter-process communication must cross a boundary; permission checks have difficulty understanding application-level semantics |
 
-Its worldview in one sentence: you live in a universe, and you can create another universe inside it; to the universe you create, you are its god — and the universe you live in may have its own god, but you can never know.
+From processes to threads and then to coroutines, execution systems have kept pushing finer-grained scheduling and more data movement into user space. Along this thread, the approaches in the table expose three kinds of cost:
 
-## 2. Why it is needed: the cost spectrum of virtualization
+- **Creation cost**: an isolated environment depends on an external execution facility, so every creation may pay initialization and scheduling overhead again.
+- **Communication cost**: when data crosses a process, container, or hardware boundary, it usually must be serialized, copied, and reassembled.
+- **Governance cost**: the kernel can see system calls but does not know what those calls mean in an application protocol, so permission control struggles to follow application-level semantics.
 
-"Carving out an isolated space inside a running system" is not new; existing solutions spread across a cost spectrum:
+Several languages and runtimes have already tried to provide isolated execution environments in user space; the problems each solves and the mechanisms each uses are covered in [Prior Art and Related Work](prior-art.md).
 
-- Hardware-level virtualization: emulate full hardware, install an OS, pay heavily in disk and memory.
-- Container-level virtualization: better, but still requires initializing a whole container environment.
-- Process-level isolation: relies on the OS to police each process's permissions.
+## 2. Turing completeness and transparent control
 
-Process-level isolation looks sufficient, but has two fundamental problems.
+Ideal virtualization is less complicated than it seems. It needs no special mechanism: a Turing-complete language environment alone can do it. Examples are everywhere: write a Lisp interpreter in some language, and the outer program gains full control over the inner execution; a real-world debugger works by the same principle — one program observes another's execution, reads its state, and decides its next step.
 
-**First, the process is too heavy a unit for the OS to govern.** Every IO or syscall a process makes presents the kernel with a very complex "menu". The kernel lacks the evidence to judge whether a given call is malicious, so it cannot police at fine granularity. The result: OS-level process policing is itself riddled with holes, and privilege escalation happens regularly.
+The executed program is nothing more than a string of lifeless symbols, and the symbols do nothing on their own; how they are interpreted is entirely the narrator's business. It is like how the characters in a story cannot kill the author, while the author can rewrite the story at will, kill a character, write surreal plots, and make whatever is said simply true. Turing completeness realizes exactly this structure: the narrator holds unlimited power over the symbols, and the symbols hold not a shred of power over it. Everything about the virtualized lies within such narration; the virtualization itself is complete.
 
-**Second, kernel-space solutions are not light enough, and history has long shown user space is cheaper.** Recall the evolution of concurrency: why threads when we had processes? Because creating processes is expensive, passing data between them is expensive, everything is expensive. Why coroutines when we had threads? Because thread switching still traps into the kernel, and when the internet brought thousands of concurrent tasks, that was still too expensive. Every step in this evolution goes the same way: **whatever can be solved in user space should not be pushed to the kernel; do not treat the OS — an overworked, hole-ridden butler — as an omnipotent nanny.**
+Note that this structure says nothing about acquiring information from the real world. To see why, consider anti-debugging: a program being debugged actively searches for evidence that it is running inside a virtual environment, for example:
 
-One more step in this direction is where Sericite sits: **virtualization implemented entirely in user space, inside the language itself.** Creating a child VM in Sericite should feel as cheap as creating a sub-table in Lua. Isolation no longer depends on emulating hardware, booting containers, or requesting processes — it is a built-in capability of the language runtime.
+1. reading the clock and finding that execution has stalled;
+2. initiating a network interaction and aborting when the secret handshake does not match;
+3. trying to virtualize one more level and finding that the infrastructure forbids it.
 
-You might ask: hasn't this been done? The honest answer is yes — once, almost exactly. Tcl has had safe interpreters as a language built-in since Tcl 7.5 (1996), descending from Borenstein and Rose's 1992 Safe-Tcl, built for "active email". A safe interpreter starts with zero capabilities; the master grants mediated capabilities back through aliases; safe interpreters can create their own children, forming a hierarchy. Isolation as a first-class, nestable language operation with explicit capability granting is a thirty-year-old validated mechanism, not a new speculation.
+These channels lie outside the model; in reality they are exactly how anomalies are detected. And the simulation itself need not be complete: network interaction can be intercepted, but faithfully imitating the entire internet is impossible — that involves cryptography and other non-computational problems, which is exactly the path legitimate-copy checks usually rely on.
 
-But Safe-Tcl stopped halfway: resource governance and a kill-key were promised in 1998, arrived only years later in partial form, and never became cross-layer quota accounting. Sericite's position in this lineage is precise: keep the validated core (zero capabilities by default, explicit granting, recursive nesting), and supply the missing half — the quota tree, and the child VM as an inspectable object (stepping, snapshots, termination). WASM runtimes, microVM sandboxes, gVisor, and Starlark each solve adjacent points on the cost spectrum; see [prior art and related work](prior-art.md) for the full comparison.
+Take virus analysis as an example: ideal virtualization provides a glass-box / petri-dish facility:
 
-Why insist on *arbitrary nesting* rather than one layer? Because the need for isolation is recursive: your program receives an untrusted script and runs it in isolation — and that script, once running, needs to execute code it obtained dynamically. Untrustworthiness in the real world is passed down layer by layer; the isolation mechanism should be able to follow it, not just guard the front gate.
+1. the experiment runs inside the dish, and every reaction can be observed, driven, and terminated;
+2. the information exchange between the sample in the dish and the outside of the petri dish can be intercepted and simulated — whether the simulation is correct is not guaranteed by this structure.
 
-## 3. Core ideas
+We call a process satisfying these two points **transparent control**.
 
-### 3.1 Minimal, lightweight, complete runtime isolation
+## 3. Making transparent control recursive
 
-A Sericite VM has no permissions by default. Built-in capabilities are deliberately compressed to very few:
+Imagine a language and call it **Dumb-Sericite**. Its concrete form does not matter, as long as it is Turing complete. In Dumb-Sericite we can write an interpreter A that executes and debugs Dumb-Sericite code B. B itself can also be an interpreter whose job is to execute and debug another piece of Dumb-Sericite code, C. This chain can nest further, level after level.
 
-- Basic input/output (each VM has its own virtual IO);
-- A purely in-memory virtual filesystem (text only; physically unable to touch the real disk);
-- Creating child VMs.
+The chain resembles the recursive tale "once there was a mountain, and on the mountain there was a temple." Every level can open the next level and become its all-powerful narrator, and every level believes it is alive — yet it too is only a story interpreted from lifeless symbols by a higher level.
 
-The virtual filesystem is the ceiling of built-in capability. Nothing more is given.
+One sentence captures this structure: you inhabit a universe and can create another universe inside the current one; to the universe you create, you are its god, and it can become the god of the next universe; your own universe may also have a god, who holds unlimited power over you — you are virtual, and you live inside its execution.
 
-### 3.2 Capabilities are granted, not built in
+What is the practical significance of all this? Inside an isolated environment, where does the means to isolate further come from? Most languages answer: nowhere. To get one more level of isolation, you must go back outside the environment and ask again.
 
-A VM is of course not limited to built-ins — but that goes down a different road: **capability granting (FFI)**. The host writes functions in the host language (Python, in the current reference implementation) and injects them into the VMs it creates; likewise, any VM can write functions in its own world and grant them to the next layer down. Capabilities travel along the creation chain, layer by layer, explicitly, defaulting to zero.
+But this is not inevitable. "An isolated environment cannot grow another isolated environment" was never a conclusion derived from theory — it is merely common sense accumulated from engineering habit. Because isolation has always been provided by external facilities, people have defaulted to assuming the inside of a language environment should work the same way: transparent control can only be sought from outside, never produced from within. Few have ever examined this default as a proposition.
 
-Why not build network access into the VM? Because that road ends in absurdity: build in HTTP, then what about raw TCP? UDP? Bluetooth, serial ports, optical drives, microphones, cameras? — there is no end to what would need adapting. And even if all of it were adapted, every VM would grow its own network logic, Bluetooth logic, device logic — which amounts to re-simulating an entire set of physical hardware inside the language, precisely betraying the "minimal and lightweight" foundation.
+Sericite asks: **can providing an isolated execution environment be realized within the language?** Dumb-Sericite answers affirmatively: with Turing completeness alone, intrinsic transparent control holds mathematically — no new hardware, kernel, or runtime facility is required; the whole tower of isolation is just programs interpreting programs.
 
-So capabilities like network access belong outside, injected via FFI, not built into the engine.
+Yet although the structure holds, in Dumb-Sericite every level is an interpreter interpreted by the level above, so the overhead multiplies level by level with depth. Stopping here yields only the familiar conclusion "theoretically possible, but not practical engineering." To push one step further requires another observation.
 
-This mechanism is already working in the prototype: the host injects Python functions into the root VM, and any VM can grant functions it defined with `def` (or granted functions it already holds) to the next layer. Across the host boundary, arguments and return values are deep-copied in both directions and restricted to pure data types — no shared mutable objects exist between VM and host. A host callback signals failure by raising a `SericiteError` with a contract kind; any host exception outside the contract terminates the VM with the uncatchable `host_error`. The full exception contract is in the [addon callback failure contract](manual/host-python/reference/04-addons.md#callback-failure).
+## 4. The control plane
 
-### 3.3 Division of security responsibility
+As noted, a Turing-complete system can realize many Turing-complete subsystems. We call these subsystems **virtual environments**. When one system runs multiple virtual environments, it does two kinds of work. One is executing the instructions inside an environment; the other is managing those execution activities: creating and registering environments, accepting requests to run, pause, inspect, and terminate, saving each environment's state, and accounting for resource consumption. The mechanism that performs the latter kind of work is called the **control plane**.
 
-This design splits security responsibility into two clearly bounded halves:
+Operating systems already exhibit this two-level distinction. Every process has an independent address space and execution context, and can run as if it owned a whole machine; yet the operating system does not duplicate a set of hardware for each process but carries them all with one set of scheduling and management mechanisms. A process's independence comes from its own context, not from exclusively owning a set of execution facilities. The same distinction is common at finer scales: every function call has its own stack frame, and user-space coroutines save the context needed for their own suspension and resumption, yet they all reuse the same execution mechanism. Execution contexts are independent; the execution facility that advances those contexts can be shared.
 
-- **The engine is responsible for isolation itself holding.** A child VM cannot read or write parent variables or files, cannot tell how deep it is nested, cannot reach host objects or reflection entry points, and cannot bypass resource quotas. That is Sericite's design promise.
-- **The capability's implementer is responsible for the capability's safety.** If you grant a VM a function via FFI, whether that function is safe inside is on you. The engine's philosophy is to keep the kernel minimal — at least not to bury landmines inside itself.
+Sericite observes: **recursive transparent control based on Turing completeness** can be realized through **the scheduling of a single control plane**. Dumb-Sericite collapses two things that should have been kept apart; the creative relationship between worlds can be recursive, while the execution facility carrying those worlds need not be.
 
-### 3.4 Structure crosses layers; names stay layer-local
+## 5. Core propositions
 
-The record/schema design (`class` defines a structural contract; dot member access) follows the same discipline as capability granting: **only structure crosses layers; names, capabilities, and state must each enter a layer through a door visible in that layer's own code.**
+Sericite's design rests on two propositions:
 
-Three corollaries:
+- **Proposition one: satisfy the mathematical properties of recursive transparent control, ensuring that it is no weaker than Dumb-Sericite in capability.**
+- **Proposition two: take a single control plane as the implementation approach, ensuring that it is stronger than Dumb-Sericite in efficiency.**
 
-**No nominal types.** Nominal identity is decided by a creation event, and in a world of nested layers and per-layer granting it collides with identity walls everywhere — is the parent VM's `Point` the same type as a child VM's identical `Point`? With structural semantics, schemas compare by field set and contracts, are comparable across layers by nature, and the question dissolves. This also preserves the invariant that sandbox output is enumerable pure data: names never pollute values.
+Proposition one sets the capability floor. A general-purpose language that provides recursive transparent control within itself must at least be able to express the structure Dumb-Sericite demonstrates: a program can create and transparently control a next-level environment of the same kind, and that next level holds exactly the same abilities. Sericite may change how this structure is implemented, but it must not weaken the creative relationship, the arbitrary nesting, or the downward control within it. This is the baseline every later design must preserve.
 
-**Labels are compile-time, scope-local diagnostics and never enter values.** A name is a lexical fact, not a fact about a value: once a value escapes the scope that defined it (returned from a factory, passed across VMs), it has no name at all. If values carried long-lived names, an error raised in a child layer would display a symbol that appears nowhere in the child's source — and since a child VM's error messages are data it can catch, that name becomes an information channel nobody explicitly opened. A name that travels with values will eventually be used as identity (comparison, dispatch, serialization), and nominal typing returns through the back door. So class names and annotation names live only at compile time, serve only error text, and are erased at scope exit. Each layer names things explicitly at its own entry points (`r2: T2 = make()`); naming is the receiver's local act, not an inheritance shipped with the goods.
+Proposition two sets the cost structure. What it eliminates is the interpretation overhead that Dumb-Sericite multiplies level by level with nesting depth: suppose an operation at the innermost level must pass through d levels of interpretation to reach the actual execution mechanism, and the i-th level interpreter, for each step of interpretation it completes, requires the level above to execute $c_i > 1$ steps; then the work this operation corresponds to at the outermost level contains the factor $c_1 c_2 ... c_d$. Adding one level amplifies the existing overhead once more; when the interpretation factors of the levels are close, the overhead grows exponentially with depth.
 
-**Granted functions respect the same boundary in their errors.** A granted function retains its full definition-side environment when executing in a child VM (that is the explicitly granted capability), but its error text uses only the granted name (the key in `addons={"f": ...}`) and structural descriptions — definition-side function names, type labels, and any local, closure, or module variable names involved in undefined-name errors never appear in the child layer. The name on the door is part of the door; the internal names of what is behind it are not.
+The creative relationship is recursive; the execution facility is not. Two corollaries follow:
 
-### 3.5 VMs are resources; handles are capability values
+- **Corollary one: recursive transparent control can be realized in user space.** A single control plane can be part of the language runtime and carry all levels inside an ordinary user process. When a program creates and governs a next-level environment, it need not request a process, container, or other external execution facility level by level.
+- **Corollary two: cross-level communication can use pass-by-reference.** Since all levels live in one execution system, crossing a level no longer automatically means crossing an address space or a serialization boundary. For values whose sharing the semantics allow, levels can pass references directly, with the language rules constraining their visibility, capabilities, and ownership.
 
-Ordinary containers, records, and functions are data; a VM context is a resource with a release commitment. Handles may be captured by closures, granted across layers, and may even form self-references or cross-VM cycles. This should not be prohibited, but the engine must eventually release unreachable reference islands instead of relying on untrusted code to follow a cleanup protocol.
+## 6. Design choices
 
-VM lifetime therefore has two mechanisms: Python GC automatically destroys a resource after its references become wholly unreachable, while `dispose()` gives well-behaved code deterministic, forced destruction. Even a hypothetical scope-cleanup syntax would only help cooperative code; it cannot provide resource safety against malicious code. Destruction does not execute target script code; otherwise collection itself would become an execution and re-entrancy entry point.
+The two propositions are not yet a language. A usable language also needs concrete capabilities such as user-defined objects, closures, and modules. Sericite's main design work is to fix the semantics and implementation of these capabilities under the core propositions' constraints, so that they fit into one structure of creation and control: language features may keep growing, but must not thereby violate the propositions' requirements.
 
-**Debug configuration belongs to the controller, not to the target's execution world.** Holding a VM handle includes the authority to inspect and control that VM. Breakpoints record the controller's debugging intent, so they have no target-specific count quota. Script-driven management still consumes the controller's own resources; this distinction does not remove the quotas governing actual target execution.
+The following are the basic design choices formed so far. They turn the propositions above into language rules and serve as the criteria for judging later extensions. These choices describe the relationships the language should maintain, not the implementation status of any particular engine. Implementations can be replaced and concrete mechanisms adjusted; for the current prototype's capabilities and limits, see the [architecture notes](architecture.md).
 
-### 3.6 VMs are execution sessions; VFSs are transferable workspaces
+### 6.1 Making creation and control a language rule
 
-**A VM isolates an execution session, not one `run()` call.** `run()`, `step()`, and repeated `exec()` deliveries all drive the same session: module-level variables, the loaded-module cache, virtual IO, granted-function environments, and cumulative execution budgets remain within it. Only creating another VM starts an independent session; `exec()` merely delivers more code to an existing session.
+A library can also provide an interpreter, but a library's constraints usually cover only calls that pass through it. As long as an execution entry point outside its management remains in the language, isolation, observation, and control will vary with the execution path: effective when entered through this path, possibly ineffective through another.
 
-**A VFS is workspace state that can outlive an execution session.** It stores files and directories, not another executing machine. Only the file tree moves: the module cache, virtual IO, local variables, and function homes remain with the original session. Files can cross the end of a session, but this does not mean they are written to the host disk or survive the host process.
+Sericite places the creation, execution, and control of a next-level environment in the language semantics. Whatever level an environment sits at, it follows the same set of rules and holds the same ability to create the next level. Levels can keep increasing, and the rules do not change with depth; the creative and controlling abilities present at the first level still hold at any lower level.
 
-**Handing over a VFS moves exclusive ownership rather than sharing access.** A VFS is attached to at most one VM at any time, preventing background writers outside ownership control. Creating a VM still creates a blank VFS by default, and a child VM does not implicitly inherit its parent's files. The first version allows a workspace to be taken only from a terminal session and then moved into another; explicit host configuration and inspection use a separate trusted management channel, not a shared channel between scripts.
+### 6.2 Carrying all levels with a single control plane
 
-**Resource constraints belong to VMs, not VFSs.** A VFS stores only the file tree and its size metadata; it holds no quotas, accounts, or resource-exhaustion state. A file-operation constraint rejecting a mutation is different from exhausting an execution budget: the former produces an ordinary, catchable `file_limit_error` from which the session can recover, while the latter retains the existing `resource_exhausted` boundary—a VM cannot rescue itself by catching its own exhaustion.
+Sericite preserves the recursion of the creative relationship without duplicating the execution facility along with it. Every environment has its own code, state, and execution context, while all environments are scheduled by one control plane. To the program, the next level is still an independent and controllable environment; to the execution engine, it is another execution context to carry.
 
-For the concrete creation and quota contracts, see the [script VM reference](manual/scripting/reference/06-vm.md); for workspace ownership and transfer, see the [VFS reference](manual/scripting/reference/07-vfs.md).
+Creating a next level is therefore primarily a matter of establishing its independent state, not of implementing or starting another interpreter. Operations such as running, pausing, inspecting, and terminating are likewise applied by the same mechanism at every level. Adding a level increases the execution contexts to be managed, not the number of execution systems.
 
-## 4. Sericite's relationship with LLMs
+How the control plane schedules internally and how it records resource consumption are implementation matters; see the [architecture notes](architecture.md).
 
-A common misreading must be corrected: **Sericite is not "a tool for LLMs".**
+### 6.3 Making constraints and observation cover all descendants
 
-The real relationship is this: LLM applications are Sericite's most direct and realistic current driver — when a system must dynamically face hundreds or thousands of generated scripts, all of which must run in isolation, "cheap, nestable isolation" goes from nice-to-have to hard requirement. Sericite was born of this era's demand.
+The constraints a next level receives can only be tightened, never loosened. The consumption of the next level and its descendants must remain visible to and constrained by every level on the creation chain; otherwise creating one more level would reset the budget, and the existing constraints would lose their meaning.
 
-But the relationship is one-directional: **the scenario chose Sericite; Sericite's design is not coupled to the scenario.** The Sericite engine does not know what an LLM is, has no LLM-related built-ins, and does not depend on any model service in any form; without the LLM scenario, the proposition of "cheap, nestable, user-space isolation" still stands. You can, at the application layer, hang the Sericite engine behind a tool like `sericite_exec` on some LLM service's tool list — the engine itself does not care how you use it.
+Observation and constraints cover the same range. An upper level can inspect a lower level's progress, state, and output without waiting for the lower level to report or cooperate; inspection of descendants likewise extends downward along the creative relationship. Governance always points downward; holding a lower-level environment does not grant the power to observe sibling or upper-level environments.
 
-## 5. Prototype vs. design: distinguishing "where we are going" from "where we are"
+Termination and cleanup must also explicitly account for descendants and must not leave environments that have left the creative relationship yet are still running.
 
-When reading this project, always separate two levels:
+### 6.4 Specifying what may cross a boundary
 
-- **Design**: the goals and boundaries described in sections 1–4 above. This is where the project is going.
-- **Prototype**: the code in the repository is the reference implementation (codename Sericite-PY), written in Python. It is a work-in-progress draft, meant to answer "once this design lands, what does the syntax and usage actually look like" — to fix the language's blueprint.
+Isolation does not require environments never to communicate, but what crosses a boundary and what power it carries must be explicit. External capabilities do not enter the next level by default; when needed, the party already holding the capability grants it explicitly. A grantor can only re-grant power it holds and cannot amplify power through granting. When judging the scope of a grant, one must also consider the states and effects the capability can actually reach, not just its surface name.
 
-So "the prototype is currently incomplete" and "whether the design holds" are two different things. Missing features will be added; the prototype's implementation limits (for example, it currently runs in the host's process) are the state of construction, not a retreat from the design.
+An upper level reading a lower level's state and output is downward governance. A lower level obtaining information about the upper environment requires explicit authorization. The two directions differ, and the former must not be taken as implicitly opening the latter.
 
-Cost likewise requires distinguishing the design goal from the prototype's current state: the claim in section 2 that "creating a child VM should be as cheap as creating a table" is a design goal and direction of effort; for the current Python prototype, initial measurements show that creating a child VM via `VM()` inside a script costs about 0.105 ms — the same order as spawning a thread, and one to two orders of magnitude below process creation. These figures are measurements of the current reference implementation in a specific environment, not performance guarantees. The full measurements and reproduction scripts are in the [architecture notes](architecture.md), section 6; any future engine rewrite must re-measure.
+When data crosses a level, one must also distinguish structure from internal names. The data shape, fields, and constraints agreed by both sides form structure; labels that serve only one environment's own context, such as variable names and internal type names, stay local. Once a field name becomes part of a public structure, it belongs to structure rather than remaining merely an internal label. The same structure can be renamed and reinterpreted after entering another level; its original internal context gains no cross-level meaning along with it.
 
-As for the future release form — whether the engine base stays in Python or migrates to another language to produce a standalone binary runtime (say, a `sericite` executable) — no conclusion for now. Preliminary judgment: Python as a base is not bad; even if a migration happens later, the functional shape stays roughly the same: Sericite's built-ins are few, and everything else is injected in cooperation with other languages. Either way, a complete prototype must exist as the blueprint before rebuilding it on another base.
-
-## 6. Why the name
-
-Sericite (绢云母) is the finest-grained member of the mica family: thin silky scales that stack into sheets, every sheet still a complete layer, and an insulator like every mica. The name states three of the language's design promises: layering, insulation, lightness.
-
-- **Layering**: sericite scales stack sheet upon sheet, and every sheet is still a complete layer. This mirrors the goal of nested virtualization.
-- **Insulation**: like every mica, sericite is an electrical insulator; layers do not conduct into each other. This mirrors the goal of isolation.
-- **Lightness**: the finest scales of the mica family — light and transparent. This mirrors the goals of "very low cost" and "imperceptible nesting".
-
-A note: the project was briefly named Mica/MicaLang. It was renamed after discovering the name was occupied multiple times over, including an actively developed commercial language publishing Docker images under the `micalang` namespace. The repository and package name is `sericite`.
-
-## 7. One-sentence summary
-
-Sericite borrows Python's syntax shell to do something Python cannot: **make "creating a fully isolated universe" an ordinary script statement, cheap enough to use casually, nestable layer upon layer, with layers unaware of each other.** It is a language whose central proposition is "user-space virtualization", not an accessory tool for LLMs — the LLM era merely made the problem it solves more conspicuous.
+For values whose sharing the semantics allow, levels can pass references directly rather than turning every exchange into a copy. Pass-by-reference reduces data movement; which states thereby become visible and which capabilities are thereby granted are still decided by the language rules and explicit authorization.

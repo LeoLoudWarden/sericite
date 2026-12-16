@@ -87,7 +87,7 @@ Anyone modifying the engine must preserve the following invariants (numbered for
 16.
   - a. Only structure crosses VMs: records/schemas carry no names, and schema equality compares the structure of field sets and contracts; class names, annotation names, and other labels are compile-time, scope-local diagnostic data that expires at scope exit.
   - b. Errors raised by foreign code (a CodeUnit whose `origin_vm` differs) in the current VM — attribute hints, parameter/return contracts, arity — must fall back to structural descriptions and the granted name; definition-side function names, type labels, and parameter names (replaced by positional indices) must not appear. Foreign `name_error` uses a generic undefined-name message without the definition-side local, closure, or module variable name;
-  - c. New value forms or cross-layer channels must likewise guarantee that names do not cross layers with values. Design rationale is in [design](design.md) §3.4; script-visible semantics in [records and schemas](manual/scripting/reference/01-language.md#records-and-schemas).
+  - c. New value forms or cross-layer channels must likewise guarantee that names do not cross layers with values. Design rationale is in [design](design.md) §6.4; script-visible semantics in [records and schemas](manual/scripting/reference/01-language.md#records-and-schemas).
 17.
   - a. The engine's VM index and permanent accounting structures must not own a `VMContext`; handles and execution environments retain it, and live descendants retain their ancestors' accounting chain through their routes.
   - b. An unreachable context is eventually unregistered by Python GC through a finalizer; self-references and cross-VM cycles must not become permanent leaks. Finalizers must not execute scripts, FFI, or output writers.
@@ -153,7 +153,7 @@ Quotas are defined by `SericiteLimits`; the field list and defaults are in the [
 - `dispose()` is another caller-only management operation: traversal, unregistration, and temporary-container costs are prepaid from the live subtree size, never charged to the target being destroyed. Internal nodes do not each update every ancestor during a cascade; the whole subtree is unregistered first, then external ancestor counts are refunded once.
 - Breakpoint addition, removal, and listing are also caller-only management: path validation, storage, and result construction charge only the controller's general accounts, never the target's execution accounts. Duplicate addition allocates no new entry. There is no target-specific count cap; table growth remains bounded by the controller's ordinary resource budgets, and hit lookup remains constant-time.
 - Calling an escaped function or native whose home has been disposed is rejected with `runtime_error`. A missing accounting ancestor instead means an internal invariant is broken and must raise an explicit `internal_error`; a missing node must never be treated as the end of a route.
-- A child VM created through a granted function is an empty world attached causally under its initiator, with quotas tightened elementwise across home and caller.
+- A child VM created through a granted function is an empty environment attached causally under its initiator, with quotas tightened elementwise across home and caller.
 
 ### 5.5 Checklist for new language features
 
