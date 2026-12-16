@@ -1,8 +1,8 @@
 # 资源与编译契约
 
-本文定义新实现的资源治理与编译归属。它继承 0.23.1 的隔离和因果责任原则，但重新制定资源维度、配额分类和字段名称。旧版 [`SericiteLimits`](../sericite-0.23.1/docs/manual/host-python/reference/01-engine-and-limits.zh-CN.md#sericitelimits) 只作历史参考，其字段和默认值不属于本契约。
+本文定义 Sericite 的资源治理、配额维度、编译归属和所有权规则。隔离与因果责任是语言级约束，具体宿主类型名和模块划分不属于本契约。
 
-本文定义目标不变量与已选定的治理结构；具体接口是否接入见[实现状态](status.zh-CN.md)，work 和字节公式见[成本模型](cost-v0.zh-CN.md)。
+work 和字节公式见[成本模型](cost-v0.zh-CN.md)，语言可观察行为见[语言语义](semantics.zh-CN.md)。
 
 ## 基本对象
 

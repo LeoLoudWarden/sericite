@@ -1,72 +1,58 @@
-# 语义基线
+# 语言语义
 
-本文规定新实现与 0.23.1 参考实现之间的**目标语义关系**。公开用法的详细参数、示例和错误清单由旧手册对应页面权威展开；本文固定继承范围，并展开有意改变的部分。差异的接受状态与逐项测试证据见[已接受语义差异](differences.zh-CN.md)，当前哪些能力已经接入见[实现状态](status.zh-CN.md)，不得用当前子集反推目标语言。
+本文定义 Sericite 脚本的可观察语言行为。它不因某个宿主、解析器或标准库的默认行为而隐含扩展；只有本文和相关规范明确给出的规则才属于语言契约。
 
-## 继承的公开语言
+## 值与封闭语言表面
 
-除后文明确重定义的项目外，以下行为全部继承：
+Sericite 使用 Python 风格语法，但不是 Python 的子集执行器。源码由 Sericite 自有编译器解析并生成寄存器指令，不经过宿主 `exec` 或 `eval`。
 
-| 范围 | 权威参考 | 继承内容 |
-|---|---|---|
-| 值与字面量 | [语言与模块](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#值与字面量) | 标量、容器、record、schema、函数、模块与句柄的类别和可变性 |
-| 运算与求值 | [运算与求值](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#运算与求值) | 运算分派、结果类别、优先级、求值顺序、真值、短路与结构比较 |
-| 赋值与控制流 | [赋值、索引与切片](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#赋值索引与切片)及后续章节 | 解构、切片、循环、推导式及其作用域 |
-| 函数 | [函数](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#函数) | 参数绑定、默认值、可变参数、词法作用域、闭包与装饰器 |
-| record 与 schema | [record 与 schema](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#record-与-schema) | 当前 `class` 语法、结构契约、宽度检查、诊断标签与跨层结构语义 |
-| 格式化 | [f-string 与格式化](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#f-string-与格式化) | 插值、转换符和格式说明符的语言表面 |
-| 模块与能力入口 | [模块与包](../sericite-0.23.1/docs/manual/scripting/reference/01-language.zh-CN.md#模块与包) | 解析、缓存、相对导入、`__addon__` 与失败恢复 |
-| 内建与值方法 | [通用内建](../sericite-0.23.1/docs/manual/scripting/reference/02-builtins.zh-CN.md)、[值类型方法](../sericite-0.23.1/docs/manual/scripting/reference/03-types.zh-CN.md) | 封闭接口集合、参数、返回、浅拷贝和错误规则 |
-| 文件与工作区 | [文件与目录](../sericite-0.23.1/docs/manual/scripting/reference/04-files.zh-CN.md)、[VFS](../sericite-0.23.1/docs/manual/scripting/reference/07-vfs.zh-CN.md) | 逻辑路径、纯文本工作区、排他移交与失败时所有权 |
-| 错误 | [错误与异常](../sericite-0.23.1/docs/manual/scripting/reference/05-errors.zh-CN.md) | 已有 kind、异常展开、可捕获性和跨 VM 脱敏原则 |
-| VM 会话 | [VM](../sericite-0.23.1/docs/manual/scripting/reference/06-vm.zh-CN.md) | 隔离、状态、驱动、断点、快照、终止、销毁与 addon 授予的公开行为 |
+值包括 `None`、布尔、任意精度整数、binary64 浮点、Unicode 字符串、list、tuple、dict、record、schema、函数、模块、VM 和 VFS 句柄。list、dict 和 record 的字段内容可变；tuple、字符串、数值和 schema 不可变。dict 只接受规定标量键并保留插入顺序，NaN 不能作为键。
 
-“继承”不等于复制旧实现。新引擎可以改变编译产物、对象表示、调度粒度和错误文本，只要不改变这里继承的可观察行为。
+语言支持封闭集合中的字面量、算术、比较、成员判断、赋值、下标与只读切片、条件表达式、if/while/for、break/continue/else、列表和字典推导式、函数、闭包、装饰器、try/except/else/finally、raise、f-string、模块和显式 addon 导入。未列入的 Python 语法、反射入口、动态属性和宿主对象行为不因语法相似而自动存在。
 
-## 重定义：数值与文本由 Sericite 定义
+求值顺序、短路、参数绑定、默认值求值时点、词法作用域、global/nonlocal、迭代视图、浅拷贝、结构相等和异常展开均按公开语言手册规定执行。`class` 在当前语言中定义运行期 schema；它只包含字段契约，不支持继承、方法或字段默认值。record/schema 跨 VM 时只携带结构，定义方内部名字和诊断标签不作为跨层身份。
 
-### 整数
+## 整数
 
-Sericite 整数是任意精度值，其实际大小受当前 VM 的整数值域限制。字面量和运行期转换都使用 Sericite 自有的十进制解析与渲染，不读取 CPython 的整数字符串阈值，也不建议脚本修改宿主配置。
+Sericite 整数是任意精度值，其实际大小受当前 VM 的整数值域限制。字面量和运行期转换都使用 Sericite 自有的十进制解析与渲染，不读取宿主整数转换阈值，也不要求修改宿主配置。
 
-- 整数字面量按语言词法规则解析；超过当前整数值域时产生 Sericite 定义的编译期资源错误。
-- `int(str)` 继承手册规定的十进制、可带符号和忽略两端空白的表面规则；无效文本报 `conversion_error`，结果超过当前值域报 `resource_exhausted`。
-- Python 未在手册中承诺的额外输入形式不自动进入 Sericite。
-- 整数转字符串的结果只由整数值和 Sericite 数值规范决定。
+- 整数字面量按语言词法规则解析；超过当前整数值域时产生编译期资源错误。
+- `int(str)` 接受十进制数字、可选符号和两端空白；无效文本报 `conversion_error`，结果超过当前值域报 `resource_exhausted`。
+- 下划线等宿主额外接受形式不属于本语言。
+- 整数转字符串只由整数值和 Sericite 数值规范决定。
 
-### 浮点
+## 浮点
 
-浮点值采用 IEEE 754 binary64。解析、舍入、NaN 规范化和文本渲染由 Sericite 规定，不能随 Python、Rust 标准库或宿主机 libm 静默漂移。
+浮点值采用 IEEE 754 binary64。解析、舍入、NaN 规范化和文本渲染由 Sericite 规定，不能随宿主浮点库静默漂移。
 
-- 十进制输入按 round-to-nearest/ties-to-even 转换；文本输出使用最短可逆十进制，定点/科学计数法边界与参考表面一致。
+- 十进制输入按 round-to-nearest/ties-to-even 转换；文本输出使用最短可逆十进制，定点和科学计数法边界由语言格式规则定义。
 - NaN 使用固定正 quiet NaN 位型，无穷使用标准位型，符号零在解析、运算、转换和渲染中保留。
-- 基本算术使用确定的 binary64 运算并规范化 NaN。整数指数幂使用逐位平方法，`±0.5` 指数使用平方根及可选倒数；其他非整数幂使用 Sericite 固定的 24 项对数/指数级数，不承诺逐位复刻 CPython 当前 libm，也不读取宿主 libm。
-- 浮点取模由 Sericite 自有算法定义，不调用宿主 `fmod`。
-- `int(float)` 向零截断，NaN/无穷报 `conversion_error`；`float(int)` 按 ties-to-even 舍入，超出浮点值域报 `conversion_error`。
+- 基本算术使用确定的 binary64 运算并规范化 NaN。整数指数幂使用逐位平方法，`±0.5` 指数使用平方根及可选倒数；其他非整数幂使用固定的 24 项对数/指数级数，不承诺逐位复刻任何宿主 libm。
+- 浮点取模由 Sericite 自有算法定义。
+- `int(float)` 向零截断，NaN 和无穷报 `conversion_error`；`float(int)` 按 ties-to-even 舍入，超出浮点值域报 `conversion_error`。
 - 混合整数/浮点比较按整数 mantissa 与浮点有理值精确比较，不先把大整数舍入。
 
 具体表示和工作公式见[成本模型](cost-v0.zh-CN.md)。
 
-### Unicode 与字符串
+## Unicode、字符串与名字
 
-字符串是由合法 Unicode 标量组成的文本，没有独立字节类型。新实现**不继承**旧版允许孤立代理的内部表示：`\uD800`、`\U0000D800` 等代理转义以及超过 `U+10FFFF` 的值直接产生 `syntax_error`，不先构造只能到输出时才失败的字符串。语言使用的 Unicode 数据表必须随引擎构件固定版本；标识符、空白、大小写或其他分类不得读取宿主正在使用的 Unicode 表。
+字符串由合法 Unicode 标量组成，没有独立字节类型。孤立代理和超过 `U+10FFFF` 的值不属于字符串值域；对应转义在编译期报 `syntax_error`，整数 `c` 格式化中的代理或越界值报 `conversion_error`。
 
-标识符使用随构件固定的 **Unicode 16.0.0 XID_Start/XID_Continue** 规则，并允许下划线起始。变量、函数、参数、字段和 addon 授予名共用这套规则。名字按原始码点拼写比较，不做 NFKC 或其他隐式归一化，因此预组合字符与组合序列可以是不同名字。范围表由 `scripts/generate_unicode_identifiers.py` 在指定版本下生成，版本不匹配时生成器拒绝运行。
+语言使用的 Unicode 数据表随引擎构件固定版本。标识符使用 **Unicode 16.0.0 XID_Start/XID_Continue**，并允许下划线起始；变量、函数、参数、字段和 addon 授予名共用该规则。名字按原始码点拼写比较，不做 NFKC 或其他隐式归一化。
 
-字符串的逻辑字符规则继承旧手册；输出和文件的 UTF-8 字节规则也继承。实现可以改变内部编码，但不能让索引、长度、比较和格式化随内部编码改变。单双引号与对应三引号均可使用；三引号允许多行文本，原始 CR、LF 和 CRLF 统一为 LF，反斜杠换行不产生字符。转义支持 `\\`、`\'`、`\"`、`\a`、`\b`、`\f`、`\v`、`\n`、`\r`、`\t`、`\xHH`、`\uHHHH`、`\UHHHHHHHH` 和一到三位八进制。未知转义与 `\N{...}` 名称转义不属于当前封闭集合，报 `syntax_error`。
+单双引号及对应三引号均可使用。三引号允许多行文本，原始 CR、LF 和 CRLF 统一为 LF，反斜杠换行不产生字符。转义集合为 `\\`、`\'`、`\"`、`\a`、`\b`、`\f`、`\v`、`\n`、`\r`、`\t`、`\xHH`、`\uHHHH`、`\UHHHHHHHH` 和一到三位八进制。未知转义与 `\N{...}` 名称转义报 `syntax_error`。
 
-### 哈希、顺序与键
+索引、长度、比较和格式化按逻辑字符定义；文件和输出的字节限制按 UTF-8 编码后的字节数计算。实现可以改变内部编码，但不能改变这些可观察规则。
 
-字典保留插入顺序，键白名单和结构相等规则不变。新实现使用自有哈希表与明确的哈希策略；哈希随机化不得改变字典顺序、渲染或脚本结果。相同操作序列的成本确定性要求见[成本模型](cost-v0.zh-CN.md)。
+## 哈希、比较与渲染
 
-容器深比较不扩大键白名单。NaN 在容器深比较中保持 `NaN != NaN`。当前 NaN dict 键直接报 `type_error`，明确不继承参考实现按对象身份命中的特例；是否进一步禁止所有 float 键或提供明确的浮点编码键，留待后续语言版本单独决定。
+dict 使用 Sericite 自有哈希表和明确的哈希策略。哈希不得改变插入顺序、渲染或脚本结果；相同操作序列的成本确定性按[成本模型](cost-v0.zh-CN.md)执行。
 
-### 共享引用与循环渲染
+容器深比较不扩大键白名单。NaN 在普通比较和容器深比较中保持 `NaN != NaN`；NaN dict 键直接报 `type_error`。其他数值等价键按语言相等规则处理，不因宿主对象身份增加特例。
 
-list、tuple、dict、record 和 schema 的渲染只跟踪当前祖先链：祖先链上再次出现同一对象时使用 `[...]`、`(...)`、`{...}`、`record(...)` 或 `schema(...)`，防止循环展开。无环共享引用在兄弟元素或同次 `print` 的不同参数中重复出现时，各位置独立完整展开。例如同一列表两次作为 `print` 参数输出为 `[1, 2] [1, 2]`，而不是 `[1, 2] [...]`。
+list、tuple、dict、record 和 schema 的渲染只跟踪当前祖先链：祖先链上再次出现同一对象时使用 `[...]`、`(...)`、`{...}`、`record(...)` 或 `schema(...)`，防止循环展开。无环共享引用在兄弟元素或同次 `print` 的不同参数中重复出现时，各位置独立完整展开。实际展开产生的输出和 work 仍受配额约束。
 
-这不继承参考实现按整次渲染保存全部已访问对象的行为。新规则让占位符专用于循环，避免把无环共享误报为循环；实际展开产生的输出和 work 仍受普通配额约束。
-
-## 重定义：错误是语言数据
+## 错误是语言数据
 
 错误以 Sericite 的 kind、逻辑源码位置和安全参数构造。脚本可见错误不得直接包含：
 
@@ -75,28 +61,16 @@ list、tuple、dict、record 和 schema 的渲染只跟踪当前祖先链：祖�
 - 要求修改宿主运行时才能执行的建议；
 - 当前层源码不可见的其他 VM 内部名字。
 
-除规范明确要求稳定的消息外，旧版错误文本不逐字冻结。新的大整数与编译资源错误必须有稳定、可操作的 Sericite 文本。
+`compile_resource_exhausted` 表示本次局部编译预算耗尽，不与调用方或祖先运行账户耗尽混同，可以由相应控制方处理。当前 VM 或其祖先的 `resource_exhausted` 不可由该 VM 捕获；`host_error` 和 `internal_error` 始终不可捕获。跨 VM 错误继续使用安全调用栈和名称脱敏规则。
 
-新实现增加独立的 `compile_resource_exhausted`，表示本次局部编译预算耗尽，不与调用方或祖先运行账户耗尽混同。它可以在相应控制方处理；当前 VM 或其祖先的 `resource_exhausted` 仍不可由该 VM 捕获，`host_error` 和 `internal_error` 始终不可捕获。跨 VM 错误继续遵守参考语义的安全栈和名称脱敏规则。
+除规范明确要求稳定的消息外，错误文本不是跨实现逐字兼容承诺。稳定错误必须使用 Sericite 可操作的说明，不能转述宿主内部实现建议。
 
-## 不继承的实现表面
+## VM、模块与能力边界
 
-以下内容不属于共享语义基线：
+每台 VM 默认获得独立输入、输出、模块环境和工作区，不隐式读取父级变量、文件、输入或宿主对象。能力通过显式 addon 授予；被授予函数保留定义 Home 的词法环境、模块、IO、VFS 和账户责任，调用时建立 caller/home/祖先联合路由。
 
-- Python `SericiteLimits` 的字段集合、`-1` 无限值写法和默认值；
-- `instruction_count` 同时表示指令与工作量的旧账法；
-- Python 对象大小估值、CPython AST、旧 opcode 和内部帧布局；
-- Python 宿主 API、CLI、观察回调和发布配置的函数签名；
-- 任何只能由 CPython 版本或配置解释的阈值与错误文本。
+模块和包使用逻辑路径、独立 globals 和成功缓存。导入失败不留下 Loaded 缓存；修复后可以重试。foreign 模块错误使用统一脱敏文本，不暴露定义 Home 的内部名字。
 
-这些项目需要新规范时，应在资源契约或后续宿主规范中重新定义，而不是从参考代码反推。
+VM 可以嵌套创建、运行、投递、单步、快照、设置断点、终止和销毁。配额只能收紧，后代消耗计入全部相关祖先。跨层观察不等于反向信息授权；上层读取下层状态不意味着下层可以读取上层环境。
 
-## 暂缓事项
-
-以下事项仍是目标层决定，不由当前实现顺便确定：
-
-- 以 `schema` 或其他关键字替代 `class`；
-- 新增数值转换参数、容器方法或语法；
-- 公开逻辑指令编码；
-- 编译缓存是否跨 VM 或跨引擎共享；
-- 新宿主语言 API 的最终名称与安装形态。
+详细生命周期、资源和所有权规则见[资源与编译契约](resources.zh-CN.md)。与 0.23.1 有意不同的兼容决定及证据见[语义差异](differences.zh-CN.md)。

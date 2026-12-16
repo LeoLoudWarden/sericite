@@ -646,6 +646,6 @@ SCE1 为每个事件分别编码并携带魔数，解码时逐事件校验，不
 
 自动回收使用独立 collect 路径，不伪造 `dispose` 状态迁移，`vm.disposed(reason="gc")` 保留回收前状态。root 的 Python finalizer 只关闭核心会话并入队纯数据 tombstone，不执行脚本或 sink；引擎不再强引用 root handle。通知在入队时取得单调序号并注销注册表，内部 poll 按序取出后清空队列，显式销毁不会产生重复 GC 通知。
 
-`engine.observe(sink)` 返回实验性 `SericiteObservation`，只接收注册后产生的事件，不回放历史。普通事实同步投递，GC tombstone 由 `poll()` 或后续安全引擎入口按序冲刷；关闭或故障会话立即停止后续及当前队列中的投递。每个 sink 得到独立的 `SericiteEvent` 与嵌套数据深拷贝。普通 `Exception` 以 `failed/closed/failure` 记录并只关闭对应会话，异常文本无法渲染时退化为类名；`BaseException` 向宿主传播。
+`engine.observe(sink)` 返回 `SericiteObservation`，只接收注册后产生的事件，不回放历史。无活跃观察会话时不保留事件历史；普通事实同步投递，GC tombstone 只在有观察会话时排队，并由 `poll()` 或后续安全引擎入口按序冲刷。待投递 GC 事件最多保留 1024 条，溢出时清空队列并以 `failed/closed/failure="observation event queue overflow"` 故障关闭观察会话，不允许借历史队列绕过内存配额。关闭或故障会话立即停止后续及当前队列中的投递。每个 sink 得到独立的 `SericiteEvent` 与嵌套数据深拷贝。普通 `Exception` 以 `failed/closed/failure` 记录并只关闭对应会话，异常文本无法渲染时退化为类名；`BaseException` 向宿主传播。
 
 观察回调中拒绝创建、驱动、喂输入、销毁、注册观察和 poll 等同一引擎重入，只允许 `close()` 与只读 `snapshot(vm_id)`。快照在目标注销或会话关闭后以 `runtime_error` 拒绝，非法 ID 以 `type_error` 拒绝。存在活动观察器时宿主逐片驱动，保证回调读取的是事件当时的现场；无观察器使用快速恢复路径，两种方式的脚本 work 一致。

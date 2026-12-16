@@ -1,8 +1,8 @@
-# 已接受语义差异
+# 与 0.23.1 的语义差异
 
-本文是 3.33.1 冻结的差异决策清单，服务需要判断“新旧行为不同是缺陷还是设计”的实现者与评审者。完整的数值、文本和资源规则仍由[语义基线](semantics.zh-CN.md)与[资源契约](resources.zh-CN.md)权威展开；本文只记录差异、接受决定和可执行证据。
+本文记录 Sericite 与 0.23.1 之间有意接受的兼容差异，服务需要判断“行为不同是缺陷还是设计”的实现者、评审者与迁移用户。完整的数值、文本和资源规则由[语言语义](semantics.zh-CN.md)与[资源契约](resources.zh-CN.md)权威展开；本文只记录差异及可执行证据。
 
-基线仍为 Sericite 0.23.1。下列差异均已接受，不再视为“新引擎尚未对齐 Python”的待办。这里的冻结属于当前 0.x 契约：以后仍可修改，但必须先有明确的设计决定，再同步修改本清单、规则正文和测试；不得因宿主库升级或某次差分失败而静默漂移。
+以下差异都是现行契约的一部分，不再视为对齐宿主行为的待办。以后修改必须先有明确的设计决定，再同步修改本清单、规则正文和测试；不得因宿主库升级或某次差分失败而静默漂移。
 
 ## 脚本语义差异
 
@@ -25,7 +25,7 @@
 
 **接受的新行为。** 字面量和 `int(str)` 使用 Sericite 自有算法。值域只受当前有效 `max_integer_bits` 等 Sericite 限制约束，不读取宿主阈值，不暴露宿主配置建议。6000 位整数在允许 20000 位值域时可以编译、转换和渲染。
 
-规则见[语义基线—整数](semantics.zh-CN.md#整数)。
+规则见[语言语义—整数](semantics.zh-CN.md#整数)。
 
 ### D02：十进制输入采用封闭语法
 
@@ -33,7 +33,7 @@
 
 **接受的新行为。** `int(str)` 只接受规范定义的十进制、可选符号和两端空白；下划线等额外形式报 `conversion_error`。参考实现碰巧接受的 Python 输入语法不自动进入 Sericite。
 
-规则见[语义基线—整数](semantics.zh-CN.md#整数)。
+规则见[语言语义—整数](semantics.zh-CN.md#整数)。
 
 ### D03：编译资源错误独立分类
 
@@ -41,7 +41,7 @@
 
 **接受的新行为。** 每次编译有独立 CompileSession。局部编译预算耗尽使用 `compile_resource_exhausted`；调用方或祖先运行账户耗尽使用 `resource_exhausted`。两者可以分别测试和处理，错误文本由 Sericite 构造。
 
-规则见[语义基线—错误](semantics.zh-CN.md#重定义错误是语言数据)与[资源契约—编译配额](resources.zh-CN.md#编译配额)。
+规则见[语言语义—错误](semantics.zh-CN.md#错误是语言数据)与[资源契约—编译配额](resources.zh-CN.md#编译配额)。
 
 ### D04：合法 Unicode 标量与封闭转义集合
 
@@ -49,7 +49,7 @@
 
 **接受的新行为。** 字符串由合法 Unicode 标量组成。孤立代理和超过 `U+10FFFF` 的转义在编译期报 `syntax_error`；未列入封闭集合的转义同样拒绝。整数 `c` 格式化不能把代理或越界值转成文本，报 `conversion_error`。命名字符转义与未知转义不因 CPython 支持而被继承。
 
-规则见[语义基线—Unicode 与字符串](semantics.zh-CN.md#unicode-与字符串)。Rust 的非法字面量和 `c` 值域边界另由 `strings::invalid_literals_are_syntax_errors_without_leaks`、`character_format_rejects_surrogates_and_out_of_range_values` 覆盖。
+规则见[语言语义—Unicode 与字符串](semantics.zh-CN.md#unicode-与字符串)。Rust 的非法字面量和 `c` 值域边界另由 `strings::invalid_literals_are_syntax_errors_without_leaks`、`character_format_rejects_surrogates_and_out_of_range_values` 覆盖。
 
 ### D05：固定 XID 表且名字不做 NFKC 归一化
 
@@ -57,7 +57,7 @@
 
 **接受的新行为。** 标识符使用构件固定的 Unicode 16.0.0 XID_Start/XID_Continue 规则，并允许下划线起始；名字按原始码点拼写比较，不做隐式归一化。上述两种拼写可以同时存在并保存不同值。
 
-规则见[语义基线—Unicode 与字符串](semantics.zh-CN.md#unicode-与字符串)。固定表生成与范围样本另由 `scripts/generate_unicode_identifiers.py` 和 `unicode_identifiers` 测试覆盖。
+规则见[语言语义—Unicode 与字符串](semantics.zh-CN.md#unicode-与字符串)。固定表生成与范围样本另由 `scripts/generate_unicode_identifiers.py` 和 `unicode_identifiers` 测试覆盖。
 
 ### D06：NaN 不能作为 dict 键
 
@@ -65,7 +65,7 @@
 
 **接受的新行为。** NaN 作为 dict 键时直接报 `type_error`，消息为 `NaN dict keys are not allowed`。这不改变 NaN 的普通比较和容器深比较：`NaN != NaN` 仍成立。是否允许其他 float 键不受本条影响。
 
-规则见[语义基线—哈希、顺序与键](semantics.zh-CN.md#哈希顺序与键)。
+规则见[语言语义—哈希、顺序与键](semantics.zh-CN.md#哈希顺序与键)。
 
 ### D07：渲染只压缩祖先链循环
 
@@ -73,7 +73,7 @@
 
 **接受的新行为。** 渲染只跟踪当前祖先链。真正的循环使用占位符；无环共享引用在每个位置独立展开。例如同一 `[1, 2]` 作为两个参数输出为 `[1, 2] [1, 2]`，嵌套两次也分别完整展开。展开产生的实际 work 和输出仍受配额约束。
 
-规则见[语义基线—共享引用与循环渲染](semantics.zh-CN.md#共享引用与循环渲染)。
+规则见[语言语义—共享引用与循环渲染](semantics.zh-CN.md#共享引用与循环渲染)。
 
 ### D08：非整数浮点幂使用自有确定算法
 
@@ -86,7 +86,7 @@
 2.0 ** -0.3 -> 0.8122523963562357
 ```
 
-这些值是当前自有算法的 golden tests，不是对任意浮点幂正确舍入到最后一位的承诺。规则见[语义基线—浮点](semantics.zh-CN.md#浮点)。
+这些值是当前自有算法的 golden tests，不是对任意浮点幂正确舍入到最后一位的承诺。规则见[语言语义—浮点](semantics.zh-CN.md#浮点)。
 
 ## 实现与宿主表面的非继承项
 

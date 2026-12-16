@@ -8,13 +8,13 @@ Sericite is a scripting language and execution engine built around cheap, arbitr
 
 This `develop` workspace contains the experimental, self-owned 0.x implementation. It is not a stable release and is not ready to replace the Python reference engine. The root builds the Rust core, WASM, and an experimental Python distribution, not a stable release.
 
-The owned core now covers compilation, register execution, functions and exceptions, containers, nested VMs, virtual IO, VFS, incremental GC, and persistent host sessions. The 3.33 semantic evidence pass is complete: 39 public topics have a coverage matrix, 354 shared cases run on both engines, all 13 governance scenarios map to executable tests, and deterministic differential and per-budget adversarial checks are in place. This is not a release-readiness claim; see the [current implementation status](spec/status.zh-CN.md) for exact interfaces and remaining host gaps. The detailed working specifications are currently maintained in Chinese.
+The owned core now covers compilation, register execution, functions and exceptions, containers, nested VMs, virtual IO, VFS, incremental GC, and persistent host sessions. The 3.33 semantic evidence pass is complete: 39 public topics have a coverage matrix, 354 shared cases run on both engines, all 13 governance scenarios map to executable tests, and deterministic differential and per-budget adversarial checks are in place. This is not a release-readiness claim; see the [language and resource specification](spec/README.zh-CN.md) and the host manual for the supported interfaces. The detailed working specifications are currently maintained in Chinese.
 
 The reference directory remains unchanged by new engine development. Intentional differences from host-dependent Python behavior must be explicit specification decisions, not implementation drift.
 
 ## Documentation
 
-- [Current implementation status](spec/status.zh-CN.md): available subsystems, VM/VFS interface matrices, and major gaps.
+- [Language and resource specification](spec/README.zh-CN.md): language semantics, quotas, ownership, cost, and compatibility boundaries.
 - [Owned implementation specifications](spec/README.zh-CN.md): target semantics, resource governance, and the cost model.
 - [Accepted semantic differences](spec/differences.zh-CN.md): decisions and executable evidence for intentional differences from the reference engine.
 - [Conformance guide](conformance/README.zh-CN.md), [coverage view](conformance/coverage.zh-CN.md), and [public behavior matrix](conformance/public_coverage.zh-CN.md): shared cases, execution rules, evidence, and remaining semantic gaps.
