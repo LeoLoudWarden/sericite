@@ -112,11 +112,11 @@ from sericite import SericiteLimits
 
 def configure():
     return {
-        "limits": SericiteLimits(max_instructions=100_000),
+        "limits": SericiteLimits(max_work=100_000),
     }
 ```
 
-上面的入口程序最多执行 100000 条指令。超过限额时，程序以 `resource_exhausted` 终止，一次性命令以状态码 1 退出。
+上面的入口程序最多消耗 100000 工作量。超过限额时，程序以 `resource_exhausted` 终止，一次性命令以状态码 1 退出。
 
 配额默认值面向开发调试；执行不完全可信的程序时应按任务需要显式收紧限额，而不是为消除资源错误改用无限配额。
 

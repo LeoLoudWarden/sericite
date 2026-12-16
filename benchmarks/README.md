@@ -1,6 +1,6 @@
 # Performance benchmarks
 
-`instruction.py` measures a 1000-iteration root execution and reports retired instructions alongside abstract work, keeping wall-clock time separate from the cost model.
+`instruction.py` measures a 1000-iteration root execution and reports retired instructions alongside work, keeping wall-clock time separate from the cost model.
 
 ```bash
 uv run --locked python benchmarks/instruction.py

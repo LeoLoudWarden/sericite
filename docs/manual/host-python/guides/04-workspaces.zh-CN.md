@@ -29,7 +29,7 @@ vm.dispose()
 assert fs.path_exists("/result.txt")
 ```
 
-`entry_file` 必须与 `fs` 一起提供。引擎从工作区读取并编译入口，以入口所在目录作为模块解析根；`read_file()`、`write_file()` 等文件操作仍以工作区根为基准。上例的 `import util` 因而读取 `/util.sericite`，不会搜索 Python 的模块路径或真实磁盘。
+入口文件必须位于工作区中；可以用 `fs=` 移交分离 VFS，也可以用 `files=` 预置入口和依赖文件。引擎从工作区读取并编译入口，以入口所在目录作为模块解析根；`read_file()`、`write_file()` 等文件操作仍以工作区根为基准。上例的 `import util` 因而读取 `/util.sericite`，不会搜索 Python 的模块路径或真实磁盘。
 
 如果直接使用 `source` 并同时提供 `fs`，模块从工作区根解析。`source` 与 `entry_file` 必须恰好选择一种，详细参数见[引擎与配额](../reference/01-engine-and-limits.zh-CN.md#sericiteenginecreate_root)。
 

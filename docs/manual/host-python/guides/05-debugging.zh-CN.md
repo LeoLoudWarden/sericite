@@ -57,7 +57,7 @@ vm.dispose()
 
 函数内部的语句和断点可能影响实际停止位置。`step_instruction()` 则只执行一条 Sericite 内部指令，适合需要更细粒度的调试器；内部指令是调试粒度，不是脚本源码中的公开运算 API。
 
-`snapshot()` 不推进执行，只返回当前执行状态的安全副本：其中只含安全值，不含可继续操作的 VM 句柄，修改返回字典也不会修改 VM。上面的示例读取了 `state`、`locals`、`next_line`、`breakpoint` 和 `stdout`；宿主快照还提供 `vm_id`、`parent_id`、`depth` 等诊断字段。
+`snapshot()` 不推进执行，只返回当前执行状态的安全副本：其中只含安全值，不含可继续操作的 VM 句柄，修改返回字典也不会修改 VM。上面的示例读取了 `state`、`locals`、`next_line`、`breakpoint` 和 `stdout`。`VMHandle.snapshot()` 不包含 `vm_id` 等诊断字段；需要按 ID 获取带 `vm_id`、`parent_id`、`depth`、`child_count` 的快照时，使用观察会话的 `snapshot(vm_id)`。
 
 完整字段、错误诊断和复杂值的安全表示见[VM 快照参考](../reference/02-vm.zh-CN.md#快照)。
 

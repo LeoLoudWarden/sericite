@@ -81,12 +81,12 @@ assert vm.run() == "file_not_found resource not found\n"
 vm.dispose()
 ```
 
-普通契约 kind 可以由脚本按语言规则捕获，因此消息不应包含宿主秘密。契约之外的普通 `Exception` 则会使当前 VM 以不可捕获的 `host_error` 终止，宿主收到 `SericiteError`，原异常消息不会透传给脚本。
+普通契约 kind 可以由脚本按语言规则捕获，因此消息不应包含宿主秘密。`compile_resource_exhausted`、`host_error`、`internal_error` 不作为可抛出的契约 kind；其他未知或无效 kind 会按 `host_error` 处理。契约之外的普通 `Exception` 则会使当前 VM 以不可捕获的 `host_error` 终止，宿主收到 `SericiteError`，原异常消息不会透传给脚本。
 
 `BaseException`、`resource_exhausted` 以及虚拟 IO 回调的失败各有专门规则，完整异常与重入契约见[addon 参考](../reference/04-addons.zh-CN.md#异常与重入)。
 
 ## 能力实现者的责任
 
-授予函数不仅授予一个名字，也授予这个函数实际能够造成的影响。宿主应在回调内验证参数和权限，限制输入规模、调用频率、CPU、内存、阻塞和外部副作用；回调内部的消耗不受 VM 指令配额托管。只授予脚本必要的操作，不在回调中重入同一 VM 的驱动方法。执行对抗性代码时，还应在 Sericite 之外增加操作系统级隔离。
+授予函数不仅授予一个名字，也授予这个函数实际能够造成的影响。宿主应在回调内验证参数和权限，限制输入规模、调用频率、CPU、内存、阻塞和外部副作用；回调内部的消耗不受 VM 配额托管。只授予脚本必要的操作，不在回调中重入同一 VM 的驱动方法。执行对抗性代码时，还应在 Sericite 之外增加操作系统级隔离。
 
 成本责任和完整重入规则见[addon 参考](../reference/04-addons.zh-CN.md)。

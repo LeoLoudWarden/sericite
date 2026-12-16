@@ -29,7 +29,7 @@ vm.dispose()
 assert fs.path_exists("/result.txt")
 ```
 
-`entry_file` must be provided together with `fs`. The engine reads and compiles the entry from the workspace and uses the entry's directory as the module resolution root; file operations such as `read_file()` and `write_file()` are still rooted at the workspace root. So the example's `import util` reads `/util.sericite` and does not search Python's module path or the real disk.
+The entry file must exist in the workspace; provide it with a detached VFS through `fs=` or preset the entry and dependencies with `files=`. The engine reads and compiles the entry from the workspace and uses the entry's directory as the module resolution root; file operations such as `read_file()` and `write_file()` are still rooted at the workspace root. So the example's `import util` reads `/util.sericite` and does not search Python's module path or the real disk.
 
 If you use `source` directly and also provide `fs`, modules resolve from the workspace root. `source` and `entry_file` must be used exactly one at a time; for the detailed parameters, see [Engine and limits](../reference/01-engine-and-limits.md#sericiteenginecreate_root).
 

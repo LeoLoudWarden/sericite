@@ -18,7 +18,7 @@ engine.observe(
 with engine.observe(events.append) as observation:
     root = engine.create_root("print('hello')")
     root.run()
-    snapshot = observation.snapshot(root.snapshot()["vm_id"])
+    snapshot = observation.snapshot(events[0].vm_id)
 ```
 
 离开 `with` 块会调用 `close()`。
@@ -106,7 +106,7 @@ observation.snapshot(vm_id: int) -> dict[str, object]
 
 按引擎内 ID 读取任意存活 VM 的[宿主安全快照](02-vm.zh-CN.md#快照)，也可以在观察回调中使用。宿主无需取得后代句柄即可读取事件提交后的执行状态。
 
-返回值只有安全值，不包含可操作的 VM 句柄或内部上下文，不赋予驱动或修改权限，也不通过缓存引用延长 VM 存活。修改返回字典不会修改 VM。
+返回值只有安全值，不包含可操作的 VM 句柄或内部上下文，不赋予驱动或修改权限，也不通过缓存引用延长 VM 存活。修改返回字典不会修改 VM。它返回与 `VMHandle.snapshot()` 相同的基础字段，并额外附加 `vm_id`、`parent_id`、`depth` 和 `child_count`。
 
 `vm_id` 必须是非负严格整数，`bool` 也会被拒绝；类型非法报 `type_error`。ID 未知或已销毁、以及对已关闭观察会话调用快照，均报 `runtime_error`。`vm.disposed` 通知在注销之后到达，因此此时目标已经不能再快照。
 
@@ -121,7 +121,7 @@ observation.__exit__(...) -> None
 
 ## 投递、故障与重入
 
-普通事件随执行事实同步投递。观察不执行脚本代码，也不改变 VM 的指令或内存计量。事件产生前已注册且仍打开的每个会话都会收到同一事实，但各自得到独立副本。
+普通事件随执行事实同步投递。观察不执行脚本代码，也不改变 VM 的工作量或内存计量。事件产生前已注册且仍打开的每个会话都会收到同一事实，但各自得到独立副本。
 
 sink 抛出普通 `Exception` 时，引擎只关闭该观察会话，VM 和其他观察器继续运行。这类故障遵循上述 `failed`/`failure` 状态，不按 addon 的 `host_error` 规则终止 VM。`KeyboardInterrupt`、`SystemExit` 等其他 `BaseException` 仍是进程级事件，向宿主传播。
 
@@ -144,5 +144,7 @@ sink 应保持有界、非阻塞，用完后关闭。观察回调和待投递通
 
 - 显式 `observation.poll()`；
 - 后续会冲刷观察事件的安全引擎入口。
+
+待投递 GC 事件最多保留 1024 条；溢出会清空待投递队列，并以 `failure="observation event queue overflow"` 故障关闭所有活跃观察会话。该上限防止观察会话形成绕过 VM 内存配额的宿主历史。
 
 已关闭会话不再接收排队通知；通知排队后才注册的会话也不会收到旧事件。事件通知时点不等于 Python 实际回收时点，自动 VM 回收本身也不保证立即发生。

@@ -34,7 +34,7 @@ Here `print()` writes to the VM's own virtual stdout, not automatically to the P
 
 ## Root VMs and the engine
 
-One `SericiteEngine` can create and manage multiple VMs. A VM created directly by the host is a root VM; the root or other scripts can also create descendants through the Sericite built-in `VM()`. All levels are executed by the same engine rather than embedding another Python interpreter at each level.
+One `SericiteEngine` creates only one root VM; after the root is disposed or collected, no second root can be created on the same engine. Create another engine when you need another independent root. A VM created directly by the host is a root VM; the root or other scripts can also create descendants through the Sericite built-in `VM()`. All levels are executed by the same engine rather than embedding another Python interpreter at each level.
 
 `VMHandle` is the host's entry point for controlling that VM and is bound to the engine that created it. While you hold the handle, you can keep executing code, provide input, read snapshots, set breakpoints, or dispose the VM. For creating and driving a VM from inside a script, see [isolated execution spaces](../../scripting/guides/06-vm.md).
 
@@ -56,7 +56,7 @@ assert vm.run() == "42\n"
 vm.dispose()
 ```
 
-`source` and `entry_file` must be used exactly one at a time. `entry_file` reads the entry from an explicitly provided VFS; for preparing a multi-file workspace and transferring VFS ownership, see [Preparing a workspace](04-workspaces.md), and for the complete creation parameters see [Engine and limits](../reference/01-engine-and-limits.md).
+`source` and `entry_file` must be used exactly one at a time. `entry_file` reads the entry from the workspace, which can be provided as a detached VFS with `fs=` or preset with entry and dependency files through `files=`. For preparing a multi-file workspace and transferring VFS ownership, see [Preparing a workspace](04-workspaces.md), and for the complete creation parameters see [Engine and limits](../reference/01-engine-and-limits.md).
 
 ## Handling failures
 

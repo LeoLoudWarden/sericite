@@ -86,8 +86,7 @@ CLI 默认发现一个名为 `__addon__.py` 的可信 Python 配置文件。文�
 ```text
 读取源码并建立项目快照
 → 执行 Python 配置文件与 configure()
-→ 创建入口 VM 并编译入口源码
-→ 写入项目文件和配置 files
+→ 创建入口 VM，写入项目文件和配置 files，读取/编译入口源码
 → 执行 Sericite 程序
 ```
 

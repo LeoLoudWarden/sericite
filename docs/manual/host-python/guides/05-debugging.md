@@ -57,7 +57,7 @@ vm.dispose()
 
 Statements inside functions and breakpoints may affect the actual stopping location. `step_instruction()` executes a single Sericite internal instruction, which is useful for debuggers that need finer granularity; internal instructions are a debugging granularity, not a public operation API in script source.
 
-`snapshot()` does not advance execution; it returns a safe copy of the current execution state: it contains only safe values, no VM handles that could continue operating, and modifying the returned dictionary does not modify the VM. The examples above read `state`, `locals`, `next_line`, `breakpoint`, and `stdout`; host snapshots also provide diagnostic fields such as `vm_id`, `parent_id`, and `depth`.
+`snapshot()` does not advance execution; it returns a safe copy of the current execution state: it contains only safe values, no VM handles that could continue operating, and modifying the returned dictionary does not modify the VM. The examples above read `state`, `locals`, `next_line`, `breakpoint`, and `stdout`. `VMHandle.snapshot()` does not include diagnostic fields such as `vm_id`; use the observation session's `snapshot(vm_id)` when you need a snapshot with `vm_id`, `parent_id`, `depth`, and `child_count`.
 
 For the complete fields, error diagnostics, and the safe representation of complex values, see the [VM snapshot reference](../reference/02-vm.md#snapshot).
 

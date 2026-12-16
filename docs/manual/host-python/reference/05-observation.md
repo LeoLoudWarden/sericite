@@ -18,7 +18,7 @@ An observation session only receives events produced after registration and does
 with engine.observe(events.append) as observation:
     root = engine.create_root("print('hello')")
     root.run()
-    snapshot = observation.snapshot(root.snapshot()["vm_id"])
+    snapshot = observation.snapshot(events[0].vm_id)
 ```
 
 Leaving the `with` block calls `close()`.
@@ -106,7 +106,7 @@ observation.snapshot(vm_id: int) -> dict[str, object]
 
 Read the [host-safe snapshot](02-vm.md#snapshot) of any live VM by in-engine ID; it can also be used inside an observation callback. The host can read the execution state after events commit without holding a descendant handle.
 
-The returned value contains only safe values, no operable VM handles or internal context, grants no driving or modification permission, and does not keep the VM alive through cached references. Modifying the returned dictionary does not modify the VM.
+The returned value contains only safe values, no operable VM handles or internal context, grants no driving or modification permission, and does not keep the VM alive through cached references. Modifying the returned dictionary does not modify the VM. It returns the same base fields as `VMHandle.snapshot()` and additionally appends `vm_id`, `parent_id`, `depth`, and `child_count`.
 
 `vm_id` must be a non-negative strict integer, and `bool` is also rejected; an illegal type raises `type_error`. An unknown or disposed ID, and reading snapshots from a closed observation session, all raise `runtime_error`. A `vm.disposed` notification arrives after deregistration, so the target can no longer be snapshotted at that point.
 
@@ -121,7 +121,7 @@ Entering `with` returns the session itself, and exiting closes it. Usually you u
 
 ## Delivery, failure, and reentrancy
 
-Ordinary events are delivered synchronously as the execution fact commits. Observation executes no script code and does not change a VM's instruction or memory metering. Every session that was registered before the event and is still open receives the same fact, each with its own independent copy.
+Ordinary events are delivered synchronously as the execution fact commits. Observation executes no script code and does not change a VM's work or memory metering. Every session that was registered before the event and is still open receives the same fact, each with its own independent copy.
 
 When the sink raises an ordinary `Exception`, the engine closes only that observation session; the VM and other observers keep running. This kind of failure follows the `failed`/`failure` state above and does not terminate the VM by the addon `host_error` rules. Other `BaseException` such as `KeyboardInterrupt` and `SystemExit` remain process-level events and propagate to the host.
 
@@ -144,5 +144,7 @@ Automatic collection uses delayed delivery: the Python collection callback dereg
 
 - explicit `observation.poll()`;
 - a later safe engine entry that flushes observation events.
+
+At most 1024 pending GC events are retained; overflow clears the pending queue and fails all active observation sessions with `failure="observation event queue overflow"`. This bound prevents observation sessions from forming host-side history that bypasses VM memory quotas.
 
 A closed session no longer receives queued notifications; a session registered after the notification was queued also does not receive that old event. The event notification point is not the same as the actual Python collection point, and automatic VM collection itself is not guaranteed to happen immediately.

@@ -63,6 +63,8 @@ Converts an `int`, `float`, `bool`, or `str` to an integer. `int()` returns `0`.
 - Strings ignore surrounding whitespace and parse as signed decimal integers. Underscores and other extra forms are rejected with `conversion_error`, like other invalid text.
 - Other types raise `type_error`.
 
+Decimal parsing and rendering use Sericite's own implementation and do not read host integer-conversion thresholds; the result is bounded by the current `max_integer_bits`.
+
 Allowing booleans to be converted here does not mean booleans can take part in ordinary arithmetic.
 
 ## `float`

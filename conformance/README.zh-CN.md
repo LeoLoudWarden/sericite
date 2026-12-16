@@ -1,6 +1,6 @@
 # 一致性测试
 
-本目录保存语言中立的语义用例和真实执行入口。它验证[语言与资源规范](../spec/README.zh-CN.md)，不包含参考实现、支持清单或不可执行的治理描述。
+本目录保存语言中立的语义用例和真实执行入口。它覆盖脚本手册与资源治理的公开行为，不包含参考实现、支持清单或不可执行的治理描述。
 
 ## 执行全部语义用例
 
@@ -44,7 +44,7 @@ uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
 
 `expected` 支持 `state`、`stdout`、`error_kind`、`error_message`，以及字符串数组 `error_message_contains`、`error_message_excludes`。未列出的字段不检查；没有 `error_kind` 表示不应出现 Sericite 错误。只有稳定、安全且确有必要时才断言错误消息。
 
-新增或修改公开行为时，先更新规范，再添加对应 golden case。与 0.23.1 有意不同的行为使用新实现的独立测试，不修改共享预期来制造一致。
+新增或修改公开行为时，先更新相应公开手册与测试，再添加对应 golden case。与旧版有意不同的行为使用新实现的独立测试，不修改共享预期来制造一致。
 
 ## 可选差分工具
 
@@ -55,4 +55,4 @@ uv run --locked python conformance/differential_fuzz.py \
   --reference /path/to/sericite-0.23.1 --seed 3335 --cases 120
 ```
 
-也可以使用环境变量 `SERICITE_REFERENCE`。该路径必须包含 `src/sericite`。差分工具用于补充审查，不代替当前引擎必须全部通过的 golden cases 和 Rust/Python 治理测试。
+也可以使用环境变量 `SERICITE_REFERENCE`。该路径必须包含 `src/sericite`。差分工具用于补充验证，不代替当前引擎必须全部通过的 golden cases 和 Rust/Python 治理测试。

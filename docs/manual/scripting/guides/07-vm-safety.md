@@ -49,7 +49,7 @@ Environment isolation only limits what a child program can access; it does not l
 
 Therefore, Sericite's security model includes not only environment isolation but also execution limits: the former determines what a child program can touch, and the latter determines the most it can consume.
 
-When creating a VM, you can set upper bounds on instruction count, memory, output, and so on. For example, the following child program contains an infinite loop but can execute at most 1000 instructions:
+When creating a VM, you can set upper bounds on work, memory, output, and so on. For example, the following child program contains an infinite loop but can consume at most 1000 work:
 
 ```python
 program = VM("""

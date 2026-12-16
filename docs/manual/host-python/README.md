@@ -2,7 +2,7 @@
 
 This section collects the guides and API reference for embedding Sericite in a Python program, for developers who need an existing application to create, configure, drive, and inspect VMs.
 
-Sericite-PY is the Python reference implementation of the Sericite language. Sericite source borrows part of Python's syntax, but it is compiled into Sericite's own instruction stream and is never executed through Python's `exec()` or `eval()`. The language itself does not depend on Python; this manual describes the public interface of the current Python host.
+The Sericite engine core is written in Rust and compiled to WASM, loaded by the Python host through `wasmtime`. Sericite source borrows part of Python's syntax, but it is compiled by an owned compiler into register instructions and is never executed through Python's `exec()` or `eval()`. This manual describes the public interface of the current Python host.
 
 ## Installation and preparation
 
@@ -12,7 +12,7 @@ The runtime environment requires Python ≥ 3.12. Install the distribution:
 pip install sericite
 ```
 
-The distribution name and the import package are both `sericite`, and the engine has no third-party runtime dependencies.
+The distribution name and the import package are both `sericite`. The Python host depends on `wasmtime` to load the WASM artifact shipped with the distribution; no Rust toolchain is needed at runtime.
 
 In this manual's examples, the outer code is Python and the string passed to `create_root()` is Sericite source. To write these scripts, see the [scripting manual](../scripting/README.md); to run programs from a terminal, prepare project files, or write a trusted addon configuration, see the [CLI manual](../cli/README.md).
 
@@ -38,7 +38,7 @@ When embedding for the first time, read the quick start, then pick later guides 
 | [VFS and files](reference/03-vfs-and-files.md) | `VFSHandle` ownership, and the 11 file and directory methods of the VM/VFS handles |
 | [addon](reference/04-addons.md) | Grant names, data boundary, callback exceptions, reentrancy, and cost responsibility |
 | [Observation](reference/05-observation.md) | `SericiteObservation`, `SericiteEvent`, event payloads, and delivery rules |
-| [Errors and diagnostics](reference/06-errors.md) | `SericiteError`, `SericiteFrame`, call stacks, and host error handling |
+| [Errors and diagnostics](reference/06-errors.md) | `SericiteError`, `kind` categories, and snapshot error diagnostics |
 
 ## Security boundary
 

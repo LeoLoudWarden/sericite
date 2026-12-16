@@ -53,7 +53,7 @@ So calling `run()` repeatedly can return text you have already read. When you on
 
 ### Preset and line-by-line input
 
-`create_root(inputs=...)` accepts an iterable of strings, and `run(inputs)` accepts a list or tuple of strings. You can also use `feed_input()` after the input runs out:
+`create_root(inputs=...)` accepts a list or tuple of strings, and `run(inputs)` accepts a list or tuple of strings. You can also use `feed_input()` after the input runs out:
 
 ```python
 vm = engine.create_root("""
@@ -87,9 +87,9 @@ assert vm.run() == "23\n"
 vm.dispose()
 ```
 
-When the provider returns a string, that string becomes one line of input; when it returns `None`, raises `EOFError`, or raises `StopIteration`, the VM enters `waiting_input` and can still be resumed later. If the input source is permanently closed, the provider can raise `SericiteError(kind="input_error")` so the script treats it as an ordinary input error.
+When the provider returns a string, that string becomes one line of input; when it returns `None`, raises `EOFError`, or raises `StopIteration`, the current implementation closes the input source, and later script `input()` calls receive a catchable `input_error`. If the provider returns any other type, the driving call fails with a host-side `type_error`; if the provider raises any other exception (including `SericiteError`), it becomes a `host_error` whose message contains only the exception type name.
 
-A provider returning any other type is a callback contract error. An input callback must not re-enter the same VM's driving methods; for the callback exception rules, see the [addon reference](../reference/04-addons.md#exceptions-and-reentrancy).
+An input callback must not re-enter the same VM's driving methods; for the callback exception rules, see the [addon reference](../reference/04-addons.md#exceptions-and-reentrancy).
 
 ## Forwarding output live
 
@@ -123,6 +123,8 @@ assert chunks == ["live\n"]
 vm.dispose()
 ```
 
-Disabling buffering does not disable output metering, and it does not affect the writer receiving text. A root's writer only handles the root's own output; child VMs do not inherit it automatically. To forward descendant output, each layer's script should configure its own `output_writer` explicitly; see [script VM output rules](../../scripting/reference/06-vm.md#output-forwarding-and-buffering).
+Disabling buffering does not disable output metering, and it does not affect the writer receiving text. If the writer raises `SericiteError`, it propagates unchanged to the driving call; any other ordinary exception becomes a `host_error` whose message contains only the exception type name. The failure occurs on the `print()` path that triggered it, and output already committed is not retracted.
+
+A root's writer only handles the root's own output; child VMs do not inherit it automatically. To forward descendant output, each layer's script should configure its own `output_writer` explicitly; see [script VM output rules](../../scripting/reference/06-vm.md#output-forwarding-and-buffering).
 
 The host writer and input provider are both trusted callbacks; their execution time, memory, blocking, and external side effects are managed by the host. To observe the whole VM tree without connecting a writer at each layer, use the [observation interface](06-observation.md).

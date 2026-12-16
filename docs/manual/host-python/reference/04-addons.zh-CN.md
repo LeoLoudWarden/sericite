@@ -62,11 +62,15 @@ Python 回调可以接收位置参数、关键字参数以及脚本展开的可�
 | 抛契约之外的普通 `Exception` | 当前 VM 以不可捕获的 `host_error` 终止，宿主收到 `SericiteError` |
 | 抛 `KeyboardInterrupt`、`SystemExit` 等其他 `BaseException` | 原样穿透驱动调用，交还宿主处理 |
 
-契约 kind 应来自[脚本错误注册表](../../scripting/reference/05-errors.zh-CN.md#可捕获-kind)中的实际错误名。`file_error`、`lookup_error` 是编译期过滤器组，不是 addon 回调应抛出的实际 kind。`host_error` 和 `internal_error` 描述治理或实现故障，不应作为正常业务返回值使用。
+契约 kind 应来自[脚本错误注册表](../../scripting/reference/05-errors.zh-CN.md#可捕获-kind)中的实际错误名。`file_error`、`lookup_error` 是编译期过滤器组，不是 addon 回调应抛出的实际 kind。`compile_resource_exhausted`、`host_error` 和 `internal_error` 不作为回调可抛出的契约 kind；抛出这些或其他无效 kind 会按 `host_error` 处理。`host_error` 和 `internal_error` 描述治理或实现故障，不应作为正常业务返回值使用。
 
 普通契约错误可由脚本捕获，因此其 `message` 由宿主自行保证不包含秘密。若失败应当允许脚本恢复，不要使用 `resource_exhausted`，可改用 `runtime_error`、`addon_error` 或其他符合实际语义的普通 kind。
 
 契约外宿主异常不会把原异常文本或 traceback 透传给脚本。`host_error` 的安全消息包含 addon 名和宿主异常类型名，不包含原异常消息。脚本无法通过具体过滤器、`except ...` 或裸 `except` 捕获它。
+
+### 挂起与恢复
+
+宿主回调执行前，VM 处于 `waiting_host_call`。Python 宿主完成回调并返回响应后，VM 从原 continuation 恢复，不重复参数收集或入口收费。回调抛出的 `BaseException` 会穿透驱动调用交还宿主，此时 VM 可保持 `waiting_host_call`，宿主可显式 `dispose()` 会话。回调自身的 CPU、内存、阻塞和外部副作用由宿主负责，不由 VM 配额托管。
 
 ### 重入
 
@@ -78,17 +82,17 @@ Python 回调可以接收位置参数、关键字参数以及脚本展开的可�
 
 root 的 `input_provider` 和 `output_writer` 也是可信宿主代码，但不是通过 `__addon__` 导入的函数。
 
-- input provider 以 `None`、`EOFError` 或 `StopIteration` 表示暂时等待输入；永久关闭应抛 `SericiteError(kind="input_error")`。
-- provider 必须返回字符串或 `None`，writer 必须同步接受一个字符串。
-- provider 返回其他类型、writer 抛出未翻译的普通 `Exception` 等意外失败，当前由统一执行路径转换为不可捕获的 `internal_error`；它们不是 addon 回调的 `host_error`。
-- 宿主应自行捕获并翻译预期错误，不依赖意外异常向脚本传递诊断。
+- input provider 返回字符串时，该字符串成为一行输入；返回 `None`、抛出 `EOFError` 或抛出 `StopIteration` 时关闭输入源，之后脚本 `input()` 得到可捕获的 `input_error`。
+- provider 返回其他类型时，驱动调用以 `type_error` 失败；provider 抛出其他异常（包括 `SericiteError`）时转为 `host_error`，消息只含异常类型名。
+- writer 必须同步接受一个字符串；抛出 `SericiteError` 时原样向驱动调用传播，其他普通异常转为 `host_error`，消息只含异常类型名。
+- 回调不得重入同一 VM 的驱动方法。
 - writer 的失败发生在触发它的 `print()` 路径上，已经提交的输出和输出事件不会撤回。
 
 创建参数见[引擎参考](01-engine-and-limits.zh-CN.md#输入与输出)，用法见[执行会话与虚拟 IO](../guides/02-sessions-and-io.zh-CN.md)。
 
 ## 成本与信任责任
 
-宿主回调内部的 CPU、内存、阻塞和外部副作用不由引擎指令配额托管。引擎负责调用派发、参数和返回值复制以及引擎侧结果构造的成本。
+宿主回调内部的 CPU、内存、阻塞和外部副作用不由 VM 配额托管。引擎负责调用派发、参数和返回值复制以及引擎侧结果构造的成本。
 
 因此，授予 addon 是显式信任承诺。能力实现者应自行：
 

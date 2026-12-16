@@ -7,15 +7,15 @@
 
 **Sericite** is a scripting language and execution engine built around one idea: creating a fully isolated, arbitrarily nestable VM should be a cheap, first-class operation in the language itself.
 
-Its syntax is a Python subset, but source code runs as Sericite's own instruction stream — never through Python `exec`/`eval`.
+Its syntax is a Python subset, but source is compiled by Sericite's own Rust compiler into register instructions, compiled to WASM and executed — never through Python `exec`/`eval`.
 
 [中文文档](https://github.com/LeoLoudWarden/sericite/blob/main/README.zh-CN.md)
 
 ## Status
 
-Pre-1.0 prototype. The engine is a Python reference implementation (codename **Sericite-PY**) with zero runtime dependencies; Python ≥ 3.12 is required. APIs and semantics may change before 1.0.
+Pre-1.0 prototype; the current version is 0.24.0. The engine core is written in Rust and compiled to WASM, loaded by the Python host through `wasmtime`; Python ≥ 3.12 is required. APIs and semantics may change before 1.0.
 
-> **Security note.** Sericite is designed for isolation, but the current prototype runs in the host process and has not been formally audited. Do not rely on it as the *only* boundary when executing adversarial code. See the [security model](https://github.com/LeoLoudWarden/sericite/blob/main/docs/security.md) for exactly what is and is not guaranteed.
+> **Security note.** Sericite is designed for isolation and has undergone multiple rounds of internal security review and regression testing; it has not commissioned a formal external security audit by an independent security team. The engine runs through WASM/Wasmtime in the same process as the Python host; do not rely on it as the *only* boundary when executing adversarial code. See the [security model](https://github.com/LeoLoudWarden/sericite/blob/main/docs/security.md) for exactly what is and is not guaranteed.
 
 ## Install
 
@@ -55,7 +55,7 @@ False
 
 ## An arena for untrusted code
 
-Nine mutually untrusted programs enter a sorting tournament. Correct algorithms compete on instruction count; attempts to steal the answer, infinite loops, and output floods are disqualified without stopping the judge.
+Nine mutually untrusted programs enter a sorting tournament. Correct algorithms compete on work; attempts to steal the answer, infinite loops, and output floods are disqualified without stopping the judge.
 
 ```bash
 git clone https://github.com/LeoLoudWarden/sericite.git
@@ -66,8 +66,8 @@ sericite demos/sorting-arena/arena.sericite
 An output excerpt (each run uses fresh random test cases):
 
 ```text
-  RANK  CONTESTANT                  TOTAL INSTRUCTIONS
-  1     quicksort               15,383
+  RANK  CONTESTANT                  TOTAL WORK
+  1     quicksort               12,028
   ...
   DQ    answer-thief            file_not_found
   DQ    output-flood            resource_exhausted
@@ -86,7 +86,7 @@ An output excerpt (each run uses fresh random test cases):
 | Explore more complete applications | [More demos](https://github.com/LeoLoudWarden/sericite/blob/main/demos/README.md) | [更多演示](https://github.com/LeoLoudWarden/sericite/blob/main/demos/README.zh-CN.md) |
 | Write Sericite programs | [Sericite scripting manual](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/scripting/README.md) | [Sericite 脚本手册](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/scripting/README.zh-CN.md) |
 | Run programs from a terminal | [Sericite CLI manual](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/cli/README.md) | [Sericite 命令行手册](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/cli/README.zh-CN.md) |
-| Embed Sericite in a Python application | [Sericite-PY manual](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/host-python/README.md) | [Sericite-PY 手册](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/host-python/README.zh-CN.md) |
+| Embed Sericite in a Python application | [Python host manual](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/host-python/README.md) | [Python 宿主手册](https://github.com/LeoLoudWarden/sericite/blob/main/docs/manual/host-python/README.zh-CN.md) |
 
 ## Documentation
 
@@ -107,8 +107,6 @@ What each document covers and whom it serves is maintained in the [documentation
 
 - More list/dict methods, string methods, and additional ergonomic syntax
 - Broader performance benchmark coverage
-- A normative language spec and a conformance test suite for future engines
-- Evaluation of a native engine
 
 ## The name
 

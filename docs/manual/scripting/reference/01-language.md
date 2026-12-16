@@ -28,9 +28,13 @@ Dict keys may only be `str`, non-NaN `float`, `int`, `bool`, and `None`. Using N
 
 Strings contain valid Unicode scalar values; there is no separate byte type. Lone surrogates and values above `U+10FFFF` raise `syntax_error` during compilation. `max_text_codepoints` limits the scalar count of one string; file content and output quotas use UTF-8 byte counts, see [VM limits](06-vm.md#limits).
 
+String literals accept a fixed escape set: `\\`, `\'`, `\"`, `\a`, `\b`, `\f`, `\v`, `\n`, `\r`, `\t`, `\xHH`, `\uHHHH`, `\UHHHHHHHH`, and one to three octal digits. Unknown escapes and `\N{...}` raise `syntax_error`. Triple-quoted strings may span lines; raw CR, LF, and CRLF in source are normalized to LF.
+
 ## Names and reserved names
 
 Names are used for variables, parameters, functions, schemas, module bindings, and fields. Names and attributes starting with double underscores are unavailable; the dedicated module name `__addon__` may only appear in the prescribed import syntax and cannot be referenced as an ordinary value.
+
+Identifiers use the Unicode 16.0.0 XID_Start/XID_Continue rules and allow a leading underscore; variables, functions, parameters, fields, and addon grant names share these rules. Names are compared by their original code-point spelling, without NFKC or other implicit normalization.
 
 The following built-in names cannot be rebound and cannot be overridden directly by imports:
 
@@ -61,7 +65,7 @@ any bool list dict tuple wrap unwrap
 
 `bool` is not an integer in arithmetic: `True + 1` raises `type_error`. Sequences of different types cannot be concatenated. Repetition by zero or a negative number produces an empty sequence of the same type. Concatenation, repetition, and slicing all create new sequences; new sequences from lists and tuples copy their elements only shallowly.
 
-Two integers raised to a non-negative integer power yield an `int`; involving a `float` or using a negative integer exponent yields a `float`. Power binds before unary minus: `-2 ** 2` equals `-(2 ** 2)`.
+Two integers raised to a non-negative integer power yield an `int`; involving a `float` or using a negative integer exponent yields a `float`. Power binds before unary minus: `-2 ** 2` equals `-(2 ** 2)`. Non-integer floating-point powers use Sericite's own deterministic algorithm and do not promise last-digit agreement with host libm.
 
 Main errors:
 
@@ -471,4 +475,4 @@ Besides the limits already listed, the following forms are also unavailable:
 - wildcard imports and double-underscore names;
 - rebinding built-in names or using `any` outside annotation positions.
 
-These errors usually report `syntax_error`. The same source cannot catch its own compile-time error with its own `try`, because compilation happens before execution; a parent program creating or driving a child program can catch the child source's `syntax_error`.
+These errors usually report `syntax_error`; local compilation resource exhaustion reports `compile_resource_exhausted`. The same source cannot catch its own compile-time error with its own `try`, because compilation happens before execution; a parent program creating or driving a child program can catch the child source's compile error.

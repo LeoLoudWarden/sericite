@@ -78,7 +78,7 @@ def sink(event):
 observation = engine.observe(sink)
 root = engine.create_root("print('live')")
 root.run()
-assert scenes[0]["vm_id"] == root.snapshot()["vm_id"]
+assert scenes[0]["vm_id"] == 0
 assert scenes[0]["stdout"] == "live\n"
 observation.close()
 root.dispose()
@@ -94,6 +94,6 @@ Ordinary events are delivered synchronously as the fact commits, and each observ
 
 ## Garbage-collection notifications
 
-Explicit `dispose()` produces a disposal event synchronously; disposal notifications produced by Python's garbage collector are delivered later. To control the delivery point explicitly, call `observation.poll()`. For the receiving conditions and the flushing rules on later engine entries, see the [observation reference](../reference/05-observation.md#garbage-collection-notifications).
+Explicit `dispose()` produces a disposal event synchronously; disposal notifications produced by Python's garbage collector are delivered later. To control the delivery point explicitly, call `observation.poll()`. At most 1024 pending GC events are retained; overflow clears the queue and fails observation sessions with `failure="observation event queue overflow"`. For the receiving conditions and the flushing rules on later engine entries, see the [observation reference](../reference/05-observation.md#garbage-collection-notifications).
 
 An observation sink should stay bounded and non-blocking and be closed when done. Its host-side cost is not governed by script execution quotas.

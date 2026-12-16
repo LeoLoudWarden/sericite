@@ -84,7 +84,7 @@ raise
 |---|---|
 | `runtime_error` | 一般运行失败、无效生命周期或对象状态操作 |
 | `syntax_error` | 源码编码、解析、语言白名单或静态过滤器校验失败 |
-| `compile_resource_exhausted` | 本次局部编译会话的 work、堆、源码规模或发射指令等配额耗尽 |
+| `compile_resource_exhausted` | 本次局部编译会话的工作量、堆、源码规模或发射指令等配额耗尽 |
 | `type_error` | 运算、调用、转换或 API 参数类型不受支持 |
 | `name_error` | 当前词法作用域中名字未定义 |
 | `arity_error` | 用户函数实参数量、重复绑定或未知关键字错误 |

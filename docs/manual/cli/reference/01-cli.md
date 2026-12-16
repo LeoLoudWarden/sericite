@@ -87,8 +87,7 @@ The startup order is fixed:
 ```text
 Read source and build the project snapshot
 → Run the Python configuration file and configure()
-→ Create the entry VM and compile the entry source
-→ Write the project files and configured files
+→ Create the entry VM, write project and configured files, read/compile the entry source
 → Run the Sericite program
 ```
 
