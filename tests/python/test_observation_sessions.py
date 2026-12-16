@@ -131,6 +131,7 @@ class ObservationSessionTests(unittest.TestCase):
         scenes = []
         observation = None
         root = None
+        workspace = engine.create_vfs()
 
         def sink(event):
             if event.kind != "vm.output":
@@ -142,6 +143,9 @@ class ObservationSessionTests(unittest.TestCase):
                 lambda: root.feed_input("x"),
                 lambda: root.snapshot(),
                 lambda: engine.create_root(""),
+                lambda: engine.create_vfs(),
+                lambda: workspace.read_file("/missing"),
+                lambda: workspace.dispose(),
                 lambda: engine.observe(lambda event: None),
                 lambda: observation.poll(),
             )
@@ -155,7 +159,11 @@ class ObservationSessionTests(unittest.TestCase):
         observation = engine.observe(sink)
         root = engine.create_root("print('x')")
         self.assertEqual(root.run(), "x\n")
-        self.assertEqual(errors, ["runtime_error"] * 7)
+        self.assertEqual(errors, ["runtime_error"] * 10)
+        self.assertFalse(workspace.disposed)
+        workspace.write_file("/kept", "yes")
+        self.assertEqual(workspace.read_file("/kept"), "yes")
+        workspace.dispose()
         self.assertEqual(scenes[0]["state"], "ready")
         self.assertEqual(scenes[0]["stdout"], "x\n")
         self.assertTrue(observation.closed)

@@ -116,6 +116,7 @@ class VFSHandle:
         return self._index, self._generation
 
     def dispose(self) -> None:
+        self._engine._begin_operation()
         if self._disposed:
             return
         self._disposed = True
