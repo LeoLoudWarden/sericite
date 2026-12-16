@@ -941,6 +941,7 @@ fn native_function_signature(function: NativeFunction) -> (&'static [&'static st
         NativeFunction::Int
             | NativeFunction::Float
             | NativeFunction::Bool
+            | NativeFunction::Str
             | NativeFunction::List
             | NativeFunction::Tuple
     );
@@ -4464,6 +4465,50 @@ impl CodeGenerator<'_, '_> {
         Ok((start, len, valid))
     }
 
+    fn dict_arguments(&mut self, arguments: &[Argument]) -> Result<(u32, u32, bool), Error> {
+        let mut evaluated = Vec::new();
+        for argument in arguments {
+            evaluated.push(self.expression(&argument.value)?);
+            self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+        }
+        let mut source = NATIVE_MISSING_ARGUMENT;
+        let mut source_seen = false;
+        let mut valid = true;
+        let mut keyword_pairs = Vec::new();
+        for (argument, value_register) in arguments.iter().zip(evaluated) {
+            match &argument.kind {
+                ArgumentKind::Positional => {
+                    if source_seen {
+                        valid = false;
+                    } else {
+                        source_seen = true;
+                        source = value_register;
+                    }
+                }
+                ArgumentKind::Keyword(name) => {
+                    let key = self.text_operand(name)?;
+                    keyword_pairs.push(key);
+                    keyword_pairs.push(value_register);
+                }
+                ArgumentKind::ExpandSequence | ArgumentKind::ExpandMapping => {
+                    valid = false;
+                }
+            }
+        }
+        let mut slots = Vec::with_capacity(1 + keyword_pairs.len());
+        slots.push(source);
+        slots.extend(keyword_pairs);
+        let start = u32::try_from(self.code.native_arguments.len())
+            .map_err(|_| Error::internal("native argument index overflow"))?;
+        let len = u32::try_from(slots.len())
+            .map_err(|_| Error::internal("native argument count overflow"))?;
+        for register in slots {
+            self.session.work(1)?;
+            self.code.native_arguments.push(register);
+        }
+        Ok((start, len, valid))
+    }
+
     fn print_expression(&mut self, arguments: &[Argument]) -> Result<u32, Error> {
         let (operands_start, operands_len) = self.call_arguments(arguments)?;
         let dst = self.temporary()?;
@@ -4997,15 +5042,20 @@ impl CodeGenerator<'_, '_> {
                 } else {
                     None
                 };
-                let (signature, empty_is_zero_slots) = native_function_signature(function);
-                let single_positional_slot = (function == NativeFunction::Range).then_some(1);
-                let (arguments_start, arguments_len, arguments_valid) = self
-                    .closed_native_arguments(
+                let (arguments_start, arguments_len, arguments_valid) = if function
+                    == NativeFunction::Dict
+                {
+                    self.dict_arguments(arguments)?
+                } else {
+                    let (signature, empty_is_zero_slots) = native_function_signature(function);
+                    let single_positional_slot = (function == NativeFunction::Range).then_some(1);
+                    self.closed_native_arguments(
                         arguments,
                         signature,
                         empty_is_zero_slots,
                         single_positional_slot,
-                    )?;
+                    )?
+                };
                 let dst = self.temporary()?;
                 let continuation = self.ordinary_continuation(dst)?;
                 self.emit(Instruction::NativeCall {

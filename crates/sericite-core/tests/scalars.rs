@@ -253,3 +253,12 @@ fn bigint_comparisons_match_i128_on_deterministic_signed_values() {
         meter.release(right_handle).unwrap();
     }
 }
+
+#[test]
+fn empty_constructors_and_str_conversion_contract_remain_available() {
+    let stdout = execute("print([int(), float(), str(), bool(), list(), tuple(), dict()])\nprint(str(12), str(None), repr(str()))\n").unwrap();
+    assert_eq!(stdout, "[0, 0.0, '', False, [], (), {}]\n12 None ''\n");
+    for source in ["str(1, 2)\n", "str(*[1, 2])\n"] {
+        assert_eq!(execute(source).unwrap_err().kind, ErrorKind::TypeError);
+    }
+}

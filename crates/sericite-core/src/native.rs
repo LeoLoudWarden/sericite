@@ -5,7 +5,7 @@ use crate::compiler::{CompileLimits, CompiledProgram};
 use crate::conversion::{ConversionJob, ConversionKind};
 use crate::debug::DebugPosition;
 use crate::deep::SequenceSearchJob;
-use crate::dict::{DictAccessJob, DictBuildJob, DictViewJob};
+use crate::dict::{DictAccessJob, DictConstructorJob, DictViewJob};
 use crate::error::{Error, ErrorKind};
 use crate::format::FormatJob;
 use crate::function::HostCallView;
@@ -1479,7 +1479,7 @@ enum NativePhase {
     ListAppend(ListAppendJob),
     ListPop(ListPopJob),
     SequenceSearch(SequenceSearchJob),
-    Dict(DictBuildJob),
+    Dict(DictConstructorJob),
     DictView(DictViewJob),
     DictAccess(DictAccessJob),
     Text(Box<StringMethodJob>),
@@ -2196,6 +2196,15 @@ impl NativeCallJob {
                 })
             }
             NativeFunction::Str | NativeFunction::Repr | NativeFunction::Ascii => {
+                if function == NativeFunction::Str && arguments.is_empty() {
+                    let output = meter.allocate_string(0)?;
+                    return Ok(Self {
+                        phase: NativePhase::Ready(Value::String(output)),
+                        finished: false,
+                        waiting_input: false,
+                        workspace_override: None,
+                    });
+                }
                 if arguments.len() != 1 {
                     return Err(Error::type_error("str/repr/ascii requires one argument"));
                 }
@@ -2264,11 +2273,52 @@ impl NativeCallJob {
                 })
             }
             NativeFunction::Dict => {
-                if !arguments.is_empty() {
-                    return Err(Error::type_error("dict currently accepts no arguments"));
+                let source = if arguments.is_empty() || arguments[0] == NATIVE_MISSING_ARGUMENT {
+                    None
+                } else {
+                    Some(Self::argument(arguments, registers, 0)?)
+                };
+                let keyword_arguments = if arguments.is_empty() {
+                    arguments
+                } else {
+                    &arguments[1..]
+                };
+                if keyword_arguments.len() % 2 != 0 {
+                    return Err(Error::internal("dict keyword operands are malformed"));
                 }
+                let keyword_count = keyword_arguments.len() / 2;
+                let mut keywords = if keyword_count == 0 {
+                    MeteredVec::default()
+                } else {
+                    MeteredVec::with_capacity(keyword_count, meter)?
+                };
+                for index in 0..keyword_count {
+                    let key = match Self::argument(arguments, registers, 1 + index * 2) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            keywords.release(meter);
+                            return Err(error);
+                        }
+                    };
+                    if key.as_string().is_none() {
+                        keywords.release(meter);
+                        return Err(Error::internal("dict keyword key must be a string"));
+                    }
+                    let value = match Self::argument(arguments, registers, 2 + index * 2) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            keywords.release(meter);
+                            return Err(error);
+                        }
+                    };
+                    if let Err(error) = keywords.push((key, value), meter) {
+                        keywords.release(meter);
+                        return Err(error);
+                    }
+                }
+                let job = DictConstructorJob::new(source, keywords, meter)?;
                 Ok(Self {
-                    phase: NativePhase::Dict(DictBuildJob::new(0, 0, meter)?),
+                    phase: NativePhase::Dict(job),
                     finished: false,
                     waiting_input: false,
                     workspace_override: None,
@@ -3153,7 +3203,7 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
-            NativePhase::Dict(ref mut job) => match job.step_with(&[], &[], meter)? {
+            NativePhase::Dict(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;

@@ -827,6 +827,163 @@ impl Trace for DictBuildJob {
     }
 }
 
+const DICT_CONSTRUCTOR_TABLE_CAPACITY: usize = 4;
+
+#[derive(Debug)]
+pub struct DictConstructorJob {
+    output: Handle,
+    source: Option<Value>,
+    source_len: usize,
+    source_position: usize,
+    keywords: MeteredVec<(Value, Value)>,
+    keyword_position: usize,
+    active: Option<DictAccessJob>,
+    finished: bool,
+}
+
+impl DictConstructorJob {
+    pub fn new(
+        source: Option<Value>,
+        mut keywords: MeteredVec<(Value, Value)>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        let source_len = match source {
+            None => 0,
+            Some(Value::Dict(handle)) => meter.dict(handle)?.len(),
+            Some(Value::List(handle) | Value::Tuple(handle)) => {
+                meter.sequence(handle)?.elements.len()
+            }
+            Some(_) => {
+                keywords.release(meter);
+                return Err(Error::type_error("cannot convert value to dict"));
+            }
+        };
+        if let Err(error) = meter.work(1) {
+            keywords.release(meter);
+            return Err(error);
+        }
+        let output = match meter.allocate_dict(0, DICT_CONSTRUCTOR_TABLE_CAPACITY) {
+            Ok(output) => output,
+            Err(error) => {
+                keywords.release(meter);
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            output,
+            source,
+            source_len,
+            source_position: 0,
+            keywords,
+            keyword_position: 0,
+            active: None,
+            finished: false,
+        })
+    }
+
+    fn source_entry(&self, position: usize, meter: &Meter<'_>) -> Result<(Value, Value), Error> {
+        match self.source {
+            Some(Value::Dict(handle)) => {
+                let entry = meter
+                    .dict(handle)?
+                    .entries
+                    .get(position)
+                    .copied()
+                    .ok_or_else(|| Error::internal("dict source entry is out of bounds"))?;
+                Ok((entry.key, entry.value))
+            }
+            Some(Value::List(handle) | Value::Tuple(handle)) => {
+                let pair = meter
+                    .sequence(handle)?
+                    .elements
+                    .get(position)
+                    .copied()
+                    .ok_or_else(|| Error::internal("dict source entry is out of bounds"))?;
+                let pair_handle = match pair {
+                    Value::List(handle) | Value::Tuple(handle) => handle,
+                    _ => {
+                        return Err(Error::type_error(
+                            "dict entries must be list or tuple pairs",
+                        ));
+                    }
+                };
+                let elements = &meter.sequence(pair_handle)?.elements;
+                if elements.len() != 2 {
+                    return Err(Error::value("dict entry must contain exactly two items"));
+                }
+                Ok((elements[0], elements[1]))
+            }
+            _ => Err(Error::internal("dict source is missing")),
+        }
+    }
+
+    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+        if self.finished {
+            return Err(Error::internal("dict constructor job has already finished"));
+        }
+        let active_done = match self.active.as_mut() {
+            Some(job) => match job.step(meter)? {
+                Progress::Continue => return Ok(Progress::Continue),
+                Progress::Done(_) => true,
+            },
+            None => false,
+        };
+        if active_done {
+            self.active = None;
+            return Ok(Progress::Continue);
+        }
+        let table_length = meter.dict(self.output)?.table.len();
+        let table_capacity = meter.dict(self.output)?.table.capacity();
+        if table_length < table_capacity {
+            meter.work(1)?;
+            meter.dict_mut(self.output)?.table.push(None);
+            return Ok(Progress::Continue);
+        }
+        if self.source_position < self.source_len {
+            meter.work(1)?;
+            let (key, value) = self.source_entry(self.source_position, meter)?;
+            let job = DictAccessJob::set(self.output, key, value, meter)?;
+            self.active = Some(job);
+            self.source_position += 1;
+            return Ok(Progress::Continue);
+        }
+        if self.keyword_position < self.keywords.len() {
+            let (key, value) = self.keywords[self.keyword_position];
+            meter.work(1)?;
+            let job = DictAccessJob::set(self.output, key, value, meter)?;
+            self.active = Some(job);
+            self.keyword_position += 1;
+            return Ok(Progress::Continue);
+        }
+        self.keywords.release(meter);
+        self.finished = true;
+        Ok(Progress::Done(Value::Dict(self.output)))
+    }
+
+    pub fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let active = if let Some(job) = self.active.take() {
+            job.abort(meter)
+        } else {
+            Ok(())
+        };
+        self.keywords.release(meter);
+        let released = meter.release(self.output);
+        active.and(released)
+    }
+}
+
+impl Trace for DictConstructorJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.output.trace_handles(visitor);
+        self.source.trace_handles(visitor);
+        for (key, value) in self.keywords.iter() {
+            key.trace_handles(visitor);
+            value.trace_handles(visitor);
+        }
+        self.active.trace_handles(visitor);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DictViewKind {
     Keys,

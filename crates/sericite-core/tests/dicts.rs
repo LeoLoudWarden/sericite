@@ -579,3 +579,90 @@ fn disposing_any_dict_method_prefix_releases_all_execution_state() {
         assert_eq!(meter.live_heap_bytes(root).unwrap(), 0, "steps {steps}");
     }
 }
+
+#[test]
+fn dict_constructor_supports_copies_pairs_keywords_and_duplicate_overwrites() {
+    let stdout = execute(
+        "nested = [1]\noriginal = {'a': nested}\ncopied = dict(original)\ncopied['b'] = 2\ncopied['a'].append(3)\nprint(original)\nprint(copied)\nprint(dict([('a', 1), ['b', 2]]))\nprint(dict((('x', 1), ('y', 2))))\nprint(dict(a=1, b=2))\nprint(dict([('a', 1), ('a', 2), ('b', 0)], a=3, b=4))\nprint(dict(value=1, entries=2))\nprint(dict([('a', 1), ('b', 2)], a=9, c=3))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "{'a': [1, 3]}\n{'a': [1, 3], 'b': 2}\n{'a': 1, 'b': 2}\n{'x': 1, 'y': 2}\n{'a': 1, 'b': 2}\n{'a': 3, 'b': 4}\n{'value': 1, 'entries': 2}\n{'a': 9, 'b': 2, 'c': 3}\n"
+    );
+}
+
+#[test]
+fn dict_constructor_errors_and_mapping_limits_preserve_cleanup() {
+    for (source, kind) in [
+        ("dict(None)\n", ErrorKind::TypeError),
+        ("dict(1)\n", ErrorKind::TypeError),
+        ("dict('ab')\n", ErrorKind::TypeError),
+        ("dict([1])\n", ErrorKind::TypeError),
+        ("dict(['ab'])\n", ErrorKind::TypeError),
+        ("dict([('a',)])\n", ErrorKind::ValueError),
+        ("dict([('a', 1, 2)])\n", ErrorKind::ValueError),
+        ("dict([([], 1)])\n", ErrorKind::TypeError),
+        ("dict(1, a=2)\n", ErrorKind::TypeError),
+        ("dict({}, {})\n", ErrorKind::TypeError),
+    ] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, kind, "{source:?}");
+    }
+    let one_entry = ResourceLimits {
+        max_mapping_entries: 1,
+        ..limits()
+    };
+    assert_eq!(
+        execute_with_limits(
+            "print(dict([('a', 1), ('a', 2)]), dict({'a': 1}, a=2))\n",
+            one_entry
+        )
+        .unwrap()
+        .0,
+        "{'a': 2} {'a': 2}\n"
+    );
+    let error = execute_with_limits("print(dict([('a', 1), ('b', 2)]))\n", one_entry).unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::MappingEntries));
+    let error = execute_with_limits(
+        "print(dict(a=None, b=None))\n",
+        ResourceLimits {
+            max_live_heap_bytes: 0,
+            ..limits()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::LiveHeapBytes));
+}
+
+#[test]
+fn dict_constructor_has_deterministic_work_and_aborts_cleanly() {
+    for source in [
+        "result = dict()\n",
+        "result = dict([('a', 1), ('b', 2)])\n",
+        "result = dict({'a': 1}, b=2, a=3)\n",
+    ] {
+        let first = execute_with_limits(source, limits()).unwrap();
+        let second = execute_with_limits(source, limits()).unwrap();
+        assert_eq!(first, second, "{source:?}");
+        let required = first.1;
+        let error = execute_with_limits(
+            source,
+            ResourceLimits {
+                max_work: Some(required - 1),
+                ..limits()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.resource, Some(ResourceKind::Work), "{source:?}");
+        let accepted = execute_with_limits(
+            source,
+            ResourceLimits {
+                max_work: Some(required),
+                ..limits()
+            },
+        )
+        .unwrap();
+        assert_eq!(accepted.1, required, "{source:?}");
+    }
+}
