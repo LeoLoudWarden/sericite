@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: cargo test --workspace --locked
+      - run: uv run --project docs/site --locked mkdocs build -f docs/site/mkdocs.yml --strict
+      - run: uv build --clear
+      - run: uvx twine check dist/*
+      - run: python scripts/check_distribution.py
+      - run: python scripts/check_release.py
+      - run: uv venv .package-test
+      - run: uv pip install --python .package-test/bin/python dist/*.whl
+      - run: .package-test/bin/python tests/python/smoke.py
+      - run: CARGO=/nonexistent uv pip install --python .package-test/bin/python --reinstall dist/*.tar.gz
+      - run: .package-test/bin/python tests/python/smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true

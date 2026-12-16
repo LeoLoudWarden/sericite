@@ -1,50 +1,81 @@
 # Sericite
 
-Sericite 是一门脚本语言及其执行引擎，围绕廉价、可任意嵌套的 VM 隔离构建。程序默认没有环境能力；父级向子级显式授予函数、工作区和资源上限。
+Sericite 是一门脚本语言及其执行引擎：**在语言内部创建廉价、可任意嵌套的隔离 VM，并由创建方观察、限制和销毁它们。**
 
-[English version](README.md)
+源码由自有 Rust 编译器生成寄存器指令，经 WASM 执行；Python 宿主通过 `wasmtime` 加载，不使用 PyO3，也不需要宿主 `exec`/`eval`。
 
-## 当前状态
+当前版本为 **0.24.0a0（Pre-Alpha）**，API 和 ABI 仍可能变化。
 
-这个 `develop` 工作区用于实验性的自有 0.x 实现，不是稳定版本，也尚不能替代 Python 参考引擎。根目录构建 Rust 核心、WASM 和实验性 Python 包，不作为正式发布。
+## 安装
 
-自有核心已经打通编译、寄存器执行、函数与异常、容器、嵌套 VM、虚拟 IO、VFS、增量 GC 和宿主持久会话。354 个语义用例由当前引擎全部执行，配套 Rust/Python 治理测试覆盖资源、回收和宿主边界。这不等于稳定 API 或正式版承诺。
+支持 Python 3.12 及更新版本：
+
+```bash
+pip install sericite
+```
+
+wheel 自带平台无关的 WASM 构件，运行时不需要 Rust 工具链。
+
+## 第一个隔离程序
+
+```python
+from sericite import SericiteEngine
+
+engine = SericiteEngine()
+vm = engine.create_root("""
+write_file('/before.txt', 'already here')
+child = VM('''
+print(path_exists('/before.txt'))
+print('42')
+''')
+print(child.run(), end='')
+print(read_file('/before.txt'))
+""")
+
+print(vm.run(), end="")
+vm.dispose()
+```
+
+输出：
+
+```text
+False
+42
+already here
+```
+
+root 可以访问自己的文件，子 VM 默认得到空白工作区，不继承父级变量、文件或输入。需要另一个独立 root 时，创建另一个 `SericiteEngine`。
+
+## 当前支持范围
+
+- 自有编译器、寄存器 VM、任意精度整数、binary64、Unicode 文本和封闭容器方法；
+- 函数、闭包、record/schema、异常、f-string、模块和 addon；
+- 嵌套 VM、exec、虚拟输入输出、VFS 和增量 GC；
+- 单 root Python 引擎、宿主 addon、断点、单步、快照和有界观察会话。
+
+当前不提供 CLI、宿主 VFS 句柄、宿主 output/input 回调或其他语言宿主。不要把 Sericite 当作不可信代码的唯一 OS 隔离边界。
 
 ## 文档
 
-- [语言与资源规范](spec/README.zh-CN.md)：语言语义、配额、所有权、成本与兼容边界。
-- [自有实现规范](spec/README.zh-CN.md)：目标语义、资源治理和成本模型。
-- [已接受语义差异](spec/differences.zh-CN.md)：新旧行为的差异决定与逐项测试证据。
-- [一致性测试](conformance/README.zh-CN.md)：语言中立用例、真实执行入口和可选差分工具。
+- [文档索引](docs/README.zh-CN.md)
+- [脚本手册](docs/manual/scripting/README.zh-CN.md)
+- [Python 宿主手册](docs/manual/host-python/README.zh-CN.md)
+- [语言与资源规范](spec/README.zh-CN.md)
+- [架构说明](docs/architecture.zh-CN.md)与[安全模型](docs/security.zh-CN.md)
+- [从 0.23.1 迁移](docs/migration.zh-CN.md)
 
-## 验证
-
-使用 Rust 和 Python 3.12 或更新版本：
+## 构建与验证
 
 ```bash
-python -m unittest discover -s conformance -p 'test_*.py'
-
 cargo test --workspace --locked
 python scripts/build_wasm.py
 uv run --locked python tests/python/smoke.py
+uv run --locked python -m unittest discover -s tests/python -p 'test_*.py'
 uv run --locked python conformance/run_conformance.py
 uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
+uv run --project docs/site --locked mkdocs build -f docs/site/mkdocs.yml --strict
+uv build --clear
+python scripts/check_distribution.py
 ```
 
-Python 宿主通过 `wasmtime` 加载同一份 WASM，不使用 PyO3。核心 Rust 代码没有第三方依赖。
-
-## 构建 Python 包
-
-```bash
-uv build
-```
-
-Hatchling 构建钩子会从当前 Rust 源码生成 WASM，并将它同时打入 wheel 和 sdist。sdist 也携带该构件，因此安装时不必具备 Rust 工具链。当前包名是 `sericite`，版本为 `0.24.0a0`，构建工具链固定为 Rust 1.100.1。
-
-`python scripts/check_distribution.py` 会校验发布元数据，并逐字节比较 wheel/sdist 中的 WASM 与当前核心构件。CI 在 Python 3.12、3.13、3.14 上分别安装并执行测试。
-
-已提供实验性 `SericiteEngine` 和 `VMHandle`：共享 Module、每个引擎只有一个 root，支持创建、运行、输入、stdout、状态视图和销毁。ABI 输入与输出缓冲按需增长，不再受 64 KiB 限制。宿主调试接口 `snapshot()`、`step()`、`step_instruction()` 与断点管理使用版本化 SCS1 编码，快照仅含独立安全数据。
-
-实验性 `SericiteObservation` 已接入：宿主可用 `engine.observe(sink)` 观察整棵 VM 树，接收创建、状态、输出、显式/GC 销毁事件，并通过 `poll()` 冲刷 GC tombstone、通过 `snapshot(vm_id)` 读取任意存活后代的只读现场。事件按引擎内单调序号投递，各会话使用独立深拷贝；sink 普通异常只关闭自身，回调重入被拒绝。完整宿主 VFS 句柄、宿主 output 回调、CLI 和 JS 宿主接口尚未接入。
-
-Rust 核心已支持版本化 `SCV1` 值编码和 HostCall continuation：宿主函数沿用普通 addon 导入与参数收集，请求可挂起，匹配的响应解码后恢复。Python `create_root(addons=...)` 已支持自动注册与执行回调、参数和返回值深拷贝、跨 exec/转授、契约错误与不可捕获 `host_error`；`BaseException` 由宿主处理，同 VM 嵌套驱动会被拒绝。
+详细开发、文档和发布纪律见 `CONTRIBUTING.md`。
