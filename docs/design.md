@@ -103,9 +103,7 @@ How the control plane schedules internally and how it records resource consumpti
 
 ### 6.3 Making constraints and observation cover all descendants
 
-The constraints a next level receives can only be tightened, never loosened. The consumption of the next level and its descendants must remain visible to and constrained by every level on the creation chain; otherwise creating one more level would reset the budget, and the existing constraints would lose their meaning.
-
-This concerns budget constraints on execution consumption. The three external-storage operation settings for file built-ins are not budgets tightened level by level: a parent configures a child's storage-growth policy, while memory consumed by the VFS and its operations remains charged through the ancestor account system above. The parent's file-count or storage settings therefore do not also need to constrain the child's.
+The execution-resource constraints a next level receives can only be tightened, never loosened. The consumption of the next level and its descendants must remain visible to and constrained by every level on the creation chain; otherwise creating one more level would reset the budget, and the existing constraints would lose their meaning.
 
 Observation and constraints cover the same range. An upper level can inspect a lower level's progress, state, and output without waiting for the lower level to report or cooperate; inspection of descendants likewise extends downward along the creative relationship. Governance always points downward; holding a lower-level environment does not grant the power to observe sibling or upper-level environments.
 

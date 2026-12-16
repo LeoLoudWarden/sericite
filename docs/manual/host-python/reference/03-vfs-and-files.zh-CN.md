@@ -67,4 +67,4 @@ workspace = vm.take_fs()
 
 宿主文件管理是可信通道，不执行脚本，也不检查 `max_workspace_files`、`max_workspace_file_octets` 或 `max_workspace_octets`。`VFSHandle` 与宿主 `VMHandle` 的变更只受路径、类型和冲突规则约束，并保持操作原子性；两类句柄都不因文件数、单文件大小或总存储量报 `file_limit_error`。
 
-这三项限制只检查脚本直接调用文件内建时的单次变更。脚本内 VFS 句柄方法同样不执行这三项检查，但仍按调用方承担一般工作量与内存计量。文件内建比较操作前后的文件数、单文件字节和总存储量，允许收缩以及不进一步扩张已超限项目的操作；已有超限工作区可以依附 VM，之后的文件内建变更仍可能被拒绝。
+脚本文件内建与 VFS 容器的区别及示例见[脚本 VFS 参考](../../scripting/reference/07-vfs.zh-CN.md#文件限制与-vfs-容器)。

@@ -170,7 +170,7 @@ When a script creates a child VM, each execution quota takes the stricter value 
 - unlimited quotas only disable the limit check; they do not stop accounting, and they do not mean physical resources are infinite;
 - live heap and cumulative allocation are separate dimensions: collection can reduce the former but never refunds the latter.
 
-The three `max_workspace_*` fields constrain only one change made through a script's direct file-built-in call. They are not VFS capacity limits and do not check host file management, VFS handle methods, or `fs=` attachment. Each VM configures them independently, outside the inherited tightening above; a parent uses these options to configure a child's external-storage growth policy, while VFS memory remains charged to the relevant execution accounts. A VM can take over an already-over-limit workspace; file built-ins still allow shrinkage and non-expanding operations, while other over-limit changes use the ordinary, catchable `file_limit_error`, unlike the `resource_exhausted` of an exhausted execution quota.
+Each VM configures the three `max_workspace_*` fields independently, outside the inherited tightening above. They are used only for script file-built-in change checks; see [VFS and files](03-vfs-and-files.md#limits-and-metering) for the distinction from host file-management channels.
 
 ## CompileLimits
 

@@ -63,7 +63,7 @@ vm.take_fs() -> VFS
 | `vfs.list_dir(path)` | `list` | [`list_dir`](04-files.zh-CN.md#list_dir) |
 | `vfs.path_exists(path)` | `bool` | [`path_exists`](04-files.zh-CN.md#path_exists) |
 
-参数可使用表中名称按关键字传入。参数形状错误报 `type_error`。这些方法不检查 `max_workspace_files`、`max_workspace_file_octets` 或 `max_workspace_octets`；VFS 像其他容器一样，其操作仍受调用方的一般工作量与内存配额约束。文件内建的三项单次变更检查见[文件限制](04-files.zh-CN.md#文件限制与错误恢复)。
+参数可使用表中名称按关键字传入。参数形状错误报 `type_error`。
 
 VFS 没有文件句柄式流接口，也没有任意属性。未列出的方法报 `attribute_error`。
 
@@ -93,3 +93,29 @@ True
 ```
 
 取出后的 `result` 是新的有效分离句柄；创建 VM 时使用的 `workspace` 已消费，不能再用它访问文件。
+
+## 文件限制与 VFS 容器
+
+VFS 只是容纳文件的普通容器：内容占用内存，操作产生工作量。`max_workspace_*` 是 VM 的文件内建变更策略，不是 VFS 的容量限制；字段与默认值见 [VM 配额](06-vm.zh-CN.md#配额)。下面的分离 VFS 先容纳两个文件，再依附到 `max_workspace_files=1` 的 VM；已有文件仍可读取，新增文件的文件内建则被拒绝：
+
+```python
+workspace = VFS()
+workspace.write_file("/one.txt", "1")
+workspace.write_file("/two.txt", "2")
+
+source = """
+print(list_dir("/"))
+try:
+    write_file("/three.txt", "3")
+except file_limit_error:
+    print("limited")
+"""
+program = VM(source, fs=workspace, max_workspace_files=1)
+print(program.run(), end="")
+program.dispose()
+```
+
+```text
+['one.txt', 'two.txt']
+limited
+```

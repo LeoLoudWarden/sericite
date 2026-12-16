@@ -63,7 +63,7 @@ The following methods can only be called on a detached, unconsumed handle:
 | `vfs.list_dir(path)` | `list` | [`list_dir`](04-files.md#list_dir) |
 | `vfs.path_exists(path)` | `bool` | [`path_exists`](04-files.md#path_exists) |
 
-Arguments can be passed by keyword using the names in the table. A wrong argument shape raises `type_error`. These methods do not check `max_workspace_files`, `max_workspace_file_octets`, or `max_workspace_octets`; like operations on other containers, they remain subject to the caller's general work and memory quotas. For the three per-change checks on file built-ins, see [file limits](04-files.md#file-limits-and-error-recovery).
+Arguments can be passed by keyword using the names in the table. A wrong argument shape raises `type_error`.
 
 A VFS has no handle-style streaming interface and no arbitrary attributes. Unlisted methods raise `attribute_error`.
 
@@ -93,3 +93,29 @@ True
 ```
 
 The taken-back `result` is a new valid detached handle; the `workspace` used when creating the VM has been consumed and can no longer be used to access files.
+
+## File limits and the VFS container
+
+A VFS is simply a container for files: its contents occupy memory, and operations perform work. `max_workspace_*` is the VM's policy for changes made through file built-ins, not a capacity limit on the VFS; see [VM limits](06-vm.md#limits) for the fields and defaults. In the following example, a detached VFS holds two files before attaching to a VM with `max_workspace_files=1`; the existing files remain readable, while the file built-in that adds another file is refused:
+
+```python
+workspace = VFS()
+workspace.write_file("/one.txt", "1")
+workspace.write_file("/two.txt", "2")
+
+source = """
+print(list_dir("/"))
+try:
+    write_file("/three.txt", "3")
+except file_limit_error:
+    print("limited")
+"""
+program = VM(source, fs=workspace, max_workspace_files=1)
+print(program.run(), end="")
+program.dispose()
+```
+
+```text
+['one.txt', 'two.txt']
+limited
+```

@@ -62,6 +62,6 @@ assert vm.read_file("/host-note.txt") == "prepared by host"
 - `VFSHandle` 只操作处于分离状态的工作区；
 - `VMHandle` 操作该 VM 当前依附的工作区。
 
-它们是可信宿主管理通道，不计入脚本资源计量，但文件数、单文件大小和总存储量等限制仍然有效。脚本内的 VM 句柄不提供这些文件代理；脚本只能操作当前会话的文件或使用显式持有的分离 VFS。
+它们是可信宿主管理通道，不计入脚本资源计量，也不检查 `max_workspace_*`。脚本内的 VM 句柄不提供这些文件代理；脚本只能操作当前会话的文件或使用显式持有的分离 VFS。
 
 全部方法、路径规则和错误见[VFS 与文件参考](../reference/03-vfs-and-files.zh-CN.md)，通用的路径和目录行为由[脚本文件参考](../../scripting/reference/04-files.zh-CN.md)定义。

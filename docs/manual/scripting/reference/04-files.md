@@ -1,8 +1,8 @@
 # Files and directories
 
-All file contents are `str`; reads and writes are Unicode text, with no binary interface. Scripts cannot access the real disk through these functions.
+All file contents are `str`; reads and writes are Unicode text, with no binary interface.
 
-A detached VFS handle provides the same-named methods with the same path, return, and path-related error contracts as this document; for ownership and the limits difference, see [VFS](07-vfs.md).
+The functions below operate on the current program's workspace.
 
 ## Paths
 
@@ -84,7 +84,7 @@ Renames or moves a file and implicitly creates missing target parent directories
 - A target intermediate path segment is a file: `not_directory`.
 - After normalization the source and target are the same: the target already exists, so `file_exists` is raised.
 
-Renaming does not increase the file count, but path and directory metadata growth may still be subject to the file storage quota.
+Renaming does not increase the file count, but growth in path and directory metadata may still fail the file built-in's total-storage check.
 
 ## `copy_file`
 
@@ -159,8 +159,8 @@ Returns `True` when the file or directory exists, otherwise `False`. The root al
 
 ## File limits and error recovery
 
-The `max_workspace_files`, `max_workspace_file_octets`, and `max_workspace_octets` checks apply only when a program directly calls the file built-ins in this document; see [VM limits](06-vm.md#limits). VFS handle methods, whether called by scripts or hosts, do not perform these three checks, but still incur general work and memory accounting through their respective channels.
+File changes may be constrained by file count, per-file size, and total storage. A refused change raises `file_limit_error`.
 
-Each check compares file count, per-file body bytes, and total storage before and after the operation, allowing shrinkage and operations that do not further expand an already-over-limit item. A VFS itself may already exceed these values, and `fs=` does not reject attachment because of its existing size; only a subsequent file-built-in change may be refused with `file_limit_error`.
+`file_limit_error` is an ordinary catchable error; the program can shrink its files and retry.
 
 If several kinds of file failures are handled the same way, use the fixed filter `except file_error`; its members are in the [errors reference](05-errors.md#fixed-filter-groups).

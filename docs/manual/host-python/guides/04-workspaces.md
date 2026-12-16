@@ -62,6 +62,6 @@ The difference between the two kinds of handles:
 - `VFSHandle` operates only on a workspace in the detached state;
 - `VMHandle` operates on the workspace currently attached to that VM.
 
-These are trusted host management channels and do not count against script resource metering, but the file-count, per-file-size, and total-storage limits still apply. Script-side VM handles do not provide these file proxies; a script can only operate on the current session's files or use an explicitly held detached VFS.
+These are trusted host management channels and do not count against script resource metering or check `max_workspace_*`. Script-side VM handles do not provide these file proxies; a script can only operate on the current session's files or use an explicitly held detached VFS.
 
 For all methods, path rules, and errors, see the [VFS and files reference](../reference/03-vfs-and-files.md); the common path and directory behavior is defined by the [script files reference](../../scripting/reference/04-files.md).
