@@ -612,6 +612,7 @@ impl CodeUnit {
 pub struct FunctionDefinition {
     pub name: String,
     pub parameters: Vec<String>,
+    pub parameter_labels: Vec<Option<u32>>,
     pub required: usize,
     pub varargs: Option<usize>,
     pub varargs_name: Option<String>,

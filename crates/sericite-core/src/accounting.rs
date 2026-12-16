@@ -1450,9 +1450,7 @@ impl<'a> Meter<'a> {
             defaults: Vec::new(),
             captures: Vec::new(),
             parameter_contracts: Vec::new(),
-            parameter_contract_labels: Vec::new(),
             return_contract: None,
-            return_contract_label: None,
         };
         if function
             .defaults
@@ -1464,10 +1462,6 @@ impl<'a> Meter<'a> {
                 .is_err()
             || function
                 .parameter_contracts
-                .try_reserve_exact(contract_capacity)
-                .is_err()
-            || function
-                .parameter_contract_labels
                 .try_reserve_exact(contract_capacity)
                 .is_err()
         {
@@ -1482,9 +1476,7 @@ impl<'a> Meter<'a> {
             + function.defaults.capacity() as u64 * size_of::<Value>() as u64
             + function.captures.capacity() as u64 * size_of::<Handle>() as u64
             + function.parameter_contracts.capacity() as u64
-                * size_of::<Option<crate::value::Contract>>() as u64
-            + function.parameter_contract_labels.capacity() as u64
-                * size_of::<Option<u32>>() as u64;
+                * size_of::<Option<crate::value::Contract>>() as u64;
         if actual_bytes > requested_bytes {
             let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
             if let Err(error) = self.ledger.charge(&self.route, extra) {
@@ -1572,20 +1564,17 @@ impl<'a> Meter<'a> {
             for index in 0..contracts {
                 self.work(1)?;
                 let contract = self.function(source)?.parameter_contracts[index];
-                let label = self.function(source)?.parameter_contract_labels[index];
-                let target = self.function_mut(output)?;
-                target.parameter_contracts.push(contract);
-                target.parameter_contract_labels.push(label);
+                self.function_mut(output)?
+                    .parameter_contracts
+                    .push(contract);
             }
             self.work(1)?;
             let function = self.function(source)?;
             let return_contract = function.return_contract;
-            let return_label = function.return_contract_label;
             let host_callback = function.host_callback;
             let native_method = function.native_method;
             let target = self.function_mut(output)?;
             target.return_contract = return_contract;
-            target.return_contract_label = return_label;
             target.host_callback = host_callback;
             target.native_method = native_method;
             target.granted_name = name;

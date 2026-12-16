@@ -298,16 +298,11 @@ impl FunctionBuildJob {
             meter.work(1)?;
             if contract_index + 1 == self.contracts_len {
                 meter.function_mut(self.output)?.return_contract = contract;
-                meter.function_mut(self.output)?.return_contract_label = operand.label;
             } else {
                 meter
                     .function_mut(self.output)?
                     .parameter_contracts
                     .push(contract);
-                meter
-                    .function_mut(self.output)?
-                    .parameter_contract_labels
-                    .push(operand.label);
             }
             self.position += 1;
             return Ok(Progress::Continue);
@@ -366,6 +361,7 @@ pub(crate) enum CallCompletion {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FunctionCallSpec {
     pub(crate) caller_home: Handle,
+    pub(crate) foreign: bool,
     pub(crate) continuation: CallContinuation,
     pub(crate) diagnostic_label: Option<u32>,
     pub(crate) operands_start: u32,
@@ -406,6 +402,7 @@ pub(crate) struct FunctionCallJob {
     target: Handle,
     definition: u32,
     schema: Option<Handle>,
+    foreign: bool,
     diagnostic_label: Option<u32>,
     record: Option<Handle>,
     contract_check: Option<ContractCheckJob>,
@@ -460,6 +457,7 @@ impl FunctionCallJob {
     ) -> Result<Self, Error> {
         let FunctionCallSpec {
             caller_home,
+            foreign,
             continuation,
             diagnostic_label,
             operands_start,
@@ -491,12 +489,9 @@ impl FunctionCallJob {
                 ));
             }
         }
-        let diagnostic_label =
-            if schema.is_none() && meter.function(target)?.home_ref.handle != caller_home {
-                None
-            } else {
-                diagnostic_label
-            };
+        let foreign =
+            foreign || (schema.is_none() && meter.function(target)?.home_ref.handle != caller_home);
+        let diagnostic_label = if foreign { None } else { diagnostic_label };
         let (definition_index, parameter_count, has_kwargs) =
             if host_callback.is_some() || native_method.is_some() {
                 (u32::MAX, 0, false)
@@ -606,6 +601,7 @@ impl FunctionCallJob {
             target,
             definition: definition_index,
             schema,
+            foreign,
             diagnostic_label,
             record: None,
             contract_check: None,
@@ -841,6 +837,16 @@ impl FunctionCallJob {
         Ok(Progress::Continue)
     }
 
+    fn call_name(&self, definition_name: &str, meter: &mut Meter<'_>) -> Result<String, Error> {
+        if !self.foreign {
+            return Ok(definition_name.to_owned());
+        }
+        match meter.function(self.target)?.granted_name {
+            Some(name) => string_text(name, meter),
+            None => Ok("function".to_owned()),
+        }
+    }
+
     fn argument_error(&self, message: &'static str) -> Error {
         if self.schema.is_some() {
             Error::contract(message)
@@ -1055,19 +1061,29 @@ impl FunctionCallJob {
                     let contract = meter.function(self.target)?.parameter_contracts
                         [self.parameter_index]
                         .unwrap();
-                    let label = meter.function(self.target)?.parameter_contract_labels
-                        [self.parameter_index];
-                    let parameter_name = if self.parameter_index < definition.parameters.len() {
-                        &definition.parameters[self.parameter_index]
-                    } else if definition.varargs == Some(self.parameter_index) {
-                        definition.varargs_name.as_ref().unwrap()
+                    let call_name = self.call_name(&definition.name, meter)?;
+                    let location = if self.foreign {
+                        format!("argument of {call_name}")
                     } else {
-                        definition.kwargs_name.as_ref().unwrap()
+                        let parameter_name = if self.parameter_index < definition.parameters.len() {
+                            &definition.parameters[self.parameter_index]
+                        } else if definition.varargs == Some(self.parameter_index) {
+                            definition.varargs_name.as_ref().unwrap()
+                        } else {
+                            definition.kwargs_name.as_ref().unwrap()
+                        };
+                        format!("argument {parameter_name} of {call_name}")
+                    };
+                    let label = if self.foreign {
+                        None
+                    } else {
+                        definition_program
+                            .diagnostic_name(definition.parameter_labels[self.parameter_index])
                     };
                     return Err(contract_violation(
-                        &format!("argument {} of {}", parameter_name, definition.name),
+                        &location,
                         contract,
-                        definition_program.diagnostic_name(label),
+                        label,
                         self.contract_value.unwrap(),
                         meter,
                     )?);
@@ -1684,15 +1700,27 @@ impl FrameReturnJob {
                     }
                     let definition = program.function_definition(definition)?;
                     let contract = self.frame.return_contract.unwrap();
-                    let label = definition.return_label;
+                    let call_name = if self.frame.foreign {
+                        match self.frame.display_name {
+                            Some(name) => string_text(name, meter)?,
+                            None => "function".to_owned(),
+                        }
+                    } else {
+                        definition.name.clone()
+                    };
+                    let label = if self.frame.foreign {
+                        None
+                    } else {
+                        program.diagnostic_name(definition.return_label)
+                    };
                     let value = match self.payload {
                         ReturnPayload::Value(value) => value,
                         ReturnPayload::Vacuum => Value::None,
                     };
                     return Err(contract_violation(
-                        &format!("return value of {}", definition.name),
+                        &format!("return value of {call_name}"),
                         contract,
-                        program.diagnostic_name(label),
+                        label,
                         value,
                         meter,
                     )?);

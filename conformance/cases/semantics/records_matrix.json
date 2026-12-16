@@ -37,6 +37,11 @@
       "expected": {"state": "error", "stdout": "", "error_kind": "attribute_error", "error_message_excludes": ["Secret"]}
     },
     {
+      "name": "matrix_foreign_function_attribute_diagnostic_hides_schema_label",
+      "source": "class SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param.missing\nchild = VM('from __addon__ import PubFn\\nclass PublicSchema:\\n    secret_field: int\\ntry:\\n    PubFn(PublicSchema(1))\\nexcept attribute_error as error:\\n    print(error.message)', addons={'PubFn': SecretFn})\nprint(child.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "record {secret_field: int} has no field 'missing'\n"}
+    },
+    {
       "name": "matrix_parameter_contract_uses_width_check",
       "source": "class Point:\n    x: int\nclass Extended:\n    x: int\n    y: int\ndef get(value: Point):\n    return value.x\nprint(get(Extended(40, 2)))\n",
       "expected": {"state": "done", "stdout": "40\n"}

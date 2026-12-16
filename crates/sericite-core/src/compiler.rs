@@ -5453,6 +5453,7 @@ impl CodeGenerator<'_, '_> {
                 + usize::from(parameters.kwargs.is_some());
             let metadata_bytes = size_of::<FunctionDefinition>() as u64
                 + (parameter_count + 1) as u64 * VARIABLE_SLOT_BYTES
+                + parameter_count as u64 * size_of::<Option<u32>>() as u64
                 + name.len() as u64
                 + parameters
                     .ordinary
@@ -5484,6 +5485,7 @@ impl CodeGenerator<'_, '_> {
             Ok(FunctionDefinition {
                 name: name.to_owned(),
                 parameters: names,
+                parameter_labels,
                 required,
                 varargs,
                 varargs_name: parameters
@@ -6025,6 +6027,7 @@ impl CodeGenerator<'_, '_> {
                 self.session.functions.push(FunctionDefinition {
                     name: name.clone(),
                     parameters: Vec::new(),
+                    parameter_labels: Vec::new(),
                     required: 0,
                     varargs: None,
                     varargs_name: None,

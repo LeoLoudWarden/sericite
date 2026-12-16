@@ -144,6 +144,30 @@ fn foreign_frames_use_grant_name_and_hide_definition_lines() {
 }
 
 #[test]
+fn foreign_contract_diagnostics_use_grant_name_and_structure_only() {
+    let view = execute(
+        "class SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param\ndef SecretResult() -> SecretSchema:\n    return {}\ndef SecretAttribute(secret_param: SecretSchema):\n    return secret_param.missing\ndef SecretAssignment():\n    value: SecretSchema = {}\n    return value\nchild = VM(\"from __addon__ import PubFn, PubResult, PubAttribute, PubAssignment\\nclass OtherSchema:\\n    other_field: int\\nclass PublicSchema:\\n    secret_field: int\\ntry:\\n    PubFn(OtherSchema(1))\\nexcept contract_error as error:\\n    print(error.message)\\ntry:\\n    PubResult()\\nexcept contract_error as error:\\n    print(error.message)\\ntry:\\n    PubAttribute(PublicSchema(1))\\nexcept attribute_error as error:\\n    print(error.message)\\ntry:\\n    PubAssignment()\\nexcept contract_error as error:\\n    print(error.message)\", addons={'PubFn': SecretFn, 'PubResult': SecretResult, 'PubAttribute': SecretAttribute, 'PubAssignment': SecretAssignment})\nprint(child.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(
+        view.stdout,
+        b"argument of PubFn: expected {secret_field: int}, got record\nreturn value of PubResult: expected {secret_field: int}, got dict\nrecord {secret_field: int} has no field 'missing'\nannotated assignment: expected {secret_field: int}, got dict\n"
+    );
+}
+
+#[test]
+fn local_contract_diagnostics_keep_scoped_labels() {
+    let view = execute(
+        "class SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param\ndef SecretResult() -> SecretSchema:\n    return {}\ntry:\n    SecretFn({})\nexcept contract_error as error:\n    print(error.message)\ntry:\n    SecretResult()\nexcept contract_error as error:\n    print(error.message)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        view.stdout,
+        b"argument secret_param of SecretFn: expected SecretSchema {secret_field: int}, got dict\nreturn value of SecretResult: expected SecretSchema {secret_field: int}, got dict\n"
+    );
+}
+
+#[test]
 fn addon_table_and_shared_globals_survive_exec() {
     let view = execute(
         "count = 0\ndef increment():\n    global count\n    count += 1\n    return count\nvm = VM('from __addon__ import increment', addons={'increment': increment})\nvm.run()\nprint(vm.exec('print(increment())'), end='')\nprint(vm.exec('print(increment())'), end='')\nprint(count)\n",

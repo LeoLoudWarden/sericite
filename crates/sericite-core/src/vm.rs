@@ -1788,6 +1788,7 @@ impl RegisterVm {
             .ok_or_else(|| Error::internal("output writer configuration is missing"))?;
         let spec = FunctionCallSpec {
             caller_home: self.home_handle(),
+            foreign: self.foreign(),
             continuation,
             diagnostic_label: None,
             operands_start: 0,
@@ -3351,7 +3352,7 @@ impl RegisterVm {
                     continuation,
                     value,
                     contract,
-                    label: operand.label,
+                    label: if self.foreign() { None } else { operand.label },
                 }));
             }
             Instruction::GetAttribute {
@@ -3393,6 +3394,11 @@ impl RegisterVm {
                     self.instructions_retired += 1;
                     return Ok(Progress::Continue);
                 }
+                let diagnostic_label = if self.foreign() {
+                    None
+                } else {
+                    diagnostic_label
+                };
                 let job = AttributeJob::new(target, name, None, diagnostic_label)?;
                 self.pending = Some(PendingOperation::Attribute(PendingAttribute {
                     job,
@@ -3414,6 +3420,11 @@ impl RegisterVm {
                 if target.as_module().is_some() {
                     return Err(Error::attribute("module attributes are read-only"));
                 }
+                let diagnostic_label = if self.foreign() {
+                    None
+                } else {
+                    diagnostic_label
+                };
                 let job = AttributeJob::new(target, name, Some(value), diagnostic_label)?;
                 self.pending = Some(PendingOperation::Attribute(PendingAttribute {
                     job,
@@ -3850,6 +3861,11 @@ impl RegisterVm {
                 diagnostic_label,
             } => {
                 let arguments = Self::native_arguments(code, arguments_start, arguments_len)?;
+                let diagnostic_label = if self.foreign() {
+                    None
+                } else {
+                    diagnostic_label
+                };
                 let calling_home = self.home().clone();
                 let root = self.root_registers()?;
                 let job = NativeCallJob::call_with_home(
@@ -3879,6 +3895,7 @@ impl RegisterVm {
                     target,
                     FunctionCallSpec {
                         caller_home: self.home_handle(),
+                        foreign: self.foreign(),
                         continuation,
                         diagnostic_label,
                         operands_start: arguments_start,
