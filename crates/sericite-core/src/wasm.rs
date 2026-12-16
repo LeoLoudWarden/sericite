@@ -981,6 +981,17 @@ pub extern "C" fn sericite_session_open(
     ))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_view() -> u32 {
+    match with_session(|session| session.view()) {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
 fn drive_session(single_slice: bool) -> u32 {
     let session = unsafe {
         (&mut *std::ptr::addr_of_mut!(HOST_SESSION))

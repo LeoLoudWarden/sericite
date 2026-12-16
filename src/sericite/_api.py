@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Self
 
 from ._errors import ERROR_KINDS, SericiteError
@@ -411,14 +411,19 @@ class VMHandle:
 
     def view(self) -> SessionView:
         self._require_live()
+        resource_exhausted = self._result.failed and self._result.status == 1
+        result = self._update(self._host.view_session())
+        if resource_exhausted and result.failed:
+            result = replace(result, status=1)
+            self._result = result
         return SessionView(
             state=self._state(),
-            work=self._result.work,
-            compile_work=self._result.compile_work,
-            retired=self._result.retired,
-            output_octets=self._result.output_octets,
-            frame_depth=self._result.frame_depth,
-            paused=self._result.paused,
+            work=result.work,
+            compile_work=result.compile_work,
+            retired=result.retired,
+            output_octets=result.output_octets,
+            frame_depth=result.frame_depth,
+            paused=result.paused,
         )
 
     def dispose(self) -> None:

@@ -27,6 +27,21 @@ class PublicSessionTests(unittest.TestCase):
             vm.run()
         self.assertEqual(caught.exception.kind, "runtime_error")
 
+    def test_view_refreshes_work_after_host_vfs_operations(self) -> None:
+        engine = SericiteEngine(limits=SericiteLimits(max_work=None))
+        vm = engine.create_root("")
+        initial_work = vm.view().work
+
+        vm.write_file("/attached.txt", "attached")
+        attached_work = vm.view().work
+        self.assertGreater(attached_work, initial_work)
+
+        vm.read_file("/attached.txt")
+        read_work = vm.view().work
+        self.assertGreater(read_work, attached_work)
+        self.assertEqual(vm.view().work, read_work)
+        vm.dispose()
+
     def test_multiple_roots_have_independent_sessions(self) -> None:
         engine = SericiteEngine()
         first = engine.create_root("value = input()\nprint(value)\n")

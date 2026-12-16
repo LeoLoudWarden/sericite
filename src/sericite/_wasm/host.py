@@ -515,6 +515,10 @@ class WasmHost:
         status = self.exports["sericite_session_resume"](self.store)
         return self._result(status)
 
+    def view_session(self) -> Result:
+        status = self.exports["sericite_session_view"](self.store)
+        return self._result(status)
+
     def snapshot(self) -> Result:
         status = self.exports["sericite_session_snapshot"](self.store)
         return self._result(status)
