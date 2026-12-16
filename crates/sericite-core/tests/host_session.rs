@@ -1,7 +1,9 @@
 use sericite_core::accounting::ResourceLimits;
 use sericite_core::compiler::CompileLimits;
 use sericite_core::error::{ErrorKind, ResourceKind};
+use sericite_core::job::Progress;
 use sericite_core::session::HostSession;
+use sericite_core::snapshot::SnapshotState;
 
 fn session(source: &str, debug_result: bool) -> HostSession {
     HostSession::new(
@@ -34,6 +36,49 @@ fn repeated_resume_preserves_stdout_and_does_not_recompile_or_charge_done_work()
     let closed = session.dispose().unwrap();
     assert_eq!(closed.live_heap_bytes, 0);
     assert_eq!(closed.work, completed.work);
+}
+
+#[test]
+fn terminated_session_cannot_resume_or_debug_step() {
+    enum Drive {
+        Resume,
+        Step,
+        Statement,
+        Instruction,
+    }
+
+    for drive in [
+        Drive::Resume,
+        Drive::Step,
+        Drive::Statement,
+        Drive::Instruction,
+    ] {
+        let mut session = session("print('unexpected')\n", false);
+        session.terminate().unwrap();
+        let mut before = session.view().unwrap();
+        before.events.clear();
+        match drive {
+            Drive::Resume => session.resume().unwrap(),
+            Drive::Step => assert_eq!(session.step().unwrap(), Progress::Done(())),
+            Drive::Statement => {
+                let snapshot = session.step_statement_debug().unwrap();
+                assert_eq!(snapshot.state, SnapshotState::Terminated);
+                assert_eq!(snapshot.stdout, "");
+            }
+            Drive::Instruction => {
+                let snapshot = session.step_instruction_debug().unwrap();
+                assert_eq!(snapshot.state, SnapshotState::Terminated);
+                assert_eq!(snapshot.stdout, "");
+            }
+        }
+        let after = session.view().unwrap();
+        assert_eq!(after, before);
+        assert!(after.terminated);
+        assert!(!after.done);
+        assert_eq!(after.stdout, b"");
+        assert_eq!(after.retired, 0);
+        session.dispose().unwrap();
+    }
 }
 
 #[test]

@@ -830,6 +830,9 @@ impl HostSession {
 
     pub fn step(&mut self) -> Result<Progress<()>, Error> {
         self.take_opening_error()?;
+        if self.terminated {
+            return Ok(Progress::Done(()));
+        }
         if self.pending_host_call.is_some() {
             return Ok(Progress::Continue);
         }
@@ -906,6 +909,9 @@ impl HostSession {
 
     fn debug_step(&mut self, statement: bool) -> Result<SnapshotInput, Error> {
         self.take_opening_error()?;
+        if self.terminated {
+            return self.snapshot();
+        }
         if self.pending_host_call.is_none() {
             self.resume_root_pause()?;
             let result = {

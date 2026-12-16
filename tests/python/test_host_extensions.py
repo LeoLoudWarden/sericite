@@ -22,9 +22,10 @@ class HostExecutionTests(unittest.TestCase):
 
     def test_terminate_and_take_fs_have_distinct_lifetimes(self):
         engine = SericiteEngine()
-        vm = engine.create_root("x = 1\n", files={"/a": "old"})
+        vm = engine.create_root("print('unexpected')\n", files={"/a": "old"})
         vm.terminate()
         self.assertEqual(vm.state, "terminated")
+        self.assertEqual(vm.run(), "")
         self.assertEqual(vm.run(), "")
         with self.assertRaises(SericiteError):
             vm.exec("print('new')")
@@ -33,6 +34,17 @@ class HostExecutionTests(unittest.TestCase):
         with self.assertRaises(SericiteError):
             vm.read_file("/a")
         returned.dispose()
+
+    def test_terminated_root_debug_steps_return_unchanged_snapshots(self):
+        for method in ("step", "step_instruction"):
+            with self.subTest(method=method):
+                vm = SericiteEngine().create_root("print('unexpected')\n")
+                vm.terminate()
+                before = vm.snapshot()
+                self.assertEqual(getattr(vm, method)(), before)
+                self.assertEqual(getattr(vm, method)(), before)
+                self.assertEqual(vm.snapshot(), before)
+                self.assertEqual(vm.state, "terminated")
 
     def test_take_fs_requires_a_terminal_state(self):
         engine = SericiteEngine()
