@@ -31,6 +31,7 @@ pub(crate) struct WorkspaceMutationJob {
     reserved_capacity: Option<usize>,
     position: usize,
     file_len: usize,
+    enforce_workspace_limits: bool,
 }
 
 impl WorkspaceMutationJob {
@@ -53,7 +54,12 @@ impl WorkspaceMutationJob {
             reserved_capacity: None,
             position: 0,
             file_len: 0,
+            enforce_workspace_limits: true,
         })
+    }
+
+    pub(crate) fn set_workspace_limits(&mut self, enabled: bool) {
+        self.enforce_workspace_limits = enabled;
     }
 
     fn finish_path(&mut self, meter: &mut Meter<'_>) {
@@ -100,14 +106,16 @@ impl WorkspaceMutationJob {
                 .checked_add(1)
                 .ok_or_else(|| Error::internal("workspace file count overflow"))?
         };
-        meter.check_workspace_growth(
-            current_files,
-            projected_files,
-            previous_file_octets,
-            text_len as u64,
-            current_storage,
-            self.projected_storage,
-        )?;
+        if self.enforce_workspace_limits {
+            meter.check_workspace_growth(
+                current_files,
+                projected_files,
+                previous_file_octets,
+                text_len as u64,
+                current_storage,
+                self.projected_storage,
+            )?;
+        }
 
         let mut path = self
             .path

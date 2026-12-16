@@ -33,7 +33,7 @@ VM(entry_file=path, fs=workspace) -> VM
 
 `fs` 必须是有效的分离 VFS。创建全部成功后，工作区依附新 VM，原句柄永久变为已消费状态。之后使用原句柄报 `runtime_error`。
 
-创建失败不会消费 VFS：源码或入口编译失败、入口读取失败、配额检查失败等情况下，工作区仍归原分离句柄所有。`entry_file` 必须显式配合 `fs` 使用。
+创建失败不会消费 VFS：源码或入口编译失败、入口读取失败、一般资源检查失败等情况下，工作区仍归原分离句柄所有。`entry_file` 必须显式配合 `fs` 使用。`max_workspace_*` 不检查 VFS 的现有规模，因此不妨碍已有超限工作区依附 VM。
 
 ### 从 VM 取回
 
@@ -63,7 +63,7 @@ vm.take_fs() -> VFS
 | `vfs.list_dir(path)` | `list` | [`list_dir`](04-files.zh-CN.md#list_dir) |
 | `vfs.path_exists(path)` | `bool` | [`path_exists`](04-files.zh-CN.md#path_exists) |
 
-参数可使用表中名称按关键字传入。参数形状错误报 `type_error`。文件操作仍受调用方的一般执行资源约束；文件数量、大小和存储约束按实际调用链生效。
+参数可使用表中名称按关键字传入。参数形状错误报 `type_error`。这些方法不检查 `max_workspace_files`、`max_workspace_file_octets` 或 `max_workspace_octets`；VFS 像其他容器一样，其操作仍受调用方的一般工作量与内存配额约束。文件内建的三项单次变更检查见[文件限制](04-files.zh-CN.md#文件限制与错误恢复)。
 
 VFS 没有文件句柄式流接口，也没有任意属性。未列出的方法报 `attribute_error`。
 

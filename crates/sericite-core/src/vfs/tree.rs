@@ -80,6 +80,7 @@ pub(crate) struct TreeOperationJob {
     pending_batch: Option<WorkspaceDirectoryBatch>,
     path_position: usize,
     text_position: usize,
+    enforce_workspace_limits: bool,
 }
 
 impl TreeOperationJob {
@@ -125,7 +126,12 @@ impl TreeOperationJob {
             pending_batch: None,
             path_position: 0,
             text_position: 0,
+            enforce_workspace_limits: true,
         })
+    }
+
+    pub(crate) fn set_workspace_limits(&mut self, enabled: bool) {
+        self.enforce_workspace_limits = enabled;
     }
 
     fn finish_path(path: &mut Option<NormalizedPath>, meter: &mut Meter<'_>) {
@@ -226,14 +232,16 @@ impl TreeOperationJob {
             TreeOperationKind::Rename => (plan.max_file_octets, plan.max_file_octets),
             TreeOperationKind::Copy => (0, plan.max_file_octets),
         };
-        meter.check_workspace_growth(
-            current_files as u64,
-            plan.final_files as u64,
-            previous_file_octets,
-            file_octets,
-            current_storage,
-            plan.final_storage,
-        )?;
+        if self.enforce_workspace_limits {
+            meter.check_workspace_growth(
+                current_files as u64,
+                plan.final_files as u64,
+                previous_file_octets,
+                file_octets,
+                current_storage,
+                plan.final_storage,
+            )?;
+        }
         self.file = 0;
         self.batch = 0;
         self.entry = 0;

@@ -34,6 +34,7 @@ pub(crate) struct FileTransferJob {
     reserved_capacity: Option<usize>,
     position: usize,
     file_len: usize,
+    enforce_workspace_limits: bool,
 }
 
 impl FileTransferJob {
@@ -67,7 +68,12 @@ impl FileTransferJob {
             reserved_capacity: None,
             position: 0,
             file_len: 0,
+            enforce_workspace_limits: true,
         })
+    }
+
+    pub(crate) fn set_workspace_limits(&mut self, enabled: bool) {
+        self.enforce_workspace_limits = enabled;
     }
 
     fn finish_old_path(&mut self, meter: &mut Meter<'_>) {
@@ -103,14 +109,16 @@ impl FileTransferJob {
                     .checked_sub(old_storage)
                     .and_then(|bytes| bytes.checked_add(added_storage))
                     .ok_or_else(|| Error::internal("workspace rename storage overflow"))?;
-                meter.check_workspace_growth(
-                    files,
-                    files,
-                    text_len as u64,
-                    text_len as u64,
-                    current_storage,
-                    self.projected_storage,
-                )?;
+                if self.enforce_workspace_limits {
+                    meter.check_workspace_growth(
+                        files,
+                        files,
+                        text_len as u64,
+                        text_len as u64,
+                        current_storage,
+                        self.projected_storage,
+                    )?;
+                }
                 self.new_path.as_mut().unwrap().release_components(meter);
                 self.finish_old_path(meter);
             }
@@ -121,14 +129,16 @@ impl FileTransferJob {
                 let projected_files = files
                     .checked_add(1)
                     .ok_or_else(|| Error::internal("workspace file count overflow"))?;
-                meter.check_workspace_growth(
-                    files,
-                    projected_files,
-                    0,
-                    text_len as u64,
-                    current_storage,
-                    self.projected_storage,
-                )?;
+                if self.enforce_workspace_limits {
+                    meter.check_workspace_growth(
+                        files,
+                        projected_files,
+                        0,
+                        text_len as u64,
+                        current_storage,
+                        self.projected_storage,
+                    )?;
+                }
                 let mut path = self.new_path.take().unwrap();
                 path.release_components(meter);
                 let receipt = path

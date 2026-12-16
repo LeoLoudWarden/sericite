@@ -26,6 +26,7 @@ pub(crate) struct MakeDirJob {
     copy_position: usize,
     projected_storage: u64,
     reserved_capacity: Option<usize>,
+    enforce_workspace_limits: bool,
 }
 
 impl MakeDirJob {
@@ -41,7 +42,12 @@ impl MakeDirJob {
             copy_position: 0,
             projected_storage: 0,
             reserved_capacity: None,
+            enforce_workspace_limits: true,
         })
+    }
+
+    pub(crate) fn set_workspace_limits(&mut self, enabled: bool) {
+        self.enforce_workspace_limits = enabled;
     }
 
     fn prepare(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -208,14 +214,16 @@ impl MakeDirJob {
         } else if self.reserved_capacity.is_none() {
             let current_storage = meter.workspace(workspace)?.storage_octets;
             let files = meter.workspace(workspace)?.files.len() as u64;
-            meter.check_workspace_growth(
-                files,
-                files,
-                0,
-                0,
-                current_storage,
-                self.projected_storage,
-            )?;
+            if self.enforce_workspace_limits {
+                meter.check_workspace_growth(
+                    files,
+                    files,
+                    0,
+                    0,
+                    current_storage,
+                    self.projected_storage,
+                )?;
+            }
             let receipt = &mut self.prepared.as_mut().unwrap().receipt;
             self.reserved_capacity =
                 Some(meter.reserve_workspace_directory_slot(workspace, receipt)?);

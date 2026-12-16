@@ -3,7 +3,7 @@ from __future__ import annotations
 import gc
 import unittest
 
-from sericite import SericiteEngine, SericiteError
+from sericite import SericiteEngine, SericiteError, SericiteLimits
 
 
 class HostExecutionTests(unittest.TestCase):
@@ -88,6 +88,46 @@ class HostWorkspaceTests(unittest.TestCase):
 
         self.assertEqual(fs.read_file("/result.txt"), "payload")
         fs.dispose()
+
+    def test_host_file_management_ignores_workspace_limits(self):
+        limits = SericiteLimits(
+            max_workspace_files=0,
+            max_workspace_file_octets=0,
+            max_workspace_octets=0,
+        )
+        engine = SericiteEngine(limits=limits)
+        fs = engine.create_vfs()
+        fs.write_file("/one.txt", "1")
+        fs.write_file("/two.txt", "22")
+
+        vm = engine.create_root(
+            "try:\n"
+            "    write_file('/script.txt', 'x')\n"
+            "except file_limit_error:\n"
+            "    print('limited')\n"
+            "print(read_file('/one.txt'))\n",
+            fs=fs,
+            limits=limits,
+        )
+        vm.write_file("/host.txt", "host")
+        self.assertEqual(vm.run(), "limited\n1\n")
+
+        returned = vm.take_fs()
+        returned.write_file("/after.txt", "after")
+        self.assertEqual(returned.read_file("/after.txt"), "after")
+
+    def test_root_file_preset_ignores_workspace_limits(self):
+        vm = SericiteEngine().create_root(
+            "",
+            files={"/one.txt": "1", "/two.txt": "22"},
+            limits=SericiteLimits(
+                max_workspace_files=0,
+                max_workspace_file_octets=0,
+                max_workspace_octets=0,
+            ),
+        )
+        self.assertEqual(vm.read_file("/one.txt"), "1")
+        self.assertEqual(vm.read_file("/two.txt"), "22")
 
     def test_failed_creation_preserves_detached_workspace(self):
         engine = SericiteEngine()

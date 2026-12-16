@@ -142,12 +142,6 @@ impl ResourceLimits {
                 self.max_output_octets =
                     Self::tighten_cumulative(self.max_output_octets, requested);
             }
-            16 => self.max_workspace_files = Self::tighten(self.max_workspace_files, requested),
-            17 => {
-                self.max_workspace_file_octets =
-                    Self::tighten(self.max_workspace_file_octets, requested);
-            }
-            18 => self.max_workspace_octets = Self::tighten(self.max_workspace_octets, requested),
             _ => return Err(Error::internal("VM limit option is out of bounds")),
         }
         Ok(())
@@ -2006,23 +2000,9 @@ impl<'a> Meter<'a> {
         owner: AccountId,
     ) -> Result<Handle, Error> {
         self.require_detached_workspace(source)?;
-        let (file_count, storage_octets) = {
-            let source_workspace = self.heap.vfs(source)?;
-            (
-                source_workspace.file_count() as u64,
-                source_workspace.storage_octets(),
-            )
-        };
-        let mut max_file_octets = 0;
-        for index in 0..file_count as usize {
-            self.work(1)?;
-            max_file_octets =
-                max_file_octets.max(self.heap.vfs(source)?.files[index].text.bytes.len() as u64);
-        }
         let mut target_route = self.ledger.route(&[owner])?;
         self.swap_route(&mut target_route);
         let result = (|| {
-            self.check_workspace_growth(0, file_count, 0, max_file_octets, 0, storage_octets)?;
             let old_receipt = {
                 let (workspace, receipt) = self.heap.vfs_with_receipt_mut(source)?;
                 if workspace.attachment() != WorkspaceAttachment::Detached {
@@ -2072,11 +2052,12 @@ impl<'a> Meter<'a> {
         current_storage: u64,
         projected_storage: u64,
     ) -> Result<(), Error> {
-        for &id in &self.route.accounts {
-            let limits = self.ledger.account(id)?.limits;
-            let message = if projected_files > limits.max_workspace_files
-                && projected_files > current_files
-            {
+        let owner = self
+            .workspace_owner
+            .unwrap_or_else(|| self.current_account());
+        let limits = self.ledger.account(owner)?.limits;
+        let message =
+            if projected_files > limits.max_workspace_files && projected_files > current_files {
                 "workspace file count limit exceeded"
             } else if file_octets > limits.max_workspace_file_octets
                 && file_octets > previous_file_octets
@@ -2087,11 +2068,9 @@ impl<'a> Meter<'a> {
             {
                 "workspace storage limit exceeded"
             } else {
-                continue;
+                return Ok(());
             };
-            return Err(Error::new(ErrorKind::FileLimitError, message));
-        }
-        Ok(())
+        Err(Error::new(ErrorKind::FileLimitError, message))
     }
 
     pub(crate) fn reserve_workspace_file_slot(

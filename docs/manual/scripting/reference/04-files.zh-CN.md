@@ -2,7 +2,7 @@
 
 所有文件内容都是 `str`，读写均为 Unicode 文本，不提供二进制接口。脚本不能经这些函数访问真实磁盘。
 
-分离的 VFS 句柄提供同名方法，路径、返回和错误契约与本文一致；所有权规则见 [VFS](07-vfs.zh-CN.md)。
+分离的 VFS 句柄提供同名方法，路径、返回和路径相关错误契约与本文一致；所有权和限制差异见 [VFS](07-vfs.zh-CN.md)。
 
 ## 路径
 
@@ -159,6 +159,8 @@ path_exists(path) -> bool
 
 ## 文件限制与错误恢复
 
-程序的文件操作受 `max_workspace_files`、`max_workspace_file_octets` 和 `max_workspace_octets` 的约束，详见 [VM 配额](06-vm.zh-CN.md#配额)。这些约束拒绝变更时产生 `file_limit_error`。
+只有程序直接调用本文的文件内建时，才用 `max_workspace_files`、`max_workspace_file_octets` 和 `max_workspace_octets` 检查本次变更，详见 [VM 配额](06-vm.zh-CN.md#配额)。脚本或宿主的 VFS 句柄方法不执行这三项检查，但仍按各自通道承担一般工作量与内存计量。
+
+检查比较本次操作前后的文件数、单文件字节和总存储量，允许收缩以及不进一步扩张已超限项目的操作。VFS 本身可以已经超过这些值，`fs=` 也不会因现有规模而拒绝依附；只有之后的文件内建变更可能被拒绝并产生 `file_limit_error`。
 
 如果多种文件失败采用同一处理方式，可使用固定过滤器 `except file_error`，其成员见[错误参考](05-errors.zh-CN.md#固定过滤器组)。

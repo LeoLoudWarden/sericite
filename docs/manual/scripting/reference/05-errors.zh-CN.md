@@ -102,7 +102,7 @@ raise
 | `file_exists` | 不覆盖操作的目标已存在，或 `make_dir()` 目标已存在 |
 | `is_directory` | 文件操作遇到目录 |
 | `not_directory` | 目录操作遇到文件，或中间路径段是文件 |
-| `file_limit_error` | 文件数、单文件大小或文件存储约束拒绝变更 |
+| `file_limit_error` | 文件内建的文件数、单文件大小或文件存储约束拒绝变更 |
 | `addon_error` | addon 的数据边界或值复制契约被违反 |
 | `resource_exhausted` | 指令、内存、输出、调用帧、规模、VM 数量或深度等资源耗尽 |
 

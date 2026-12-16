@@ -130,6 +130,7 @@ fn seed_file(
             return Err(error);
         }
     };
+    job.set_workspace_limits(false);
     let result = (|| {
         loop {
             match job.step(workspace, meter)? {
@@ -1290,6 +1291,7 @@ impl HostSession {
             None => None,
         };
         let mut job = WorkspaceMutationJob::new(kind, path, text, &mut meter)?;
+        job.set_workspace_limits(false);
         loop {
             match job.step(workspace, &mut meter)? {
                 Progress::Continue => {}
@@ -1318,6 +1320,7 @@ impl HostSession {
         let source = host_string(source, &mut meter)?;
         let destination = host_string(destination, &mut meter)?;
         let mut job = FileTransferJob::new(kind, source, destination, &mut meter)?;
+        job.set_workspace_limits(false);
         loop {
             match job.step(workspace, &mut meter)? {
                 Progress::Continue => {}
@@ -1340,6 +1343,7 @@ impl HostSession {
         let mut meter = self.kernel.meter(route);
         let path = host_string(path, &mut meter)?;
         let mut job = MakeDirJob::new(path, &mut meter)?;
+        job.set_workspace_limits(false);
         loop {
             match job.step(workspace, &mut meter)? {
                 Progress::Continue => {}
@@ -1363,6 +1367,7 @@ impl HostSession {
             None => None,
         };
         let mut job = TreeOperationJob::new(kind, source, destination, &mut meter)?;
+        job.set_workspace_limits(false);
         loop {
             match job.step(workspace, &mut meter)? {
                 Progress::Continue => {}

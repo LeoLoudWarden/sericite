@@ -102,7 +102,7 @@ The table below lists the concrete kinds a script can write in `except`. "Catcha
 | `file_exists` | the target of a non-overwriting operation already exists, or the `make_dir()` target already exists |
 | `is_directory` | a file operation met a directory |
 | `not_directory` | a directory operation met a file, or an intermediate path segment is a file |
-| `file_limit_error` | a file-count, per-file-size, or file-storage constraint refused the change |
+| `file_limit_error` | a file built-in's file-count, per-file-size, or file-storage constraint refused the change |
 | `addon_error` | an addon's data-boundary or value-copy contract was violated |
 | `resource_exhausted` | instructions, memory, output, call frames, size, VM count, depth, or another resource was exhausted |
 

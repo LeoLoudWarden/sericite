@@ -2,7 +2,7 @@
 
 `VFSHandle` is a plain-text in-memory workspace handle held by a Python host. It can prepare files in advance, move exclusively into a VM, and be taken back after that VM reaches a terminal state.
 
-A handle is returned by [`SericiteEngine.create_vfs`](01-engine-and-limits.md#sericiteenginecreate_vfs) or [`VMHandle.take_fs`](02-vm.md#vmhandletake_fs) and should not be instantiated directly. The common authority for file paths, directory behavior, and public file errors is the [script files and directories reference](../../scripting/reference/04-files.md). For a complete handoff example, see [Preparing a workspace](../guides/04-workspaces.md).
+A handle is returned by [`SericiteEngine.create_vfs`](01-engine-and-limits.md#sericiteenginecreate_vfs) or [`VMHandle.take_fs`](02-vm.md#vmhandletake_fs) and should not be instantiated directly. The common authority for file paths, directory behavior, and path-related errors is the [script files and directories reference](../../scripting/reference/04-files.md). For a complete handoff example, see [Preparing a workspace](../guides/04-workspaces.md).
 
 ## Ownership and state
 
@@ -65,11 +65,6 @@ Host calls do not execute scripts and provide no streaming file handles, byte mo
 
 ## Limits and metering
 
-Host file management is a trusted channel and does not count against script resource metering, but the file constraints themselves still apply:
+Host file management is a trusted channel. It does not execute scripts or check `max_workspace_files`, `max_workspace_file_octets`, or `max_workspace_octets`. Changes through either `VFSHandle` or host `VMHandle` are governed by path, type, and conflict rules and remain atomic; neither handle raises `file_limit_error` for file count, per-file size, or total storage.
 
-- Expanding operations on a `VFSHandle` use `max_workspace_files`, `max_workspace_file_octets`, and `max_workspace_octets` from the engine's default `SericiteLimits`.
-- Expanding operations on a `VMHandle` use that VM's corresponding workspace limits.
-- File constraints are judged against the current file world before and after the operation, allowing shrinkage and operations that do not expand already-over-limit items further.
-- A refused change raises an ordinary `file_limit_error`, does not terminate the VM, and keeps the operation atomic.
-
-These are host management rules; they do not mean scripts can use them to bypass their own execution metering. When a script calls file built-ins or detached-VFS methods inside the script, it is still metered by the caller and by the execution environment the file operation actually belongs to.
+These three limits check only one change made through a script's direct file-built-in call. Detached-VFS methods inside a script likewise skip the three checks while retaining the caller's general work and memory accounting. File built-ins compare file count, per-file body bytes, and total storage before and after the operation, allowing shrinkage and operations that do not further expand an already-over-limit item. An already-over-limit workspace can attach to a VM, while subsequent file-built-in changes may still be refused.

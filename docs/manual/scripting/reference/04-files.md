@@ -2,7 +2,7 @@
 
 All file contents are `str`; reads and writes are Unicode text, with no binary interface. Scripts cannot access the real disk through these functions.
 
-A detached VFS handle provides the same-named methods with the same path, return, and error contracts as this document; for ownership rules, see [VFS](07-vfs.md).
+A detached VFS handle provides the same-named methods with the same path, return, and path-related error contracts as this document; for ownership and the limits difference, see [VFS](07-vfs.md).
 
 ## Paths
 
@@ -159,6 +159,8 @@ Returns `True` when the file or directory exists, otherwise `False`. The root al
 
 ## File limits and error recovery
 
-A program's file operations are constrained by `max_workspace_files`, `max_workspace_file_octets`, and `max_workspace_octets`; see [VM limits](06-vm.md#limits). When these constraints refuse a change, they produce `file_limit_error`.
+The `max_workspace_files`, `max_workspace_file_octets`, and `max_workspace_octets` checks apply only when a program directly calls the file built-ins in this document; see [VM limits](06-vm.md#limits). VFS handle methods, whether called by scripts or hosts, do not perform these three checks, but still incur general work and memory accounting through their respective channels.
+
+Each check compares file count, per-file body bytes, and total storage before and after the operation, allowing shrinkage and operations that do not further expand an already-over-limit item. A VFS itself may already exceed these values, and `fs=` does not reject attachment because of its existing size; only a subsequent file-built-in change may be refused with `file_limit_error`.
 
 If several kinds of file failures are handled the same way, use the fixed filter `except file_error`; its members are in the [errors reference](05-errors.md#fixed-filter-groups).

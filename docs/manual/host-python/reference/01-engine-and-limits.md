@@ -48,7 +48,7 @@ Compile and create a root VM, returning the `VMHandle` bound to it. Do not insta
 |---|---|
 | `source` | A Sericite source string. Modules resolve from the workspace root `/`. Source size is bounded by the effective `CompileLimits.max_source_octets`; exceeding it raises `compile_resource_exhausted` |
 | `entry_file` | The path of an entry file in the workspace. The entry must exist in the workspace; its directory is the module resolution root. The entry can be preset via `files` or supplied via `fs` |
-| `files` | An optional `dict[str, str]` copied into the root workspace as virtual paths and text before creation; workspace file limits still apply |
+| `files` | An optional `dict[str, str]` copied into the root workspace as virtual paths and text before creation; presetting does not check `max_workspace_*` |
 | `fs` | An optional `VFSHandle`. After a successful creation, the detached workspace is moved exclusively into the root and the old handle becomes invalid; when omitted, an empty VFS is created |
 
 File functions are always rooted at the workspace root; the module resolution root only affects imports. Reading `entry_file`, its path, and file errors follow the [VFS and files rules](03-vfs-and-files.md).
@@ -83,7 +83,7 @@ A root's input provider and output writer are not automatically inherited by scr
 | `limits` | `None` | The complete `SericiteLimits` used by this root; `None` uses the engine's default configuration |
 | `compile_limits` | `None` | The complete `CompileLimits` used by this root; `None` uses the engine's default configuration |
 
-`create_root(limits=...)` and `create_root(compile_limits=...)` replace the whole configuration rather than merging field by field with the engine defaults. A root's descendants follow the script VM rules and can only tighten quotas.
+`create_root(limits=...)` and `create_root(compile_limits=...)` replace the whole configuration rather than merging field by field with the engine defaults. A root's descendants follow the script VM rules for inheriting and only tightening execution quotas; each VM configures the three `max_workspace_*` fields independently.
 
 `argv` is the root's initial module variable and does not automatically appear in child VMs. It may share a name with an addon import; if an import would rebind a local built-in, the receiver needs an import alias.
 
@@ -103,7 +103,7 @@ engine.create_vfs() -> VFSHandle
 
 Create an empty detached workspace. The root directory `/` always exists. The returned handle can only be used in the current engine; you can preset content through its file methods and then hand it to `create_root(fs=...)`.
 
-Do not instantiate `VFSHandle` directly. File writes on a detached handle use the workspace constraints in the engine's default `limits`; once attached to a VM, host management through `VMHandle` uses that VM's quotas. See [VFS and files](03-vfs-and-files.md) for details.
+Do not instantiate `VFSHandle` directly. File writes on a detached handle do not check `max_workspace_*`, and neither does host management through `VMHandle` after attachment. These three limits apply only to individual changes made through script file built-ins. See [VFS and files](03-vfs-and-files.md) for details.
 
 ## SericiteEngine.observe
 
@@ -153,15 +153,15 @@ This is an immutable dataclass. All fields have defaults; evaluate whether these
 | `max_nesting_depth` | 64 | Descendant nesting depth below one VM |
 | `max_live_descendants` | 1024 | Live descendants of one VM, excluding itself |
 | `max_frames` | 100 | Active logical call frames in one VM |
-| `max_workspace_files` | 1000 | Files in a workspace after an operation |
-| `max_workspace_file_octets` | 1,048,576 | UTF-8 bytes in one file body |
-| `max_workspace_octets` | 67,108,864 | Current UTF-8 workspace storage after an operation |
+| `max_workspace_files` | 1000 | Workspace file count after one file-built-in operation |
+| `max_workspace_file_octets` | 1,048,576 | UTF-8 bytes in one file body written by a file built-in |
+| `max_workspace_octets` | 67,108,864 | Current UTF-8 workspace storage after one file-built-in operation |
 
 Fields accept only strict integers (cumulative fields also accept `None`); `bool` is not treated as an integer. Only `max_work`, `max_allocation_bytes`, and `max_output_octets` accept `None`, meaning no upper bound for that layer's corresponding cumulative quota; the other fields must be non-negative finite integers. Invalid field values make Python raise `TypeError`, and unknown fields are likewise rejected by Python with `TypeError`.
 
 ### Inheritance and cross-layer constraints
 
-When a script creates a child VM, each quota takes the stricter value across the relevant layers:
+When a script creates a child VM, each execution quota takes the stricter value across the relevant layers:
 
 - Requesting `None` on the Python side does not remove a finite ancestor limit; the script-side spelling is `-1`;
 - a cumulative use is unbounded only when every relevant layer is unbounded;
@@ -170,7 +170,7 @@ When a script creates a child VM, each quota takes the stricter value across the
 - unlimited quotas only disable the limit check; they do not stop accounting, and they do not mean physical resources are infinite;
 - live heap and cumulative allocation are separate dimensions: collection can reduce the former but never refunds the latter.
 
-For the complete script-side inheritance rules, see [VM limits](../../scripting/reference/06-vm.md#limits). The three `max_workspace_*` fields constrain workspace changes along one actual call chain; they are not quotas carried permanently with the VFS. When taking over an already-over-limit workspace, operations that shrink it or do not expand the over-limit items further may still be allowed; a constraint that refuses a change uses the ordinary, catchable `file_limit_error`, unlike the `resource_exhausted` of an exhausted execution quota.
+The three `max_workspace_*` fields constrain only one change made through a script's direct file-built-in call. They are not VFS capacity limits and do not check host file management, VFS handle methods, or `fs=` attachment. Each VM configures them independently, outside the inherited tightening above; a parent uses these options to configure a child's external-storage growth policy, while VFS memory remains charged to the relevant execution accounts. A VM can take over an already-over-limit workspace; file built-ins still allow shrinkage and non-expanding operations, while other over-limit changes use the ordinary, catchable `file_limit_error`, unlike the `resource_exhausted` of an exhausted execution quota.
 
 ## CompileLimits
 

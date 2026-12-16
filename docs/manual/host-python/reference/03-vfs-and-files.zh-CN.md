@@ -2,7 +2,7 @@
 
 `VFSHandle` 是 Python 宿主持有的纯文本内存工作区句柄。它可以预先准备文件，排他移入一台 VM，并在该 VM 终态后取回。
 
-句柄由[`SericiteEngine.create_vfs`](01-engine-and-limits.zh-CN.md#sericiteenginecreate_vfs)或[`VMHandle.take_fs`](02-vm.zh-CN.md#vmhandletake_fs)返回，不应直接实例化。文件路径、目录行为和公开文件错误的共同权威是[脚本文件与目录参考](../../scripting/reference/04-files.zh-CN.md)。完整交接示例见[准备工作区](../guides/04-workspaces.zh-CN.md)。
+句柄由[`SericiteEngine.create_vfs`](01-engine-and-limits.zh-CN.md#sericiteenginecreate_vfs)或[`VMHandle.take_fs`](02-vm.zh-CN.md#vmhandletake_fs)返回，不应直接实例化。文件路径、目录行为和路径相关错误的共同权威是[脚本文件与目录参考](../../scripting/reference/04-files.zh-CN.md)。完整交接示例见[准备工作区](../guides/04-workspaces.zh-CN.md)。
 
 ## 所有权与状态
 
@@ -65,11 +65,6 @@ workspace = vm.take_fs()
 
 ## 限制与计量
 
-宿主文件管理是可信通道，不计入脚本资源计量，但文件自身约束仍然有效：
+宿主文件管理是可信通道，不执行脚本，也不检查 `max_workspace_files`、`max_workspace_file_octets` 或 `max_workspace_octets`。`VFSHandle` 与宿主 `VMHandle` 的变更只受路径、类型和冲突规则约束，并保持操作原子性；两类句柄都不因文件数、单文件大小或总存储量报 `file_limit_error`。
 
-- `VFSHandle` 的扩张操作使用引擎默认 `SericiteLimits` 的 `max_workspace_files`、`max_workspace_file_octets` 和 `max_workspace_octets` 约束。
-- `VMHandle` 的扩张操作使用该 VM 的相应工作区限制。
-- 文件约束按操作前后的当前文件世界判断，允许收缩以及不使已超限项目进一步扩张的操作。
-- 拒绝变更报普通 `file_limit_error`，不终止 VM，操作保持原子性。
-
-这些是宿主管理规则，不表示脚本可以用它们绕过自己的执行计量。脚本调用文件内建或脚本内分离 VFS 方法时，仍按调用方和文件操作实际所属的执行环境计量。
+这三项限制只检查脚本直接调用文件内建时的单次变更。脚本内 VFS 句柄方法同样不执行这三项检查，但仍按调用方承担一般工作量与内存计量。文件内建比较操作前后的文件数、单文件字节和总存储量，允许收缩以及不进一步扩张已超限项目的操作；已有超限工作区可以依附 VM，之后的文件内建变更仍可能被拒绝。

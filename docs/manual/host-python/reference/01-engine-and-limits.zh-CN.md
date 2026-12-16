@@ -48,7 +48,7 @@ engine.create_root(
 |---|---|
 | `source` | Sericite 源码字符串。模块从工作区根 `/` 解析。源码大小受有效 `CompileLimits.max_source_octets` 约束，超限报 `compile_resource_exhausted` |
 | `entry_file` | 工作区中的入口文件路径。入口必须存在于工作区；以入口所在目录为模块解析根。入口可由 `files` 预置或由 `fs` 提供 |
-| `files` | 可选的 `dict[str, str]`，在创建前把虚拟路径和文本复制进 root 工作区；工作区文件约束仍然生效 |
+| `files` | 可选的 `dict[str, str]`，在创建前把虚拟路径和文本复制进 root 工作区；预置操作不检查 `max_workspace_*` |
 | `fs` | 可选的 `VFSHandle`。成功创建后，分离工作区排他移入 root，旧句柄失效；缺省时创建空白 VFS |
 
 文件函数始终以工作区根为基准，模块解析根只影响 import。`entry_file` 的读取、路径和文件错误遵循[VFS 与文件规则](03-vfs-and-files.zh-CN.md)。
@@ -83,7 +83,7 @@ root 的 input provider 和 output writer 不会被脚本后代自动继承。�
 | `limits` | `None` | 此 root 使用的整套 `SericiteLimits`；`None` 使用引擎默认配置 |
 | `compile_limits` | `None` | 此 root 使用的整套 `CompileLimits`；`None` 使用引擎默认配置 |
 
-`create_root(limits=...)` 和 `create_root(compile_limits=...)` 都是替换整套配置，不与引擎默认值逐字段合并。root 的后代按脚本 VM 规则继承并只能收紧配额。
+`create_root(limits=...)` 和 `create_root(compile_limits=...)` 都是替换整套配置，不与引擎默认值逐字段合并。root 的后代按脚本 VM 规则继承并只能收紧执行配额；三个 `max_workspace_*` 字段由每台 VM 独立配置。
 
 `argv` 是 root 的初始模块变量，不会自动出现在子 VM 中。它可以与 addon 导入名相同；若导入会重绑定本地内建，接收方需要使用导入别名。
 
@@ -103,7 +103,7 @@ engine.create_vfs() -> VFSHandle
 
 创建一个空的分离工作区。根目录 `/` 始终存在。返回的句柄只能在当前引擎中使用，可通过文件方法预置内容，再移交给 `create_root(fs=...)`。
 
-不要直接实例化 `VFSHandle`。分离句柄的文件写入使用引擎默认 `limits` 中的工作区约束；依附 VM 后，宿主通过 `VMHandle` 管理时使用该 VM 的配额。详见[VFS 与文件](03-vfs-and-files.zh-CN.md)。
+不要直接实例化 `VFSHandle`。分离句柄的文件写入不检查 `max_workspace_*`；依附 VM 后，宿主通过 `VMHandle` 管理时也不检查这三项。它们只约束脚本文件内建的单次变更，详见[VFS 与文件](03-vfs-and-files.zh-CN.md)。
 
 ## SericiteEngine.observe
 
@@ -153,15 +153,15 @@ SericiteLimits(
 | `max_nesting_depth` | 64 | 当前 VM 可创建的后代嵌套深度 |
 | `max_live_descendants` | 1024 | 当前 VM 的整棵存活后代数，不含自身 |
 | `max_frames` | 100 | 单 VM 活跃逻辑调用帧数 |
-| `max_workspace_files` | 1000 | 一次操作后工作区的文件数 |
-| `max_workspace_file_octets` | 1,048,576 | 单文件正文 UTF-8 字节数 |
-| `max_workspace_octets` | 67,108,864 | 一次操作后工作区的当前 UTF-8 存储量 |
+| `max_workspace_files` | 1000 | 文件内建一次操作后的工作区文件数 |
+| `max_workspace_file_octets` | 1,048,576 | 文件内建写入的单文件正文 UTF-8 字节数 |
+| `max_workspace_octets` | 67,108,864 | 文件内建一次操作后的工作区当前 UTF-8 存储量 |
 
 字段只接受严格整数（累计字段额外允许 `None`），`bool` 不被当作整数。只有 `max_work`、`max_allocation_bytes` 和 `max_output_octets` 接受 `None`，表示该层相应累计配额不设上限；其他字段必须是非负有限整数。非法字段值由 Python 抛出 `TypeError`，未知字段同样由 Python 抛出 `TypeError`。
 
 ### 继承与跨层约束
 
-脚本内创建子 VM 时每项配额逐项取相关层级的更严格值：
+脚本内创建子 VM 时每项执行配额逐项取相关层级的更严格值：
 
 - Python 侧请求 `None` 不会移除祖先的有限上限；脚本侧对应写法是 `-1`；
 - 只有所有相关层级都不设上限时，该项累计用量才不受上限约束；
@@ -170,7 +170,7 @@ SericiteLimits(
 - 无限配额只取消上限检查，不停止记账，也不代表物理资源无限；
 - 存活堆与累计分配是两个维度：回收可以降低前者，不会退还后者。
 
-脚本侧完整继承规则见[VM 配额](../../scripting/reference/06-vm.zh-CN.md#配额)。三个 `max_workspace_*` 字段约束一次实际调用链的工作区变化，不是随 VFS 永久携带的配额。接管已有超限工作区时，收缩或不进一步扩张的操作仍可被允许；约束拒绝变更使用普通、可捕获的 `file_limit_error`，与执行配额耗尽的 `resource_exhausted` 不同。
+三个 `max_workspace_*` 字段只约束脚本直接调用文件内建时的单次变更，不是 VFS 容量限制，不检查宿主文件管理、VFS 句柄方法或 `fs=` 依附。它们由每台 VM 独立配置，不参与上述继承收紧；父程序用这些选项配置子程序的外存扩张策略，VFS 内存仍计入相关执行账户。VM 可以接管已有超限工作区；文件内建仍允许收缩或不进一步扩张的操作，拒绝其他超限变更时使用普通、可捕获的 `file_limit_error`，与执行配额耗尽的 `resource_exhausted` 不同。
 
 ## CompileLimits
 

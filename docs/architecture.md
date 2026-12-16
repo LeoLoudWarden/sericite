@@ -47,15 +47,20 @@ Python host (`src/sericite/`) responsibilities:
 
 ## 3. Design invariants
 
-Changes to the engine must preserve the following invariants (numbers are only for reference):
+This section organizes invariants by implementation subsystem. Numbers provide stable cross-references, not implementation order or priority; subsection headings locate mechanisms without changing their meaning.
 
-1. All VMs are executed directly by the same WASM Kernel/engine instance; do not add another interpreter layer per level. A nested VM is only another execution context in the same control plane, which is the structural basis for cheap child VM creation.
-2. A child VM must not implicitly read parent or host stdin, nor write directly to host stdout; a child's file system is a fresh blank workspace that shares no parent files. Only an explicitly transferred detached VFS can change the workspace source, and it must obey the exclusive ownership in invariant 19.
-3. A child VM cannot obtain parent locals, parent handles, host objects, or Python reflection entry points by default.
-4. Script capabilities are provided through controlled native functions, addons, and VM/VFS handle methods; arbitrary host attributes or objects must not be exposed.
-5. Execution must go through the internal register instruction stream and unified scheduler; `run()`, `exec()`, `step()`, and `step_instruction()` share the same execution path with no semantic bypass. Long operations advance through bounded Jobs/continuations; `instructions_retired` counts only fully retired logical instructions and is distinct from work. `run()` does not take per-statement snapshots; snapshots are produced only on explicit `step()/snapshot()`.
-6. New syntax must pass the owned compiler first and compile to instructions; never introduce host `exec`/`eval` or bypass the owned execution path to save work.
-7.
+### 3.1 Execution, compilation, and isolation boundaries
+
+1. **Single-Kernel execution.** All VMs are executed directly by the same WASM Kernel/engine instance; do not add another interpreter layer per level. A nested VM is only another execution context in the same control plane, which is the structural basis for cheap child VM creation.
+2. **Default child-VM isolation.** A child VM must not implicitly read parent or host stdin, nor write directly to host stdout; a child's file system is a fresh blank workspace that shares no parent files. Only an explicitly transferred detached VFS can change the workspace source, and it must obey the exclusive ownership in invariant 19.
+3. **Parent-state invisibility.** A child VM cannot obtain parent locals, parent handles, host objects, or Python reflection entry points by default.
+4. **Controlled capability exposure.** Script capabilities are provided through controlled native functions, addons, and VM/VFS handle methods; arbitrary host attributes or objects must not be exposed.
+5. **Unified execution path.** Execution must go through the internal register instruction stream and unified scheduler; `run()`, `exec()`, `step()`, and `step_instruction()` share the same execution path with no semantic bypass. Long operations advance through bounded Jobs/continuations; `instructions_retired` counts only fully retired logical instructions and is distinct from work. `run()` does not take per-statement snapshots; snapshots are produced only on explicit `step()/snapshot()`.
+6. **Owned compiler entry.** New syntax must pass the owned compiler first and compile to instructions; never introduce host `exec`/`eval` or bypass the owned execution path to save work.
+
+### 3.2 Error diagnostics and runtime governance
+
+7. **Safe diagnostics and failure degradation.**
   - a. Error and debug views contain only logical source positions and safe values, and must not pass through host tracebacks or real paths by default; scripts cannot observe their VM nesting depth.
   - b. Host or native implementation failures are converted to uncatchable `host_error`/`internal_error`; raw host exception text must not enter scripts.
   - c. Host `SericiteError` exposes only `kind` and `message`; snapshot error views contain `kind`, `message`, `line`, `column`, and `frames`, with each frame containing only safe `function`, `line`, and `filename`. Defining-side line numbers and filenames from another VM are redacted to `None`, and names fall back to granted names or structural descriptions.
@@ -63,46 +68,58 @@ Changes to the engine must preserve the following invariants (numbers are only f
   - e. A damaged caller `pc` degrades to an unknown line and must not raise diagnostic-side exceptions.
   - f. Stack capture, snapshots, and script record materialization are metered.
   - g. When quota runs out during diagnostic construction: an ordinary error may become the current VM's `resource_exhausted`; an existing `resource_exhausted`, `internal_error`, or `host_error` is preserved with an empty call stack, never recursively replaced.
-8. New capabilities must consider isolation, resource accounting, lifecycle, and debug semantics together, not merely runnable syntax. All script-side dynamic consumption goes through the unified Meter and AccountRoute; child VM consumption is charged to relevant ancestors.
-9. Sericite value semantics are defined by the engine itself and do not directly inherit host-language implicit behavior (for example, bool does not participate in arithmetic).
-10.
+8. **Implementation review for new capabilities.** New capabilities must consider isolation, resource accounting, lifecycle, and debug semantics together, not merely runnable syntax. All script-side dynamic consumption goes through the unified Meter and AccountRoute; child VM consumption is charged to relevant ancestors.
+9. **Engine-owned value semantics.** Sericite value semantics are defined by the engine itself and do not directly inherit host-language implicit behavior (for example, bool does not participate in arithmetic).
+10. **Resource-error propagation and catchability.**
   - a. `resource_exhausted` produced by the current VM or any ancestor cannot be caught by script try/except—scripts cannot swallow their own or ancestor execution budgets.
   - b. `resource_exhausted` coming from another terminated VM can be caught by a still-live parent.
   - c. `internal_error` and `host_error` are always uncatchable.
   - d. Cross-VM resource errors internally record which VM owns the actually exhausted account on the causal route; that identity must not enter script-visible values.
-  - e. `max_workspace_*` file constraints are VM restrictions on a workspace operation, not VFS accounts. Refusing a change uses ordinary catchable `file_limit_error`, unrelated to execution-account exhaustion, and does not terminate caller or target; failures and retries are metered along the same route.
-11. VM/VFS handle method whitelists have a single source (compiler/native dispatch table); engine and host sides must not fork it.
-12.
+
+### 3.3 Native dispatch and cross-VM calls
+
+11. **Handle-method whitelist.** VM/VFS handle method whitelists have a single source (compiler/native dispatch table); engine and host sides must not fork it.
+12. **Host–VM value boundary.**
   - a. The host boundary (HostCall/SCV1) must deep-copy in both directions and obey the type whitelist: `None`, bool, int, float, str, list, dict, tuple; handles, functions, records/schemas, and host native objects must never cross.
   - b. Callback exception contract: addon callbacks may raise only contract-kind `SericiteError`; `compile_resource_exhausted`, `host_error`, and `internal_error` are not accepted contract kinds. Any `Exception` outside the contract is a governance failure; the current VM terminates with uncatchable `host_error` whose message contains only the exception type name. `BaseException` is returned to the host. For the complete contract see [addon callback failure contract](manual/host-python/reference/04-addons.md#callback-failure).
   - c. Sericite functions granted across VMs pass by reference within the same engine trust domain without copying; defining-side environment and ownership follow invariant 13.
-13.
+13. **Granted-function execution environment.**
   - a. A granted Sericite function executes on the **caller VM's frame stack**, and its instructions are charged to the caller and its ancestors.
   - b. The function also retains the **definer's environment**: closure cells, module variables in the defining Home, previously granted function environments, and built-in services such as IO/file system/child VM creation still resolve to the defining Home.
   - c. Reverse or cross combinations are not allowed; re-granting must fully preserve these defining-side environments.
   - d. A script output writer is called synchronously after output metering; its frame has an exception-unwinding boundary at the triggering `print()`, and a writer attempting to pause is rejected so a native call cannot hang halfway.
-14. Every growing script resource must have a quota. Script-side instructions and dynamic operations must use Meter, AccountRoute, and AllocationReceipt; no retroactive accounting, delta mirroring, or bypassing resource permission is allowed. The same applies to debugging, exceptions, pauses, and cross-VM paths. Internal GC/disposal/graph-traversal costs are carried by a separate EngineLedger and not mixed into script work. See section 5 for the complete contract.
-15. Scheduler entry points have reentry protection: the same VM cannot be driven by two scheduling loops at once (for example, a host re-entering `run()`, `exec()`, or `step()` on the same VM from an `input_provider`/addon callback); different engines can run independently. Observation callbacks have stricter reentry restrictions (invariant 21).
-16.
+
+### 3.4 Resource metering, reentry, and cross-VM values
+
+14. **Unified resource metering.** Every growing script resource must have a quota. Script-side instructions and dynamic operations must use Meter, AccountRoute, and AllocationReceipt; no retroactive accounting, delta mirroring, or bypassing resource permission is allowed. The same applies to debugging, exceptions, pauses, and cross-VM paths. Internal GC/disposal/graph-traversal costs are carried by a separate EngineLedger and not mixed into script work. See section 5 for the complete contract.
+15. **Scheduler reentry protection.** Scheduler entry points have reentry protection: the same VM cannot be driven by two scheduling loops at once (for example, a host re-entering `run()`, `exec()`, or `step()` on the same VM from an `input_provider`/addon callback); different engines can run independently. Observation callbacks have stricter reentry restrictions (invariant 21).
+16. **Cross-VM structure and name boundary.**
   - a. Only structure crosses VMs: records/schemas carry no names, and schema equality compares field sets and contracts structurally; class and annotation labels are compile-time, scope-local diagnostic data that expires when leaving scope.
   - b. Errors involving foreign code (code from a different `origin_vm`/Home) in the current VM (attribute hints, parameter/return contracts, argument counts) fall back to structural descriptions and granted names; defining-side function names, type labels, and parameter names must not appear. Foreign-code `name_error` uses a generic undefined-name message without exposing definer locals, closure variables, or module variable names.
   - c. New value forms or cross-layer channels must likewise ensure names do not cross layers with values. The design argument is in section 6.4 of the [design notes](design.md).
-17.
+
+### 3.5 Object lifetimes and state ownership
+
+17. **VM collection and disposal.**
   - a. The engine's account graph and permanent accounting structures do not own Python host handles; the host holds WasmHost/handles through weak references, and live descendants retain the ancestor quota chain through account parent-child links.
   - b. Unreachable VMs are eventually deregistered by Python weak-reference collection and Rust incremental GC/disposal queues; self-references and cross-VM cycles must not cause permanent leaks. Disposal/collection paths must not run scripts, addons, or output writers.
   - c. `dispose()` can cascade-deregister a target subtree from any state; a running target stops after the current instruction exits safely without running its `finally`. Consumed work, cumulative allocation, and output are not refunded.
-18.
+18. **Module loading and caching.**
   - a. Module imports reuse the caller VM frame stack and unified scheduling without creating a child VM; name resolution, VFS reads, and module cache belong to the defining Home, and loading/cache establishment use caller/home causal metering.
   - b. Only after a module frame succeeds may it enter the success cache; exception unwinding or `exec()` discarding unfinished execution must clean up Loading state and leave no half-built state that pollutes later imports.
-19.
+19. **VFS attachment, transfer, and operation checks.**
   - a. A VFS attaches to at most one VM at a time; a detached handle can operate only while detached and unconsumed. `fs=` consumes the handle and commits attachment only after the whole VM creation succeeds; failure must not lose the workspace.
   - b. `take_fs()` is allowed only in `done`, `error`, `resource_exhausted`, or `terminated`. All file access through old VM, old Home functions, old bound natives, and old VFS handles must check current attachment; after taking, no old access may remain. The original VM no longer accepts `exec()`. Ownership is unchanged on failure.
-  - c. VFS does not enter the VM registry and owns no quota or account; module roots, module cache, IO, locals, and function Home do not move with the VFS. Script VM handles provide no file proxy; trusted host file management is a separate channel.
-20.
+  - c. VFS does not enter the VM registry and owns no quota or account; module roots, module cache, IO, locals, and function Home do not move with the VFS. Like ordinary container operations, VFS methods incur work and memory accounting but do not check `max_workspace_*`. Script VM handles provide no file proxy; trusted host file management is a separate channel.
+  - d. `max_workspace_*` is a per-change policy check for script file built-ins, not a VFS capacity or account. Each VM configures it independently, outside inherited tightening across ancestors or caller/home routes. VFS handle methods, host file management, and `fs=` attachment must not perform this check; a VM can attach an already-over-limit workspace. A file built-in refuses a change with ordinary catchable `file_limit_error`, unrelated to execution-account exhaustion, without terminating caller or target; failures and retries are metered along the same route.
+
+### 3.6 Debugging and observation pipelines
+
+20. **Breakpoint hits and pause recovery.**
   - a. Breakpoint checks run before unified instruction metering and dispatch, and hit only at `stmt_start` statement entries; a hit does not move the PC, run script `except/finally`, or charge instructions not yet executed.
   - b. Breakpoint positions are constrained by both target `origin_vm` and source identity. Main-source locations rebind across successful `exec()` by the installed module frame's `source_id`; file locations use the target VM's normalized logical paths; foreign granted code must not hit them.
   - c. `paused` is a resumable non-terminal state. Resuming exempts the current breakpoint once and is not propagated to ancestors; the breakpoint table holds only pure location data and must not change VM GC or liveness quotas through debug configuration. Script-driven breakpoint table growth is charged to the controller's general account, has no target-specific count limit, and keeps hit lookup constant-time.
-21.
+21. **Observation events and read-only snapshots.**
   - a. Host observation may report only committed facts, never speculative execution: VM creation events are produced only after registration, hierarchy accounting, and VFS attachment commit; state events follow state and debug context commits; output events follow stdout commit and precede forwarding. Observation must not change script semantics or execution accounts.
   - b. Ordinary events are delivered synchronously by sequence number. Each observation session receives independent event and nested-data copies and stops receiving after close. An ordinary `Exception` from a sink closes only that session and must not become an addon-style `host_error`; `BaseException` remains a process-level event.
   - c. An observation callback may only close observation sessions and read read-only snapshots; it must not re-enter other operations of the same engine, including creation, driving, disposal, VFS operations, new subscriptions, or `poll()`.
@@ -121,11 +138,11 @@ Quotas are defined by `SericiteLimits`; field lists and defaults are in the [Pyt
 
 ### 5.1 Basic rules
 
-- A child VM inherits its parent's quotas by default, and `VM()` arguments can only tighten them; on the Python side cumulative fields use `None` for no local upper bound, while the script side uses `-1`.
+- A child VM inherits its parent's execution quotas by default, and `VM()` arguments can only tighten these quotas; on the Python side cumulative fields use `None` for no local upper bound, while the script side uses `-1`. The three `max_workspace_*` fields are independent per-VM external-storage operation settings and do not participate in inherited tightening.
 - Only cumulative quota fields accept unbounded values; structural fields such as `max_live_descendants`, `max_nesting_depth`, `max_frames`, and workspace limits are always finite.
 - Work, cumulative allocation, output, and child VM consumption are charged to all relevant ancestors; any finite ancestor is a hard ceiling. Unlimited accounts still accumulate ledgers.
 - Live heap and cumulative allocation are separate: collection may reduce live bytes, but cumulative allocation, work, and output are never refunded. Memory accounting describes the logical capacity of Sericite-managed objects, not host-process RSS.
-- `max_workspace_*` compares the current workspace's file count, per-file body bytes, and total storage before and after an operation, allowing shrinkage and operations that do not expand beyond the limit; this current size is not treated as a cumulative VFS ledger.
+- `max_workspace_*` uses only the attached VM's independent configuration in script file built-ins, comparing the current workspace's file count, per-file body bytes, and total storage before and after an operation to allow shrinkage and non-expanding operations; existing VFS size does not block attachment, and VFS handles and host management skip this check.
 - O(n) and larger work is charged by scale into work or the relevant resource, never waved through as one instruction.
 
 ### 5.2 Time cost: prepaid or incremental
@@ -140,7 +157,7 @@ Quotas are defined by `SericiteLimits`; field lists and defaults are in the [Pyt
 ### 5.3 Space cost: owners and permission
 
 - Every committed allocation corresponds to an account route and quantity (AllocationReceipt); object release or ownership transfer updates the ledger accordingly.
-- Work, live heap bytes, object count, output, container size, and workspace have separate dimensions; per-value and structural limits are checked jointly against the effective caller/home/target configuration of the operation.
+- Work, live heap bytes, object count, output, container size, and file-built-in changes have separate dimensions; general per-value and structural limits are checked jointly against the effective caller/home/target configuration of the operation, while `max_workspace_*` uses only the attached VM's configuration rather than tightening jointly along the route. General memory costs of a VFS and its operations are still charged to relevant ancestors through the account route.
 - Logical container allocations are handled through metered containers and controlled native operations, without wrapping host-language objects.
 - A charge checks all accounts on the route before committing atomically. A rejected new charge is not partially committed; completed work charges remain.
 - Host-preset or host-managed resources use an explicit trusted channel; scripts cannot bypass permission through that channel. Workspace changes commit only after path, conflict, quota, and memory preparation all succeed, keeping failures atomic.
@@ -154,7 +171,7 @@ Quotas are defined by `SericiteLimits`; field lists and defaults are in the [Pyt
 - `dispose()` is another caller-only management operation: traversal, deregistration, and temporary container costs are prepaid by the live subtree's size, not charged to the target being disposed. Internal per-node deregistration does not repeatedly update ancestor counts; after whole-subtree deregistration, the count is returned once to ancestors outside the subtree.
 - Breakpoint add, remove, and enumeration are likewise caller-only management: path validation, storage, and result construction count only against the controller's general account, not the target execution account. Duplicate adds allocate no new entry; there is no target-specific count limit, and hit lookup stays constant-time.
 - Calling an escaped function or native whose home has been disposed is rejected with `runtime_error`; a missing accounting ancestor indicates a broken internal invariant and must explicitly raise `internal_error`, never treat the missing node as the route endpoint.
-- A child VM created by a granted function has an empty environment, is attached under the triggering side by causality, and has quotas tightened item by item between home and caller.
+- A child VM created by a granted function has an empty environment, is attached under the triggering side by causality, and has execution quotas tightened item by item between home and caller; the new VM's three external-storage operation settings remain independent and outside this tightening.
 - Module imports are charged along caller, home, and ancestor routes; imported VFS reads and module cache belong to the defining Home.
 
 ### 5.5 Checklist for new language features
@@ -181,7 +198,7 @@ The current benchmark entry point is [benchmarks/instruction.py](../benchmarks/i
 - VMs within VMs: any layer can create child VMs, and children do not perceive their depth; a parent can preset files, feed input, set breakpoints, step at statement and instruction level, snapshot, and terminate a child.
 - Host observation: `engine.observe()` reports committed creation, state, output, and disposal events across the whole VM tree; observation sessions can also read read-only snapshots by VM ID without obtaining driving permission.
 - Capability granting (addons): the Python host injects functions into the root VM, and any VM can grant functions to the next layer; host boundaries use two-way deep copies and a pure-data type whitelist.
-- Resource governance: see the previous section; `compile_resource_exhausted` is separate from runtime resource errors, and workspace limit refusals use `file_limit_error`.
+- Resource governance: see the previous section; `compile_resource_exhausted` is separate from runtime resource errors, and file-built-in limit refusals use `file_limit_error`.
 - VFS and modules: every VM has a blank plain-text VFS by default; detached workspaces can be preset, moved exclusively into a VM, and taken back after a terminal state. Modules support VFS modules, packages, and relative imports, reusing the unified execution, debug, and quota paths.
 - Python host and CLI: single-root engine, host VFS handles, IO callbacks, full CLI, REPL, multi-file project loading, and trusted addon configuration are available. The current release provides only the Python host; hosts for other languages are not yet available.
 

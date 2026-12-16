@@ -152,6 +152,42 @@ fn file_count_size_and_storage_limits_leave_the_previous_files_unchanged() {
 }
 
 #[test]
+fn vfs_methods_and_attachment_ignore_file_builtin_limits() {
+    let stdout = execute_with_limits(
+        "fs = VFS()\nfs.write_file('/a', 'payload')\nfs.copy_file('/a', '/copy')\nfs.make_dir('/empty')\nfs.copy_dir('/empty', '/copied')\nchild = VM(\"try:\\n    write_file('/script', 'x')\\nexcept file_limit_error:\\n    print('limited')\\nprint(read_file('/a'))\", fs=fs, max_workspace_files=0, max_workspace_file_octets=0, max_workspace_octets=0)\nprint(child.run(), end='')\nfs = child.take_fs()\nfs.write_file('/after', 'after')\nprint(fs.read_file('/after'))\n",
+        ResourceLimits {
+            max_workspace_files: 0,
+            max_workspace_file_octets: 0,
+            max_workspace_octets: 0,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "limited\npayload\nafter\n");
+}
+
+#[test]
+fn file_builtins_use_only_the_owning_vms_workspace_limits() {
+    let stdout = execute_with_limits(
+        "child = VM(\"write_file('/a', 'a')\\nwrite_file('/b', 'b')\\ntry:\\n    write_file('/c', 'c')\\nexcept file_limit_error:\\n    print('child limited')\\nprint(list_dir('/'))\", max_workspace_files=2, max_workspace_file_octets=10, max_workspace_octets=1000)\nprint(child.run(), end='')\ndefaulted = VM(\"write_file('/default', 'ok')\\nprint(read_file('/default'))\")\nprint(defaulted.run(), end='')\ntry:\n    write_file('/parent', 'x')\nexcept file_limit_error:\n    print('parent limited')\n",
+        ResourceLimits {
+            max_workspace_files: 0,
+            max_workspace_file_octets: 0,
+            max_workspace_octets: 0,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "child limited\n['a', 'b']\nok\nparent limited\n");
+
+    let stdout = execute(
+        "child = VM(\"write_file('/a', 'a')\\ntry:\\n    write_file('/b', 'b')\\nexcept file_limit_error:\\n    print('limited')\", max_workspace_files=1)\nprint(child.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "limited\n");
+}
+
+#[test]
 fn child_writes_do_not_mutate_the_parent_workspace() {
     let stdout = execute(
         "write_file('/before.txt', 'parent')\nvm = VM(\"print(path_exists('/before.txt'))\\nwrite_file('/child.txt', 'child')\")\nprint(vm.run(), end='')\nprint(path_exists('/child.txt'))\nprint(read_file('/before.txt'))\n",

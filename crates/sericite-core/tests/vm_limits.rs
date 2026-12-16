@@ -70,6 +70,55 @@ fn every_custom_limit_is_installed_on_the_child_account() {
 }
 
 #[test]
+fn workspace_limits_can_be_relaxed_and_default_independently_per_vm() {
+    let source = "relaxed = VM('', max_workspace_files=3, max_workspace_file_octets=400, max_workspace_octets=5000)\ndefaulted = VM('')\n";
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_workspace_files: 1,
+        max_workspace_file_octets: 2,
+        max_workspace_octets: 3,
+        ..ResourceLimits::default()
+    });
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+
+    let target = vm
+        .register(&program, "relaxed")
+        .and_then(Value::as_vm)
+        .unwrap();
+    let child = meter.vm(target).unwrap().child_account().unwrap();
+    let limits = meter.account_limits(child).unwrap();
+    assert_eq!(limits.max_workspace_files, 3);
+    assert_eq!(limits.max_workspace_file_octets, 400);
+    assert_eq!(limits.max_workspace_octets, 5000);
+
+    let target = vm
+        .register(&program, "defaulted")
+        .and_then(Value::as_vm)
+        .unwrap();
+    let child = meter.vm(target).unwrap().child_account().unwrap();
+    assert_eq!(
+        meter.account_limits(child).unwrap(),
+        ResourceLimits {
+            max_workspace_files: 1000,
+            max_workspace_file_octets: 1024 * 1024,
+            max_workspace_octets: 64 * 1024 * 1024,
+            ..ResourceLimits::default()
+        }
+    );
+
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    assert_eq!(kernel.account(root).unwrap().live_descendants(), 0);
+}
+
+#[test]
 fn limits_only_tighten_and_unlimited_requests_inherit_the_ceiling() {
     let source = "vm = VM('', max_work=-1, max_allocation_bytes=-1, max_output_octets=-1, max_integer_bits=2**100)\n";
     let mut kernel = Kernel::new(ResourceLimits {

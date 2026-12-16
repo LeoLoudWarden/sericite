@@ -1687,7 +1687,13 @@ impl NativeCallJob {
         registers: &[Option<Value>],
         meter: &mut Meter<'_>,
     ) -> Result<ResourceLimits, Error> {
-        let mut limits = meter.current_limits()?;
+        let defaults = ResourceLimits::default();
+        let mut limits = ResourceLimits {
+            max_workspace_files: defaults.max_workspace_files,
+            max_workspace_file_octets: defaults.max_workspace_file_octets,
+            max_workspace_octets: defaults.max_workspace_octets,
+            ..meter.current_limits()?
+        };
         for option in ResourceLimits::VM_FIRST_LIMIT_OPTION..ResourceLimits::VM_LIMIT_OPTION_END {
             let Some(value) = Self::optional_argument(arguments, registers, option)? else {
                 continue;
@@ -1721,7 +1727,12 @@ impl NativeCallJob {
                 };
                 VmLimitRequest::Finite(value)
             };
-            limits.tighten_vm_option(option, requested)?;
+            match (option, requested) {
+                (16, VmLimitRequest::Finite(value)) => limits.max_workspace_files = value,
+                (17, VmLimitRequest::Finite(value)) => limits.max_workspace_file_octets = value,
+                (18, VmLimitRequest::Finite(value)) => limits.max_workspace_octets = value,
+                _ => limits.tighten_vm_option(option, requested)?,
+            }
         }
         Ok(limits)
     }
@@ -2405,6 +2416,16 @@ impl NativeCallJob {
         }
     }
 
+    fn set_workspace_limits(&mut self, enabled: bool) {
+        match &mut self.phase {
+            NativePhase::WorkspaceMutation(job) => job.set_workspace_limits(enabled),
+            NativePhase::FileTransfer(job) => job.set_workspace_limits(enabled),
+            NativePhase::MakeDir(job) => job.set_workspace_limits(enabled),
+            NativePhase::TreeOperation(job) => job.set_workspace_limits(enabled),
+            _ => {}
+        }
+    }
+
     pub fn method(
         method: NativeMethod,
         target: Value,
@@ -2434,6 +2455,7 @@ impl NativeCallJob {
             meter.require_detached_workspace(workspace)?;
             let mut job = Self::call(function, None, arguments, registers, arguments_valid, meter)?;
             job.workspace_override = Some(workspace);
+            job.set_workspace_limits(false);
             return Ok(job);
         }
         if !arguments_valid {

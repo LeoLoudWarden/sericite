@@ -33,7 +33,7 @@ VM(entry_file=path, fs=workspace) -> VM
 
 `fs` must be a valid detached VFS. After the whole creation succeeds, the workspace attaches to the new VM and the original handle permanently becomes the consumed state. Using the original handle afterward raises `runtime_error`.
 
-A failed creation does not consume the VFS: when source or entry compilation fails, entry reading fails, or quota checking fails, the workspace still belongs to the original detached handle. `entry_file` must be used explicitly together with `fs`.
+A failed creation does not consume the VFS: when source or entry compilation fails, entry reading fails, or general resource checking fails, the workspace still belongs to the original detached handle. `entry_file` must be used explicitly together with `fs`. `max_workspace_*` does not inspect a VFS's existing size, so an already-over-limit workspace can still attach to a VM.
 
 ### Taking back from a VM
 
@@ -63,7 +63,7 @@ The following methods can only be called on a detached, unconsumed handle:
 | `vfs.list_dir(path)` | `list` | [`list_dir`](04-files.md#list_dir) |
 | `vfs.path_exists(path)` | `bool` | [`path_exists`](04-files.md#path_exists) |
 
-Arguments can be passed by keyword using the names in the table. A wrong argument shape raises `type_error`. File operations are still subject to the caller's general execution resource constraints; file-count, size, and storage constraints take effect according to the actual call chain.
+Arguments can be passed by keyword using the names in the table. A wrong argument shape raises `type_error`. These methods do not check `max_workspace_files`, `max_workspace_file_octets`, or `max_workspace_octets`; like operations on other containers, they remain subject to the caller's general work and memory quotas. For the three per-change checks on file built-ins, see [file limits](04-files.md#file-limits-and-error-recovery).
 
 A VFS has no handle-style streaming interface and no arbitrary attributes. Unlisted methods raise `attribute_error`.
 
