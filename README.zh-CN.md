@@ -107,6 +107,7 @@ sericite demos/sorting-arena/arena.sericite
 
 - 更多列表/字典方法、字符串方法与易用性语法
 - 覆盖更多工作负载的性能基准
+- 扩充语义一致性用例与模糊测试覆盖
 
 ## 名字由来
 

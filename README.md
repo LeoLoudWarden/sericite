@@ -107,6 +107,7 @@ What each document covers and whom it serves is maintained in the [documentation
 
 - More list/dict methods, string methods, and additional ergonomic syntax
 - Broader performance benchmark coverage
+- Broader semantic conformance and fuzzing coverage
 
 ## The name
 
