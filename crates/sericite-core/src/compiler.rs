@@ -397,6 +397,7 @@ enum TokenKind {
     At,
     Comma,
     Colon,
+    Semicolon,
     Newline,
     Indent,
     Dedent,
@@ -752,7 +753,7 @@ fn lex_region(
                 )?;
             }
             b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'(' | b')' | b'.'
-            | b'@' | b',' | b':' | b'[' | b']' | b'{' | b'}' => {
+            | b'@' | b',' | b':' | b';' | b'[' | b']' | b'{' | b'}' => {
                 session.work(1)?;
                 position += 1;
                 let kind = match bytes[start] {
@@ -846,7 +847,8 @@ fn lex_region(
                     b'.' => TokenKind::Dot,
                     b'@' => TokenKind::At,
                     b',' => TokenKind::Comma,
-                    _ => TokenKind::Colon,
+                    b':' => TokenKind::Colon,
+                    _ => TokenKind::Semicolon,
                 };
                 push_token(
                     &mut tokens,
@@ -1939,7 +1941,7 @@ impl Parser<'_, '_, '_, '_> {
     fn finish_statement(&self) -> Result<(), Error> {
         if matches!(
             self.token().kind,
-            TokenKind::Newline | TokenKind::Dedent | TokenKind::End
+            TokenKind::Semicolon | TokenKind::Newline | TokenKind::Dedent | TokenKind::End
         ) {
             Ok(())
         } else {
@@ -2671,7 +2673,18 @@ impl Parser<'_, '_, '_, '_> {
         Ok(StatementKind::Scope { global, names })
     }
 
-    fn parse_statement(&mut self) -> Result<Statement, Error> {
+    fn parse_statement(&mut self, simple_only: bool) -> Result<Statement, Error> {
+        if simple_only
+            && (self.token().kind == TokenKind::At
+                || self.keyword("def")
+                || self.keyword("class")
+                || self.keyword("if")
+                || self.keyword("while")
+                || self.keyword("for")
+                || self.keyword("try"))
+        {
+            return Err(Error::syntax("expected a simple statement after ';'"));
+        }
         let line = self.token().line;
         let kind = self.parse_statement_kind()?;
         Ok(Statement { kind, line })
@@ -2923,7 +2936,7 @@ impl Parser<'_, '_, '_, '_> {
             self.advance();
             let value = if matches!(
                 self.token().kind,
-                TokenKind::Newline | TokenKind::Dedent | TokenKind::End
+                TokenKind::Semicolon | TokenKind::Newline | TokenKind::Dedent | TokenKind::End
             ) {
                 None
             } else {
@@ -2940,7 +2953,7 @@ impl Parser<'_, '_, '_, '_> {
             self.advance();
             let value = if matches!(
                 self.token().kind,
-                TokenKind::Newline | TokenKind::Dedent | TokenKind::End
+                TokenKind::Semicolon | TokenKind::Newline | TokenKind::Dedent | TokenKind::End
             ) {
                 None
             } else {
@@ -3055,9 +3068,11 @@ impl Parser<'_, '_, '_, '_> {
 
     fn parse_statements(&mut self, stop: TokenKind) -> Result<Vec<Statement>, Error> {
         let mut statements = Vec::new();
+        let mut simple_only = false;
         while self.token().kind != stop {
             if self.token().kind == TokenKind::Newline {
                 self.advance();
+                simple_only = false;
                 continue;
             }
             if self.token().kind == TokenKind::End {
@@ -3066,7 +3081,11 @@ impl Parser<'_, '_, '_, '_> {
             statements
                 .try_reserve(1)
                 .map_err(|_| Error::internal("statement buffer allocation failed"))?;
-            statements.push(self.parse_statement()?);
+            statements.push(self.parse_statement(simple_only)?);
+            simple_only = self.token().kind == TokenKind::Semicolon;
+            if simple_only {
+                self.advance();
+            }
         }
         Ok(statements)
     }

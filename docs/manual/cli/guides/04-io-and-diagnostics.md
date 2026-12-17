@@ -62,7 +62,7 @@ REPL command entry and script `input()` share stdin. After interactively enterin
 Every entry-program `print()` writes to stdout immediately and flushes, including unterminated output with `end=""`. Callers can receive output before the program finishes, without waiting for the process to exit.
 
 ```bash
-sericite -c 'print("first", end="")\ninput()\nprint("second")'
+sericite -c 'print("first", end=""); input(); print("second")'
 ```
 
 `first` is already written before you enter a line of data.

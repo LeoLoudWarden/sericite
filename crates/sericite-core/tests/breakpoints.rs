@@ -28,6 +28,17 @@ fn breakpoint_pauses_before_statement_and_resumes_once() {
 }
 
 #[test]
+fn semicolon_statements_hit_the_same_line_breakpoint_consecutively() {
+    let stdout = run(
+        "child = VM('x = 1; y = 2')\nchild.add_breakpoint(1)\nchild.run()\nprint(child.snapshot()['state'], child.snapshot()['locals'])\nchild.run()\nprint(child.snapshot()['state'], child.snapshot()['locals'])\nchild.run()\nprint(child.snapshot()['state'], child.snapshot()['locals'])\n",
+    );
+    assert_eq!(
+        stdout,
+        "paused {}\npaused {'x': 1}\ndone {'x': 1, 'y': 2}\n"
+    );
+}
+
+#[test]
 fn loop_breakpoint_hits_again_after_one_resume_exemption() {
     let stdout = run(
         "child = VM('i = 0\\nwhile i < 2:\\n    i += 1')\nchild.add_breakpoint(3)\nprint(child.run(), child.snapshot()['state'])\nprint(child.run(), child.snapshot()['state'])\nprint(child.run(), child.snapshot()['state'])\n",
