@@ -12,18 +12,12 @@ vm = engine.create_root("raise 'failed'")
 try:
     vm.run()
 except SericiteError as error:
-    print(error.kind, error.message)
+    print(error.kind, error.message, error.filename, error.line, error.column)
+    for frame in error.frames:
+        print(frame.function, frame.line)
 finally:
     vm.dispose()
 ```
-
-Expected output:
-
-```text
-raise_error failed
-```
-
-Errors from `run()`, `exec()`, stepping, creation, and public management APIs are all expressed through this exception type or its `kind`; purely Python call errors such as unknown keywords or invalid dataclass fields are still raised by Python itself as `TypeError`. `BaseException` such as `KeyboardInterrupt` and `SystemExit` should not be swallowed as ordinary script errors.
 
 ## SericiteError
 
@@ -32,8 +26,13 @@ SericiteError(
     message: str,
     *,
     kind: str = "runtime_error",
+    filename: str | None = None,
+    line: int | None = None,
+    column: int | None = None,
 )
 ```
+
+Errors from `run()`, `exec()`, stepping, creation, and public management APIs are all expressed through this exception type or its `kind`; purely Python call errors such as unknown keywords or invalid dataclass fields are still raised by Python itself as `TypeError`. `BaseException` such as `KeyboardInterrupt` and `SystemExit` should not be swallowed as ordinary script errors.
 
 It inherits Python's `Exception`. An addon can construct and raise it with a specific contract kind; the host normally does not need to construct it just to catch errors.
 
@@ -41,8 +40,27 @@ It inherits Python's `Exception`. An addon can construct and raise it with a spe
 |---|---|---|
 | `message` | `str` | The safe, readable error message |
 | `kind` | `str` | The actual error kind, not a filter-group name such as `file_error` |
+| `filename` | `str \| None` | The logical source identity visible to the host |
+| `line` | `int \| None` | The error line, or `None` when unavailable or redacted |
+| `column` | `int \| None` | The error column, or `None` when unavailable or redacted |
+| `frames` | `tuple[SericiteFrame, ...]` | The safe call stack of the VM where the error's call stack was first captured |
 
-`str(error)` returns `message`. The host error object itself carries no filename, line, column, or call-stack attributes; those diagnostics are provided by the VM snapshot's `error` field. Do not write the host traceback, real paths, or secrets into the message an addon raises; an ordinary contract kind may be caught and read by the script.
+`str(error)` combines the available location, kind, and message. Do not write the host traceback, real paths, or secrets into the message an addon raises; an ordinary contract kind may be caught and read by the script.
+
+## SericiteFrame
+
+`SericiteFrame` is a frozen dataclass imported from the top-level `sericite` package:
+
+```python
+SericiteFrame(function: str, line: int | None)
+```
+
+- `function` is the safe function name; foreign code across VMs uses a safe display name such as the granted name.
+- `line` is the source line number; defining-side code from another VM is redacted to `None`.
+- `error.frames` runs from the outermost call to the actual error point, with the last frame being the error point; caller frames point to the line that made the call.
+- A compile-time error that never entered VM execution has no runtime call stack, so `frames` is an empty tuple.
+
+Frame lines and names follow the same cross-VM redaction rules as script exception records. Host error locations and frames are not added as fields to script exception records.
 
 ## Errors in snapshots
 
@@ -55,7 +73,7 @@ It inherits Python's `Exception`. An addon can construct and raise it with a spe
     "line": 1,
     "column": None,
     "frames": [
-        {"function": "<module>", "line": 1, "filename": None},
+        {"function": "<module>", "line": 1, "filename": "<sericite>"},
     ],
 }
 ```
@@ -68,7 +86,7 @@ It inherits Python's `Exception`. An addon can construct and raise it with a spe
 | `line` | `int \| None` | The source line number; defining-side code from another VM is redacted to `None` |
 | `filename` | `str \| None` | The logical source path; `None` when unavailable or redacted |
 
-The call stack exposes only the safe view of the VM the snapshot belongs to; cross-VM propagation does not splice another layer's complete execution state into the current view. A compile-time error that never entered VM execution has no runtime call stack, and `frames` is an empty list.
+Here `frames` is a list of dicts, not a `SericiteFrame` tuple. It is the safe view of the VM owning the snapshot, while `SericiteError.frames` belongs to the VM where the error's call stack was first captured. Cross-VM propagation does not splice another layer's complete execution state into the current view. A compile-time error that never entered VM execution has no runtime call stack, and `frames` is an empty list.
 
 ## Catchability and terminal states
 

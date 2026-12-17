@@ -38,7 +38,7 @@ When embedding for the first time, read the quick start, then pick later guides 
 | [VFS and files](reference/03-vfs-and-files.md) | `VFSHandle` ownership, and the 11 file and directory methods of the VM/VFS handles |
 | [addon](reference/04-addons.md) | Grant names, data boundary, callback exceptions, reentrancy, and cost responsibility |
 | [Observation](reference/05-observation.md) | `SericiteObservation`, `SericiteEvent`, event payloads, and delivery rules |
-| [Errors and diagnostics](reference/06-errors.md) | `SericiteError`, `kind` categories, and snapshot error diagnostics |
+| [Errors and diagnostics](reference/06-errors.md) | `SericiteError`, `SericiteFrame`, call stacks, and host error handling |
 
 ## Security boundary
 

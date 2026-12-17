@@ -1,4 +1,5 @@
 use crate::debug::DebugPosition;
+use crate::error::ErrorFrame;
 use crate::snapshot::{ErrorSnapshot, SafeValue, Snapshot};
 
 const MAGIC: &[u8] = b"SCS1";
@@ -52,6 +53,16 @@ fn encode_error(output: &mut Vec<u8>, error: &ErrorSnapshot) {
         optional_line(output, frame.line);
         optional_text(output, frame.filename.as_deref());
     }
+}
+
+pub fn encode_error_frames(frames: &[ErrorFrame]) -> Vec<u8> {
+    let mut output = Vec::new();
+    u32_bytes(&mut output, frames.len() as u32);
+    for frame in frames {
+        text(&mut output, &frame.function);
+        optional_line(&mut output, frame.line);
+    }
+    output
 }
 
 fn encode_value(output: &mut Vec<u8>, value: &SafeValue) {

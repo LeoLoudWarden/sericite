@@ -38,7 +38,7 @@ pip install sericite
 | [VFS 与文件](reference/03-vfs-and-files.zh-CN.md) | `VFSHandle` 所有权，以及 VM/VFS 句柄的 11 个文件与目录方法 |
 | [addon](reference/04-addons.zh-CN.md) | 授予名、数据边界、回调异常、重入与成本责任 |
 | [观察](reference/05-observation.zh-CN.md) | `SericiteObservation`、`SericiteEvent`、事件载荷和投递规则 |
-| [错误与诊断](reference/06-errors.zh-CN.md) | `SericiteError`、`kind` 分类和快照错误诊断 |
+| [错误与诊断](reference/06-errors.zh-CN.md) | `SericiteError`、`SericiteFrame`、调用栈和宿主错误处理 |
 
 ## 安全边界
 

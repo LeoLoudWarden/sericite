@@ -5,6 +5,7 @@ __all__ = [
     "SericiteEngine",
     "SericiteError",
     "SericiteEvent",
+    "SericiteFrame",
     "SericiteLimits",
     "SericiteObservation",
     "SessionView",
@@ -35,8 +36,8 @@ def __getattr__(name: str) -> object:
             "SericiteEvent": SericiteEvent,
             "SericiteObservation": SericiteObservation,
         }[name]
-    if name == "SericiteError":
-        from ._errors import SericiteError
+    if name in {"SericiteError", "SericiteFrame"}:
+        from ._errors import SericiteError, SericiteFrame
 
-        return SericiteError
+        return {"SericiteError": SericiteError, "SericiteFrame": SericiteFrame}[name]
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

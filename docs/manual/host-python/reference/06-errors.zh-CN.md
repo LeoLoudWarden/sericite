@@ -12,18 +12,12 @@ vm = engine.create_root("raise 'failed'")
 try:
     vm.run()
 except SericiteError as error:
-    print(error.kind, error.message)
+    print(error.kind, error.message, error.filename, error.line, error.column)
+    for frame in error.frames:
+        print(frame.function, frame.line)
 finally:
     vm.dispose()
 ```
-
-预期输出：
-
-```text
-raise_error failed
-```
-
-`run()`、`exec()`、单步、创建和公开管理 API 的错误都以这个异常类型或其 kind 表达；未知 Python 关键字、配置 dataclass 字段非法等纯 Python 调用错误仍由 Python 自身抛出 `TypeError`。`KeyboardInterrupt`、`SystemExit` 等 `BaseException` 不应被当作普通脚本错误吞掉。
 
 ## SericiteError
 
@@ -32,8 +26,13 @@ SericiteError(
     message: str,
     *,
     kind: str = "runtime_error",
+    filename: str | None = None,
+    line: int | None = None,
+    column: int | None = None,
 )
 ```
+
+`run()`、`exec()`、单步、创建和公开管理 API 的错误都以这个异常类型或其 kind 表达；未知 Python 关键字、配置 dataclass 字段非法等纯 Python 调用错误仍由 Python 自身抛出 `TypeError`。`KeyboardInterrupt`、`SystemExit` 等 `BaseException` 不应被当作普通脚本错误吞掉。
 
 它继承 Python `Exception`。addon 可以构造并抛出具有具体契约 kind 的错误；宿主通常不需要为捕获错误而自行构造它。
 
@@ -41,8 +40,27 @@ SericiteError(
 |---|---|---|
 | `message` | `str` | 安全、可读的错误消息 |
 | `kind` | `str` | 实际错误 kind，不是 `file_error` 等过滤器组名 |
+| `filename` | `str \| None` | 宿主可见的逻辑源码身份 |
+| `line` | `int \| None` | 错误行号，无法提供或脱敏时为 `None` |
+| `column` | `int \| None` | 错误列号，无法提供或脱敏时为 `None` |
+| `frames` | `tuple[SericiteFrame, ...]` | 错误最初捕获调用栈的那台 VM 的安全调用栈 |
 
-`str(error)` 返回 `message`。宿主错误对象本身不携带文件名、行号、列号或调用栈属性；这些诊断在 VM 快照的 `error` 字段中提供。不要把宿主 traceback、真实路径或秘密主动写入 addon 抛出的消息；普通契约 kind 可能由脚本捕获并读取。
+`str(error)` 组合可用的位置、kind 和 message。不要把宿主 traceback、真实路径或秘密主动写入 addon 抛出的消息；普通契约 kind 可能由脚本捕获并读取。
+
+## SericiteFrame
+
+`SericiteFrame` 是 frozen dataclass，从 `sericite` 顶层导入：
+
+```python
+SericiteFrame(function: str, line: int | None)
+```
+
+- `function` 是安全函数名；跨 VM 的外来代码使用授予名等安全显示名。
+- `line` 是源码行号；来自其他 VM 的定义侧代码会脱敏为 `None`。
+- `error.frames` 从最外层调用排列到实际错误点，最后一帧是错误点；调用方帧指向实际发起调用的行。
+- 编译期尚未进入 VM 执行的错误没有运行时调用栈，`frames` 为空元组。
+
+每帧的行号和名称遵守与脚本异常 record 相同的跨层脱敏原则。宿主错误的位置和帧不会作为附加字段进入脚本异常 record。
 
 ## 快照中的错误
 
@@ -55,7 +73,7 @@ SericiteError(
     "line": 1,
     "column": None,
     "frames": [
-        {"function": "<module>", "line": 1, "filename": None},
+        {"function": "<module>", "line": 1, "filename": "<sericite>"},
     ],
 }
 ```
@@ -68,7 +86,7 @@ SericiteError(
 | `line` | `int \| None` | 源码行号；来自其他 VM 的定义侧代码脱敏为 `None` |
 | `filename` | `str \| None` | 逻辑源码路径；不可用或需要脱敏时为 `None` |
 
-调用栈只暴露快照所属 VM 的安全视图；跨 VM 传播不会把另一层的完整执行状态拼接到当前视图中。编译期尚未进入 VM 执行的错误没有运行时调用栈，`frames` 为空列表。
+这里的 `frames` 是 dict 列表，不是 `SericiteFrame` 元组。它对应快照所属 VM 的安全视图，而 `SericiteError.frames` 对应错误最初捕获到调用栈的 VM。跨 VM 传播不会把另一层的完整执行状态拼接到当前视图中。编译期尚未进入 VM 执行的错误没有运行时调用栈，`frames` 为空列表。
 
 ## 可捕获性与终态
 

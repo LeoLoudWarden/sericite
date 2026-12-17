@@ -63,8 +63,8 @@ Python 宿主（`src/sericite/`）主要职责：
 7. **安全诊断与故障降级。**
   - a. 错误和调试视图只能包含逻辑源码位置及安全值，不能默认透传宿主 traceback 或真实路径；脚本无法感知自己的 VM 嵌套深度。
   - b. 宿主或原生实现故障转换为不可捕获的 `host_error`/`internal_error`；原生宿主异常文本不得直接进入脚本。
-  - c. 宿主 `SericiteError` 只公开 `kind` 与 `message`；快照错误视图包含 `kind`、`message`、`line`、`column` 和 `frames`，帧项只含安全的 `function`、`line`、`filename`。跨 VM 定义侧代码的行号和文件名脱敏为 `None`，名称退为授予名或结构描述。
-  - d. 调用栈在异常展开前捕获；同 VM 重抛保留原栈，跨 VM 不拼接或覆盖另一层现场。
+  - c. 宿主 `SericiteError` 公开 `kind`、`message`、`filename`、`line`、`column` 和 `frames`；`frames` 是 `SericiteFrame(function, line)` 元组。宿主快照错误视图包含 `kind`、`message`、`line`、`column` 和 `frames`，帧项含安全的 `function`、`line`、`filename`。跨 VM 定义侧代码的行号和文件名脱敏为 `None`，名称退为授予名或结构描述。
+  - d. 调用栈在异常展开前捕获；同 VM 重抛保留原栈。宿主异常保留错误最初捕获调用栈的 VM 现场，脚本异常 record 和各 VM 快照使用本层安全视图；跨 VM 不拼接或覆盖另一层现场。
   - e. 损坏的调用方 `pc` 以未知行号降级，不得抛出诊断侧异常。
   - f. 调用栈捕获、快照与脚本 record 物化均纳入计量。
   - g. 诊断构造中耗尽配额时：普通错误可转为当前 VM 的 `resource_exhausted`；已有 `resource_exhausted`、`internal_error` 或 `host_error` 时保留原错误并以空调用栈降级，不得递归替换。

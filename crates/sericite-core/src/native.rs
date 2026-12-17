@@ -1104,8 +1104,7 @@ impl VmRunJob {
                     VmState::Error
                 };
                 self.settle_with(meter, state, StateReason::Error, Some(error.kind))?;
-                error.frames = std::rc::Rc::new(Vec::new());
-                error.trace_captured = false;
+                error.reset_trace_for_caller();
                 if matches!(
                     error.kind,
                     ErrorKind::ContractError | ErrorKind::AttributeError

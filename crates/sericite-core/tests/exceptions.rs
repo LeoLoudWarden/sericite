@@ -158,6 +158,28 @@ fn child_errors_are_catchable_without_exposing_child_frames() {
 }
 
 #[test]
+fn host_trace_and_current_vm_trace_remain_separate_across_vms() {
+    let error = execute("sub = VM(\"def inner():\\n    raise 'child'\\ninner()\")\nsub.run()\n")
+        .unwrap_err();
+    assert_eq!(
+        error
+            .frames
+            .iter()
+            .map(|frame| (frame.function.as_str(), frame.line))
+            .collect::<Vec<_>>(),
+        [("<module>", Some(2))]
+    );
+    assert_eq!(
+        error
+            .host_frames()
+            .iter()
+            .map(|frame| (frame.function.as_str(), frame.line))
+            .collect::<Vec<_>>(),
+        [("<module>", Some(3)), ("inner", Some(2))]
+    );
+}
+
+#[test]
 fn own_resource_and_internal_errors_cannot_be_caught() {
     let error = execute_with_limits(
         "try:\n    while True:\n        pass\nexcept ...:\n    print('wrong')\n",

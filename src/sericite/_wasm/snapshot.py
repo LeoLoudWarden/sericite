@@ -92,6 +92,16 @@ class Reader:
         return {"line": self.u32(), "path": self.optional_text()}
 
 
+def decode_error_frames(data: bytes) -> tuple[dict[str, Any], ...]:
+    reader = Reader(data)
+    frames = tuple(
+        {"function": reader.text(), "line": reader.optional_line()}
+        for _ in range(reader.u32())
+    )
+    reader.finish()
+    return frames
+
+
 def decode_snapshot(data: bytes) -> dict[str, Any]:
     if not data.startswith(MAGIC):
         raise ValueError("invalid snapshot header")

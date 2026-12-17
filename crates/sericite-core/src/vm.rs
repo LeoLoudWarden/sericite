@@ -394,6 +394,7 @@ pub(crate) struct PendingCapture {
     error: Error,
     index: usize,
     return_frame: Option<TraceFrame>,
+    terminal: bool,
 }
 
 #[derive(Debug)]
@@ -2070,23 +2071,33 @@ impl RegisterVm {
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        let Some(PendingOperation::Capture(capture)) = &mut self.pending else {
+        let Some(PendingOperation::Capture(mut capture)) = self.pending.take() else {
             return Err(Error::internal("error capture state is missing"));
         };
-        if let Some(frame) = self.trace.get(capture.index).copied() {
-            Self::capture_frame(&mut capture.error, &frame, program, context, meter)?;
+        let frame = if let Some(frame) = self.trace.get(capture.index).copied() {
             capture.index += 1;
-            return Ok(());
-        }
-        if let Some(frame) = capture.return_frame.take() {
-            Self::capture_frame(&mut capture.error, &frame, program, context, meter)?;
-            return Ok(());
-        }
-        let Some(PendingOperation::Capture(capture)) = self.pending.take() else {
-            return Err(Error::internal("error capture state is corrupted"));
+            Some(frame)
+        } else {
+            capture.return_frame.take()
         };
+        if let Some(frame) = frame {
+            if let Err(capture_error) =
+                Self::capture_frame(&mut capture.error, &frame, program, context, meter)
+            {
+                if capture.terminal {
+                    capture.error.frames = std::rc::Rc::new(Vec::new());
+                    return Err(capture.error);
+                }
+                return Err(capture_error);
+            }
+            self.pending = Some(PendingOperation::Capture(capture));
+            return Ok(());
+        }
         let mut error = capture.error;
         error.trace_captured = true;
+        if capture.terminal {
+            return Err(error);
+        }
         self.unwinding = Some(UnwindJob::new(UnwindReason::Error(error)));
         Ok(())
     }
@@ -2154,9 +2165,10 @@ impl RegisterVm {
             && error
                 .account
                 .is_none_or(|account| meter.route.accounts.contains(&account));
-        if !error.kind.is_catchable() || own_resource {
+        if own_resource {
             return Err(error);
         }
+        let terminal = !error.kind.is_catchable();
         let return_frame = match &self.pending {
             Some(PendingOperation::FrameReturn(job)) => {
                 let frame = job.frame();
@@ -2169,16 +2181,25 @@ impl RegisterVm {
             }
             _ => None,
         };
-        if let Some(pending) = self.pending.take() {
-            self.abort_pending(pending, meter)?;
+        if let Some(pending) = self.pending.take()
+            && let Err(abort_error) = self.abort_pending(pending, meter)
+        {
+            if terminal {
+                return Err(error);
+            }
+            return Err(abort_error);
         }
         if error.trace_captured {
+            if terminal {
+                return Err(error);
+            }
             self.unwinding = Some(UnwindJob::new(UnwindReason::Error(error)));
         } else {
             self.pending = Some(PendingOperation::Capture(PendingCapture {
                 error,
                 index: 0,
                 return_frame,
+                terminal,
             }));
         }
         Ok(Progress::Continue)

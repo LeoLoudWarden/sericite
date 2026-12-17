@@ -146,12 +146,18 @@ pub struct ErrorLocation {
     pub column: Option<u32>,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct ErrorDiagnostics {
+    location: Option<ErrorLocation>,
+    origin_frames: Option<Rc<Vec<ErrorFrame>>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub kind: ErrorKind,
     pub message: &'static str,
     pub diagnostic: Option<DiagnosticData>,
-    location: Option<Box<ErrorLocation>>,
+    diagnostics: Option<Box<ErrorDiagnostics>>,
     pub account: Option<AccountId>,
     pub resource: Option<ResourceKind>,
     pub frames: Rc<Vec<ErrorFrame>>,
@@ -164,7 +170,7 @@ impl Error {
             kind,
             message,
             diagnostic: None,
-            location: None,
+            diagnostics: None,
             account: None,
             resource: None,
             frames: Rc::new(Vec::new()),
@@ -177,7 +183,7 @@ impl Error {
             kind: ErrorKind::ResourceExhausted,
             message,
             diagnostic: None,
-            location: None,
+            diagnostics: None,
             account: Some(account),
             resource: Some(resource),
             frames: Rc::new(Vec::new()),
@@ -194,7 +200,7 @@ impl Error {
             kind: ErrorKind::CompileResourceExhausted,
             message,
             diagnostic: None,
-            location: None,
+            diagnostics: None,
             account: None,
             resource: Some(resource),
             frames: Rc::new(Vec::new()),
@@ -267,28 +273,51 @@ impl Error {
         line: Option<u32>,
         column: Option<u32>,
     ) -> Self {
-        self.location = Some(Box::new(ErrorLocation {
+        self.diagnostics
+            .get_or_insert_with(Default::default)
+            .location = Some(ErrorLocation {
             filename,
             line,
             column,
-        }));
+        });
         self
     }
 
     pub fn filename(&self) -> Option<&str> {
-        self.location
+        self.diagnostics
             .as_deref()
+            .and_then(|diagnostics| diagnostics.location.as_ref())
             .map(|location| location.filename.as_str())
     }
 
     pub fn line(&self) -> Option<u32> {
-        self.location.as_deref().and_then(|location| location.line)
+        self.diagnostics
+            .as_deref()
+            .and_then(|diagnostics| diagnostics.location.as_ref())
+            .and_then(|location| location.line)
     }
 
     pub fn column(&self) -> Option<u32> {
-        self.location
+        self.diagnostics
             .as_deref()
+            .and_then(|diagnostics| diagnostics.location.as_ref())
             .and_then(|location| location.column)
+    }
+
+    pub fn host_frames(&self) -> &[ErrorFrame] {
+        self.diagnostics
+            .as_deref()
+            .and_then(|diagnostics| diagnostics.origin_frames.as_deref())
+            .unwrap_or(&self.frames)
+    }
+
+    pub(crate) fn reset_trace_for_caller(&mut self) {
+        let diagnostics = self.diagnostics.get_or_insert_with(Default::default);
+        if diagnostics.origin_frames.is_none() {
+            diagnostics.origin_frames = Some(Rc::clone(&self.frames));
+        }
+        self.frames = Rc::new(Vec::new());
+        self.trace_captured = false;
     }
 
     pub fn internal(message: &'static str) -> Self {

@@ -8,6 +8,7 @@ from wasmtime import Engine, Instance, Module, Store
 
 from .._errors import SericiteError
 from .events import decode_events
+from .snapshot import decode_error_frames
 
 WASM = Path(__file__).resolve().with_name("artifacts") / "sericite_core.wasm"
 ABI_VERSION = 2
@@ -47,6 +48,7 @@ class Result:
     error_filename: str | None
     error_line: int | None
     error_column: int | None
+    error_frames: tuple[dict[str, Any], ...]
 
 
 class WasmModule:
@@ -153,7 +155,8 @@ class WasmHost:
         error_filename = None
         error_line = None
         error_column = None
-        if status != 0:
+        error_frames = ()
+        if status not in (0, 26):
             filename_length = self.exports["sericite_error_filename_len"](self.store)
             if filename_length:
                 filename_pointer = self.exports["sericite_error_filename_ptr"](
@@ -166,6 +169,15 @@ class WasmHost:
             column = self.exports["sericite_last_error_column"](self.store)
             error_line = line or None
             error_column = column or None
+            frames_length = self.exports["sericite_error_frames_len"](self.store)
+            frames_pointer = self.exports["sericite_error_frames_ptr"](self.store)
+            error_frames = decode_error_frames(
+                bytes(
+                    self.memory.read(
+                        self.store, frames_pointer, frames_pointer + frames_length
+                    )
+                )
+            )
         return Result(
             status=status,
             text=output,
@@ -187,6 +199,7 @@ class WasmHost:
             error_filename=error_filename,
             error_line=error_line,
             error_column=error_column,
+            error_frames=error_frames,
         )
 
     def parse(self, text: str, work: int, bits: int) -> Result:

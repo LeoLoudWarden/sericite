@@ -5,7 +5,7 @@ use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::observation::encode_event;
 use crate::session::{HostSession, HostSessionOptions, SessionView};
-use crate::snapshot_codec::{encode_breakpoints, encode_snapshot};
+use crate::snapshot_codec::{encode_breakpoints, encode_error_frames, encode_snapshot};
 
 const HOST_HEAP_BYTES: u64 = 64 * 1024 * 1024;
 static mut INPUT: Vec<u8> = Vec::new();
@@ -31,6 +31,7 @@ static mut LAST_FRAME_DEPTH: u32 = 0;
 static mut LAST_ERROR_LINE: u32 = 0;
 static mut LAST_ERROR_COLUMN: u32 = 0;
 static mut ERROR_FILENAME: Vec<u8> = Vec::new();
+static mut ERROR_FRAMES: Vec<u8> = Vec::new();
 static mut HOST_SESSION: Option<HostSession> = None;
 static mut LAST_HANDLE: Option<Handle> = None;
 
@@ -171,6 +172,16 @@ pub extern "C" fn sericite_error_filename_len() -> u32 {
     unsafe { (&*std::ptr::addr_of!(ERROR_FILENAME)).len() as u32 }
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_error_frames_ptr() -> *const u8 {
+    unsafe { (&*std::ptr::addr_of!(ERROR_FRAMES)).as_ptr() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_error_frames_len() -> u32 {
+    unsafe { (&*std::ptr::addr_of!(ERROR_FRAMES)).len() as u32 }
+}
+
 fn set_output_bytes(bytes: &[u8]) -> Result<(), Error> {
     let output = unsafe { &mut *std::ptr::addr_of_mut!(OUTPUT) };
     output.clear();
@@ -232,13 +243,25 @@ fn record_session(view: &SessionView) -> Result<(), Error> {
 
 fn fail(error: Error) -> u32 {
     let _ = set_output(error.text());
+    let last_frame = error.host_frames().last();
     let filename = unsafe { &mut *std::ptr::addr_of_mut!(ERROR_FILENAME) };
     filename.clear();
-    if let Some(path) = error.filename() {
+    if let Some(path) = error
+        .filename()
+        .or_else(|| last_frame.and_then(|frame| frame.filename.as_deref()))
+    {
         filename.extend_from_slice(path.as_bytes());
     }
+    let frames = unsafe { &mut *std::ptr::addr_of_mut!(ERROR_FRAMES) };
+    frames.clear();
+    frames.extend_from_slice(&encode_error_frames(error.host_frames()));
     unsafe {
-        std::ptr::addr_of_mut!(LAST_ERROR_LINE).write(error.line().unwrap_or(0));
+        std::ptr::addr_of_mut!(LAST_ERROR_LINE).write(
+            error
+                .line()
+                .or_else(|| last_frame.and_then(|frame| frame.line))
+                .unwrap_or(0),
+        );
         std::ptr::addr_of_mut!(LAST_ERROR_COLUMN).write(error.column().unwrap_or(0));
     }
     match error.kind {

@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- 恢复 0.23 的公开宿主错误契约：`SericiteFrame` 重新从顶层导出，`SericiteError` 恢复 `filename`、`line`、`column`、`frames` 及带位置的字符串格式；WASM ABI 传回错误调用栈，宿主异常保留最初错误现场，脚本异常 record 与各 VM 快照继续使用本层安全视图。
+
 ### Changed
 - `max_workspace_*` 收窄为脚本文件内建的单次变更检查；VFS 句柄方法、Python 宿主文件管理、`files=` 预置和 `fs=` 依附不再受这三项限制，VM 可以接管已有超限工作区，一般工作量与内存计量保持生效。三项配置由每台 VM 独立决定，不参与父子层级或调用链的继承收紧。
 
@@ -16,6 +19,7 @@
 - Rust 编写的自有编译器、寄存器 VM、值系统、增量 Job 和自管堆，编译为单个 WASM 构件，由 Python 宿主通过 `wasmtime` 加载。
 - 独立的编译配额 `CompileLimits` 与 `compile_resource_exhausted` 错误。
 - 单 root Python 宿主、宿主 VFS 句柄、输入输出回调、宿主 addon、断点、单步、快照和有界观察会话。
+- 宿主快照的错误帧在 `function`、`line` 外新增逻辑源码字段 `filename`，用于区分入口与 import 模块；脚本异常 record 和脚本内快照的帧仍只含 `function`、`line`。
 - 完整 CLI、交互式 REPL、多文件项目装载和可信 addon 配置。
 - 通用 wheel 与 sdist 均携带 WASM 构件，运行时不需要 Rust 工具链。
 

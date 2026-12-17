@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 ERROR_KINDS = {
@@ -31,6 +32,12 @@ ERROR_KINDS = {
 }
 
 
+@dataclass(frozen=True)
+class SericiteFrame:
+    function: str
+    line: int | None
+
+
 class SericiteError(Exception):
     def __init__(
         self,
@@ -47,16 +54,34 @@ class SericiteError(Exception):
         self.filename = filename
         self.line = line
         self.column = column
+        self._frames: tuple[SericiteFrame, ...] = ()
+
+    @property
+    def frames(self) -> tuple[SericiteFrame, ...]:
+        return self._frames
+
+    def __str__(self) -> str:
+        location = self.filename or "<sericite>"
+        if self.line is not None:
+            location += f":{self.line}"
+            if self.column is not None:
+                location += f":{self.column}"
+        return f"{location}: {self.kind}: {self.message}"
 
     @classmethod
     def from_result(cls, result: Any) -> SericiteError:
         kind = ERROR_KINDS.get(result.status)
         if kind is None:
             return cls(f"unknown Sericite ABI error status {result.status}")
-        return cls(
+        error = cls(
             result.text,
             kind=kind,
             filename=result.error_filename,
             line=result.error_line,
             column=result.error_column,
         )
+        error._frames = tuple(
+            SericiteFrame(function=frame["function"], line=frame["line"])
+            for frame in result.error_frames
+        )
+        return error
