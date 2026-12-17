@@ -85,7 +85,7 @@ str() -> str
 str(value) -> str
 ```
 
-Returns the value's string representation. Strings return themselves; other scalars, containers, records, schemas, functions, modules, and handles use Sericite's safe rendering rules. `str()` returns the empty string.
+Returns the value's string representation. Strings return themselves; other scalars, containers, records, schemas, functions, modules, and handles use Sericite's safe rendering rules. `str()` with no arguments returns the empty string.
 
 Containers are rendered recursively, and string elements are quoted inside containers. The rendered result is subject to `max_text_codepoints`, and exceeding it may raise `resource_exhausted`.
 

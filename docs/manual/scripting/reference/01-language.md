@@ -229,7 +229,7 @@ Parameters are composed in this order:
 2. an optional `*args`, collecting remaining positional arguments into a tuple;
 3. an optional `**kwargs`, collecting extra keyword arguments into a dict.
 
-Ordinary parameters may have defaults, and the default value is evaluated once at function definition. Positional-only `/`, keyword-only parameters, and additional keyword-only default forms are not supported.
+Ordinary parameters may have defaults, and the default value is evaluated once at function definition. Positional-only parameters `/` and keyword-only parameters (named parameters after `*`) are not supported.
 
 Calls support positional arguments, keyword arguments, `*iterable`, and `**mapping`:
 

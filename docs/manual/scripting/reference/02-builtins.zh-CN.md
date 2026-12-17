@@ -85,7 +85,7 @@ str() -> str
 str(value) -> str
 ```
 
-返回值的字符串表示。字符串返回自身；其他标量、容器、record、schema、函数、模块和句柄使用 Sericite 的安全渲染规则。`str()` 返回空字符串。
+返回值的字符串表示。字符串返回自身；其他标量、容器、record、schema、函数、模块和句柄使用 Sericite 的安全渲染规则。无参数 `str()` 返回空字符串。
 
 容器递归渲染，字符串元素在容器内带引号。渲染结果受 `max_text_codepoints` 约束，超限可能报 `resource_exhausted`。
 
