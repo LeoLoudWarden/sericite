@@ -81,7 +81,7 @@ Python 宿主（`src/sericite/`）主要职责：
 11. **句柄方法白名单。** VM/VFS 句柄方法白名单只有一个来源（编译器/原生分发表），引擎与宿主侧引用同一列表，不得分叉。
 12. **宿主与 VM 值边界。**
   - a. 宿主边界（HostCall/SCV1）必须双向深拷贝并遵守类型白名单：`None`、bool、int、float、str、list、dict、tuple；句柄、函数、record/schema、宿主原生对象一律不得越界。
-  - b. 回调异常契约：addon 回调只能抛契约 kind 的 `SericiteError`；`compile_resource_exhausted`、`host_error`、`internal_error` 不作为可抛出的契约 kind。契约之外的任何 `Exception` 都视为治理失败，当前 VM 以不可捕获的 `host_error` 终止，消息只含异常类型名；`BaseException` 交还宿主。完整契约见 [addon 回调失败契约](manual/host-python/reference/04-addons.zh-CN.md#回调失败)。
+  - b. 回调异常契约：addon 回调只能抛契约 kind 的 `SericiteError`；`compile_resource_exhausted`、`host_error`、`internal_error` 不作为可抛出的契约 kind。契约之外的任何 `Exception` 都视为治理失败，调用该 addon 的 VM 以不可捕获的 `host_error` 终止，消息包含 addon 名与宿主异常类型名，不包含原异常消息；`BaseException` 交还宿主。完整契约见 [addon 回调失败契约](manual/host-python/reference/04-addons.zh-CN.md#回调失败)。
   - c. VM 之间的函数授予在同一引擎信任域内按引用传递，不拷贝；定义方环境与所有权规则见不变量 13。
 13. **授予函数的执行环境。**
   - a. 授予的 Sericite 函数执行在**调用方 VM 的帧栈**上，指令计入调用方及祖先。
