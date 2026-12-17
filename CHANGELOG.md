@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-17
+
 ### Added
 - Rust 编写的自有编译器、寄存器 VM、值系统、增量 Job 和自管堆，编译为单个 WASM 构件，由 Python 宿主通过 `wasmtime` 加载。
 - 独立的编译配额 `CompileLimits` 与 `compile_resource_exhausted` 错误。
