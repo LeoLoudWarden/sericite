@@ -469,7 +469,7 @@ A missing export is an ordinary `import_error`. An addon's own call contract is 
 
 Besides the limits already listed, the following forms are also unavailable:
 
-- `@`, bit shifts, bitwise operations, unary `+`, `is`, `is not`;
+- binary `@` (matrix multiplication), bit shifts, bitwise operations, unary `+`, `is`, `is not`;
 - `*`/`**` expansion in literals; `**` expansion in dict literals;
 - chained comparisons, slice assignment, starred destructuring;
 - sets, set comprehensions, generator expressions;
