@@ -445,6 +445,7 @@ pub(crate) struct FunctionCallJob {
     host_decoder: Option<ValueDecoder>,
     host_error: Option<Error>,
     host_name: Option<String>,
+    host_io: bool,
 }
 
 impl FunctionCallJob {
@@ -644,6 +645,7 @@ impl FunctionCallJob {
             host_decoder: None,
             host_error: None,
             host_name: None,
+            host_io: false,
         })
     }
 
@@ -651,12 +653,14 @@ impl FunctionCallJob {
         target: Handle,
         text: Handle,
         spec: FunctionCallSpec,
+        host_io: bool,
         program: &CompiledProgram,
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         let mut job = Self::new(Value::Function(target), spec, program, context, meter)?;
         job.direct_argument = Some(Value::String(text));
+        job.host_io = host_io;
         Ok(job)
     }
 
@@ -736,22 +740,30 @@ impl FunctionCallJob {
                         "host error response has trailing data",
                     ));
                 }
-                let kind = ErrorKind::from_filter(&kind).filter(|kind| {
-                    !matches!(
-                        kind,
-                        ErrorKind::HostError
-                            | ErrorKind::InternalError
-                            | ErrorKind::CompileResourceExhausted
-                    )
-                });
+                let kind = if self.host_io {
+                    ErrorKind::from_host(&kind)
+                } else {
+                    ErrorKind::from_filter(&kind).filter(|kind| {
+                        !matches!(
+                            kind,
+                            ErrorKind::HostError
+                                | ErrorKind::InternalError
+                                | ErrorKind::CompileResourceExhausted
+                        )
+                    })
+                };
                 let Some(kind) = kind else {
                     return Err(Error::new(
                         ErrorKind::AddonError,
                         "host error kind is invalid",
                     ));
                 };
-                self.host_error =
-                    Some(Error::new(kind, "host addon failed").with_diagnostic(message));
+                let message_kind = if self.host_io {
+                    "host virtual IO failed"
+                } else {
+                    "host addon failed"
+                };
+                self.host_error = Some(Error::new(kind, message_kind).with_diagnostic(message));
             }
             Some(2) => {
                 let mut position = 5;
@@ -762,12 +774,16 @@ impl FunctionCallJob {
                         "host error response has trailing data",
                     ));
                 }
-                let name = self.host_name.as_deref().unwrap_or("addon");
-                self.host_error = Some(
-                    Error::new(ErrorKind::HostError, "host addon failed").with_diagnostic(format!(
-                        "host addon '{name}' failed with {exception_type}"
-                    )),
-                );
+                if self.host_io {
+                    self.host_error = Some(Error::internal("internal runtime error"));
+                } else {
+                    let name = self.host_name.as_deref().unwrap_or("addon");
+                    self.host_error = Some(
+                        Error::new(ErrorKind::HostError, "host addon failed").with_diagnostic(
+                            format!("host addon '{name}' failed with {exception_type}"),
+                        ),
+                    );
+                }
             }
             _ => {
                 return Err(Error::new(
@@ -1540,6 +1556,7 @@ impl FunctionCallJob {
             }
             CallPhase::HostResponse => {
                 if let Some(error) = self.host_error.take() {
+                    self.phase = CallPhase::Done;
                     return Err(error);
                 }
                 let Some(decoder) = &mut self.host_decoder else {

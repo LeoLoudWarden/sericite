@@ -87,7 +87,7 @@ assert vm.run() == "23\n"
 vm.dispose()
 ```
 
-When the provider returns a string, that string becomes one line of input; when it returns `None`, raises `EOFError`, or raises `StopIteration`, the current implementation closes the input source, and later script `input()` calls receive a catchable `input_error`. If the provider returns any other type, the driving call fails with a host-side `type_error`; if the provider raises any other exception (including `SericiteError`), it becomes a `host_error` whose message contains only the exception type name.
+When the provider returns a string, that string becomes one line of input; when it returns `None`, raises `EOFError`, or raises `StopIteration`, the VM enters a recoverable `waiting_input` state and can resume later. If the input source has closed permanently, the provider can raise `SericiteError(kind="input_error")` so the script handles it as an ordinary input error.
 
 An input callback must not re-enter the same VM's driving methods; for the callback exception rules, see the [addon reference](../reference/04-addons.md#exceptions-and-reentrancy).
 
@@ -123,7 +123,7 @@ assert chunks == ["live\n"]
 vm.dispose()
 ```
 
-Disabling buffering does not disable output metering, and it does not affect the writer receiving text. If the writer raises `SericiteError`, it propagates unchanged to the driving call; any other ordinary exception becomes a `host_error` whose message contains only the exception type name. The failure occurs on the `print()` path that triggered it, and output already committed is not retracted.
+Disabling buffering does not disable output metering, and it does not affect the writer receiving text. A `SericiteError` raised by the writer enters the script exception path of the triggering `print()`; any other ordinary exception becomes an uncatchable `internal_error`. The failure occurs on the `print()` path that triggered it, and output already committed is not retracted.
 
 A root's writer only handles the root's own output; child VMs do not inherit it automatically. To forward descendant output, each layer's script should configure its own `output_writer` explicitly; see [script VM output rules](../../scripting/reference/06-vm.md#output-forwarding-and-buffering).
 

@@ -82,9 +82,11 @@ Observation callbacks use stricter, independent reentrancy rules; see the [obser
 
 A root's `input_provider` and `output_writer` are also trusted host code, but they are not functions imported through `__addon__`.
 
-- When an input provider returns a string, that string becomes one line of input; when it returns `None`, raises `EOFError`, or raises `StopIteration`, the input source closes and later script `input()` calls receive a catchable `input_error`.
-- If a provider returns any other type, the driving call fails with `type_error`; if the provider raises any other exception (including `SericiteError`), it becomes `host_error` whose message contains only the exception type name.
-- A writer must synchronously accept one string; a `SericiteError` it raises propagates unchanged to the driving call, while any other ordinary exception becomes `host_error` whose message contains only the exception type name.
+- An input provider uses `None`, `EOFError`, or `StopIteration` to report a temporary wait for input. Once the input source has closed permanently, you can raise `SericiteError(kind="input_error")` so the script handles the error at the triggering `input()`.
+- A provider must return a string or `None`, and a writer must synchronously accept one string.
+- Unexpected failures such as a provider returning another type or a writer raising an untranslated ordinary `Exception` become uncatchable `internal_error` on the unified execution path; they are not addon-callback `host_error` failures.
+- A `SericiteError` raised by a provider or writer enters the script exception path of the triggering `input()` or `print()`, preserving its kind and message.
+- The host should catch and translate expected errors itself rather than relying on unexpected exceptions to convey diagnostics to the script.
 - Callbacks must not re-enter the same VM's driving methods.
 - A writer failure happens on the `print()` path that triggered it; output and output events already committed are not retracted.
 

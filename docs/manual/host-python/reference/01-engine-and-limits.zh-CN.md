@@ -68,9 +68,9 @@ engine.create_root(
 
 `inputs` 只接受 `list[str]` 或 `tuple[str, ...]`，不接受直接传入字符串或其他可迭代对象；元素必须全部是字符串，创建时复制。`argv` 也接受字符串可迭代对象，但明确拒绝单个字符串；两者的元素都必须全部是字符串，之后宿主对原容器的修改不会影响 VM。
 
-provider 返回字符串时，该字符串成为一行输入。provider 返回 `None`、抛出 `EOFError` 或 `StopIteration` 时，当前实现关闭输入源：VM 继续执行，之后脚本的 `input()` 得到可捕获的 `input_error`。provider 返回其他类型时，驱动调用以 `SericiteError(kind="type_error")` 失败；provider 抛出其他异常（包括 `SericiteError`）时转为 `SericiteError(kind="host_error")`，消息只含异常类型名。输入回调不得重入同一 VM 的驱动方法。
+provider 返回 `None`、抛出 `EOFError` 或 `StopIteration` 时，VM 进入可恢复的 `waiting_input`。返回一行末尾的换行符会被移除。输入源永久关闭后，可以从 provider 抛出 `SericiteError(kind="input_error")`；脚本会在触发它的 `input()` 处收到可捕获的 `input_error`。`None` 只表示暂时等待，不表示永久关闭。
 
-writer 收到的字符串包含本次 `print()` 的分隔符和 `end`。输出计量、上限检查和可选缓冲先于转发；writer 返回值被忽略。writer 抛出 `SericiteError` 时原样向驱动调用传播；其他普通异常转为 `SericiteError(kind="host_error")`，消息只含异常类型名。`buffer_output=False` 时，`run()`、`stdout()` 和快照的缓冲视图为空，但 writer 和观察事件仍能看到已提交输出，输出上限也继续生效。
+writer 收到的字符串包含本次 `print()` 的分隔符和 `end`。输出计量、上限检查和可选缓冲先于转发；writer 返回值被忽略。writer 抛出的 `SericiteError` 进入触发 `print()` 的脚本异常路径；其他普通异常转为不可捕获的 `internal_error`。`buffer_output=False` 时，`run()`、`stdout()` 和快照的缓冲视图为空，但 writer 和观察事件仍能看到已提交输出，输出上限也继续生效。
 
 root 的 input provider 和 output writer 不会被脚本后代自动继承。它们是可信宿主回调，其内部资源消耗和外部副作用由宿主负责。
 

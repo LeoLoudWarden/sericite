@@ -153,6 +153,7 @@ class VMHandle:
         result: Result,
         addons: dict[int, object],
         engine: SericiteEngine,
+        output_writer_id: int | None = None,
     ) -> None:
         self._host = host
         self._result = result
@@ -160,6 +161,7 @@ class VMHandle:
         self._disposed = False
         self._driving = False
         self._addons = addons
+        self._output_writer_id = output_writer_id
 
     @property
     def disposed(self) -> bool:
@@ -209,15 +211,28 @@ class VMHandle:
         callback = self._addons.get(call.callback_id)
         if callback is None:
             raise SericiteError("host addon callback is missing", kind="internal_error")
+        is_output_writer = call.callback_id == self._output_writer_id
+        if is_output_writer:
+            self._engine._in_output_writer = True
         try:
-            value = callback(*call.args, **call.kwargs)
-        except SericiteError as error:
-            if error.kind not in CONTRACT_ERROR_KINDS:
-                return encode_host_failure(HostFailure("SericiteError"))
-            return encode_contract_failure(ContractFailure(error.kind, error.message))
-        except Exception as error:  # noqa: BLE001
-            return encode_host_failure(HostFailure(type(error).__name__))
-        return encode_response(value)
+            try:
+                value = callback(*call.args, **call.kwargs)
+            except SericiteError as error:
+                if is_output_writer:
+                    return encode_contract_failure(
+                        ContractFailure(error.kind, error.message)
+                    )
+                if error.kind not in CONTRACT_ERROR_KINDS:
+                    return encode_host_failure(HostFailure("SericiteError"))
+                return encode_contract_failure(
+                    ContractFailure(error.kind, error.message)
+                )
+            except Exception as error:  # noqa: BLE001
+                return encode_host_failure(HostFailure(type(error).__name__))
+            return encode_response(None if is_output_writer else value)
+        finally:
+            if is_output_writer:
+                self._engine._in_output_writer = False
 
     def _drive(self) -> Result:
         while True:
@@ -227,18 +242,30 @@ class VMHandle:
                     value = self._engine._input_provider()
                 except (EOFError, StopIteration):
                     value = None
-                except Exception as error:  # noqa: BLE001
-                    raise SericiteError(
-                        f"host input provider failed with {type(error).__name__}",
-                        kind="host_error",
-                    ) from None
-                if value is None:
-                    self._update(self._host.close_input())
+                except SericiteError as error:
+                    kind = error.kind
+                    message = error.message
+                    if kind not in ERROR_KINDS.values():
+                        kind = "internal_error"
+                        message = "internal runtime error"
+                    self._update(self._host.fail_input(kind, message))
                     continue
-                if not isinstance(value, str):
-                    raise SericiteError(
-                        "input provider must return str or None", kind="type_error"
+                except Exception:  # noqa: BLE001
+                    self._update(
+                        self._host.fail_input(
+                            "internal_error", "internal runtime error"
+                        )
                     )
+                    continue
+                if value is None:
+                    return self._result
+                if not isinstance(value, str):
+                    self._update(
+                        self._host.fail_input(
+                            "internal_error", "internal runtime error"
+                        )
+                    )
+                    continue
                 self._update(self._host.feed_input(value))
                 continue
             if self._result.paused or not observed:
@@ -481,7 +508,6 @@ class SericiteEngine:
         self._observations: list[SericiteObservation] = []
         self._delivery_queue: list[SericiteEvent] = []
         self._input_provider = None
-        self._output_writer = None
         self._in_observation = False
         self._in_output_writer = False
 
@@ -613,7 +639,6 @@ class SericiteEngine:
         if output_writer is not None and not callable(output_writer):
             raise SericiteError("output_writer must be callable", kind="type_error")
         self._input_provider = input_provider
-        self._output_writer = output_writer
         if addons is not None and not isinstance(addons, dict):
             raise SericiteError("addons must be a dict of callables", kind="type_error")
         callbacks: dict[int, object] = {}
@@ -627,6 +652,10 @@ class SericiteEngine:
                 callback_id = len(callbacks)
                 callbacks[callback_id] = callback
                 host_addons[name] = callback_id
+        output_writer_id = None
+        if output_writer is not None:
+            output_writer_id = len(callbacks)
+            callbacks[output_writer_id] = output_writer
         effective_limits = limits or self._limits
         effective_compile_limits = compile_limits or self._compile_limits
         host = fs._host if fs is not None else self._module.create_host()
@@ -642,13 +671,15 @@ class SericiteEngine:
             workspace=(fs._index, fs._generation) if fs is not None else None,
             argv=argv,
         )
+        if result.status == 0 and output_writer_id is not None:
+            result = host.install_host_output_writer(output_writer_id)
         if result.status != 0:
             if fs is None:
                 host.close_session()
             raise SericiteError.from_result(result)
         if fs is not None:
             fs._disposed = True
-        handle = VMHandle(host, result, callbacks, self)
+        handle = VMHandle(host, result, callbacks, self, output_writer_id)
         self._root = weakref.ref(handle)
         self._registry.register_root(host, result)
         self._dispatch_result(result)
@@ -668,23 +699,6 @@ class SericiteEngine:
                 self._delivery_queue.append(event)
             else:
                 self._publish(event)
-                if (
-                    event.kind == "vm.output"
-                    and event.vm_id == 0
-                    and self._output_writer is not None
-                ):
-                    self._in_output_writer = True
-                    try:
-                        self._output_writer(event.data["text"])
-                    except SericiteError:
-                        raise
-                    except Exception as error:  # noqa: BLE001
-                        raise SericiteError(
-                            f"host output writer failed with {type(error).__name__}",
-                            kind="host_error",
-                        ) from None
-                    finally:
-                        self._in_output_writer = False
 
     def _snapshot(self, vm_id: int) -> dict[str, object]:
         if not self._in_observation:

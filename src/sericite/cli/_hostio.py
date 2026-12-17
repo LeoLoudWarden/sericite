@@ -2,17 +2,21 @@ import errno
 import os
 import sys
 
+from .._errors import SericiteError
+
 
 class _StdoutClosed(BaseException):
     pass
 
 
-def _read_stdin() -> str | None:
+def _read_stdin() -> str:
     try:
         value = sys.stdin.readline()
     except UnicodeDecodeError:
-        return None
-    return value or None
+        raise SericiteError("invalid stdin encoding", kind="input_error") from None
+    if value:
+        return value
+    raise SericiteError("input required", kind="input_error")
 
 
 def _write_stdout(value: str) -> None:

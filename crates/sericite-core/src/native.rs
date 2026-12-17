@@ -1938,7 +1938,11 @@ impl NativeCallJob {
                 meter.write_render_byte(name, byte)?;
             }
             let function = meter.grant_function(function, Some(name))?;
-            Ok(Some(OutputWriter { function, name }))
+            Ok(Some(OutputWriter {
+                function,
+                name,
+                host_io: false,
+            }))
         })();
         if result.is_err() {
             let _ = meter.release(name);

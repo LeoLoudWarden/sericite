@@ -426,6 +426,7 @@ pub struct RegisterVm {
     owned: Option<Box<CreatedBatch>>,
     pc: usize,
     pending: Option<PendingOperation>,
+    host_io_error: Option<Error>,
     output_writer: Option<Box<OutputWriterState>>,
     iterators: Vec<Option<NextJob>>,
     cells: Vec<Handle>,
@@ -573,6 +574,7 @@ impl RegisterVm {
             owned,
             pc: 0,
             pending: None,
+            host_io_error: None,
             output_writer: None,
             iterators: root.iterators,
             cells: root.cells,
@@ -766,6 +768,12 @@ impl RegisterVm {
     }
 
     pub fn host_call(&self) -> Option<HostCallView> {
+        if let Some(state) = self.output_writer.as_deref()
+            && let Some(call) = state.call.as_deref()
+            && let Some(host_call) = call.host_call()
+        {
+            return Some(host_call);
+        }
         match &self.pending {
             Some(PendingOperation::Call(job)) => job.host_call(),
             Some(PendingOperation::Native(pending)) => pending.job.host_call(),
@@ -774,6 +782,12 @@ impl RegisterVm {
     }
 
     pub fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
+        if self.pending.is_none()
+            && let Some(state) = self.output_writer.as_deref_mut()
+            && let Some(call) = state.call.as_deref_mut()
+        {
+            return call.complete_host_call(call_id, response);
+        }
         match &mut self.pending {
             Some(PendingOperation::Call(job)) => job.complete_host_call(call_id, response),
             Some(PendingOperation::Native(pending)) => {
@@ -803,6 +817,18 @@ impl RegisterVm {
     pub fn close_input(&mut self) {
         self.home().state.borrow_mut().input.close();
         self.waiting_input = false;
+    }
+
+    pub fn fail_input(&mut self, error: Error) -> Result<(), Error> {
+        if !self.waiting_input {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "VM is not waiting for input",
+            ));
+        }
+        self.waiting_input = false;
+        self.host_io_error = Some(error);
+        Ok(())
     }
 
     pub fn install_argv(&mut self, argv: Handle, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -1812,6 +1838,7 @@ impl RegisterVm {
             writer.function,
             text,
             spec,
+            writer.host_io,
             current,
             context,
             meter,
@@ -2574,6 +2601,9 @@ impl RegisterVm {
             ));
         }
         self.sync_dirty_home(current, meter)?;
+        if let Some(error) = self.host_io_error.take() {
+            return self.handle_runtime_error(error, meter);
+        }
         let foreign = self.trace.last().is_some_and(|frame| frame.foreign);
         let display_name = self.trace.last().and_then(|frame| frame.display_name);
         if let Some(frame) = self.trace.last_mut() {

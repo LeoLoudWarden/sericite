@@ -82,9 +82,11 @@ Python 回调可以接收位置参数、关键字参数以及脚本展开的可�
 
 root 的 `input_provider` 和 `output_writer` 也是可信宿主代码，但不是通过 `__addon__` 导入的函数。
 
-- input provider 返回字符串时，该字符串成为一行输入；返回 `None`、抛出 `EOFError` 或抛出 `StopIteration` 时关闭输入源，之后脚本 `input()` 得到可捕获的 `input_error`。
-- provider 返回其他类型时，驱动调用以 `type_error` 失败；provider 抛出其他异常（包括 `SericiteError`）时转为 `host_error`，消息只含异常类型名。
-- writer 必须同步接受一个字符串；抛出 `SericiteError` 时原样向驱动调用传播，其他普通异常转为 `host_error`，消息只含异常类型名。
+- input provider 以 `None`、`EOFError` 或 `StopIteration` 表示暂时等待输入；输入源永久关闭后，可以抛出 `SericiteError(kind="input_error")`，让脚本在触发它的 `input()` 处处理该错误。
+- provider 必须返回字符串或 `None`，writer 必须同步接受一个字符串。
+- provider 返回其他类型、writer 抛出未翻译的普通 `Exception` 等意外失败，由统一执行路径转换为不可捕获的 `internal_error`；它们不是 addon 回调的 `host_error`。
+- provider 或 writer 抛出的 `SericiteError` 进入触发 `input()` 或 `print()` 的脚本异常路径，按原 kind 和消息处理。
+- 宿主应自行捕获并翻译预期错误，不依赖意外异常向脚本传递诊断。
 - 回调不得重入同一 VM 的驱动方法。
 - writer 的失败发生在触发它的 `print()` 路径上，已经提交的输出和输出事件不会撤回。
 

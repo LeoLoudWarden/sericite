@@ -225,27 +225,77 @@ class HostWorkspaceTests(unittest.TestCase):
 
 
 class HostIoTests(unittest.TestCase):
-    def test_input_provider_feeds_lines_and_closes_on_eof(self):
-        values = iter(["first", "second"])
-        engine = SericiteEngine()
-        vm = engine.create_root(
-            "try:\n"
-            "    print(input())\n"
-            "    print(input())\n"
-            "    print(input())\n"
-            "except input_error:\n"
-            "    print('closed')\n",
-            input_provider=lambda: next(values),
-        )
-        self.assertEqual(vm.run(), "first\nsecond\nclosed\n")
+    def test_input_provider_waits_and_accepts_later_input(self):
+        for signal in ("none", "eof", "stop"):
+            with self.subTest(signal=signal):
+                if signal == "none":
 
-    def test_none_provider_closes_input(self):
-        engine = SericiteEngine()
-        vm = engine.create_root(
-            "try:\n    input()\nexcept input_error:\n    print('closed')\n",
-            input_provider=lambda: None,
+                    def provider():
+                        return None
+
+                elif signal == "eof":
+
+                    def provider():
+                        raise EOFError
+
+                else:
+
+                    def provider():
+                        raise StopIteration
+
+                vm = SericiteEngine().create_root(
+                    "print(input())\n", input_provider=provider
+                )
+                self.assertEqual(vm.run(), "")
+                self.assertEqual(vm.state, "waiting_input")
+                vm.feed_input("ready")
+                self.assertEqual(vm.run(), "ready\n")
+                self.assertEqual(vm.state, "done")
+
+    def test_input_provider_error_is_catchable(self):
+        def close_input():
+            raise SericiteError("closed by host", kind="input_error")
+
+        vm = SericiteEngine().create_root(
+            "try:\n"
+            "    input()\n"
+            "except input_error as error:\n"
+            "    print(error.kind, error.message)\n",
+            input_provider=close_input,
         )
-        self.assertEqual(vm.run(), "closed\n")
+        self.assertEqual(vm.run(), "input_error closed by host\n")
+        self.assertEqual(vm.state, "done")
+
+    def test_input_provider_sericite_error_uses_script_exception_path(self):
+        def fail():
+            raise SericiteError("expected failure", kind="runtime_error")
+
+        vm = SericiteEngine().create_root(
+            "try:\n"
+            "    input()\n"
+            "except runtime_error as error:\n"
+            "    print(error.message)\n",
+            input_provider=fail,
+        )
+        self.assertEqual(vm.run(), "expected failure\n")
+
+    def test_input_provider_unexpected_failures_are_internal_error(self):
+        def raise_value_error():
+            raise ValueError("secret host text")
+
+        for provider in (lambda: 42, raise_value_error):
+            with self.subTest(provider=provider):
+                vm = SericiteEngine().create_root(
+                    "try:\n    input()\nexcept:\n    print('caught')\n",
+                    input_provider=provider,
+                )
+                with self.assertRaises(SericiteError) as caught:
+                    vm.run()
+                self.assertEqual(caught.exception.kind, "internal_error")
+                self.assertEqual(caught.exception.message, "internal runtime error")
+                self.assertEqual(vm.state, "error")
+                self.assertEqual(vm.stdout(), "")
+                self.assertNotIn("secret host text", str(caught.exception))
 
     def test_output_writer_receives_complete_root_chunks_only(self):
         chunks = []
@@ -259,16 +309,49 @@ class HostIoTests(unittest.TestCase):
         )
         self.assertEqual(vm.run(), "onetwo\n")
         self.assertEqual(chunks, ["one", "two\n"])
+        self.assertEqual(vm.exec("print('three')\n"), "three\n")
+        self.assertEqual(chunks, ["one", "two\n", "three\n"])
 
-    def test_output_writer_failure_is_host_error(self):
+    def test_output_writer_return_value_is_ignored(self):
+        def writer(_text):
+            return object()
+
+        vm = SericiteEngine().create_root("print('x')\n", output_writer=writer)
+        self.assertEqual(vm.run(), "x\n")
+        self.assertEqual(vm.state, "done")
+
+    def test_output_writer_sericite_error_is_catchable(self):
+        def writer(text):
+            if text == "first\n":
+                raise SericiteError("writer failed", kind="runtime_error")
+
+        vm = SericiteEngine().create_root(
+            "try:\n"
+            "    print('first')\n"
+            "except runtime_error as error:\n"
+            "    print(error.message)\n"
+            "print('second')\n",
+            output_writer=writer,
+        )
+        self.assertEqual(vm.run(), "first\nwriter failed\nsecond\n")
+        self.assertEqual(vm.state, "done")
+
+    def test_output_writer_failure_is_internal_error_and_stops_at_print(self):
         def fail(_text):
-            raise RuntimeError("writer failed")
+            raise RuntimeError("secret host text")
 
-        engine = SericiteEngine()
-        vm = engine.create_root("print('x')\n", output_writer=fail)
+        vm = SericiteEngine().create_root(
+            "try:\n    print('first')\nexcept:\n    print('caught')\nprint('second')\n",
+            output_writer=fail,
+        )
         with self.assertRaises(SericiteError) as caught:
             vm.run()
-        self.assertEqual(caught.exception.kind, "host_error")
+        self.assertEqual(caught.exception.kind, "internal_error")
+        self.assertEqual(caught.exception.message, "internal runtime error")
+        self.assertEqual(caught.exception.frames[-1].line, 2)
+        self.assertEqual(vm.state, "error")
+        self.assertEqual(vm.stdout(), "first\n")
+        self.assertNotIn("secret host text", str(caught.exception))
 
 
 if __name__ == "__main__":

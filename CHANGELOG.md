@@ -9,6 +9,7 @@
 
 ### Fixed
 - 恢复 0.23 的公开宿主错误契约：`SericiteFrame` 重新从顶层导出，`SericiteError` 恢复 `filename`、`line`、`column`、`frames` 及带位置的字符串格式；WASM ABI 传回错误调用栈，宿主异常保留最初错误现场，脚本异常 record 与各 VM 快照继续使用本层安全视图。
+- 恢复 0.23 的虚拟 IO 契约：provider 以 `None`、`EOFError`、`StopIteration` 表示可恢复等待，以可捕获的 `input_error` 表示永久关闭；provider/writer 的预期 `SericiteError` 进入脚本异常路径，意外失败恢复为不可捕获的 `internal_error`，writer 失败停留在触发它的 `print()`。
 
 ### Changed
 - `max_workspace_*` 收窄为脚本文件内建的单次变更检查；VFS 句柄方法、Python 宿主文件管理、`files=` 预置和 `fs=` 依附不再受这三项限制，VM 可以接管已有超限工作区，一般工作量与内存计量保持生效。三项配置由每台 VM 独立决定，不参与父子层级或调用链的继承收紧。

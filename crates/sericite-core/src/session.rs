@@ -600,6 +600,37 @@ impl HostSession {
         Ok(())
     }
 
+    pub fn install_host_output_writer(&mut self, callback_id: u64) -> Result<(), Error> {
+        let account = self.account;
+        let route = self.kernel.route(&[account])?;
+        let mut meter = self.kernel.meter(route);
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or_else(|| Error::internal("host session execution is missing"))?;
+        let home_handle = execution.home_handle();
+        let home_state = meter.heap.home(home_handle)?.state();
+        let home = HomeReference {
+            handle: home_handle,
+            state: home_state,
+        };
+        let name = host_string("output_writer", &mut meter)?;
+        let function = match meter.allocate_host_function(home, callback_id) {
+            Ok(function) => function,
+            Err(error) => {
+                meter.release(name)?;
+                return Err(error);
+            }
+        };
+        meter.function_mut(function)?.granted_name = Some(name);
+        execution.install_output_writer(Some(crate::home::OutputWriter {
+            function,
+            name,
+            host_io: true,
+        }));
+        Ok(())
+    }
+
     fn emit_created(&mut self) -> Result<(), Error> {
         let Some(execution) = &self.execution else {
             return Ok(());
@@ -1052,6 +1083,16 @@ impl HostSession {
         if let Some(execution) = self.execution.as_mut() {
             execution.close_input();
         }
+    }
+
+    pub fn fail_input(&mut self, kind: &str, message: &str) -> Result<(), Error> {
+        let kind = ErrorKind::from_host(kind)
+            .ok_or_else(|| Error::internal("host virtual IO error kind is invalid"))?;
+        let error = Error::new(kind, "host virtual IO failed").with_diagnostic(message.to_owned());
+        self.execution
+            .as_mut()
+            .ok_or_else(|| Error::internal("host session execution is missing"))?
+            .fail_input(error)
     }
 
     fn with_native_vm<R>(

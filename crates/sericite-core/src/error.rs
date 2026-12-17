@@ -91,6 +91,14 @@ impl ErrorKind {
         })
     }
 
+    pub fn from_host(name: &str) -> Option<Self> {
+        match name.as_bytes() {
+            b"host_error" => Some(Self::HostError),
+            b"internal_error" => Some(Self::InternalError),
+            _ => Self::from_filter(name),
+        }
+    }
+
     pub fn is_catchable(self) -> bool {
         !matches!(self, Self::HostError | Self::InternalError)
     }

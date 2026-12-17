@@ -17,6 +17,7 @@ pub const HOME_OVERHEAD_BYTES: u64 = 64;
 pub(crate) struct OutputWriter {
     pub(crate) function: Handle,
     pub(crate) name: Handle,
+    pub(crate) host_io: bool,
 }
 
 #[derive(Debug)]

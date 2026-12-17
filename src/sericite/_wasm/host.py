@@ -427,6 +427,19 @@ class WasmHost:
         status = self.exports["sericite_session_close_input"](self.store)
         return self._result(status)
 
+    def install_host_output_writer(self, callback_id: int) -> Result:
+        status = self.exports["sericite_session_install_host_output_writer"](
+            self.store, callback_id
+        )
+        return self._result(status)
+
+    def fail_input(self, kind: str, message: str) -> Result:
+        kind_length, message_length = self._write_pair(kind, message)
+        status = self.exports["sericite_session_fail_input"](
+            self.store, kind_length, message_length
+        )
+        return self._result(status)
+
     def install_argv(self, values: list[str]) -> Result:
         input_length = self._write_text_list(values)
         status = self.exports["sericite_session_install_argv"](self.store, input_length)

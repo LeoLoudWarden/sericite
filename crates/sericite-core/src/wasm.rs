@@ -400,6 +400,54 @@ pub extern "C" fn sericite_session_terminate() -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_install_host_output_writer(callback_id: u64) -> u32 {
+    match with_session(|session| {
+        session.install_host_output_writer(callback_id)?;
+        session.view()
+    }) {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_fail_input(kind_len: u32, message_len: u32) -> u32 {
+    let input = match input_bytes(kind_len + message_len) {
+        Ok(input) => input,
+        Err(error) => return fail(error),
+    };
+    let kind = match std::str::from_utf8(&input[..kind_len as usize]) {
+        Ok(kind) => kind,
+        Err(_) => {
+            return fail(Error::internal(
+                "host virtual IO error kind is not valid UTF-8",
+            ));
+        }
+    };
+    let message = match std::str::from_utf8(&input[kind_len as usize..]) {
+        Ok(message) => message,
+        Err(_) => {
+            return fail(Error::conversion(
+                "host virtual IO error text is not valid UTF-8",
+            ));
+        }
+    };
+    match with_session(|session| {
+        session.fail_input(kind, message)?;
+        session.view()
+    }) {
+        Ok(view) => match record_session(&view) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_close_input() -> u32 {
     match with_session(|session| {
         session.close_input();

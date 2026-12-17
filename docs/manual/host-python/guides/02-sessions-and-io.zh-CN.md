@@ -87,7 +87,7 @@ assert vm.run() == "23\n"
 vm.dispose()
 ```
 
-provider 返回字符串时，该字符串成为一行输入；返回 `None`、抛出 `EOFError` 或 `StopIteration` 时，当前实现会关闭输入源，之后脚本 `input()` 得到可捕获的 `input_error`。provider 返回其他类型时，驱动调用以宿主侧 `type_error` 失败；provider 抛出其他异常（包括 `SericiteError`）时转为 `host_error`，消息只含异常类型名。
+provider 返回字符串时，该字符串成为一行输入；返回 `None`、抛出 `EOFError` 或 `StopIteration` 时，VM 进入可恢复的 `waiting_input`，以后仍可恢复。若输入源已经永久关闭，provider 可以抛出 `SericiteError(kind="input_error")`，让脚本按普通输入错误处理。
 
 输入回调不得重入同一 VM 的驱动方法；回调异常规则见[addon 参考](../reference/04-addons.zh-CN.md#异常与重入)。
 
@@ -123,7 +123,7 @@ assert chunks == ["live\n"]
 vm.dispose()
 ```
 
-关闭缓冲不会关闭输出计量，也不会影响 writer 收到文本。writer 抛出 `SericiteError` 时原样向驱动调用传播；其他普通异常转为 `host_error`，消息只含异常类型名。失败发生在触发它的 `print()` 路径上，已经提交的输出不会撤回。
+关闭缓冲不会关闭输出计量，也不会影响 writer 收到文本。writer 抛出的 `SericiteError` 进入触发 `print()` 的脚本异常路径；其他普通异常转为不可捕获的 `internal_error`。失败发生在触发它的 `print()` 路径上，已经提交的输出不会撤回。
 
 root 的 writer 只处理 root 自己的输出；子 VM 不会自动继承它。需要转发后代输出时，应由各层脚本显式配置自己的 `output_writer`，见[脚本 VM 输出规则](../../scripting/reference/06-vm.zh-CN.md#输出转发与缓冲)。
 
