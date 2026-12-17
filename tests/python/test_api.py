@@ -27,6 +27,17 @@ class PublicSessionTests(unittest.TestCase):
             vm.run()
         self.assertEqual(caught.exception.kind, "runtime_error")
 
+    def test_empty_root_starts_ready_and_finishes_on_run(self) -> None:
+        vm = SericiteEngine().create_root("")
+        self.assertEqual(vm.state, "ready")
+        self.assertEqual(vm.view().state, "ready")
+        self.assertEqual(vm.snapshot()["state"], "ready")
+        self.assertEqual(vm.run(), "")
+        self.assertEqual(vm.state, "done")
+        self.assertEqual(vm.view().state, "done")
+        self.assertEqual(vm.snapshot()["state"], "done")
+        vm.dispose()
+
     def test_view_refreshes_work_after_host_vfs_operations(self) -> None:
         engine = SericiteEngine(limits=SericiteLimits(max_work=None))
         vm = engine.create_root("")
