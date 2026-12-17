@@ -300,6 +300,10 @@ print(consumer.run(), end="")
         with self.assertRaises(Interrupt):
             vm.run()
         self.assertEqual(vm.state, "waiting_host_call")
+        self.assertEqual(vm.view().state, "waiting_host_call")
+        self.assertEqual(vm.state, "waiting_host_call")
+        self.assertEqual(vm.snapshot()["state"], "waiting_host_call")
+        self.assertEqual(vm.state, "waiting_host_call")
         vm.dispose()
 
     def test_resource_and_invalid_contract_kinds(self) -> None:

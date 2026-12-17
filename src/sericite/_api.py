@@ -170,20 +170,21 @@ class VMHandle:
         self._require_live()
         return self._state()
 
-    def _state(self) -> str:
-        if self._result.status == 26:
+    def _state(self, result: Result | None = None) -> str:
+        result = self._result if result is None else result
+        if result.status == 26:
             return "waiting_host_call"
-        if self._result.failed:
-            if self._result.status == 1:
+        if result.failed:
+            if result.status == 1:
                 return "resource_exhausted"
             return "error"
-        if self._result.terminated:
+        if result.terminated:
             return "terminated"
-        if self._result.paused:
+        if result.paused:
             return "paused"
-        if self._result.done:
+        if result.done:
             return "done"
-        if self._result.waiting_input:
+        if result.waiting_input:
             return "waiting_input"
         return "ready"
 
@@ -196,6 +197,9 @@ class VMHandle:
 
     def _update(self, result: Result) -> Result:
         self._result = result
+        return self._read_result(result)
+
+    def _read_result(self, result: Result) -> Result:
         self._engine._dispatch_result(result)
         if result.status != 0:
             raise SericiteError.from_result(result)
@@ -371,7 +375,7 @@ class VMHandle:
 
     def snapshot(self) -> dict[str, object]:
         self._require_live()
-        result = self._update(self._host.snapshot())
+        result = self._read_result(self._host.snapshot())
         return decode_snapshot(result.raw_output)
 
     def step(self) -> dict[str, object]:
@@ -412,13 +416,14 @@ class VMHandle:
 
     def view(self) -> SessionView:
         self._require_live()
+        waiting_host_call = self._result.status == 26
         resource_exhausted = self._result.failed and self._result.status == 1
-        result = self._update(self._host.view_session())
+        result = self._read_result(self._host.view_session())
         if resource_exhausted and result.failed:
             result = replace(result, status=1)
-            self._result = result
+        state = "waiting_host_call" if waiting_host_call else self._state(result)
         return SessionView(
-            state=self._state(),
+            state=state,
             work=result.work,
             compile_work=result.compile_work,
             retired=result.retired,

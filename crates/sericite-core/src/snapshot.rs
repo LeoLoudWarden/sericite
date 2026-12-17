@@ -477,6 +477,7 @@ impl Trace for SafeValueJob {
 pub enum SnapshotState {
     Ready,
     WaitingInput,
+    WaitingHostCall,
     Paused,
     Done,
     Error,
@@ -489,6 +490,7 @@ impl SnapshotState {
         match self {
             Self::Ready => "ready",
             Self::WaitingInput => "waiting_input",
+            Self::WaitingHostCall => "waiting_host_call",
             Self::Paused => "paused",
             Self::Done => "done",
             Self::Error => "error",

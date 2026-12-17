@@ -5,6 +5,7 @@ use sericite_core::error::ErrorKind;
 use sericite_core::host_value::{MAGIC, ValueDecoder, ValueEncoder};
 use sericite_core::job::Progress;
 use sericite_core::session::HostSession;
+use sericite_core::snapshot::SnapshotState;
 use sericite_core::value::Value;
 
 fn response_bigint(value: u32) -> Vec<u8> {
@@ -53,7 +54,11 @@ fn host_call_waits_without_work_and_resumes_by_call_id() {
     let call = view.host_call.unwrap();
     assert_eq!(call.callback_id, 7);
     assert!(session.waiting_host_call());
-    let work = view.work;
+    assert_eq!(
+        session.snapshot().unwrap().state,
+        SnapshotState::WaitingHostCall
+    );
+    let work = session.view().unwrap().work;
     session.resume().unwrap();
     assert_eq!(session.view().unwrap().work, work);
     let error = session.complete_host_call(call.call_id + 1, &response_bigint(42));

@@ -679,6 +679,8 @@ impl RegisterVm {
             SnapshotState::Paused
         } else if self.waiting_input {
             SnapshotState::WaitingInput
+        } else if self.host_call().is_some() {
+            SnapshotState::WaitingHostCall
         } else if let Some(error) = &self.terminal_error {
             if error.kind == ErrorKind::ResourceExhausted {
                 SnapshotState::ResourceExhausted
@@ -690,7 +692,10 @@ impl RegisterVm {
         };
         let next_line = if matches!(
             state,
-            SnapshotState::Ready | SnapshotState::WaitingInput | SnapshotState::Paused
+            SnapshotState::Ready
+                | SnapshotState::WaitingInput
+                | SnapshotState::WaitingHostCall
+                | SnapshotState::Paused
         ) {
             self.next_line(fallback, meter)?
         } else {
