@@ -94,6 +94,27 @@ fn minimal_vm_executes_constants_moves_and_bigint_addition() {
 }
 
 #[test]
+fn top_level_expression_statements_evaluate_and_discard_results() {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            "7 / 2\n\"ab\" + \"cd\"\n(2 ** 3)\ndef f():\n    print(42)\nf()\n",
+            CompileLimits::default(),
+        )
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+    assert_eq!(vm.stdout().bytes(), b"42\n");
+    drop(meter);
+    dispose(&mut kernel, vm, program);
+    assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+}
+
+#[test]
 fn compiler_accepts_six_thousand_digit_literal() {
     let mut kernel = Kernel::new(ResourceLimits {
         max_integer_bits: 20000,

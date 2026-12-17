@@ -2837,20 +2837,62 @@ impl Parser<'_, '_, '_, '_> {
         Ok(StatementKind::ImportAddon(bindings))
     }
 
+    fn parse_expression_statement(&mut self, target: Expression) -> Result<StatementKind, Error> {
+        if let Some(operator) = Self::augmented_operator(self.token().kind) {
+            if !matches!(
+                target,
+                Expression::Index { .. } | Expression::GetAttribute { .. }
+            ) {
+                return Err(Error::syntax(
+                    "augmented assignment needs a name, index or field",
+                ));
+            }
+            return self.parse_augmented(target, operator);
+        }
+        if self.token().kind == TokenKind::Equal {
+            self.advance();
+            let value = self.parse_expression()?;
+            self.finish_statement()?;
+            self.allocate_node(0)?;
+            match target {
+                Expression::Index { target, index } => {
+                    return Ok(StatementKind::IndexAssignment {
+                        target: *target,
+                        index: *index,
+                        value,
+                    });
+                }
+                Expression::GetAttribute { target, name } => {
+                    return Ok(StatementKind::AttributeAssignment {
+                        target: *target,
+                        name,
+                        value,
+                    });
+                }
+                _ => {
+                    return Err(Error::syntax(
+                        "assignment target must be a name, index or field",
+                    ));
+                }
+            }
+        }
+        self.finish_statement()?;
+        self.allocate_node(0)?;
+        Ok(StatementKind::Expression(target))
+    }
+
     fn parse_statement_kind(&mut self) -> Result<StatementKind, Error> {
         let name = self.token();
         if name.kind == TokenKind::At {
             return self.parse_decorated();
         }
-        if name.kind == TokenKind::LeftParen {
-            if !self.parenthesized_assignment()? {
-                return Err(Error::syntax("expected a statement"));
-            }
+        if name.kind == TokenKind::LeftParen && self.parenthesized_assignment()? {
             let target = self.parse_target_primary()?;
             return self.parse_assignment_with_target(target);
         }
         if name.kind != TokenKind::Name {
-            return Err(Error::syntax("expected a statement"));
+            let expression = self.parse_expression()?;
+            return self.parse_expression_statement(expression);
         }
         if self.keyword("from") {
             return self.parse_from_import();
@@ -2982,47 +3024,7 @@ impl Parser<'_, '_, '_, '_> {
         }
         if self.tokens.get(self.position + 1).map(|token| token.kind) != Some(TokenKind::Equal) {
             let target = self.parse_expression()?;
-            if let Some(operator) = Self::augmented_operator(self.token().kind) {
-                if !matches!(
-                    target,
-                    Expression::Index { .. } | Expression::GetAttribute { .. }
-                ) {
-                    return Err(Error::syntax(
-                        "augmented assignment needs a name, index or field",
-                    ));
-                }
-                return self.parse_augmented(target, operator);
-            }
-            if self.token().kind == TokenKind::Equal {
-                self.advance();
-                let value = self.parse_expression()?;
-                self.finish_statement()?;
-                self.allocate_node(0)?;
-                match target {
-                    Expression::Index { target, index } => {
-                        return Ok(StatementKind::IndexAssignment {
-                            target: *target,
-                            index: *index,
-                            value,
-                        });
-                    }
-                    Expression::GetAttribute { target, name } => {
-                        return Ok(StatementKind::AttributeAssignment {
-                            target: *target,
-                            name,
-                            value,
-                        });
-                    }
-                    _ => {
-                        return Err(Error::syntax(
-                            "assignment target must be a name, index or field",
-                        ));
-                    }
-                }
-            }
-            self.finish_statement()?;
-            self.allocate_node(0)?;
-            return Ok(StatementKind::Expression(target));
+            return self.parse_expression_statement(target);
         }
         if !Self::target_name_allowed(self.text(name)) {
             return Err(Error::syntax("cannot assign to a keyword"));
