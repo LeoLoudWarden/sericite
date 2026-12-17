@@ -603,7 +603,9 @@ class SericiteEngine:
             try:
                 argv = list(argv)
             except TypeError:
-                raise SericiteError("argv must be an iterable of strings") from None
+                raise SericiteError(
+                    "argv must be an iterable of strings", kind="type_error"
+                ) from None
             if any(not isinstance(value, str) for value in argv):
                 raise SericiteError("argv must contain strings", kind="type_error")
         if input_provider is not None and not callable(input_provider):

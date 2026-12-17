@@ -192,6 +192,11 @@ class PublicSessionTests(unittest.TestCase):
                 self.assertTrue(workspace.disposed)
                 vm.dispose()
 
+    def test_non_iterable_argv_uses_type_error(self) -> None:
+        with self.assertRaises(SericiteError) as caught:
+            SericiteEngine().create_root("", argv=42)
+        self.assertEqual(caught.exception.kind, "type_error")
+
     def test_configuration_validation(self) -> None:
         with self.assertRaises(TypeError):
             SericiteLimits(max_work=-1)
