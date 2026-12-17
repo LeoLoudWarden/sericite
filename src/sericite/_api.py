@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import weakref
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Self
 
 from ._errors import ERROR_KINDS, SericiteError
@@ -177,7 +177,7 @@ class VMHandle:
         if result.status == 26:
             return "waiting_host_call"
         if result.failed:
-            if result.status == 1:
+            if result.failure_kind == 1:
                 return "resource_exhausted"
             return "error"
         if result.terminated:
@@ -444,10 +444,7 @@ class VMHandle:
     def view(self) -> SessionView:
         self._require_live()
         waiting_host_call = self._result.status == 26
-        resource_exhausted = self._result.failed and self._result.status == 1
         result = self._read_result(self._host.view_session())
-        if resource_exhausted and result.failed:
-            result = replace(result, status=1)
         state = "waiting_host_call" if waiting_host_call else self._state(result)
         return SessionView(
             state=state,

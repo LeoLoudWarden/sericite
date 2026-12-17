@@ -41,6 +41,7 @@ class Result:
     waiting_input: bool
     paused: bool
     failed: bool
+    failure_kind: int | None
     terminated: bool
     frame_depth: int
     events: list[dict[str, Any]]
@@ -192,6 +193,7 @@ class WasmHost:
             waiting_input=bool(self.exports["sericite_last_waiting_input"](self.store)),
             paused=bool(self.exports["sericite_last_paused"](self.store)),
             failed=bool(self.exports["sericite_last_failed"](self.store)),
+            failure_kind=self.exports["sericite_last_failure_kind"](self.store) or None,
             terminated=bool(self.exports["sericite_last_terminated"](self.store)),
             frame_depth=self.exports["sericite_last_frame_depth"](self.store),
             events=events,

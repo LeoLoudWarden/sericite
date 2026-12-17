@@ -18,6 +18,17 @@ fn session(source: &str, debug_result: bool) -> HostSession {
     .unwrap()
 }
 
+fn assert_resource_failure(session: &mut HostSession) {
+    let view = session.view().unwrap();
+    assert!(view.failed);
+    assert_eq!(view.failure_kind, Some(ErrorKind::ResourceExhausted));
+    let snapshot = session.snapshot().unwrap();
+    assert_eq!(snapshot.state, SnapshotState::ResourceExhausted);
+    let error = snapshot.error.unwrap();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.message, "work limit exceeded");
+}
+
 #[test]
 fn repeated_resume_preserves_stdout_and_does_not_recompile_or_charge_done_work() {
     let mut session = session("value = 40\nprint(value)\n", false);
@@ -132,13 +143,15 @@ fn failed_session_retains_observable_work_until_cleanup() {
         true,
     )
     .unwrap();
+    assert_resource_failure(&mut session);
     let error = session.resume().unwrap_err();
     assert_eq!(error.kind, ErrorKind::ResourceExhausted);
     assert_eq!(error.resource, Some(ResourceKind::Work));
     assert_eq!(session.view().unwrap().work, 1);
-    assert!(session.view().unwrap().failed);
+    assert_resource_failure(&mut session);
     let second = session.resume().unwrap_err();
     assert_eq!(second.kind, ErrorKind::RuntimeError);
+    assert_resource_failure(&mut session);
     assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
 

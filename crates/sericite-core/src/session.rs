@@ -39,6 +39,7 @@ pub struct HostSession {
     compile_work: u64,
     debug_result: bool,
     opening_error: Option<Error>,
+    terminal_error: Option<Error>,
     failed: bool,
     pending_host_call: Option<HostCallView>,
     creation_pending: bool,
@@ -62,6 +63,7 @@ pub struct SessionView {
     pub waiting_input: bool,
     pub paused: bool,
     pub failed: bool,
+    pub failure_kind: Option<ErrorKind>,
     pub terminated: bool,
     pub host_call: Option<HostCallView>,
 }
@@ -240,6 +242,40 @@ fn release_unused_workspace(kernel: &mut Kernel, account: AccountId, workspace: 
 }
 
 impl HostSession {
+    fn failure_state(error: &Error) -> crate::heap::VmState {
+        if error.kind == ErrorKind::ResourceExhausted {
+            crate::heap::VmState::ResourceExhausted
+        } else {
+            crate::heap::VmState::Error
+        }
+    }
+
+    fn initial_state(
+        execution: Option<&RegisterVm>,
+        opening_error: Option<&Error>,
+    ) -> crate::heap::VmState {
+        if execution.is_some_and(RegisterVm::is_done) {
+            crate::heap::VmState::Done
+        } else if let Some(error) = opening_error {
+            Self::failure_state(error)
+        } else {
+            crate::heap::VmState::Ready
+        }
+    }
+
+    fn set_opening_error(&mut self, error: &Error) {
+        self.observed_state = Self::failure_state(error);
+        self.terminal_error = Some(error.clone());
+        self.opening_error = Some(error.clone());
+    }
+
+    fn terminal_error(&self) -> Option<&Error> {
+        self.execution
+            .as_ref()
+            .and_then(RegisterVm::terminal_error)
+            .or(self.terminal_error.as_ref())
+    }
+
     pub fn new(
         source: &str,
         limits: ResourceLimits,
@@ -258,13 +294,7 @@ impl HostSession {
         };
         let program = meter.insert_program(program);
         let creation_pending = execution.is_some();
-        let observed_state = if execution.as_ref().is_some_and(RegisterVm::is_done) {
-            crate::heap::VmState::Done
-        } else if opening_error.is_some() {
-            crate::heap::VmState::Error
-        } else {
-            crate::heap::VmState::Ready
-        };
+        let observed_state = Self::initial_state(execution.as_ref(), opening_error.as_ref());
         Ok(Self {
             kernel,
             account,
@@ -272,7 +302,8 @@ impl HostSession {
             execution,
             compile_work,
             debug_result,
-            opening_error,
+            opening_error: opening_error.clone(),
+            terminal_error: opening_error,
             failed: false,
             pending_host_call: None,
             creation_pending,
@@ -344,13 +375,7 @@ impl HostSession {
             };
         let program = meter.insert_program(program);
         let creation_pending = execution.is_some();
-        let observed_state = if execution.as_ref().is_some_and(RegisterVm::is_done) {
-            crate::heap::VmState::Done
-        } else if opening_error.is_some() {
-            crate::heap::VmState::Error
-        } else {
-            crate::heap::VmState::Ready
-        };
+        let observed_state = Self::initial_state(execution.as_ref(), opening_error.as_ref());
         Ok(Self {
             kernel,
             account,
@@ -358,7 +383,8 @@ impl HostSession {
             execution,
             compile_work,
             debug_result,
-            opening_error,
+            opening_error: opening_error.clone(),
+            terminal_error: opening_error,
             failed: false,
             pending_host_call: None,
             creation_pending,
@@ -426,13 +452,7 @@ impl HostSession {
             };
         let program = meter.insert_program(program);
         let creation_pending = execution.is_some();
-        let observed_state = if execution.as_ref().is_some_and(RegisterVm::is_done) {
-            crate::heap::VmState::Done
-        } else if opening_error.is_some() {
-            crate::heap::VmState::Error
-        } else {
-            crate::heap::VmState::Ready
-        };
+        let observed_state = Self::initial_state(execution.as_ref(), opening_error.as_ref());
         Ok(Self {
             kernel,
             account,
@@ -440,7 +460,8 @@ impl HostSession {
             execution,
             compile_work,
             debug_result,
-            opening_error,
+            opening_error: opening_error.clone(),
+            terminal_error: opening_error,
             failed: false,
             pending_host_call: None,
             creation_pending,
@@ -487,6 +508,7 @@ impl HostSession {
         self.pending_host_call = None;
         self.creation_pending = false;
         self.opening_error = None;
+        self.terminal_error = None;
         self.failed = false;
         self.terminated = false;
         self.compile_work = 0;
@@ -512,7 +534,7 @@ impl HostSession {
         let (source, metadata) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
-                self.opening_error = Some(error.clone());
+                self.set_opening_error(&error);
                 return Err(error);
             }
         };
@@ -524,7 +546,7 @@ impl HostSession {
         ) {
             Ok(program) => program,
             Err(error) => {
-                self.opening_error = Some(error.clone());
+                self.set_opening_error(&error);
                 return Err(error);
             }
         };
@@ -534,7 +556,7 @@ impl HostSession {
         let execution = match RegisterVm::with_workspace(&program, workspace, &mut meter) {
             Ok(execution) => execution,
             Err(error) => {
-                self.opening_error = Some(error.clone());
+                self.set_opening_error(&error);
                 return Err(error);
             }
         };
@@ -781,6 +803,7 @@ impl HostSession {
             waiting_input: execution.is_some_and(RegisterVm::waiting_input),
             paused: execution.is_some_and(RegisterVm::paused),
             failed: self.failed || self.opening_error.is_some(),
+            failure_kind: self.terminal_error().map(|error| error.kind),
             terminated: self.terminated,
             host_call: self.pending_host_call.clone(),
         })
@@ -798,7 +821,7 @@ impl HostSession {
             meter.restore_program(program);
             return result;
         }
-        let error = self.opening_error.as_ref().map(|error| ErrorSnapshot {
+        let error = self.terminal_error.as_ref().map(|error| ErrorSnapshot {
             kind: error.kind,
             message: error.text().to_owned(),
             line: error.frames.last().and_then(|frame| frame.line),
@@ -806,7 +829,11 @@ impl HostSession {
             frames: error.frames.as_ref().clone(),
         });
         Ok(SnapshotInput {
-            state: SnapshotState::Error,
+            state: if self.observed_state == crate::heap::VmState::ResourceExhausted {
+                SnapshotState::ResourceExhausted
+            } else {
+                SnapshotState::Error
+            },
             last_line: None,
             next_line: None,
             locals: Vec::new(),
@@ -1187,7 +1214,7 @@ impl HostSession {
                 let _ = release;
                 if self.program != Some(current_id) {
                     self.failed = true;
-                    self.opening_error = Some(error.clone());
+                    self.set_opening_error(&error);
                 }
                 return Err(error);
             }
@@ -1195,6 +1222,7 @@ impl HostSession {
         release?;
         self.failed = false;
         self.opening_error = None;
+        self.terminal_error = None;
         self.program = Some(program);
         self.execution = Some(*execution);
         self.pending_host_call = self.execution.as_ref().and_then(RegisterVm::host_call);

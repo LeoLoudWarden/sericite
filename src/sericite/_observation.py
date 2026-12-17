@@ -111,13 +111,17 @@ class VmRegistry:
         self.next_sequence = 0
 
     def register_root(self, host: WasmHost, result: Result) -> None:
+        if result.failed:
+            state = "resource_exhausted" if result.failure_kind == 1 else "error"
+        else:
+            state = "done" if result.done else "ready"
         self.records[0] = VmRecord(
             vm_id=0,
             handle={"index": 0, "generation": 0},
             parent_id=None,
             depth=0,
             host=weakref.ref(host),
-            state="done" if result.done else "ready",
+            state=state,
         )
 
     def apply(self, raw: dict[str, Any]) -> SericiteEvent:

@@ -9,6 +9,7 @@ from sericite import (
     SericiteEngine,
     SericiteError,
     SericiteEvent,
+    SericiteLimits,
     SericiteObservation,
 )
 
@@ -250,6 +251,26 @@ class ObservationSessionTests(unittest.TestCase):
             self.assertEqual(observed.snapshot()["work"], plain_root_work)
             self.assertEqual(observation.snapshot(1)["work"], plain_child_work)
             observed.dispose()
+
+    def test_opening_resource_failure_is_consistent_in_observation(self):
+        engine = SericiteEngine(SericiteLimits(max_work=1))
+        events = []
+        observation = engine.observe(events.append)
+        root = engine.create_root("print(42)\n")
+        self.assertEqual(events, [])
+        self.assertEqual(engine._registry.records[0].state, "resource_exhausted")
+
+        before = observation.snapshot(0)
+        self.assertEqual(before["state"], "resource_exhausted")
+        self.assertEqual(before["error"]["kind"], "resource_exhausted")
+        self.assertEqual(before["error"]["message"], "work limit exceeded")
+        with self.assertRaises(SericiteError) as caught:
+            root.run()
+        self.assertEqual(caught.exception.kind, "resource_exhausted")
+        self.assertEqual(observation.snapshot(0), before)
+        self.assertEqual(events, [])
+        observation.close()
+        root.dispose()
 
     def test_public_snapshot_validation_and_closed_session(self):
         engine = SericiteEngine()

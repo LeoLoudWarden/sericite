@@ -101,6 +101,31 @@ class PublicSessionTests(unittest.TestCase):
         self.assertEqual(unbuffered.run(), "")
         self.assertEqual(unbuffered.view().output_octets, 6)
 
+    def test_opening_resource_failure_has_consistent_persistent_state(self) -> None:
+        engine = SericiteEngine(SericiteLimits(max_work=1))
+        vm = engine.create_root("print(42)\n")
+
+        def assert_persistent_state() -> dict[str, object]:
+            self.assertEqual(vm.state, "resource_exhausted")
+            self.assertEqual(vm.view().state, "resource_exhausted")
+            snapshot = vm.snapshot()
+            self.assertEqual(snapshot["state"], "resource_exhausted")
+            self.assertEqual(snapshot["error"]["kind"], "resource_exhausted")
+            self.assertEqual(snapshot["error"]["message"], "work limit exceeded")
+            return snapshot
+
+        before = assert_persistent_state()
+        with self.assertRaises(SericiteError) as caught:
+            vm.run()
+        self.assertEqual(caught.exception.kind, "resource_exhausted")
+        self.assertEqual(assert_persistent_state(), before)
+
+        with self.assertRaises(SericiteError) as second:
+            vm.run()
+        self.assertEqual(second.exception.kind, "runtime_error")
+        self.assertEqual(assert_persistent_state(), before)
+        vm.dispose()
+
     def test_entry_file_files_and_input_batches(self) -> None:
         engine = SericiteEngine()
         vm = engine.create_root(

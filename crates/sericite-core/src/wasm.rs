@@ -26,6 +26,7 @@ static mut LAST_DONE: u32 = 0;
 static mut LAST_WAITING_INPUT: u32 = 0;
 static mut LAST_PAUSED: u32 = 0;
 static mut LAST_FAILED: u32 = 0;
+static mut LAST_FAILURE_KIND: u32 = 0;
 static mut LAST_TERMINATED: u32 = 0;
 static mut LAST_FRAME_DEPTH: u32 = 0;
 static mut LAST_ERROR_LINE: u32 = 0;
@@ -143,6 +144,11 @@ pub extern "C" fn sericite_last_failed() -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_failure_kind() -> u32 {
+    unsafe { std::ptr::addr_of!(LAST_FAILURE_KIND).read() }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sericite_last_terminated() -> u32 {
     unsafe { std::ptr::addr_of!(LAST_TERMINATED).read() }
 }
@@ -235,36 +241,15 @@ fn record_session(view: &SessionView) -> Result<(), Error> {
         std::ptr::addr_of_mut!(LAST_WAITING_INPUT).write(view.waiting_input as u32);
         std::ptr::addr_of_mut!(LAST_PAUSED).write(view.paused as u32);
         std::ptr::addr_of_mut!(LAST_FAILED).write(view.failed as u32);
+        std::ptr::addr_of_mut!(LAST_FAILURE_KIND).write(view.failure_kind.map_or(0, error_status));
         std::ptr::addr_of_mut!(LAST_TERMINATED).write(view.terminated as u32);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(view.frame_depth);
     }
     Ok(())
 }
 
-fn fail(error: Error) -> u32 {
-    let _ = set_output(error.text());
-    let last_frame = error.host_frames().last();
-    let filename = unsafe { &mut *std::ptr::addr_of_mut!(ERROR_FILENAME) };
-    filename.clear();
-    if let Some(path) = error
-        .filename()
-        .or_else(|| last_frame.and_then(|frame| frame.filename.as_deref()))
-    {
-        filename.extend_from_slice(path.as_bytes());
-    }
-    let frames = unsafe { &mut *std::ptr::addr_of_mut!(ERROR_FRAMES) };
-    frames.clear();
-    frames.extend_from_slice(&encode_error_frames(error.host_frames()));
-    unsafe {
-        std::ptr::addr_of_mut!(LAST_ERROR_LINE).write(
-            error
-                .line()
-                .or_else(|| last_frame.and_then(|frame| frame.line))
-                .unwrap_or(0),
-        );
-        std::ptr::addr_of_mut!(LAST_ERROR_COLUMN).write(error.column().unwrap_or(0));
-    }
-    match error.kind {
+fn error_status(kind: ErrorKind) -> u32 {
+    match kind {
         ErrorKind::ResourceExhausted => 1,
         ErrorKind::ConversionError => 2,
         ErrorKind::InternalError => 3,
@@ -291,6 +276,32 @@ fn fail(error: Error) -> u32 {
         ErrorKind::AddonError => 24,
         ErrorKind::HostError => 25,
     }
+}
+
+fn fail(error: Error) -> u32 {
+    let _ = set_output(error.text());
+    let last_frame = error.host_frames().last();
+    let filename = unsafe { &mut *std::ptr::addr_of_mut!(ERROR_FILENAME) };
+    filename.clear();
+    if let Some(path) = error
+        .filename()
+        .or_else(|| last_frame.and_then(|frame| frame.filename.as_deref()))
+    {
+        filename.extend_from_slice(path.as_bytes());
+    }
+    let frames = unsafe { &mut *std::ptr::addr_of_mut!(ERROR_FRAMES) };
+    frames.clear();
+    frames.extend_from_slice(&encode_error_frames(error.host_frames()));
+    unsafe {
+        std::ptr::addr_of_mut!(LAST_ERROR_LINE).write(
+            error
+                .line()
+                .or_else(|| last_frame.and_then(|frame| frame.line))
+                .unwrap_or(0),
+        );
+        std::ptr::addr_of_mut!(LAST_ERROR_COLUMN).write(error.column().unwrap_or(0));
+    }
+    error_status(error.kind)
 }
 
 fn record_handle(handle: Handle) {
