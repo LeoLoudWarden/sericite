@@ -46,6 +46,26 @@ class ObservationFoundationTests(unittest.TestCase):
         self.assertEqual(engine._registry.records[1].parent_id, 0)
         root.dispose()
 
+    def test_created_event_addons_are_sorted(self):
+        engine = SericiteEngine()
+        events = capture_events(engine)
+        root = engine.create_root(
+            "from __addon__ import zeta, alpha, mid\n"
+            "child = VM('', addons={'zeta': zeta, 'alpha': alpha, 'mid': mid})\n",
+            addons={
+                "zeta": lambda: None,
+                "alpha": lambda: None,
+                "mid": lambda: None,
+            },
+        )
+        root.run()
+        created = [event for event in events if event.kind == "vm.created"]
+        self.assertEqual(len(created), 2)
+        for event in created:
+            with self.subTest(vm_id=event.vm_id):
+                self.assertEqual(event.data["addons"], ("alpha", "mid", "zeta"))
+        root.dispose()
+
     def test_failed_nested_creation_does_not_register_a_child(self):
         engine = SericiteEngine()
         events = capture_events(engine)

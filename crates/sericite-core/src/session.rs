@@ -651,11 +651,12 @@ impl HostSession {
             .and_then(|id| meter.programs.get(id).ok())
             .map(|program| program.metadata().logical_path().to_owned())
             .unwrap_or_else(|| "<sericite>".to_owned());
-        let addons = home
+        let mut addons: Vec<String> = home
             .addons
             .iter()
             .filter_map(|(name, _)| String::from_utf8(meter.string(*name).ok()?.bytes.clone()).ok())
             .collect();
+        addons.sort();
         let state = if execution.is_done() {
             crate::heap::VmState::Done
         } else {

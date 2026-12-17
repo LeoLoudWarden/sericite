@@ -2865,10 +2865,11 @@ impl<'a> Meter<'a> {
         let limits = self.ledger.account(child)?.limits();
         let addon_handles: Vec<Handle> = vm.addons.iter().map(|(name, _)| *name).collect();
         let _ = vm;
-        let addons = addon_handles
+        let mut addons: Vec<String> = addon_handles
             .iter()
             .filter_map(|name| String::from_utf8(self.string(*name).ok()?.bytes.clone()).ok())
             .collect();
+        addons.sort();
         self.heap.observation.push(crate::observation::HostEvent {
             account_id: child,
             parent_id: parent,
