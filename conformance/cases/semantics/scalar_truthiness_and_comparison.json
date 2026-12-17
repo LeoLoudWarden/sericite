@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "scalar_none_bool_and_truthiness",
+      "source": "print(None)\nprint(True)\nprint(False)\nprint(not None)\nprint(not False)\nprint(not True)\nprint(not 0)\nprint(not 42)\n",
+      "expected": {"state": "done", "stdout": "None\nTrue\nFalse\nTrue\nTrue\nFalse\nTrue\nFalse\n"}
+    },
+    {
+      "name": "scalar_cross_type_equality",
+      "source": "print(None == None)\nprint(None != False)\nprint(True == True)\nprint(True != False)\nprint(True == 1)\nprint(False == 0)\n",
+      "expected": {"state": "done", "stdout": "True\nTrue\nTrue\nTrue\nFalse\nFalse\n"}
+    },
+    {
+      "name": "scalar_integer_comparison_and_precedence",
+      "source": "print(1 == 1)\nprint(1 != 2)\nprint(1 < 2)\nprint(2 <= 2)\nprint(3 > 2)\nprint(3 >= 4)\nprint(not 1 + 1 == 2)\n",
+      "expected": {"state": "done", "stdout": "True\nTrue\nTrue\nTrue\nTrue\nFalse\nFalse\n"}
+    },
+    {
+      "name": "scalar_large_integer_comparison",
+      "source": "left = 18446744073709551615\nright = left + 1\nprint(left < right)\nprint(right > left)\nprint(left <= left)\nprint(left == right)\nprint(left != right)\n",
+      "expected": {"state": "done", "stdout": "True\nTrue\nTrue\nFalse\nTrue\n"}
+    },
+    {
+      "name": "scalar_none_ordering_is_type_error",
+      "source": "print(None < None)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "scalar_bool_ordering_is_type_error",
+      "source": "print(True < False)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "scalar_chained_comparison_is_rejected",
+      "source": "print(1 < 2 < 3)\n",
+      "expected": {"stdout": "", "error_kind": "syntax_error"}
+    }
+  ]
+}

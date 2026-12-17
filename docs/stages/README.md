@@ -59,7 +59,7 @@ python -m unittest discover -s tests   # run that stage's test suite
 
 The code at every tag was fully runnable at the time, with its test suite passing. To compare two stages, use `git diff stage-1 stage-2`.
 
-Note: the `stage-1` through `stage-6` snapshots keep the flat layout of their time (`mica/` at the repository root); the 0.1.0 release-polish commits moved the code to `src/mica/`, and the 0.2.0 rename made it `src/sericite/`. File paths in the articles (e.g. `mica/engine.py`) correspond to the stage snapshots; on `main`, map them to `src/sericite/engine.py`.
+Note: the `stage-1` through `stage-6` snapshots keep the flat layout of their time (`mica/` at the repository root); the 0.1.0 release-polish commits moved the code to `src/mica/`, and the 0.2.0 rename made it `src/sericite/`. File paths in the articles (e.g. `mica/engine.py`) correspond to the 0.1.0–0.23.x Python reference implementation; since 0.24 the implementation is the Rust core in `crates/sericite-core/`, and the old paths no longer exist.
 
 ## For those who want to replicate
 

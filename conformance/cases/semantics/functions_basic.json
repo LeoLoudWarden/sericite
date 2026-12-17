@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "function_positional_keyword_defaults_and_alias",
+      "source": "def combine(a, b=2, c=3):\n    return (a, b, c)\nprint(combine(1))\nprint(combine(1, c=9))\nprint(combine(a=4, b=5, c=6))\nalias = combine\nprint(alias(7, 8, 9))\n",
+      "expected": {"state": "done", "stdout": "(1, 2, 3)\n(1, 2, 9)\n(4, 5, 6)\n(7, 8, 9)\n"}
+    },
+    {
+      "name": "function_default_container_is_shared",
+      "source": "def identity(value=[1]):\n    return value\nfirst = identity()\nfirst[0] = 9\nprint(identity())\nprint(identity([2]))\n",
+      "expected": {"state": "done", "stdout": "[9]\n[2]\n"}
+    },
+    {
+      "name": "function_bare_natural_and_forwarded_return",
+      "source": "def bare():\n    return\ndef natural(value):\n    print(value)\ndef forward():\n    return bare()\nprint(bare())\nprint(natural(1))\nprint(forward())\n",
+      "expected": {"state": "done", "stdout": "None\n1\nNone\nNone\n"}
+    },
+    {
+      "name": "function_direct_and_mutual_recursion",
+      "source": "def factorial(n):\n    if n <= 1:\n        return 1\n    return n * factorial(n - 1)\ndef even(n):\n    if n == 0:\n        return True\n    return odd(n - 1)\ndef odd(n):\n    if n == 0:\n        return False\n    return even(n - 1)\nprint(factorial(6))\nprint(even(8))\nprint(odd(8))\n",
+      "expected": {"state": "done", "stdout": "720\nTrue\nFalse\n"}
+    },
+    {
+      "name": "function_reads_global_from_definition_module",
+      "source": "value = 10\ndef read():\n    return value\nprint(read())\n",
+      "expected": {"state": "done", "stdout": "10\n"}
+    },
+    {
+      "name": "function_assigned_name_is_local_before_assignment",
+      "source": "value = 10\ndef invalid():\n    if False:\n        value = 20\n    return value\nprint(invalid())\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "name_error"}
+    },
+    {
+      "name": "function_missing_argument_is_arity_error",
+      "source": "def f(a, b=2):\n    return a\nf()\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}
+    },
+    {
+      "name": "function_unknown_keyword_is_arity_error",
+      "source": "def f(a):\n    return a\nf(b=1)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}
+    },
+    {
+      "name": "function_duplicate_binding_is_arity_error",
+      "source": "def f(a):\n    return a\nf(1, a=2)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}
+    },
+    {
+      "name": "function_nested_calls_and_containers",
+      "source": "def identity(value):\n    return value\ndef pair(a, b):\n    return (a, b)\nprint(pair(identity(1), [identity(2)]))\nprint(pair(a=identity(3), b={'x': identity(4)}))\n",
+      "expected": {"state": "done", "stdout": "(1, [2])\n(3, {'x': 4})\n"}
+    },
+    {
+      "name": "function_closures_share_cells_with_independent_calls",
+      "source": "def make_counter():\n    value = 0\n    def next_value():\n        nonlocal value\n        value += 1\n        return value\n    return next_value\nfirst = make_counter()\nsecond = make_counter()\nprint((first(), first(), second(), first()))\n",
+      "expected": {"state": "done", "stdout": "(1, 2, 1, 3)\n"}
+    },
+    {
+      "name": "function_multilevel_closure_reads_latest_outer_binding",
+      "source": "def outer():\n    value = 1\n    def middle():\n        def inner():\n            return value\n        return inner\n    value = 2\n    return middle\nprint(outer()()())\n",
+      "expected": {"state": "done", "stdout": "2\n"}
+    },
+    {
+      "name": "function_global_declaration_updates_module",
+      "source": "count = 0\ndef increment():\n    global count\n    count += 1\nincrement()\nincrement()\nprint(count)\n",
+      "expected": {"state": "done", "stdout": "2\n"}
+    }
+  ]
+}

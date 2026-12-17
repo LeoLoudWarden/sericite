@@ -84,6 +84,7 @@ The table below lists the concrete kinds a script can write in `except`. "Catcha
 |---|---|
 | `runtime_error` | general runtime failure, invalid lifecycle, or object-state operation |
 | `syntax_error` | source encoding, parsing, language whitelist, or static filter validation failed |
+| `compile_resource_exhausted` | the local compilation session exhausted its work, heap, source-size, emitted-instruction, or related quota |
 | `type_error` | unsupported type in an operation, call, conversion, or API parameter |
 | `name_error` | the name is undefined in the current lexical scope |
 | `arity_error` | wrong argument count, repeated binding, or unknown keyword for a user function |
@@ -98,12 +99,14 @@ The table below lists the concrete kinds a script can write in `except`. "Catcha
 | `attribute_error` | a member of a module, record, VM, VFS, or container does not exist or is inaccessible |
 | `contract_error` | record construction, field write, annotation, or `wrap()` contract failed |
 | `file_not_found` | a file or directory source does not exist |
-| `file_exists` | the target of a non-overwriting operation already exists, or the `make_dir()` target already exists |
+| `file_exists` | the target of a non-overwriting operation already exists (file operations report `is_directory` when the target is a directory), or the `make_dir()` target already exists |
 | `is_directory` | a file operation met a directory |
 | `not_directory` | a directory operation met a file, or an intermediate path segment is a file |
-| `file_limit_error` | a file-count, per-file-size, or file-storage constraint refused the change |
+| `file_limit_error` | a file built-in's file-count, per-file-size, or file-storage constraint refused the change |
 | `addon_error` | an addon's data-boundary or value-copy contract was violated |
 | `resource_exhausted` | instructions, memory, output, call frames, size, VM count, depth, or another resource was exhausted |
+
+`compile_resource_exhausted` reports only local compilation exhaustion and is distinct from runtime `resource_exhausted`. A controller creating or driving a child can handle it without increasing its own runtime budget.
 
 `file_limit_error` is an ordinary recoverable error. After handling it you can shrink the file world and retry; the session does not terminate merely because of this error.
 

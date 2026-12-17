@@ -36,9 +36,9 @@ print(*values, sep=" ", end="\n") -> None
 
 每次调用产生一段完整输出，包含分隔符和末尾文本；全部计入输出配额。输出可先经 VM 配置的 writer 转发，详见 [VM 输出](06-vm.zh-CN.md#输出转发与缓冲)。
 
-有限输出配额按 UTF-8 字节计量；文本含孤立代理等无法按 UTF-8 编码的内容时报 `conversion_error`，该段输出不会提交。
+有限输出配额按 UTF-8 字节计量；任何无法按 UTF-8 编码的内容都报 `conversion_error`，该段输出不会提交。字符串值域中的非法标量会先在编译或转换时被拒绝。
 
-容器使用安全递归渲染，循环或重复结构使用占位符，不会无限展开。
+容器使用安全递归渲染，只有祖先链上的循环结构使用占位符；无环共享引用会在各位置独立展开。
 
 ## `len`
 
@@ -60,8 +60,10 @@ int(value) -> int
 - 整数保持不变，仍检查整数位宽配额。
 - 布尔值变为 `1` 或 `0`。
 - 浮点数向零截断；NaN 和无穷值不能转换，报 `conversion_error`。
-- 字符串忽略两端空白，按十进制整数解析，可带符号；无效文本报 `conversion_error`。
+- 字符串忽略两端空白，按十进制整数解析，可带符号；下划线等额外形式与其他无效文本一样报 `conversion_error`。
 - 其他类型报 `type_error`。
+
+十进制解析与渲染采用 Sericite 自有实现，不读取宿主整数转换阈值；结果受当前 `max_integer_bits` 约束。
 
 这里允许转换布尔值，不表示布尔值可以参与普通算术。
 
@@ -74,7 +76,7 @@ float(value) -> float
 
 把 `int`、`float`、`bool` 或 `str` 转成浮点数。`float()` 返回 `0.0`。
 
-字符串忽略两端空白，接受常规十进制浮点写法以及实现支持的 `nan`、`inf` 等特殊浮点文本。无效文本报 `conversion_error`，其他类型报 `type_error`。
+字符串忽略两端空白，接受常规十进制浮点写法以及规范定义的 `nan`、`inf` 等特殊浮点文本。无效文本报 `conversion_error`，其他类型报 `type_error`。
 
 ## `str`
 
@@ -83,9 +85,9 @@ str() -> str
 str(value) -> str
 ```
 
-返回值的字符串表示。字符串返回自身；其他标量、容器、record、schema、函数、模块和句柄使用 Sericite 的安全渲染规则。`str()` 返回空字符串。
+返回值的字符串表示。字符串返回自身；其他标量、容器、record、schema、函数、模块和句柄使用 Sericite 的安全渲染规则。无参数 `str()` 返回空字符串。
 
-容器递归渲染，字符串元素在容器内带引号。渲染结果受 `max_string_bytes` 约束，超限可能报 `resource_exhausted`。
+容器递归渲染，字符串元素在容器内带引号。渲染结果受 `max_text_codepoints` 约束，超限可能报 `resource_exhausted`。
 
 ## `bool`
 
@@ -122,7 +124,7 @@ range(start, stop, step) -> list
 | `stop` | 无 | 终止值，不包含在结果中 |
 | `step` | `1` | 步长，可为负数 |
 
-三个参数必须严格为 `int`，布尔值不接受。参数数量不是 1 到 3 个报 `arity_error`；类型错误报 `type_error`；步长为零也报 `type_error`。结果长度受 `max_list_size` 约束。
+三个参数必须严格为 `int`，布尔值不接受。参数数量不是 1 到 3 个报 `arity_error`；类型错误报 `type_error`；步长为零也报 `type_error`。结果长度受 `max_sequence_length` 约束。
 
 ```python
 print(range(4))

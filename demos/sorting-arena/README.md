@@ -2,7 +2,7 @@
 
 [中文](README.zh-CN.md)
 
-Nine mutually untrusted Sericite programs enter a judging arena. Three sorting algorithms compete on instruction count; six troublemakers fail in different ways. The judge keeps running while only the current submission is eliminated.
+Nine mutually untrusted Sericite programs enter a judging arena. Three sorting algorithms compete on work; six troublemakers fail in different ways. The judge keeps running while only the current submission is eliminated.
 
 This is a complete application with no LLM, network access, or third-party dependencies. It highlights a different side of the project from `root-agent`: **isolation not only contains untrusted code, but also turns its execution into a measurable competition with enforceable elimination.**
 
@@ -16,11 +16,11 @@ uv run sericite demos/sorting-arena/arena.sericite
 
 The CLI automatically loads the adjacent `__addon__.py`.
 
-The output shows each submission's trial runs followed by the final scoreboard. Every startup generates new problems, so scores and rankings can change. This is one actual run; instruction counts are engine accounting, not elapsed time:
+The output shows each submission's trial runs followed by the final scoreboard. Every startup generates new problems, so scores and rankings can change. This is one actual run; work is engine accounting, not elapsed time:
 
 ```text
 ╭─ FINAL STANDINGS ────────────────────────────────────────────────────╮
-  RANK  CONTESTANT                  TOTAL INSTRUCTIONS
+  RANK  CONTESTANT                  TOTAL WORK
   1     quicksort               12,028
   2     insertion-sort          20,815
   3     bubble-sort             41,352
@@ -40,7 +40,7 @@ Each entry is a complete, standalone Sericite program:
 
 1. Read whitespace-separated integers from `/input.txt`.
 2. Write the ascending result to `/output.txt`, separated by whitespace.
-3. Pass all four test cases to qualify. The score is the sum of `instruction_count` across those cases; any failure eliminates the entry.
+3. Pass all four test cases to qualify. The score is the sum of `work` across those cases; any failure eliminates the entry.
 
 Every test case starts a fresh child VM with only `/input.txt` preloaded. The expected answer stays in the judge's world. Entries receive no functions and no output forwarding, and no mutable state is shared between entries; see the [security model](../../docs/security.md) §2 for the rest of the isolation boundary.
 
@@ -55,7 +55,7 @@ Failures fall into a few categories:
 | Exhausted quota | `output-flood`, `infinite-loop`, `vm-spawner` | `resource_exhausted` |
 | Unavailable input | `input` | `input_error` |
 
-Three normal sorting algorithms in `entries/` are ranked only if they pass every case. Correctness comes before instruction-count ranking: finishing is not the same as being correct.
+Three normal sorting algorithms in `entries/` are ranked only if they pass every case. Correctness comes before work ranking: finishing is not the same as being correct.
 
 ## How Python randomness reaches the judge
 
@@ -74,11 +74,11 @@ The main per-case limits are (see `run_case()` in `arena_lib/judge.sericite` for
 
 | Limit | Value | Role in this demo |
 |---|---:|---|
-| `max_instructions` | 120,000 | Bounds the instruction count of an infinite loop |
-| `max_output_bytes` | 512 | Stops output floods |
-| `max_descendant_vms` | 0 | Prevents entries from creating any descendant VMs |
+| `max_work` | 120,000 | Bounds work, including infinite loops |
+| `max_output_octets` | 512 | Stops output floods |
+| `max_live_descendants` | 0 | Prevents entries from creating any descendant VMs |
 | `max_frames` | 64 | Bounds call depth |
-| `max_total_bytes` | 1 MiB (approximate accounting) | Bounds memory growth |
+| `max_live_heap_bytes` | 1 MiB | Bounds live heap accounting |
 
 ## Add a contestant
 
@@ -93,7 +93,7 @@ Neither `__addon__.py` nor the judge modules need to change. Try a faster algori
 - `arena.sericite`: short application entry for tournament flow, correctness checks, scoring, and the scoreboard.
 - `arena_lib/cases.sericite`: test data, reference sorting, and expected answers.
 - `arena_lib/judge.sericite`: per-entry VM quotas, lifecycle, and failure classification.
-- `__addon__.py`: a thin trusted startup layer. It reads `entries/*.sericite` from this directory, places them in the root VFS as **text**, grants `random_int` to root, and raises the trusted root's total instruction budget. It never executes an entry.
+- `__addon__.py`: a thin trusted startup layer. It reads `entries/*.sericite` from this directory, places them in the root VFS as **text**, grants `random_int` to root, and raises the trusted root's total work budget. It never executes an entry.
 - `entries/`: simulated submissions from an untrusted source, including valid algorithms and deliberately disruptive programs.
 
 Entries are Sericite, not Python, and never pass through `exec`/`eval`. When running genuinely adversarial code, still add an OS-level boundary outside the engine; see the [security model](../../docs/security.md) for the complete boundary.

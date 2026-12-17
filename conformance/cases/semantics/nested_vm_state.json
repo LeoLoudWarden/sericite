@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "nested_vm_terminated_run_returns_retained_stdout",
+      "source": "vm = VM('x = 1')\nvm.terminate()\nvm.terminate()\nprint(vm.run())\n",
+      "expected": {"state": "done", "stdout": "\n"}
+    },
+    {
+      "name": "nested_vm_terminate_done_is_noop",
+      "source": "vm = VM('x = 1')\noutput = vm.run()\nvm.terminate()\nprint('ok')\nvm.dispose()\n",
+      "expected": {"state": "done", "stdout": "ok\n"}
+    },
+    {
+      "name": "nested_vm_disposed_handle_cannot_terminate",
+      "source": "vm = VM('x = 1')\nvm.dispose()\nvm.terminate()\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "runtime_error"}
+    }
+  ]
+}

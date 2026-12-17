@@ -1,22 +1,29 @@
 import sys
 from collections.abc import Sequence
 
-from ..engine import SericiteEngine, SericiteError, VMHandle
+from .._api import SericiteEngine, VMHandle
+from .._errors import SericiteError
 from ._diagnostics import _format_error
 from ._hostio import _read_stdin, _StdoutClosed, _write_stdout
 from ._options import _parse_args
 from ._project import _load_project, _ProjectError
 from ._repl import _repl
 from ._sources import _CombinedSource
-from ._sources import _ReplSourceMap as _ReplSourceMap
 from ._startup import _CliError, _load_addons, _load_source, _resolve_addons_path
+
+
+def _snapshot(root: VMHandle) -> dict[str, object] | None:
+    try:
+        return root.snapshot()
+    except SericiteError:
+        return None
 
 
 def _run_root(root: VMHandle, source: _CombinedSource) -> bool:
     try:
         root.run()
     except SericiteError as exc:
-        print(_format_error(exc, source), file=sys.stderr)
+        print(_format_error(exc, source, snapshot=_snapshot(root)), file=sys.stderr)
         return False
     return True
 
@@ -28,7 +35,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
 
-def _main(argv: Sequence[str] | None = None) -> int:
+def _main(argv: Sequence[str] | None) -> int:
     args = _parse_args(argv)
     items = args.items
     interactive = args.command is None and not items
@@ -60,6 +67,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
         print(f"sericite: {exc}", file=sys.stderr)
         return 1
 
+    files = dict(project_files)
+    files.update(config.get("files") or {})
     engine = SericiteEngine()
     try:
         root = engine.create_root(
@@ -70,11 +79,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
             output_writer=_write_stdout,
             buffer_output=False,
             argv=script_argv,
+            files=files,
         )
-        for path, text in project_files.items():
-            root.write_file(path, text)
-        for path, text in (config.get("files") or {}).items():
-            root.write_file(path, text)
     except SericiteError as exc:
         print(_format_error(exc, source), file=sys.stderr)
         return 1

@@ -19,7 +19,7 @@ Accepts `list`, `tuple`, `str`, or `dict`. `list`/`tuple` build from elements, `
 list.append(value) -> None
 ```
 
-Appends a value in place to the end of the list. Raises `resource_exhausted` when the list reaches `max_list_size`.
+Appends a value in place to the end of the list. Raises `resource_exhausted` when the list reaches `max_sequence_length`.
 
 ### `list.pop`
 

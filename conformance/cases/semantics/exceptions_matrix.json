@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "matrix_try_else_finally_normal_order",
+      "source": "try:\n    value = 1\nexcept ...:\n    print('except')\nelse:\n    print('else', value)\nfinally:\n    print('finally')\n",
+      "expected": {"state": "done", "stdout": "else 1\nfinally\n"}
+    },
+    {
+      "name": "matrix_except_skips_else_and_runs_finally",
+      "source": "try:\n    int('bad')\nexcept conversion_error as error:\n    print('except', error.kind)\nelse:\n    print('else')\nfinally:\n    print('finally')\n",
+      "expected": {"state": "done", "stdout": "except conversion_error\nfinally\n"}
+    },
+    {
+      "name": "matrix_finally_runs_on_break",
+      "source": "while True:\n    try:\n        break\n    finally:\n        print('cleanup')\nelse:\n    print('else')\nprint('done')\n",
+      "expected": {"state": "done", "stdout": "cleanup\ndone\n"}
+    },
+    {
+      "name": "matrix_finally_runs_on_each_continue",
+      "source": "i = 0\nwhile i < 2:\n    i += 1\n    try:\n        continue\n    finally:\n        print('cleanup', i)\n",
+      "expected": {"state": "done", "stdout": "cleanup 1\ncleanup 2\n"}
+    },
+    {
+      "name": "matrix_outer_finally_runs_once_after_continue_and_break",
+      "source": "i = 0\ntry:\n    while i < 3:\n        i += 1\n        if i < 3:\n            continue\n        break\nfinally:\n    print('cleanup')\nprint('done')\n",
+      "expected": {"state": "done", "stdout": "cleanup\ndone\n"}
+    },
+    {
+      "name": "matrix_outer_finally_break_skips_try_else",
+      "source": "try:\n    while True:\n        break\nexcept ...:\n    pass\nelse:\n    print('wrong')\nfinally:\n    print('cleanup')\n",
+      "expected": {"state": "done", "stdout": "cleanup\n"}
+    },
+    {
+      "name": "matrix_outer_finally_runs_once_after_for_break",
+      "source": "try:\n    for value in [1, 2]:\n        break\nfinally:\n    print('cleanup')\n",
+      "expected": {"state": "done", "stdout": "cleanup\n"}
+    },
+    {
+      "name": "matrix_nested_finally_preserves_error_order",
+      "source": "try:\n    try:\n        raise 'bad'\n    finally:\n        print('inner')\nexcept raise_error as error:\n    print('caught', error.message)\nfinally:\n    print('outer')\n",
+      "expected": {"state": "done", "stdout": "inner\ncaught bad\nouter\n"}
+    },
+    {
+      "name": "matrix_bare_raise_preserves_original_kind_and_message",
+      "source": "try:\n    try:\n        raise 'original'\n    except raise_error:\n        raise\nexcept raise_error as error:\n    print(error.kind, error.message)\n",
+      "expected": {"state": "done", "stdout": "raise_error original\n"}
+    },
+    {
+      "name": "matrix_exception_record_exposes_safe_frames",
+      "source": "def fail():\n    raise 'bad'\ntry:\n    fail()\nexcept raise_error as error:\n    print(error.kind, error.message, len(error.frames), error.frames[-1].function)\n",
+      "expected": {"state": "done", "stdout": "raise_error bad 2 fail\n"}
+    },
+    {
+      "name": "matrix_lookup_filter_group_keeps_actual_kind",
+      "source": "try:\n    print([][0])\nexcept lookup_error as error:\n    print(error.kind)\ntry:\n    print({}['x'])\nexcept (conversion_error, lookup_error) as error:\n    print(error.kind)\n",
+      "expected": {"state": "done", "stdout": "index_error\nkey_error\n"}
+    },
+    {
+      "name": "matrix_bare_except_catches_ordinary_type_error",
+      "source": "try:\n    print(1 + 'x')\nexcept:\n    print('caught')\n",
+      "expected": {"state": "done", "stdout": "caught\n"}
+    },
+    {
+      "name": "matrix_return_in_finally_overrides_pending_return",
+      "source": "def value():\n    try:\n        return 1\n    finally:\n        return 2\nprint(value())\n",
+      "expected": {"state": "done", "stdout": "2\n"}
+    },
+    {
+      "name": "matrix_raise_requires_string_message",
+      "source": "raise 1\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "matrix_exception_binding_is_a_normal_binding_after_except",
+      "source": "try:\n    int('bad')\nexcept conversion_error as error:\n    pass\nprint(error.kind)\n",
+      "expected": {"state": "done", "stdout": "conversion_error\n"}
+    }
+  ]
+}

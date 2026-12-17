@@ -4,7 +4,7 @@ The fixed conversation covers workspace files, run(path), imports, fresh module
 loading, preserved failure artifacts, and a model-written child agent with an
 independent workspace.
 
-Run: uv run --extra demo demos/root-agent/mock_server.py (listens on 127.0.0.1:8399)
+Run: uv run python demos/root-agent/mock_server.py (listens on 127.0.0.1:8399)
 """
 
 from __future__ import annotations
@@ -45,12 +45,11 @@ missing()
 CHILD_AGENT_CODE = """from __addon__ import llm_chat
 prompt_inner = read_file("/prompt_inner.txt")
 
-tools = [
-    {"type": "function", "function": {"name": "file_read", "description": "读文件", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
-    {"type": "function", "function": {"name": "file_write", "description": "写文件", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}}},
-    {"type": "function", "function": {"name": "file_list", "description": "列目录", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
-    {"type": "function", "function": {"name": "run", "description": "运行入口文件", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
-]
+tools = []
+tools.append({"type": "function", "function": {"name": "file_read", "description": "读文件", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}})
+tools.append({"type": "function", "function": {"name": "file_write", "description": "写文件", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}}})
+tools.append({"type": "function", "function": {"name": "file_list", "description": "列目录", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}})
+tools.append({"type": "function", "function": {"name": "run", "description": "运行入口文件", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}})
 
 messages = [{"role": "system", "content": prompt_inner}, {"role": "user", "content": "开始"}]
 workspace = VFS()

@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "sequence_literals_and_nested_rendering",
+      "source": "print([])\nprint(())\nprint((1,))\nprint([1, 2])\nprint((1, 2))\nprint(['a', 'b\\n'])\nprint([[1], (2, 3), None, True, 0.5])\n",
+      "expected": {"state": "done", "stdout": "[]\n()\n(1,)\n[1, 2]\n(1, 2)\n['a', 'b\\n']\n[[1], (2, 3), None, True, 0.5]\n"}
+    },
+    {
+      "name": "sequence_concatenation_repetition_and_slices_single_print",
+      "source": "print([1, 2] + [3])\nprint((1, 2) * 2)\nprint(2 * [3, 4])\nprint('ab' * 3)\nprint('abcd'[::-1])\nprint([0, 1, 2, 3, 4][1:5:2])\nprint([0, 1, 2, 3, 4][4:1:-2])\n",
+      "expected": {"state": "done", "stdout": "[1, 2, 3]\n(1, 2, 1, 2)\n[3, 4, 3, 4]\nababab\ndcba\n[1, 3]\n[4, 2]\n"}
+    },
+    {
+      "name": "list_index_assignment_is_mutable_and_shallow",
+      "source": "nested = [1]\noriginal = [nested, 2]\ncopied = list(original)\ncopied[0][0] = 9\ncopied[1] = 8\nprint(original)\nprint(copied)\nprint(tuple(original))\n",
+      "expected": {"state": "done", "stdout": "[[9], 2]\n[[9], 8]\n([9], 2)\n"}
+    },
+    {
+      "name": "sequence_constructors_from_text_and_scalars",
+      "source": "print(list('A绢🙂'))\nprint(tuple('ab'))\nprint(list())\nprint(tuple())\nprint(bool([]))\nprint(bool([0]))\n",
+      "expected": {"state": "done", "stdout": "['A', '绢', '🙂']\n('a', 'b')\n[]\n()\nFalse\nTrue\n"}
+    },
+    {
+      "name": "sequence_index_len_and_unicode_slices",
+      "source": "items = [10, 20, 30]\nprint(items[-1])\nprint(len(items))\nprint(len(()))\ntext = 'A绢🙂'\nprint(text[1])\nprint(text[-1])\nprint(text[0:3:2])\nprint('abcdef'[1:4])\n",
+      "expected": {"state": "done", "stdout": "30\n3\n0\n绢\n🙂\nA🙂\nbcd\n"}
+    },
+    {
+      "name": "sequence_index_out_of_range_is_index_error",
+      "source": "print([1][2])\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "index_error"}
+    },
+    {
+      "name": "sequence_zero_slice_step_is_type_error",
+      "source": "print([1][::0])\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "self_referential_list_has_safe_rendering",
+      "source": "items = [0]\nitems[0] = items\nprint(items)\n",
+      "expected": {"state": "done", "stdout": "[[...]]\n"}
+    }
+  ]
+}

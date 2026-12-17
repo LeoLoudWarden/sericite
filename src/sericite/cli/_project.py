@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import ast
 import fnmatch
 import glob
 import os
 from pathlib import Path, PurePosixPath
 
-from ..compiler import INTRINSIC_MODULES
+from ._syntax import static_imports
 
 
 class _ProjectError(Exception):
@@ -65,10 +64,6 @@ def _matches_pattern(parts: tuple[str, ...], virtual_path: str) -> bool:
     return len(parts) in states
 
 
-def _matches_any(patterns: list[tuple[str, ...]], virtual_path: str) -> bool:
-    return any(_matches_pattern(pattern, virtual_path) for pattern in patterns)
-
-
 def _walk_error(exc: OSError) -> None:
     detail = exc.strerror or str(exc)
     raise _ProjectError(
@@ -85,7 +80,6 @@ def _candidate_files(root: Path, parts: tuple[str, ...]) -> list[Path]:
     if len(prefix) == len(parts):
         path = root.joinpath(*parts)
         return [path] if path.is_file() else []
-
     base = root
     for part in prefix:
         base = base / part
@@ -93,7 +87,6 @@ def _candidate_files(root: Path, parts: tuple[str, ...]) -> list[Path]:
             return []
     if not base.is_dir():
         return []
-
     candidates = []
     for directory, dirnames, filenames in os.walk(
         base, followlinks=False, onerror=_walk_error
@@ -118,7 +111,9 @@ class _ProjectLoader:
         self.pending: list[str] = []
 
     def excluded(self, virtual_path: str) -> bool:
-        return _matches_any(self.exclude_patterns, virtual_path)
+        return any(
+            _matches_pattern(pattern, virtual_path) for pattern in self.exclude_patterns
+        )
 
     def host_path(self, virtual_path: str) -> Path | None:
         path = self.root.joinpath(*virtual_path.strip("/").split("/")).resolve()
@@ -129,10 +124,9 @@ class _ProjectLoader:
         return path
 
     def load_file(self, virtual_path: str) -> None:
-        if virtual_path in self.scanned or virtual_path in self.queued:
-            return
-        self.queued.add(virtual_path)
-        self.pending.append(virtual_path)
+        if virtual_path not in self.scanned and virtual_path not in self.queued:
+            self.queued.add(virtual_path)
+            self.pending.append(virtual_path)
 
     def process(self) -> None:
         while self.pending:
@@ -154,18 +148,18 @@ class _ProjectLoader:
             self.scan(text, virtual_path)
 
     def load_module(self, name: str) -> None:
-        if not name:
-            return
-        stem = name.replace(".", "/")
-        self.load_file(f"/{stem}.sericite")
-        self.load_file(f"/{stem}/__init__.sericite")
+        if name:
+            stem = name.replace(".", "/")
+            self.load_file(f"/{stem}.sericite")
+            self.load_file(f"/{stem}/__init__.sericite")
 
     def load_module_chain(self, name: str) -> None:
         parts = name.split(".") if name else []
         for index in range(len(parts)):
             self.load_module(".".join(parts[: index + 1]))
 
-    def resolve_from(self, module: str | None, level: int, package: str) -> str | None:
+    @staticmethod
+    def resolve_from(module: str, level: int, package: str) -> str | None:
         if level == 0:
             return module
         base = package
@@ -178,24 +172,16 @@ class _ProjectLoader:
         return f"{base}.{module}" if module else base
 
     def scan(self, source: str, path: str) -> None:
-        try:
-            tree = ast.parse(source, filename=path)
-        except (SyntaxError, RecursionError, MemoryError):
-            return
         package = _module_package(path)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name not in INTRINSIC_MODULES:
-                        self.load_module_chain(alias.name)
-            elif isinstance(node, ast.ImportFrom):
-                name = self.resolve_from(node.module, node.level, package)
-                if not name or name in INTRINSIC_MODULES:
-                    continue
-                self.load_module_chain(name)
-                for alias in node.names:
-                    if alias.name != "*":
-                        self.load_module_chain(f"{name}.{alias.name}")
+        for module, level, from_import, aliases in static_imports(source):
+            name = self.resolve_from(module, level, package) if from_import else module
+            if not name or name == "__addon__" or name.startswith("__addon__."):
+                continue
+            self.load_module_chain(name)
+            if from_import:
+                for alias in aliases:
+                    if alias != "*":
+                        self.load_module_chain(f"{name}.{alias}")
 
 
 def _load_project(

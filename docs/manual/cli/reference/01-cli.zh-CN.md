@@ -77,7 +77,7 @@ CLI 默认发现一个名为 `__addon__.py` 的可信 Python 配置文件。文�
 | `limits` | `SericiteLimits`；入口程序的整套配额配置 |
 | `files` | `dict[str, str]`；运行前写入 VFS 的虚拟路径与纯文本内容 |
 
-未知键、缺少可调用的 `configure()`、返回非 dict 或字段类型错误都会使启动失败。addon 的导入名仍按语言规则校验；`files` 仍受文件数、单文件大小和总存储限制。
+未知键、缺少可调用的 `configure()`、返回非 dict 或字段类型错误都会使启动失败。addon 的导入名仍按语言规则校验；`files` 属于可信预置，不执行脚本文件内建的三项变更检查。
 
 脚本通过 `from __addon__ import name` 使用授予的函数。每个需要 addon 的源码模块都要自行导入，见[`__addon__`：授予能力入口](../../scripting/reference/01-language.zh-CN.md#__addon__授予能力入口)。
 
@@ -86,8 +86,7 @@ CLI 默认发现一个名为 `__addon__.py` 的可信 Python 配置文件。文�
 ```text
 读取源码并建立项目快照
 → 执行 Python 配置文件与 configure()
-→ 创建入口 VM 并编译入口源码
-→ 写入项目文件和配置 files
+→ 创建入口 VM，写入项目文件和配置 files，读取/编译入口源码
 → 执行 Sericite 程序
 ```
 

@@ -2,7 +2,7 @@
 
 `VFSHandle` 是 Python 宿主持有的纯文本内存工作区句柄。它可以预先准备文件，排他移入一台 VM，并在该 VM 终态后取回。
 
-句柄由[`SericiteEngine.create_vfs`](01-engine-and-limits.zh-CN.md#sericiteenginecreate_vfs)或[`VMHandle.take_fs`](02-vm.zh-CN.md#vmhandletake_fs)返回，不应直接实例化。文件路径、目录行为和公开文件错误的共同权威是[脚本文件与目录参考](../../scripting/reference/04-files.zh-CN.md)。完整交接示例见[准备工作区](../guides/04-workspaces.zh-CN.md)。
+句柄由[`SericiteEngine.create_vfs`](01-engine-and-limits.zh-CN.md#sericiteenginecreate_vfs)或[`VMHandle.take_fs`](02-vm.zh-CN.md#vmhandletake_fs)返回，不应直接实例化。文件路径、目录行为和路径相关错误的共同权威是[脚本文件与目录参考](../../scripting/reference/04-files.zh-CN.md)。完整交接示例见[准备工作区](../guides/04-workspaces.zh-CN.md)。
 
 ## 所有权与状态
 
@@ -13,7 +13,7 @@
 | 分离 | 尚未依附 VM | 通过有效的 `VFSHandle` |
 | 依附 | 已由一台 VM 独占 | 通过该 VM 的 `VMHandle` |
 
-`VFSHandle` 自身则分为有效和已失效。成功创建 VM 会使移入文件树的原句柄永久失效，之后调用其文件方法报 `runtime_error`；文件树依附 VM 与旧句柄失效是同一次提交的两个结果，不是文件树的两个先后阶段。
+`VFSHandle` 自身则分为有效和已失效。成功创建 VM 会使移入文件树的原句柄永久失效，之后调用其文件方法报 `runtime_error`；文件树依附 VM 与旧句柄失效是同一次提交的两个结果，不是文件树的两个先后阶段。`VFSHandle` 还提供 `disposed` 属性、幂等的 `dispose()` 方法和 `with` 上下文管理器，用于释放不再使用的分离句柄。
 
 一个 VFS 在任意时刻最多依附一台 VM，不存在共享写权限。移交的是文件树，不包括模块缓存、虚拟 IO、局部变量、addon、断点、模块解析根或累计资源用量。
 
@@ -26,7 +26,7 @@ engine.create_root(entry_file="/main.sericite", fs=workspace)
 
 `fs` 必须是当前引擎中有效的句柄，其文件树必须处于分离状态。创建全部成功后，文件树依附新 VM，旧句柄永久失效。入口读取、源码编译、参数或配额检查失败时，文件树仍分离，原句柄仍可使用。
 
-未提供 `fs` 时，root 获得空白 VFS。使用 `entry_file` 必须显式提供 `fs`；`source` 与 `entry_file` 不能同时提供。
+未提供 `fs` 时，root 获得空白 VFS。`files=` 也可以在创建前预置虚拟路径和文本。使用 `entry_file` 时入口必须存在于最终工作区中，可由 `fs` 提供或由 `files` 预置；`source` 与 `entry_file` 不能同时提供。
 
 ### 从 VM 取回
 
@@ -65,11 +65,6 @@ workspace = vm.take_fs()
 
 ## 限制与计量
 
-宿主文件管理是可信通道，不计入脚本资源计量，但文件自身约束仍然有效：
+宿主文件管理是可信通道，不执行脚本，也不检查 `max_workspace_files`、`max_workspace_file_octets` 或 `max_workspace_octets`。路径规范化、数据复制和结果构造仍计入句柄所属会话的一般工作量与内存账。`VFSHandle` 与宿主 `VMHandle` 的变更只受路径、类型和冲突规则约束，并保持操作原子性；两类句柄都不因文件数、单文件大小或总存储量报 `file_limit_error`。
 
-- `VFSHandle` 的扩张操作使用引擎默认 `SericiteLimits` 的文件数、单文件大小和总存储约束。
-- `VMHandle` 的扩张操作使用该 VM 的相应限制。
-- 文件约束按操作前后的当前文件世界判断，允许收缩以及不使已超限项目进一步扩张的操作。
-- 拒绝变更报普通 `file_limit_error`，不终止 VM，操作保持原子性。
-
-这些是宿主管理规则，不表示脚本可以用它们绕过自己的执行计量。脚本调用文件内建或脚本内分离 VFS 方法时，仍按调用方和文件操作实际所属的执行环境计量。
+脚本文件内建与 VFS 容器的区别及示例见[脚本 VFS 参考](../../scripting/reference/07-vfs.zh-CN.md#文件限制与-vfs-容器)。

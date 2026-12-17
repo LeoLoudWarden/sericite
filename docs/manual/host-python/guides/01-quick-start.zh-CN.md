@@ -34,7 +34,7 @@ state: done
 
 ## root VM 与引擎
 
-一个 `SericiteEngine` 可以创建和管理多台 VM。宿主直接创建的是 root VM；root 或其他脚本还可以通过 Sericite 内建的 `VM()` 创建后代。所有层级都由同一个引擎执行，而不是在每层再嵌入一个 Python 解释器。
+一个 `SericiteEngine` 只创建一个 root VM，root 销毁或被回收后也不能在同一引擎上创建第二个 root；需要另一段独立 root 时创建另一个引擎。宿主直接创建的是 root VM；root 或其他脚本还可以通过 Sericite 内建的 `VM()` 创建后代。所有层级都由同一个引擎执行，而不是在每层再嵌入一个 Python 解释器。
 
 `VMHandle` 是宿主控制这台 VM 的入口，与创建它的引擎绑定。保留句柄后，可以继续执行代码、提供输入、读取快照、设置断点或销毁 VM。脚本内部创建和驱动 VM 的方法见[独立运行空间](../../scripting/guides/06-vm.zh-CN.md)。
 
@@ -56,7 +56,7 @@ assert vm.run() == "42\n"
 vm.dispose()
 ```
 
-`source` 与 `entry_file` 必须恰好选择一种。`entry_file` 从显式提供的 VFS 读取入口；准备多文件工作区和移交 VFS 所有权见[准备工作区](04-workspaces.zh-CN.md)，完整创建参数见[引擎与配额](../reference/01-engine-and-limits.zh-CN.md)。
+`source` 与 `entry_file` 必须恰好选择一种。`entry_file` 从工作区读取入口，工作区可由 `fs=` 提供分离 VFS，也可由 `files=` 预置入口和依赖文件；准备多文件工作区和移交 VFS 所有权见[准备工作区](04-workspaces.zh-CN.md)，完整创建参数见[引擎与配额](../reference/01-engine-and-limits.zh-CN.md)。
 
 ## 处理失败
 

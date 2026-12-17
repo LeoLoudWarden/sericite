@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "vfs_recursive_copy_rename_delete_and_empty_directories",
+      "source": "make_dir('/tree/empty/nested')\nwrite_file('/tree/a.txt', 'a')\nwrite_file('/tree/nested/b.txt', 'bb')\nwrite_file('/other/keep.txt', 'keep')\ncopy_dir('/tree', '/copy')\nprint(read_file('/tree/nested/b.txt'))\nprint(read_file('/copy/nested/b.txt'))\nprint(path_exists('/copy/empty/nested'))\nrename_dir('/copy', '/moved')\nprint(path_exists('/copy'))\nprint(list_dir('/moved/empty'))\ndelete_dir('/moved/empty/nested')\nprint(list_dir('/moved/empty'))\ndelete_dir('/moved')\nprint(path_exists('/moved'))\nprint(read_file('/other/keep.txt'))\ndelete_dir('/tree')\nprint(path_exists('/tree'))\n",
+      "expected": {"state": "done", "stdout": "bb\nbb\nTrue\nFalse\n['nested']\n[]\nFalse\nkeep\nFalse\n"}
+    },
+    {
+      "name": "vfs_recursive_path_errors_preserve_source_trees",
+      "source": "write_file('/tree/file.txt', 'source')\nwrite_file('/plain.txt', 'plain')\nwrite_file('/existing/file.txt', 'existing')\nwrite_file('/parent', 'file')\ntry:\n    delete_dir('/missing')\nexcept file_not_found:\n    print('missing')\ntry:\n    delete_dir('/plain.txt')\nexcept not_directory:\n    print('delete file')\ntry:\n    rename_dir('/tree', '/existing')\nexcept file_exists:\n    print('existing')\ntry:\n    copy_dir('/tree', '/plain.txt')\nexcept file_exists:\n    print('dest file')\ntry:\n    rename_dir('/tree', '/tree/new')\nexcept runtime_error:\n    print('inside rename')\ntry:\n    copy_dir('/tree', '/tree/new')\nexcept runtime_error:\n    print('inside copy')\ntry:\n    delete_dir('/')\nexcept runtime_error:\n    print('delete root')\ntry:\n    rename_dir('/tree', '/')\nexcept runtime_error:\n    print('dest root')\ntry:\n    copy_dir('/tree', '/parent/child')\nexcept not_directory:\n    print('parent')\nprint(read_file('/tree/file.txt'))\nprint(read_file('/plain.txt'))\nprint(read_file('/existing/file.txt'))\n",
+      "expected": {"state": "done", "stdout": "missing\ndelete file\nexisting\ndest file\ninside rename\ninside copy\ndelete root\ndest root\nparent\nsource\nplain\nexisting\n"}
+    }
+  ]
+}

@@ -18,7 +18,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(
         prog="sericite",
         allow_abbrev=False,
-        description="Sericite language runtime (Sericite-PY reference implementation)",
+        description="Sericite language runtime",
         epilog=(
             "examples:\n"
             "  sericite\n"

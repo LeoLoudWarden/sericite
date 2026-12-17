@@ -24,13 +24,17 @@ Sericite borrows part of Python's syntax but is not Python; language behavior no
 
 A one-element tuple must write a trailing comma: `(1,)`. `(1)` is just a parenthesized integer. Tuple parentheses can be omitted in destructuring and in expressions such as `pair = 1, 2`.
 
-Dict keys may only be `str`, `int`, `float`, `bool`, and `None`. Lists, tuples, dicts, records, schemas, functions, and handles cannot be dict keys. Dicts preserve insertion order.
+Dict keys may only be `str`, non-NaN `float`, `int`, `bool`, and `None`. Using NaN as a key raises `type_error`. Lists, tuples, dicts, records, schemas, functions, and handles cannot be dict keys. Dicts preserve insertion order.
 
-Strings are Unicode text; there is no separate byte type. Although `max_string_bytes` is named in bytes, it actually limits the character count; the related quotas for file content and output use UTF-8 byte counts, see [VM limits](06-vm.md#limits).
+Strings contain valid Unicode scalar values; there is no separate byte type. Lone surrogates and values above `U+10FFFF` raise `syntax_error` during compilation. `max_text_codepoints` limits the scalar count of one string; file content and output quotas use UTF-8 byte counts, see [VM limits](06-vm.md#limits).
+
+String literals accept a fixed escape set: `\\`, `\'`, `\"`, `\a`, `\b`, `\f`, `\v`, `\n`, `\r`, `\t`, `\xHH`, `\uHHHH`, `\UHHHHHHHH`, and one to three octal digits. Unknown escapes and `\N{...}` raise `syntax_error`. Triple-quoted strings may span lines; raw CR, LF, and CRLF in source are normalized to LF.
 
 ## Names and reserved names
 
 Names are used for variables, parameters, functions, schemas, module bindings, and fields. Names and attributes starting with double underscores are unavailable; the dedicated module name `__addon__` may only appear in the prescribed import syntax and cannot be referenced as an ordinary value.
+
+Identifiers use the Unicode 16.0.0 XID_Start/XID_Continue rules and allow a leading underscore; variables, functions, parameters, fields, and addon grant names share these rules. Names are compared by their original code-point spelling, without NFKC or other implicit normalization.
 
 The following built-in names cannot be rebound and cannot be overridden directly by imports:
 
@@ -61,7 +65,7 @@ any bool list dict tuple wrap unwrap
 
 `bool` is not an integer in arithmetic: `True + 1` raises `type_error`. Sequences of different types cannot be concatenated. Repetition by zero or a negative number produces an empty sequence of the same type. Concatenation, repetition, and slicing all create new sequences; new sequences from lists and tuples copy their elements only shallowly.
 
-Two integers raised to a non-negative integer power yield an `int`; involving a `float` or using a negative integer exponent yields a `float`. Power binds before unary minus: `-2 ** 2` equals `-(2 ** 2)`.
+Two integers raised to a non-negative integer power yield an `int`; involving a `float` or using a negative integer exponent yields a `float`. Power binds before unary minus: `-2 ** 2` equals `-(2 ** 2)`. Non-integer floating-point powers use Sericite's own deterministic algorithm and do not promise last-digit agreement with host libm.
 
 Main errors:
 
@@ -225,7 +229,7 @@ Parameters are composed in this order:
 2. an optional `*args`, collecting remaining positional arguments into a tuple;
 3. an optional `**kwargs`, collecting extra keyword arguments into a dict.
 
-Ordinary parameters may have defaults, and the default value is evaluated once at function definition. Positional-only `/`, keyword-only parameters, and additional keyword-only default forms are not supported.
+Ordinary parameters may have defaults, and the default value is evaluated once at function definition. Positional-only parameters `/` and keyword-only parameters (named parameters after `*`) are not supported.
 
 Calls support positional arguments, keyword arguments, `*iterable`, and `**mapping`:
 
@@ -388,7 +392,11 @@ The format specifier is, in order:
 - Integer types: empty, `b`, `c`, `d`, `o`, `x`, `X`; integers using these integer forms cannot have a precision. Integers can also use float types.
 - Float types: empty, `e`, `E`, `f`, `F`, `g`, `G`, `%`.
 
-An invalid format specifier raises `conversion_error`; a presentation type not supported by that type raises `type_error`; a result over the limit raises `resource_exhausted`.
+Error kinds follow these boundaries:
+
+- Malformed specifiers and invalid option combinations raise `conversion_error`. This includes number-only options or non-string presentation types on strings (such as `f"{'x':d}"`), and precision combined with an integer presentation.
+- A non-empty specifier applied directly to an unsupported value type, or a presentation type unsupported by the given `int` or `float`, raises `type_error`. Examples include `f"{[1]:>3}"`, `f"{1:q}"`, and `f"{1.5:d}"`.
+- A result over the limit raises `resource_exhausted`.
 
 ## Modules and packages
 
@@ -461,7 +469,7 @@ A missing export is an ordinary `import_error`. An addon's own call contract is 
 
 Besides the limits already listed, the following forms are also unavailable:
 
-- `@`, bit shifts, bitwise operations, unary `+`, `is`, `is not`;
+- binary `@` (matrix multiplication), bit shifts, bitwise operations, unary `+`, `is`, `is not`;
 - `*`/`**` expansion in literals; `**` expansion in dict literals;
 - chained comparisons, slice assignment, starred destructuring;
 - sets, set comprehensions, generator expressions;
@@ -471,4 +479,4 @@ Besides the limits already listed, the following forms are also unavailable:
 - wildcard imports and double-underscore names;
 - rebinding built-in names or using `any` outside annotation positions.
 
-These errors usually report `syntax_error`. The same source cannot catch its own compile-time error with its own `try`, because compilation happens before execution; a parent program creating or driving a child program can catch the child source's `syntax_error`.
+These errors usually report `syntax_error`; local compilation resource exhaustion reports `compile_resource_exhausted`. The same source cannot catch its own compile-time error with its own `try`, because compilation happens before execution; a parent program creating or driving a child program can catch the child source's compile error.

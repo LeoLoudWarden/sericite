@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "basic_string_literals_and_escapes",
+      "source": "text = 'A绢🙂'\nprint(text)\nprint('a\\nb')\nprint(\"quote: \\\" slash: \\\\ tab: \\t\")\n",
+      "expected": {"state": "done", "stdout": "A绢🙂\na\nb\nquote: \" slash: \\ tab: \t\n"}
+    },
+    {
+      "name": "basic_string_len_and_truthiness",
+      "source": "print(len(''))\nprint(len('A绢🙂'))\nprint(len('a\\n'))\nprint(not '')\nprint(not 'x')\nprint('' or 'fallback')\nprint('x' and 'y')\n",
+      "expected": {"state": "done", "stdout": "0\n3\n2\nTrue\nFalse\nfallback\ny\n"}
+    },
+    {
+      "name": "basic_string_concatenation",
+      "source": "left = 'ab'\nright = '绢🙂'\nprint(left + right)\nprint('' + right)\nprint(left + '')\n",
+      "expected": {"state": "done", "stdout": "ab绢🙂\n绢🙂\nab\n"}
+    },
+    {
+      "name": "basic_string_comparison",
+      "source": "print('a' < 'b')\nprint('a' < 'aa')\nprint('aa' > 'a')\nprint('绢' > 'A')\nprint('🙂' > '绢')\nprint('a' == 'a')\nprint('a' != 'b')\nprint('a' == 1)\nprint('' == '')\n",
+      "expected": {"state": "done", "stdout": "True\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nFalse\nTrue\n"}
+    },
+    {
+      "name": "triple_quoted_strings_and_multiline_text",
+      "source": "text = \"\"\"first\nsecond\"\"\"\nprint(text)\nprint('''a'b''c''')\nprint(\"\"\"a\"b\"\"c\"\"\")\nprint(len(\"\"\"\"\"\"), len(''''''))\n",
+      "expected": {"state": "done", "stdout": "first\nsecond\na'b''c\na\"b\"\"c\n0 0\n"}
+    },
+    {
+      "name": "string_hex_unicode_octal_and_line_continuation",
+      "source": "print('\\x41\\x85\\u4f60\\U0001f600')\nprint('\\0\\101\\377')\nfirst = 'ab\\\ncd'\nsecond = \"\"\"ab\\\ncd\"\"\"\nprint(first, second)\n",
+      "expected": {"state": "done", "stdout": "A\u0085你😀\n\u0000Aÿ\nabcd abcd\n"}
+    },
+    {
+      "name": "unicode_identifiers_in_bindings_and_functions",
+      "source": "变量 = 40\nπ = 2\ndef 计算(参数):\n    局部 = 参数 + 变量\n    return 局部\nprint(计算(π))\n",
+      "expected": {"state": "done", "stdout": "42\n"}
+    },
+    {
+      "name": "basic_string_concat_type_error",
+      "source": "print('a' + 1)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "basic_string_len_type_error",
+      "source": "print(len(1))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    }
+  ]
+}

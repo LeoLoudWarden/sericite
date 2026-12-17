@@ -57,7 +57,7 @@ vm.dispose()
 
 Statements inside functions and breakpoints may affect the actual stopping location. `step_instruction()` executes a single Sericite internal instruction, which is useful for debuggers that need finer granularity; internal instructions are a debugging granularity, not a public operation API in script source.
 
-`snapshot()` does not advance execution; it returns a safe copy of the current execution state: it contains only safe values, no VM handles that could continue operating, and modifying the returned dictionary does not modify the VM. The examples above read `state`, `locals`, `next_line`, `breakpoint`, and `stdout`; host snapshots also provide diagnostic fields such as `vm_id`, `parent_id`, and `depth`.
+`snapshot()` does not advance execution; it returns a safe copy of the current execution state: it contains only safe values, no VM handles that could continue operating, and modifying the returned dictionary does not modify the VM. The examples above read `state`, `locals`, `next_line`, `breakpoint`, and `stdout`. `VMHandle.snapshot()` does not include diagnostic fields such as `vm_id`; use the observation session's `snapshot(vm_id)` when you need a snapshot with `vm_id`, `parent_id`, `depth`, and `child_count`.
 
 For the complete fields, error diagnostics, and the safe representation of complex values, see the [VM snapshot reference](../reference/02-vm.md#snapshot).
 
@@ -76,4 +76,4 @@ vm.dispose()
 
 `dispose()` can be called in any state, and repeated calls are no-ops. A running target stops after the current instruction exits safely, without running the target script's `finally`. After disposal the handle is invalid; operations other than repeated disposal raise `runtime_error`.
 
-A VM that becomes completely unreachable is eventually collected automatically, but the timing is not guaranteed. Use `dispose()` when you need a definite release point. Host management actions do not count against the target script's resource metering, but actual execution is still subject to the target's quotas; for the complete lifecycle, see the [VM reference](../reference/02-vm.md#lifecycle).
+A VM that becomes completely unreachable is eventually collected automatically, but the timing is not guaranteed. Use `dispose()` when you need a definite release point. Internal object-graph traversal and destruction by `dispose()` add no work to the script account; other host management operations, including breakpoints and snapshots, are metered according to their own rules, and actual execution remains subject to the target's quotas. See the [VM reference](../reference/02-vm.md#host-management-and-script-metering) for each operation's metering rules.

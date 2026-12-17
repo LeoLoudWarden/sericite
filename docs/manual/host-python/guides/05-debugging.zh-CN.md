@@ -57,7 +57,7 @@ vm.dispose()
 
 函数内部的语句和断点可能影响实际停止位置。`step_instruction()` 则只执行一条 Sericite 内部指令，适合需要更细粒度的调试器；内部指令是调试粒度，不是脚本源码中的公开运算 API。
 
-`snapshot()` 不推进执行，只返回当前执行状态的安全副本：其中只含安全值，不含可继续操作的 VM 句柄，修改返回字典也不会修改 VM。上面的示例读取了 `state`、`locals`、`next_line`、`breakpoint` 和 `stdout`；宿主快照还提供 `vm_id`、`parent_id`、`depth` 等诊断字段。
+`snapshot()` 不推进执行，只返回当前执行状态的安全副本：其中只含安全值，不含可继续操作的 VM 句柄，修改返回字典也不会修改 VM。上面的示例读取了 `state`、`locals`、`next_line`、`breakpoint` 和 `stdout`。`VMHandle.snapshot()` 不包含 `vm_id` 等诊断字段；需要按 ID 获取带 `vm_id`、`parent_id`、`depth`、`child_count` 的快照时，使用观察会话的 `snapshot(vm_id)`。
 
 完整字段、错误诊断和复杂值的安全表示见[VM 快照参考](../reference/02-vm.zh-CN.md#快照)。
 
@@ -76,4 +76,4 @@ vm.dispose()
 
 `dispose()` 可以在任意状态调用，重复调用是空操作。运行中的目标在当前指令安全退出后停止，不执行目标脚本的 `finally`。销毁后句柄失效，除重复销毁外的其他操作会报 `runtime_error`。
 
-彻底不可达的 VM 最终也会自动回收，但时机不保证。需要确定释放时点时，使用 `dispose()`。宿主管理动作不计入目标脚本资源计量，但实际执行仍受目标配额约束；完整生命周期见[VM 参考](../reference/02-vm.zh-CN.md#生命周期)。
+彻底不可达的 VM 最终也会自动回收，但时机不保证。需要确定释放时点时，使用 `dispose()`。`dispose()` 的内部对象图遍历和销毁不增加脚本账户工作量；断点、快照等其他宿主管理操作按各自规则计量，实际执行始终受目标配额约束。各操作的计量规则见[VM 参考](../reference/02-vm.zh-CN.md#宿主管理与脚本计量)。

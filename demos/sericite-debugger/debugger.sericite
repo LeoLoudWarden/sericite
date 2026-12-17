@@ -18,15 +18,7 @@ def copy_library(fs, source="/debugger_lib", target="/debugger_lib"):
 def make_target(source):
     fs = VFS()
     copy_library(fs)
-    return VM(
-        source,
-        fs=fs,
-        max_instructions=20000,
-        max_output_bytes=65536,
-        max_frames=100,
-        max_string_bytes=262144,
-        max_total_bytes=16777216,
-    )
+    return VM(source, fs=fs, max_work=2000000, max_output_octets=65536, max_frames=100, max_text_codepoints=262144, max_live_heap_bytes=16777216)
 
 
 def print_banner():
@@ -73,13 +65,10 @@ def run_debugger(sub, source, source_lines):
     print_banner()
     display.print_help()
     snapshot = sub.snapshot()
+    state["before"] = snapshot
     display.render(snapshot, source_lines, source, state["watch"])
     try:
-        while (
-            snapshot["state"] == "ready"
-            or snapshot["state"] == "waiting_input"
-            or snapshot["state"] == "paused"
-        ):
+        while snapshot["state"] == "ready" or snapshot["state"] == "waiting_input" or snapshot["state"] == "paused":
             if snapshot["state"] == "waiting_input":
                 child_input = read_command("\n[child stdin] ")
                 if child_input == None:

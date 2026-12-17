@@ -19,7 +19,7 @@ list(value) -> list
 list.append(value) -> None
 ```
 
-在列表末尾原地追加一个值。列表达到 `max_list_size` 时报 `resource_exhausted`。
+在列表末尾原地追加一个值。列表达到 `max_sequence_length` 时报 `resource_exhausted`。
 
 ### `list.pop`
 

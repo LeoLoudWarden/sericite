@@ -29,7 +29,7 @@ vm.dispose()
 assert fs.path_exists("/result.txt")
 ```
 
-`entry_file` 必须与 `fs` 一起提供。引擎从工作区读取并编译入口，以入口所在目录作为模块解析根；`read_file()`、`write_file()` 等文件操作仍以工作区根为基准。上例的 `import util` 因而读取 `/util.sericite`，不会搜索 Python 的模块路径或真实磁盘。
+入口文件必须位于工作区中；可以用 `fs=` 移交分离 VFS，也可以用 `files=` 预置入口和依赖文件。引擎从工作区读取并编译入口，以入口所在目录作为模块解析根；`read_file()`、`write_file()` 等文件操作仍以工作区根为基准。上例的 `import util` 因而读取 `/util.sericite`，不会搜索 Python 的模块路径或真实磁盘。
 
 如果直接使用 `source` 并同时提供 `fs`，模块从工作区根解析。`source` 与 `entry_file` 必须恰好选择一种，详细参数见[引擎与配额](../reference/01-engine-and-limits.zh-CN.md#sericiteenginecreate_root)。
 
@@ -62,6 +62,6 @@ assert vm.read_file("/host-note.txt") == "prepared by host"
 - `VFSHandle` 只操作处于分离状态的工作区；
 - `VMHandle` 操作该 VM 当前依附的工作区。
 
-它们是可信宿主管理通道，不计入脚本资源计量，但文件数、单文件大小和总存储量等限制仍然有效。脚本内的 VM 句柄不提供这些文件代理；脚本只能操作当前会话的文件或使用显式持有的分离 VFS。
+它们是可信宿主管理通道，不执行脚本，也不检查 `max_workspace_*`；路径处理、数据复制和结果构造仍计入句柄所属会话的工作量与内存账。脚本内的 VM 句柄不提供这些文件代理；脚本只能操作当前会话的文件或使用显式持有的分离 VFS。
 
 全部方法、路径规则和错误见[VFS 与文件参考](../reference/03-vfs-and-files.zh-CN.md)，通用的路径和目录行为由[脚本文件参考](../../scripting/reference/04-files.zh-CN.md)定义。

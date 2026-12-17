@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "comprehension_list_multiple_for_if_and_scope",
+      "source": "value = 10\nresult = [(x, y, value) for x in [1, 2, 3] if x > 1 if x < 3 for y in [4, 5] if y == 5]\nprint(result)\nprint(value)\n",
+      "expected": {"state": "done", "stdout": "[(2, 5, 10)]\n10\n"}
+    },
+    {
+      "name": "comprehension_outermost_iterable_uses_outer_scope",
+      "source": "x = [1, 2]\nresult = [x for x in x]\nprint(result)\nprint(x)\n",
+      "expected": {"state": "done", "stdout": "[1, 2]\n[1, 2]\n"}
+    },
+    {
+      "name": "comprehension_nested_reads_enclosing_bindings",
+      "source": "x = [1, 2]\nresult = [[x * y for y in [1, 2]] for x in x]\nprint(result)\nprint(x)\n",
+      "expected": {"state": "done", "stdout": "[[1, 2], [2, 4]]\n[1, 2]\n"}
+    },
+    {
+      "name": "comprehension_nested_target_unpacking",
+      "source": "x = 99\ny = 88\nz = 77\nresult = [x + y + z for x, (y, z) in [(1, (2, 3)), (4, (5, 6))]]\nprint(result)\nprint(x)\nprint(y)\nprint(z)\n",
+      "expected": {"state": "done", "stdout": "[6, 15]\n99\n88\n77\n"}
+    },
+    {
+      "name": "comprehension_dict_duplicate_keys_and_empty_result",
+      "source": "key = 'outer'\nresult = {key % 2: key for key in [0, 1, 2, 3, 4, 5] if key != 2}\nprint(result)\nprint(key)\nempty = {x: x for x in [1, 2] if False}\nprint(empty)\n",
+      "expected": {"state": "done", "stdout": "{0: 4, 1: 5}\nouter\n{}\n"}
+    },
+    {
+      "name": "comprehension_non_iterable_is_type_error",
+      "source": "result = [x for x in 1]\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "comprehension_unpack_length_is_value_error",
+      "source": "result = [x for x, y in [(1, 2), (3,)]]\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "value_error"}
+    },
+    {
+      "name": "comprehension_set_and_generator_forms_are_syntax_errors",
+      "source": "result = (x for x in [1])\n",
+      "expected": {"error_kind": "syntax_error", "stdout": ""}
+    }
+  ]
+}

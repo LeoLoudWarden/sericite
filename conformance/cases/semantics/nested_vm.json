@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "nested_vm_minimal_run_returns_stdout",
+      "source": "vm = VM(\"print('child')\")\noutput = vm.run()\nprint(output)\nvm.dispose()\n",
+      "expected": {"state": "done", "stdout": "child\n\n"}
+    },
+    {
+      "name": "nested_vm_repeated_run_returns_retained_stdout",
+      "source": "vm = VM(\"i = 0\\nwhile i < 2:\\n    print(i)\\n    i = i + 1\\n\")\nfirst = vm.run()\nsecond = vm.run()\nprint(first)\nprint(second)\n",
+      "expected": {"state": "done", "stdout": "0\n1\n\n0\n1\n\n"}
+    },
+    {
+      "name": "nested_vm_supports_grandchild_execution",
+      "source": "vm = VM(\"inner = VM('print(42)')\\nprint(inner.run())\")\nprint(vm.run())\n",
+      "expected": {"state": "done", "stdout": "42\n\n\n"}
+    },
+    {
+      "name": "nested_vm_syntax_error_happens_at_construction",
+      "source": "vm = VM('value = (1')\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "syntax_error"}
+    },
+    {
+      "name": "nested_vm_disposed_handle_cannot_run",
+      "source": "vm = VM('x = 1')\nvm.dispose()\nvm.run()\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "runtime_error"}
+    },
+    {
+      "name": "nested_vm_run_rejects_arguments",
+      "source": "vm = VM('x = 1')\nvm.run(1, 2)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    }
+  ]
+}

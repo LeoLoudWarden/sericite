@@ -1,0 +1,1795 @@
+use crate::accounting::{AccountRoute, AllocationReceipt, Meter};
+use crate::compiler::CompiledProgram;
+use crate::diagnostic::{contract_violation, string_text};
+use crate::dict::DictAccessJob;
+use crate::error::{Error, ErrorKind};
+use crate::heap::Handle;
+use crate::home::HomeReference;
+use crate::host_value::{ValueDecoder, ValueEncoder, write_text};
+use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit, ContractOperand};
+use crate::iteration::NextJob;
+use crate::job::Progress;
+use crate::module::CodeIdentity;
+use crate::program::{ProgramContext, ProgramId};
+use crate::record::{ContractCheckJob, resolve_contract};
+use crate::sequence::ListAppendJob;
+use crate::trace::Trace;
+use crate::value::{Contract, ReturnPayload, SequenceKind, Value};
+use crate::vm::FinallyExit;
+
+const FRAME_OVERHEAD_BYTES: u64 = 64;
+const REGISTER_SLOT_BYTES: u64 = size_of::<Option<Value>>() as u64;
+const ITERATOR_SLOT_BYTES: u64 = size_of::<Option<NextJob>>() as u64;
+const CELL_SLOT_BYTES: u64 = size_of::<Handle>() as u64;
+const ERROR_SLOT_BYTES: u64 = size_of::<Option<Error>>() as u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameCode {
+    Root(CodeIdentity),
+    Function { home: CodeIdentity, definition: u32 },
+}
+
+impl FrameCode {
+    pub(crate) fn home(self) -> CodeIdentity {
+        match self {
+            Self::Root(home) | Self::Function { home, .. } => home,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Frame {
+    pub(crate) home: Option<HomeReference>,
+    pub(crate) program: Option<ProgramId>,
+    pub(crate) route: Option<AccountRoute>,
+    pub(crate) foreign: bool,
+    pub(crate) display_name: Option<Handle>,
+    pub(crate) code: FrameCode,
+    pub(crate) registers: Vec<Option<Value>>,
+    pub(crate) pc: usize,
+    pub(crate) iterators: Vec<Option<NextJob>>,
+    pub(crate) cells: Vec<Handle>,
+    pub(crate) errors: Vec<Option<Error>>,
+    pub(crate) finally_exit: Option<FinallyExit>,
+    pub(crate) register_count: usize,
+    pub(crate) iterator_count: usize,
+    pub(crate) receipts: Vec<AllocationReceipt>,
+    pub(crate) continuation: Option<CallContinuation>,
+    pub(crate) module_import: Option<Box<crate::import::ModuleImportJob>>,
+    pub(crate) return_contract: Option<Contract>,
+    pub(crate) caller: Option<Box<Frame>>,
+}
+
+impl Frame {
+    pub(crate) fn allocate(
+        code: FrameCode,
+        unit: &CodeUnit,
+        continuation: Option<CallContinuation>,
+        return_contract: Option<Contract>,
+        cell_count: usize,
+        home: Option<HomeReference>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        let register_count = unit.register_count as usize;
+        let iterator_count = unit.iterator_count as usize;
+        let estimated = FRAME_OVERHEAD_BYTES
+            + register_count as u64 * REGISTER_SLOT_BYTES
+            + iterator_count as u64 * ITERATOR_SLOT_BYTES
+            + cell_count as u64 * CELL_SLOT_BYTES
+            + unit.error_count as u64 * ERROR_SLOT_BYTES;
+        let base = meter.allocate_scratch(estimated)?;
+        let mut registers = Vec::new();
+        let mut iterators = Vec::new();
+        let mut cells = Vec::new();
+        let mut errors = Vec::new();
+        if registers.try_reserve_exact(register_count).is_err()
+            || iterators.try_reserve_exact(iterator_count).is_err()
+            || cells.try_reserve_exact(cell_count).is_err()
+            || errors.try_reserve_exact(unit.error_count as usize).is_err()
+        {
+            meter.release_scratch(base);
+            return Err(Error::internal("frame buffer allocation failed"));
+        }
+        let actual = FRAME_OVERHEAD_BYTES
+            + registers.capacity() as u64 * REGISTER_SLOT_BYTES
+            + iterators.capacity() as u64 * ITERATOR_SLOT_BYTES
+            + cells.capacity() as u64 * CELL_SLOT_BYTES
+            + errors.capacity() as u64 * ERROR_SLOT_BYTES;
+        let mut receipts = vec![base];
+        if actual > estimated {
+            match meter.allocate_scratch(actual - estimated) {
+                Ok(extra) => receipts.push(extra),
+                Err(error) => {
+                    for receipt in receipts {
+                        meter.release_scratch(receipt);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        let program = home.as_ref().and_then(|home| home.state.borrow().program);
+        Ok(Self {
+            home,
+            program,
+            route: None,
+            foreign: false,
+            display_name: None,
+            code,
+            registers,
+            pc: 0,
+            iterators,
+            cells,
+            errors,
+            finally_exit: None,
+            register_count,
+            iterator_count,
+            receipts,
+            continuation,
+            module_import: None,
+            return_contract,
+            caller: None,
+        })
+    }
+
+    pub(crate) fn initialize_step(&mut self, meter: &mut Meter<'_>) -> Result<bool, Error> {
+        if self.registers.len() < self.register_count {
+            meter.work(1)?;
+            self.registers.push(None);
+            return Ok(false);
+        }
+        if self.iterators.len() < self.iterator_count {
+            meter.work(1)?;
+            self.iterators.push(None);
+            return Ok(false);
+        }
+        if self.errors.len() < self.errors.capacity() {
+            meter.work(1)?;
+            self.errors.push(None);
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(mut import) = self.module_import.take() {
+            import.abort(meter)?;
+        }
+        for job in self.iterators.drain(..).flatten() {
+            job.abort(meter)?;
+        }
+        for receipt in self.receipts.drain(..) {
+            meter.release_scratch(receipt);
+        }
+        let mut caller = self.caller.take();
+        while let Some(mut frame) = caller {
+            caller = frame.caller.take();
+            frame.abort(meter)?;
+        }
+        Ok(())
+    }
+}
+
+impl Trace for Frame {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.home.trace_handles(visitor);
+        self.display_name.trace_handles(visitor);
+        for value in self.registers.iter().flatten() {
+            value.trace_handles(visitor);
+        }
+        for job in self.iterators.iter().flatten() {
+            job.trace_handles(visitor);
+        }
+        for handle in &self.cells {
+            handle.trace_handles(visitor);
+        }
+        if let Some(contract) = self.return_contract {
+            contract.trace_handles(visitor);
+        }
+        self.module_import.trace_handles(visitor);
+        self.finally_exit.trace_handles(visitor);
+        if let Some(caller) = &self.caller {
+            caller.trace_handles(visitor);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FunctionOperands {
+    pub(crate) defaults_start: u32,
+    pub(crate) defaults_len: usize,
+    pub(crate) captures_start: u32,
+    pub(crate) captures_len: usize,
+    pub(crate) contracts_start: u32,
+    pub(crate) contracts_len: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct FunctionBuildJob {
+    output: Handle,
+    defaults_start: u32,
+    defaults_len: usize,
+    captures_start: u32,
+    captures_len: usize,
+    contracts_start: u32,
+    contracts_len: usize,
+    position: usize,
+    finished: bool,
+}
+
+impl FunctionBuildJob {
+    pub(crate) fn new(
+        home: CodeIdentity,
+        home_ref: HomeReference,
+        definition: u32,
+        operands: FunctionOperands,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        meter.work(1)?;
+        let output = meter.allocate_function(
+            home,
+            home_ref,
+            definition,
+            operands.defaults_len,
+            operands.captures_len,
+            operands.contracts_len.saturating_sub(1),
+        )?;
+        Ok(Self {
+            output,
+            defaults_start: operands.defaults_start,
+            defaults_len: operands.defaults_len,
+            captures_start: operands.captures_start,
+            captures_len: operands.captures_len,
+            contracts_start: operands.contracts_start,
+            contracts_len: operands.contracts_len,
+            position: 0,
+            finished: false,
+        })
+    }
+
+    pub(crate) fn step_with(
+        &mut self,
+        registers: &[Option<Value>],
+        operands: &[u32],
+        cells: &[Handle],
+        cell_operands: &[u32],
+        contracts: &[ContractOperand],
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
+        if self.finished {
+            return Err(Error::internal("function build job has already finished"));
+        }
+        if self.position < self.defaults_len {
+            let register = operands
+                .get(self.defaults_start as usize + self.position)
+                .copied()
+                .ok_or_else(|| Error::internal("function default operand is out of bounds"))?;
+            let value = registers
+                .get(register as usize)
+                .copied()
+                .flatten()
+                .ok_or_else(|| Error::name("undefined function default at runtime"))?;
+            meter.work(1)?;
+            meter.function_mut(self.output)?.defaults.push(value);
+            self.position += 1;
+            return Ok(Progress::Continue);
+        }
+        let capture = self.position - self.defaults_len;
+        if capture < self.captures_len {
+            let cell = cell_operands
+                .get(self.captures_start as usize + capture)
+                .copied()
+                .ok_or_else(|| Error::internal("function capture operand is out of bounds"))?;
+            let handle = cells
+                .get(cell as usize)
+                .copied()
+                .ok_or_else(|| Error::internal("function capture cell is out of bounds"))?;
+            meter.work(1)?;
+            meter.function_mut(self.output)?.captures.push(handle);
+            self.position += 1;
+            return Ok(Progress::Continue);
+        }
+        let contract_index = self.position - self.defaults_len - self.captures_len;
+        if contract_index < self.contracts_len {
+            let operand = contracts
+                .get(self.contracts_start as usize + contract_index)
+                .copied()
+                .ok_or_else(|| Error::internal("function contract operand is out of bounds"))?;
+            let contract = resolve_contract(operand, registers)?;
+            meter.work(1)?;
+            if contract_index + 1 == self.contracts_len {
+                meter.function_mut(self.output)?.return_contract = contract;
+            } else {
+                meter
+                    .function_mut(self.output)?
+                    .parameter_contracts
+                    .push(contract);
+            }
+            self.position += 1;
+            return Ok(Progress::Continue);
+        }
+        self.finished = true;
+        Ok(Progress::Done(Value::Function(self.output)))
+    }
+
+    pub(crate) fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        meter.release(self.output)
+    }
+}
+
+impl Trace for FunctionBuildJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.output.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallPhase {
+    InitializeBindings,
+    InitializeKeywordTables,
+    Collect,
+    BindPositionals,
+    BindKeywords,
+    FillDefaults,
+    AllocateRecord,
+    CheckRecordFields,
+    PrepareVarargs,
+    CopyVarargs,
+    AllocateFrame,
+    InitializeFrame,
+    AllocateLocalCells,
+    CopyCaptures,
+    CopyParameters,
+    CheckParameters,
+    HostRequest,
+    HostResponse,
+    NativeRequest,
+    Done,
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedCall {
+    pub(crate) frame: Box<Frame>,
+    pub(crate) created: Vec<Handle>,
+}
+
+#[derive(Debug)]
+pub(crate) enum CallCompletion {
+    Frame(PreparedCall),
+    Value { value: Value, created: Vec<Handle> },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FunctionCallSpec {
+    pub(crate) caller_home: Handle,
+    pub(crate) foreign: bool,
+    pub(crate) continuation: CallContinuation,
+    pub(crate) diagnostic_label: Option<u32>,
+    pub(crate) operands_start: u32,
+    pub(crate) operands_len: usize,
+    pub(crate) depth: u32,
+}
+
+fn response_text(response: &[u8], position: &mut usize) -> Result<String, Error> {
+    let end = position
+        .checked_add(4)
+        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error length overflow"))?;
+    let length = response
+        .get(*position..end)
+        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error is truncated"))?;
+    let length = u32::from_le_bytes(length.try_into().unwrap()) as usize;
+    *position = end;
+    let end = end
+        .checked_add(length)
+        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error length overflow"))?;
+    let text = response
+        .get(*position..end)
+        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error is truncated"))?;
+    *position = end;
+    std::str::from_utf8(text)
+        .map(str::to_owned)
+        .map_err(|_| Error::new(ErrorKind::AddonError, "host error text is not valid UTF-8"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostCallView {
+    pub call_id: u64,
+    pub callback_id: u64,
+    pub payload: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub(crate) struct FunctionCallJob {
+    target: Handle,
+    definition: u32,
+    schema: Option<Handle>,
+    foreign: bool,
+    diagnostic_label: Option<u32>,
+    record: Option<Handle>,
+    contract_check: Option<ContractCheckJob>,
+    contract_value: Option<Value>,
+    continuation: CallContinuation,
+    operands_start: u32,
+    operands_len: usize,
+    direct_argument: Option<Value>,
+    phase: CallPhase,
+    positionals: Handle,
+    keywords: Handle,
+    varargs: Option<Handle>,
+    kwargs: Option<Handle>,
+    created: Vec<Handle>,
+    argument_index: usize,
+    expansion: Option<NextJob>,
+    pending_expanded: Option<Value>,
+    mapping_index: usize,
+    append: Option<ListAppendJob>,
+    append_expanded: bool,
+    write: Option<DictAccessJob>,
+    reject_duplicate_write: bool,
+    bindings: Vec<Option<Value>>,
+    bindings_receipt: Option<AllocationReceipt>,
+    positional_index: usize,
+    keyword_index: usize,
+    keyword_candidate: usize,
+    keyword_byte_index: usize,
+    default_index: usize,
+    varargs_index: usize,
+    frame: Option<Frame>,
+    local_cell_index: usize,
+    capture_index: usize,
+    parameter_index: usize,
+    host_callback: Option<u64>,
+    native_method: Option<crate::isa::NativeMethod>,
+    native_call: Option<crate::native::NativeCallJob>,
+    host_call_id: Option<u64>,
+    host_encoder: Option<ValueEncoder>,
+    host_decoder: Option<ValueDecoder>,
+    host_error: Option<Error>,
+    host_name: Option<String>,
+    host_io: bool,
+}
+
+impl FunctionCallJob {
+    pub(crate) fn new(
+        target: Value,
+        spec: FunctionCallSpec,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        let FunctionCallSpec {
+            caller_home,
+            foreign,
+            continuation,
+            diagnostic_label,
+            operands_start,
+            operands_len,
+            depth,
+        } = spec;
+        meter.work(1)?;
+        let schema = match target {
+            Value::Schema(handle) => Some(handle),
+            _ => None,
+        };
+        let target = match target {
+            Value::Function(handle) | Value::Schema(handle) => handle,
+            _ => return Err(Error::type_error("value is not callable")),
+        };
+        let (host_callback, native_method) = if schema.is_some() {
+            (None, None)
+        } else {
+            let function = meter.function(target)?;
+            (function.host_callback, function.native_method)
+        };
+        if schema.is_none() {
+            let function = meter.function(target)?;
+            let home = function.home_ref.state.borrow();
+            if !home.alive {
+                return Err(Error::new(
+                    crate::error::ErrorKind::RuntimeError,
+                    "VM home has been disposed",
+                ));
+            }
+        }
+        let foreign =
+            foreign || (schema.is_none() && meter.function(target)?.home_ref.handle != caller_home);
+        let diagnostic_label = if foreign { None } else { diagnostic_label };
+        let (definition_index, parameter_count, has_kwargs) =
+            if host_callback.is_some() || native_method.is_some() {
+                (u32::MAX, 0, false)
+            } else if let Some(schema) = schema {
+                (u32::MAX, meter.schema(schema)?.fields.len(), false)
+            } else {
+                let home = meter.function(target)?.home;
+                let program = if home == program.identity() {
+                    program
+                } else if let Some(program) = context.get(home) {
+                    program
+                } else {
+                    meter.programs.get(home)?
+                };
+                if program.identity() != home {
+                    return Err(Error::internal("function home program is unavailable"));
+                }
+                let definition_index = meter.function(target)?.definition;
+                let definition = program.function_definition(definition_index)?;
+                (
+                    definition_index,
+                    definition.parameters.len(),
+                    definition.kwargs.is_some(),
+                )
+            };
+        if schema.is_none() && host_callback.is_none() && native_method.is_none() {
+            meter.check_frames(depth)?;
+        }
+        let mut created = Vec::new();
+        created
+            .try_reserve_exact(operands_len + 4)
+            .map_err(|_| Error::internal("call ownership allocation failed"))?;
+        let positionals = meter.allocate_sequence(SequenceKind::List, operands_len)?;
+        let table_capacity = operands_len
+            .checked_mul(2)
+            .and_then(|value| value.checked_next_power_of_two())
+            .unwrap_or(1);
+        let keywords = match meter.allocate_dict(operands_len, table_capacity) {
+            Ok(handle) => handle,
+            Err(error) => {
+                meter.release(positionals)?;
+                return Err(error);
+            }
+        };
+        let kwargs = if has_kwargs {
+            match meter.allocate_dict(operands_len, table_capacity) {
+                Ok(handle) => Some(handle),
+                Err(error) => {
+                    meter.release(positionals)?;
+                    meter.release(keywords)?;
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        let requested_bytes = parameter_count as u64 * size_of::<Option<Value>>() as u64;
+        let base = match meter.allocate_scratch(requested_bytes) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                meter.release(positionals)?;
+                meter.release(keywords)?;
+                if let Some(kwargs) = kwargs {
+                    meter.release(kwargs)?;
+                }
+                return Err(error);
+            }
+        };
+        let mut bindings = Vec::new();
+        if bindings.try_reserve_exact(parameter_count).is_err() {
+            meter.release_scratch(base);
+            meter.release(positionals)?;
+            meter.release(keywords)?;
+            if let Some(kwargs) = kwargs {
+                meter.release(kwargs)?;
+            }
+            return Err(Error::internal("call binding allocation failed"));
+        }
+        let actual_bytes = bindings.capacity() as u64 * size_of::<Option<Value>>() as u64;
+        let bindings_receipt = if actual_bytes > requested_bytes {
+            let extra = match meter.allocate_scratch(actual_bytes - requested_bytes) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    meter.release_scratch(base);
+                    meter.release(positionals)?;
+                    meter.release(keywords)?;
+                    if let Some(kwargs) = kwargs {
+                        meter.release(kwargs)?;
+                    }
+                    return Err(error);
+                }
+            };
+            AllocationReceipt {
+                route: extra.route.clone(),
+                bytes: actual_bytes,
+                objects: 0,
+            }
+        } else {
+            base
+        };
+        created.push(positionals);
+        created.push(keywords);
+        if let Some(kwargs) = kwargs {
+            created.push(kwargs);
+        }
+        Ok(Self {
+            target,
+            definition: definition_index,
+            schema,
+            foreign,
+            diagnostic_label,
+            record: None,
+            contract_check: None,
+            contract_value: None,
+            continuation,
+            operands_start,
+            operands_len,
+            direct_argument: None,
+            phase: CallPhase::InitializeBindings,
+            positionals,
+            keywords,
+            varargs: None,
+            kwargs,
+            created,
+            argument_index: 0,
+            expansion: None,
+            pending_expanded: None,
+            mapping_index: 0,
+            append: None,
+            append_expanded: false,
+            write: None,
+            reject_duplicate_write: false,
+            bindings,
+            bindings_receipt: Some(bindings_receipt),
+            positional_index: 0,
+            keyword_index: 0,
+            keyword_candidate: 0,
+            keyword_byte_index: 0,
+            default_index: 0,
+            varargs_index: 0,
+            frame: None,
+            local_cell_index: 0,
+            capture_index: 0,
+            parameter_index: 0,
+            host_callback,
+            native_method,
+            native_call: None,
+            host_call_id: None,
+            host_encoder: None,
+            host_decoder: None,
+            host_error: None,
+            host_name: None,
+            host_io: false,
+        })
+    }
+
+    pub(crate) fn new_output_writer(
+        target: Handle,
+        text: Handle,
+        spec: FunctionCallSpec,
+        host_io: bool,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        let mut job = Self::new(Value::Function(target), spec, program, context, meter)?;
+        job.direct_argument = Some(Value::String(text));
+        job.host_io = host_io;
+        Ok(job)
+    }
+
+    pub(crate) fn continuation(&self) -> CallContinuation {
+        self.continuation
+    }
+
+    pub(crate) fn takes_workspace(&self) -> bool {
+        self.native_call
+            .as_ref()
+            .is_some_and(crate::native::NativeCallJob::takes_workspace)
+    }
+
+    pub(crate) fn trace_native_with_programs(
+        &self,
+        programs: &crate::program::ProgramStore,
+        visitor: &mut dyn FnMut(Handle),
+    ) {
+        if let Some(call) = &self.native_call {
+            call.trace_with_programs(programs, visitor);
+        }
+    }
+
+    pub(crate) fn host_call(&self) -> Option<HostCallView> {
+        if let Some(call) = &self.native_call
+            && let Some(host_call) = call.host_call()
+        {
+            return Some(host_call);
+        }
+        if self.phase != CallPhase::HostResponse
+            || self.host_decoder.is_some()
+            || self.host_error.is_some()
+        {
+            return None;
+        }
+        let encoder = self.host_encoder.as_ref()?;
+        Some(HostCallView {
+            call_id: self.host_call_id?,
+            callback_id: self.host_callback?,
+            payload: encoder.output.clone(),
+        })
+    }
+
+    pub(crate) fn complete_host_call(
+        &mut self,
+        call_id: u64,
+        response: &[u8],
+    ) -> Result<(), Error> {
+        if let Some(call) = &mut self.native_call {
+            return call.complete_host_call(call_id, response);
+        }
+        if self.phase != CallPhase::HostResponse || self.host_call_id != Some(call_id) {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "host call response does not match the pending call",
+            ));
+        }
+        if self.host_decoder.is_some() || self.host_error.is_some() {
+            return Err(Error::new(
+                ErrorKind::RuntimeError,
+                "host call already has a response",
+            ));
+        }
+        match response.get(4) {
+            Some(0) => {
+                let mut value = response[..4].to_vec();
+                value.extend_from_slice(&response[5..]);
+                self.host_decoder = Some(ValueDecoder::new(&value)?);
+            }
+            Some(1) => {
+                let mut position = 5;
+                let kind = response_text(response, &mut position)?;
+                let message = response_text(response, &mut position)?;
+                if position != response.len() {
+                    return Err(Error::new(
+                        ErrorKind::AddonError,
+                        "host error response has trailing data",
+                    ));
+                }
+                let kind = if self.host_io {
+                    ErrorKind::from_host(&kind)
+                } else {
+                    ErrorKind::from_filter(&kind).filter(|kind| {
+                        !matches!(
+                            kind,
+                            ErrorKind::HostError
+                                | ErrorKind::InternalError
+                                | ErrorKind::CompileResourceExhausted
+                        )
+                    })
+                };
+                let Some(kind) = kind else {
+                    return Err(Error::new(
+                        ErrorKind::AddonError,
+                        "host error kind is invalid",
+                    ));
+                };
+                let message_kind = if self.host_io {
+                    "host virtual IO failed"
+                } else {
+                    "host addon failed"
+                };
+                self.host_error = Some(Error::new(kind, message_kind).with_diagnostic(message));
+            }
+            Some(2) => {
+                let mut position = 5;
+                let exception_type = response_text(response, &mut position)?;
+                if position != response.len() {
+                    return Err(Error::new(
+                        ErrorKind::AddonError,
+                        "host error response has trailing data",
+                    ));
+                }
+                if self.host_io {
+                    self.host_error = Some(Error::internal("internal runtime error"));
+                } else {
+                    let name = self.host_name.as_deref().unwrap_or("addon");
+                    self.host_error = Some(
+                        Error::new(ErrorKind::HostError, "host addon failed").with_diagnostic(
+                            format!("host addon '{name}' failed with {exception_type}"),
+                        ),
+                    );
+                }
+            }
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::AddonError,
+                    "host call response kind is invalid",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn step_native_request(
+        &mut self,
+        call_site: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<CallCompletion>, Error> {
+        if self.native_call.is_none() {
+            let function = meter.function(self.target)?;
+            let capture = *function
+                .captures
+                .first()
+                .ok_or_else(|| Error::internal("native receiver capture is missing"))?;
+            let receiver = meter
+                .cell(capture)?
+                .value
+                .ok_or_else(|| Error::internal("native receiver is uninitialized"))?;
+            self.native_call = Some(crate::native::NativeCallJob::method_bound(
+                self.native_method.unwrap(),
+                receiver,
+                self.positionals,
+                self.keywords,
+                meter,
+            )?);
+            return Ok(Progress::Continue);
+        }
+        let call = self.native_call.as_mut().unwrap();
+        match call.step_bound(call_site, context, meter)? {
+            Progress::Continue => {}
+            Progress::Done(value) => {
+                if let Some(created) = call.take_created() {
+                    self.created.extend(created.handles);
+                    if let Some(receipt) = created.receipt {
+                        meter.release_scratch(receipt);
+                    }
+                }
+                if matches!(
+                    self.native_method,
+                    Some(
+                        crate::isa::NativeMethod::VmRun
+                            | crate::isa::NativeMethod::VmExec
+                            | crate::isa::NativeMethod::VmStdout
+                            | crate::isa::NativeMethod::VmTakeFs
+                    )
+                ) && let Some(handle) = value.as_handle()
+                {
+                    self.created.push(handle);
+                }
+                self.phase = CallPhase::Done;
+                meter.release_scratch(self.bindings_receipt.take().unwrap());
+                return Ok(Progress::Done(CallCompletion::Value {
+                    value,
+                    created: std::mem::take(&mut self.created),
+                }));
+            }
+        }
+        Ok(Progress::Continue)
+    }
+
+    fn call_name(&self, definition_name: &str, meter: &mut Meter<'_>) -> Result<String, Error> {
+        if !self.foreign {
+            return Ok(definition_name.to_owned());
+        }
+        match meter.function(self.target)?.granted_name {
+            Some(name) => string_text(name, meter),
+            None => Ok("function".to_owned()),
+        }
+    }
+
+    fn argument_error(&self, message: &'static str) -> Error {
+        if self.schema.is_some() {
+            Error::contract(message)
+        } else {
+            Error::arity(message)
+        }
+    }
+
+    fn schema_call_name(&self, program: &CompiledProgram) -> String {
+        format!(
+            "{}()",
+            program
+                .diagnostic_name(self.diagnostic_label)
+                .unwrap_or("schema")
+        )
+    }
+
+    fn schema_field_error(
+        &self,
+        action: &str,
+        field: Handle,
+        quoted: bool,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<Error, Error> {
+        let field = string_text(field, meter)?;
+        let suffix = if quoted { "'" } else { "" };
+        Ok(Error::contract_diagnostic(format!(
+            "{} {action}{field}{suffix}",
+            self.schema_call_name(program)
+        )))
+    }
+
+    fn operand(
+        &mut self,
+        unit: &CodeUnit,
+        registers: &[Option<Value>],
+        start: u32,
+        index: usize,
+        meter: &mut Meter<'_>,
+    ) -> Result<(CallArgumentKind, Value), Error> {
+        if index == 0
+            && let Some(value) = self.direct_argument
+        {
+            return Ok((CallArgumentKind::Positional, value));
+        }
+        let operand = unit
+            .call_operands
+            .get(start as usize + index)
+            .copied()
+            .ok_or_else(|| Error::internal("call operand is out of bounds"))?;
+        let mut value = registers
+            .get(operand.register as usize)
+            .copied()
+            .flatten()
+            .ok_or_else(|| Error::name("undefined call argument at runtime"))?;
+        if let Value::Function(handle) = value
+            && self.schema.is_none()
+        {
+            let (home, granted_name) = {
+                let function = meter.function(handle)?;
+                (function.home_ref.handle, function.granted_name)
+            };
+            let target_home = meter.function(self.target)?.home_ref.clone();
+            if home != target_home.handle {
+                let cloned = meter.grant_function_for_home(handle, granted_name, &target_home)?;
+                meter.own_home_function(&target_home, cloned)?;
+                value = Value::Function(cloned);
+            }
+        }
+        Ok((operand.kind, value))
+    }
+
+    fn start_write(
+        &mut self,
+        target: Handle,
+        key: Value,
+        value: Value,
+        reject_duplicate: bool,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        if !matches!(key, Value::String(_)) {
+            return Err(Error::type_error("keyword keys must be strings"));
+        }
+        self.write = Some(DictAccessJob::set(target, key, value, meter)?);
+        self.reject_duplicate_write = reject_duplicate;
+        Ok(())
+    }
+
+    fn finish_write(
+        &mut self,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, Error> {
+        let matched = self
+            .write
+            .as_ref()
+            .and_then(DictAccessJob::matched)
+            .unwrap_or(false);
+        let key = self.write.as_ref().map(|job| job.key());
+        self.write = None;
+        if self.reject_duplicate_write && matched {
+            if self.schema.is_some() {
+                return Err(self.schema_field_error(
+                    "got multiple values for field '",
+                    key.unwrap().as_string().unwrap(),
+                    true,
+                    program,
+                    meter,
+                )?);
+            }
+            return Err(self.argument_error("keyword argument was provided more than once"));
+        }
+        Ok(matched)
+    }
+
+    pub(crate) fn step_with(
+        &mut self,
+        unit: &CodeUnit,
+        registers: &[Option<Value>],
+        program: &CompiledProgram,
+        call_site: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<CallCompletion>, Error> {
+        if self.phase == CallPhase::NativeRequest {
+            return self.step_native_request(call_site, context, meter);
+        }
+        if self.host_callback.is_some() || self.native_method.is_some() {
+            return self.step_with_resolved(unit, registers, program, call_site, context, meter);
+        }
+        let id = if self.schema.is_some() {
+            None
+        } else {
+            Some(meter.function(self.target)?.home)
+        };
+        let Some(id) = id else {
+            return self.step_with_resolved(unit, registers, program, call_site, context, meter);
+        };
+        if id == program.identity() {
+            return self.step_with_resolved(unit, registers, program, call_site, context, meter);
+        }
+        if let Some(home) = context.get(id) {
+            return self.step_with_resolved(unit, registers, home, call_site, context, meter);
+        }
+        let home = meter.take_program(id)?;
+        let result = self.step_with_resolved(unit, registers, &home, call_site, context, meter);
+        meter.restore_program(home);
+        result
+    }
+
+    fn step_with_resolved(
+        &mut self,
+        unit: &CodeUnit,
+        registers: &[Option<Value>],
+        program: &CompiledProgram,
+        call_site: &CompiledProgram,
+        _context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<CallCompletion>, Error> {
+        if self.phase == CallPhase::Done {
+            return Err(Error::internal("function call job has already finished"));
+        }
+        let definition_program = if self.host_callback.is_some()
+            || self.native_method.is_some()
+            || self.schema.is_some()
+        {
+            program
+        } else {
+            let home = meter.function(self.target)?.home;
+            if program.identity() != home {
+                return Err(Error::internal("function home program is unavailable"));
+            }
+            program
+        };
+        let definition = if self.host_callback.is_some()
+            || self.native_method.is_some()
+            || self.schema.is_some()
+        {
+            None
+        } else {
+            Some(definition_program.function_definition(self.definition)?)
+        };
+        let parameter_count = if self.host_callback.is_some() || self.native_method.is_some() {
+            0
+        } else {
+            match (definition, self.schema) {
+                (Some(definition), _) => definition.parameters.len(),
+                (None, Some(schema)) => meter.schema(schema)?.fields.len(),
+                _ => return Err(Error::internal("call target metadata is missing")),
+            }
+        };
+        if let Some(job) = &mut self.contract_check {
+            match job.step(meter)? {
+                Progress::Continue => return Ok(Progress::Continue),
+                Progress::Done(false) => {
+                    if self.phase == CallPhase::CheckRecordFields {
+                        let field =
+                            meter.schema(self.schema.unwrap())?.fields[self.positional_index];
+                        let name = string_text(field.name, meter)?;
+                        return Err(contract_violation(
+                            &format!("field {name}"),
+                            field.contract,
+                            call_site.diagnostic_name(
+                                call_site.diagnostic_field_label(self.diagnostic_label, &name),
+                            ),
+                            self.contract_value.unwrap(),
+                            meter,
+                        )?);
+                    }
+                    let definition = definition.unwrap();
+                    let contract = meter.function(self.target)?.parameter_contracts
+                        [self.parameter_index]
+                        .unwrap();
+                    let call_name = self.call_name(&definition.name, meter)?;
+                    let location = if self.foreign {
+                        format!("argument of {call_name}")
+                    } else {
+                        let parameter_name = if self.parameter_index < definition.parameters.len() {
+                            &definition.parameters[self.parameter_index]
+                        } else if definition.varargs == Some(self.parameter_index) {
+                            definition.varargs_name.as_ref().unwrap()
+                        } else {
+                            definition.kwargs_name.as_ref().unwrap()
+                        };
+                        format!("argument {parameter_name} of {call_name}")
+                    };
+                    let label = if self.foreign {
+                        None
+                    } else {
+                        definition_program
+                            .diagnostic_name(definition.parameter_labels[self.parameter_index])
+                    };
+                    return Err(contract_violation(
+                        &location,
+                        contract,
+                        label,
+                        self.contract_value.unwrap(),
+                        meter,
+                    )?);
+                }
+                Progress::Done(true) => {
+                    self.contract_check = None;
+                    let value = self.contract_value.take().unwrap();
+                    if self.phase == CallPhase::CheckRecordFields {
+                        meter.record_mut(self.record.unwrap())?.fields.push(value);
+                        self.bindings[self.positional_index] = None;
+                        self.positional_index += 1;
+                    } else {
+                        self.parameter_index += 1;
+                    }
+                    return Ok(Progress::Continue);
+                }
+            }
+        }
+        if let Some(job) = &mut self.append {
+            if job.step(meter)? == Progress::Done(()) {
+                self.append = None;
+                if !self.append_expanded {
+                    self.argument_index += 1;
+                }
+            }
+            return Ok(Progress::Continue);
+        }
+        if let Some(job) = &mut self.write {
+            if job.step(meter)? == Progress::Done(Value::None) {
+                self.finish_write(call_site, meter)?;
+                if self.phase == CallPhase::Collect
+                    && self.expansion.is_none()
+                    && self.mapping_index == 0
+                {
+                    self.argument_index += 1;
+                }
+            }
+            return Ok(Progress::Continue);
+        }
+        match self.phase {
+            CallPhase::InitializeBindings => {
+                if self.bindings.len() == parameter_count {
+                    self.phase = CallPhase::InitializeKeywordTables;
+                    return Ok(Progress::Continue);
+                }
+                meter.work(1)?;
+                self.bindings.push(None);
+            }
+            CallPhase::InitializeKeywordTables => {
+                let keywords_ready = meter.dict(self.keywords)?.table.len()
+                    == meter.dict(self.keywords)?.table.capacity();
+                let kwargs_ready = self.kwargs.is_none_or(|handle| {
+                    meter
+                        .dict(handle)
+                        .is_ok_and(|dict| dict.table.len() == dict.table.capacity())
+                });
+                if keywords_ready && kwargs_ready {
+                    self.phase = CallPhase::Collect;
+                    return Ok(Progress::Continue);
+                }
+                meter.work(1)?;
+                if !keywords_ready {
+                    meter.dict_mut(self.keywords)?.table.push(None);
+                } else if let Some(kwargs) = self.kwargs {
+                    meter.dict_mut(kwargs)?.table.push(None);
+                }
+            }
+            CallPhase::Collect => {
+                if self.argument_index == self.operands_len {
+                    self.phase = if self.native_method.is_some() {
+                        CallPhase::NativeRequest
+                    } else if self.host_callback.is_some() {
+                        CallPhase::HostRequest
+                    } else {
+                        CallPhase::BindPositionals
+                    };
+                    return Ok(Progress::Continue);
+                }
+                let (kind, value) = self.operand(
+                    unit,
+                    registers,
+                    self.operands_start,
+                    self.argument_index,
+                    meter,
+                )?;
+                match kind {
+                    CallArgumentKind::Positional => {
+                        self.append_expanded = false;
+                        self.append = Some(ListAppendJob::new(self.positionals, value, meter)?);
+                    }
+                    CallArgumentKind::Keyword { key, .. } => {
+                        let key = registers
+                            .get(key as usize)
+                            .copied()
+                            .flatten()
+                            .ok_or_else(|| Error::name("undefined keyword name at runtime"))?;
+                        self.start_write(self.keywords, key, value, true, meter)?;
+                    }
+                    CallArgumentKind::ExpandSequence => {
+                        if self.expansion.is_none() {
+                            self.expansion = Some(NextJob::new(value, meter)?);
+                            return Ok(Progress::Continue);
+                        }
+                        if let Some(item) = self.pending_expanded.take() {
+                            self.append_expanded = true;
+                            self.append = Some(ListAppendJob::new(self.positionals, item, meter)?);
+                            return Ok(Progress::Continue);
+                        }
+                        let result = self.expansion.as_mut().unwrap().step(meter)?;
+                        match result {
+                            Progress::Continue => {}
+                            Progress::Done(ReturnPayload::Vacuum) => {
+                                let job = self.expansion.take().unwrap();
+                                job.abort(meter)?;
+                                self.argument_index += 1;
+                            }
+                            Progress::Done(ReturnPayload::Value(item)) => {
+                                if let Some(created) =
+                                    self.expansion.as_mut().unwrap().take_created()
+                                {
+                                    self.created.push(created);
+                                }
+                                self.pending_expanded = Some(item);
+                            }
+                        }
+                    }
+                    CallArgumentKind::ExpandMapping => {
+                        let source = value
+                            .as_dict()
+                            .ok_or_else(|| Error::type_error("** expansion requires a dict"))?;
+                        let entry = meter
+                            .dict(source)?
+                            .entries
+                            .get(self.mapping_index)
+                            .map(|entry| (entry.key, entry.value));
+                        if let Some((key, item)) = entry {
+                            self.mapping_index += 1;
+                            self.start_write(self.keywords, key, item, true, meter)?;
+                        } else {
+                            self.argument_index += 1;
+                            self.mapping_index = 0;
+                        }
+                    }
+                }
+            }
+            CallPhase::BindPositionals => {
+                let length = meter.sequence(self.positionals)?.elements.len();
+                if self.positional_index == length {
+                    self.phase = CallPhase::BindKeywords;
+                    return Ok(Progress::Continue);
+                }
+                meter.work(1)?;
+                let value = meter.sequence(self.positionals)?.elements[self.positional_index];
+                if self.positional_index < parameter_count {
+                    self.bindings[self.positional_index] = Some(value);
+                } else if definition.is_none_or(|definition| definition.varargs.is_none()) {
+                    if self.schema.is_some() {
+                        return Err(Error::contract_diagnostic(format!(
+                            "{} takes {} positional argument(s), got {}",
+                            self.schema_call_name(call_site),
+                            parameter_count,
+                            length
+                        )));
+                    }
+                    return Err(self.argument_error("too many positional arguments"));
+                }
+                self.positional_index += 1;
+            }
+            CallPhase::BindKeywords => {
+                let entry = meter
+                    .dict(self.keywords)?
+                    .entries
+                    .get(self.keyword_index)
+                    .map(|entry| (entry.key, entry.value));
+                let Some((_, value)) = entry else {
+                    self.phase = CallPhase::FillDefaults;
+                    return Ok(Progress::Continue);
+                };
+                if self.keyword_candidate == parameter_count {
+                    if definition.is_none_or(|definition| definition.kwargs.is_none()) {
+                        if self.schema.is_some() {
+                            let key = meter.dict(self.keywords)?.entries[self.keyword_index].key;
+                            return Err(self.schema_field_error(
+                                "got unexpected field '",
+                                key.as_string().unwrap(),
+                                true,
+                                call_site,
+                                meter,
+                            )?);
+                        }
+                        return Err(self.argument_error("unexpected keyword argument"));
+                    }
+                    let key = meter.dict(self.keywords)?.entries[self.keyword_index].key;
+                    let target = self.kwargs.ok_or_else(|| {
+                        Error::internal("variadic keyword destination is missing")
+                    })?;
+                    self.start_write(target, key, value, false, meter)?;
+                    self.keyword_index += 1;
+                    self.keyword_candidate = 0;
+                    self.keyword_byte_index = 0;
+                    return Ok(Progress::Continue);
+                }
+                let key = meter.dict(self.keywords)?.entries[self.keyword_index].key;
+                let key_handle = key.as_string().unwrap();
+                let candidate = match definition {
+                    Some(definition) => definition.parameters[self.keyword_candidate].as_bytes(),
+                    None => {
+                        let name =
+                            meter.schema(self.schema.unwrap())?.fields[self.keyword_candidate].name;
+                        meter.string(name)?.as_bytes()
+                    }
+                };
+                let key_length = meter.string(key_handle)?.as_bytes().len();
+                if key_length != candidate.len() {
+                    meter.work(1)?;
+                    self.keyword_candidate += 1;
+                    self.keyword_byte_index = 0;
+                    return Ok(Progress::Continue);
+                }
+                if self.keyword_byte_index < candidate.len() {
+                    let matches = meter.string(key_handle)?.as_bytes()[self.keyword_byte_index]
+                        == candidate[self.keyword_byte_index];
+                    meter.work(1)?;
+                    self.keyword_byte_index += 1;
+                    if !matches {
+                        self.keyword_candidate += 1;
+                        self.keyword_byte_index = 0;
+                    }
+                    return Ok(Progress::Continue);
+                }
+                meter.work(1)?;
+                if self.bindings[self.keyword_candidate].is_some() {
+                    if self.schema.is_some() {
+                        return Err(self.schema_field_error(
+                            "got multiple values for field '",
+                            key_handle,
+                            true,
+                            call_site,
+                            meter,
+                        )?);
+                    }
+                    return Err(self.argument_error("argument was bound more than once"));
+                }
+                self.bindings[self.keyword_candidate] = Some(value);
+                self.keyword_index += 1;
+                self.keyword_candidate = 0;
+                self.keyword_byte_index = 0;
+            }
+            CallPhase::FillDefaults => {
+                if self.default_index == parameter_count {
+                    self.phase = if self.host_callback.is_some() {
+                        CallPhase::HostRequest
+                    } else if self.schema.is_some() {
+                        CallPhase::AllocateRecord
+                    } else if definition.unwrap().varargs.is_some() {
+                        CallPhase::PrepareVarargs
+                    } else {
+                        CallPhase::AllocateFrame
+                    };
+                    return Ok(Progress::Continue);
+                }
+                meter.work(1)?;
+                if self.bindings[self.default_index].is_none() {
+                    if let Some(schema) = self.schema {
+                        let field = meter.schema(schema)?.fields[self.default_index].name;
+                        return Err(self.schema_field_error(
+                            "missing field(s): ",
+                            field,
+                            false,
+                            call_site,
+                            meter,
+                        )?);
+                    }
+                    let definition = definition.unwrap();
+                    if self.default_index < definition.required {
+                        return Err(Error::arity("missing required argument"));
+                    }
+                    let default = meter
+                        .function(self.target)?
+                        .defaults
+                        .get(self.default_index - definition.required)
+                        .copied()
+                        .ok_or_else(|| Error::internal("function default is missing"))?;
+                    self.bindings[self.default_index] = Some(default);
+                }
+                self.default_index += 1;
+            }
+            CallPhase::AllocateRecord => {
+                let output = meter.allocate_record(self.schema.unwrap(), parameter_count)?;
+                self.created.push(output);
+                self.record = Some(output);
+                self.positional_index = 0;
+                self.phase = CallPhase::CheckRecordFields;
+            }
+            CallPhase::CheckRecordFields => {
+                if self.positional_index == parameter_count {
+                    self.phase = CallPhase::Done;
+                    meter.release_scratch(self.bindings_receipt.take().unwrap());
+                    return Ok(Progress::Done(CallCompletion::Value {
+                        value: Value::Record(self.record.unwrap()),
+                        created: std::mem::take(&mut self.created),
+                    }));
+                }
+                let value = self.bindings[self.positional_index]
+                    .take()
+                    .ok_or_else(|| Error::internal("record field binding is missing"))?;
+                let contract =
+                    meter.schema(self.schema.unwrap())?.fields[self.positional_index].contract;
+                self.contract_value = Some(value);
+                self.contract_check = Some(ContractCheckJob::new(value, contract));
+            }
+            CallPhase::PrepareVarargs => {
+                let length = meter.sequence(self.positionals)?.elements.len();
+                let extra = length.saturating_sub(parameter_count);
+                let output = meter.allocate_sequence(SequenceKind::Tuple, extra)?;
+                self.created.push(output);
+                self.varargs = Some(output);
+                self.phase = CallPhase::CopyVarargs;
+            }
+            CallPhase::CopyVarargs => {
+                let output = self.varargs.unwrap();
+                let extra = meter.sequence(self.positionals)?.elements.len() - parameter_count;
+                if self.varargs_index == extra {
+                    self.phase = CallPhase::AllocateFrame;
+                    return Ok(Progress::Continue);
+                }
+                let value = meter.sequence(self.positionals)?.elements
+                    [parameter_count + self.varargs_index];
+                meter.work(1)?;
+                meter.sequence_mut(output)?.elements.push(value);
+                self.varargs_index += 1;
+            }
+            CallPhase::AllocateFrame => {
+                let cell_count =
+                    definition.unwrap().code.variables.len() + definition.unwrap().captures.len();
+                self.frame = Some(Frame::allocate(
+                    FrameCode::Function {
+                        home: meter.function(self.target)?.home,
+                        definition: self.definition,
+                    },
+                    &definition.unwrap().code,
+                    Some(self.continuation),
+                    meter.function(self.target)?.return_contract,
+                    cell_count,
+                    Some(meter.function(self.target)?.home_ref.clone()),
+                    meter,
+                )?);
+                self.frame.as_mut().unwrap().display_name =
+                    meter.function(self.target)?.granted_name;
+                self.phase = CallPhase::InitializeFrame;
+            }
+            CallPhase::InitializeFrame => {
+                if self.frame.as_mut().unwrap().initialize_step(meter)? {
+                    self.phase = CallPhase::AllocateLocalCells;
+                }
+            }
+            CallPhase::AllocateLocalCells => {
+                if self.local_cell_index == definition.unwrap().code.variables.len() {
+                    self.phase = CallPhase::CopyCaptures;
+                    return Ok(Progress::Continue);
+                }
+                meter.work(1)?;
+                let cell = meter.allocate_cell(None)?;
+                self.created.push(cell);
+                self.frame.as_mut().unwrap().cells.push(cell);
+                self.local_cell_index += 1;
+            }
+            CallPhase::CopyCaptures => {
+                let captures = meter.function(self.target)?.captures.len();
+                if self.capture_index == captures {
+                    self.phase = CallPhase::CopyParameters;
+                    return Ok(Progress::Continue);
+                }
+                let cell = meter.function(self.target)?.captures[self.capture_index];
+                meter.work(1)?;
+                self.frame.as_mut().unwrap().cells.push(cell);
+                self.capture_index += 1;
+            }
+            CallPhase::CopyParameters => {
+                let count = parameter_count
+                    + usize::from(definition.unwrap().varargs.is_some())
+                    + usize::from(definition.unwrap().kwargs.is_some());
+                if self.parameter_index == count {
+                    self.parameter_index = 0;
+                    self.phase = CallPhase::CheckParameters;
+                    return Ok(Progress::Continue);
+                }
+                let value = if self.parameter_index < parameter_count {
+                    self.bindings[self.parameter_index]
+                        .take()
+                        .ok_or_else(|| Error::internal("bound parameter is missing"))?
+                } else if definition.unwrap().varargs == Some(self.parameter_index) {
+                    Value::Tuple(self.varargs.unwrap())
+                } else if definition.unwrap().kwargs == Some(self.parameter_index) {
+                    Value::Dict(self.kwargs.unwrap())
+                } else {
+                    return Err(Error::internal("parameter storage mapping is invalid"));
+                };
+                let cell = self.frame.as_ref().unwrap().cells[self.parameter_index];
+                meter.work(1)?;
+                meter.cell_mut(cell)?.value = Some(value);
+                self.parameter_index += 1;
+            }
+            CallPhase::CheckParameters => {
+                let count = parameter_count
+                    + usize::from(definition.unwrap().varargs.is_some())
+                    + usize::from(definition.unwrap().kwargs.is_some());
+                if self.parameter_index == count {
+                    self.phase = CallPhase::Done;
+                    meter.release_scratch(self.bindings_receipt.take().unwrap());
+                    return Ok(Progress::Done(CallCompletion::Frame(PreparedCall {
+                        frame: Box::new(self.frame.take().unwrap()),
+                        created: std::mem::take(&mut self.created),
+                    })));
+                }
+                let contract =
+                    meter.function(self.target)?.parameter_contracts[self.parameter_index];
+                let Some(contract) = contract else {
+                    self.parameter_index += 1;
+                    return Ok(Progress::Continue);
+                };
+                let cell = self.frame.as_ref().unwrap().cells[self.parameter_index];
+                let value = meter
+                    .cell(cell)?
+                    .value
+                    .ok_or_else(|| Error::internal("parameter cell is uninitialized"))?;
+                self.contract_value = Some(value);
+                self.contract_check = Some(ContractCheckJob::new(value, contract));
+            }
+            CallPhase::HostRequest => {
+                if self.host_encoder.is_none() {
+                    let call_id = meter.next_host_call_id();
+                    self.host_call_id = Some(call_id);
+                    let callback_id = self.host_callback.unwrap();
+                    let name = match meter.function(self.target)?.granted_name {
+                        Some(name) => string_text(name, meter)?,
+                        None => "addon".to_owned(),
+                    };
+                    self.host_name = Some(name.clone());
+                    let mut encoder = ValueEncoder::new(&[
+                        Value::List(self.positionals),
+                        Value::Dict(self.keywords),
+                    ]);
+                    encoder.output.push(1);
+                    encoder.output.extend_from_slice(&call_id.to_le_bytes());
+                    encoder.output.extend_from_slice(&callback_id.to_le_bytes());
+                    write_text(&mut encoder.output, &name);
+                    self.host_encoder = Some(encoder);
+                }
+                if self.host_encoder.as_mut().unwrap().step(meter)? {
+                    self.phase = CallPhase::HostResponse;
+                    meter.release_scratch(self.bindings_receipt.take().unwrap());
+                }
+            }
+            CallPhase::HostResponse => {
+                if let Some(error) = self.host_error.take() {
+                    self.phase = CallPhase::Done;
+                    return Err(error);
+                }
+                let Some(decoder) = &mut self.host_decoder else {
+                    return Ok(Progress::Continue);
+                };
+                if decoder.step(meter)? {
+                    let decoder = self.host_decoder.take().unwrap();
+                    let (value, created) = decoder.finish(meter)?;
+                    self.created.extend(created);
+                    self.phase = CallPhase::Done;
+                    return Ok(Progress::Done(CallCompletion::Value {
+                        value,
+                        created: std::mem::take(&mut self.created),
+                    }));
+                }
+            }
+            CallPhase::NativeRequest | CallPhase::Done => unreachable!(),
+        }
+        Ok(Progress::Continue)
+    }
+
+    pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(job) = self.append.take() {
+            job.abort(meter)?;
+        }
+        if let Some(job) = self.expansion.take() {
+            job.abort(meter)?;
+        }
+        if let Some(job) = self.contract_check.take() {
+            job.abort(meter);
+        }
+        if let Some(decoder) = self.host_decoder.take() {
+            decoder.abort(meter)?;
+        }
+        if let Some(call) = self.native_call.take() {
+            call.abort(meter)?;
+        }
+        if let Some(receipt) = self.bindings_receipt {
+            meter.release_scratch(receipt);
+        }
+        if let Some(frame) = self.frame {
+            frame.abort(meter)?;
+        }
+        for handle in self.created.drain(..) {
+            meter.release(handle)?;
+        }
+        Ok(())
+    }
+}
+
+impl Trace for FunctionCallJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.target.trace_handles(visitor);
+        self.positionals.trace_handles(visitor);
+        self.keywords.trace_handles(visitor);
+        self.varargs.trace_handles(visitor);
+        self.kwargs.trace_handles(visitor);
+        for handle in &self.created {
+            handle.trace_handles(visitor);
+        }
+        for value in self.bindings.iter().flatten() {
+            value.trace_handles(visitor);
+        }
+        self.expansion.trace_handles(visitor);
+        self.pending_expanded.trace_handles(visitor);
+        self.contract_value.trace_handles(visitor);
+        self.direct_argument.trace_handles(visitor);
+        self.contract_check.trace_handles(visitor);
+        self.record.trace_handles(visitor);
+        self.append.trace_handles(visitor);
+        self.write.trace_handles(visitor);
+        self.frame.trace_handles(visitor);
+        self.host_encoder.trace_handles(visitor);
+        self.host_decoder.trace_handles(visitor);
+        self.native_call.trace_handles(visitor);
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct FrameReturnJob {
+    frame: Frame,
+    payload: ReturnPayload,
+    contract_check: Option<ContractCheckJob>,
+    iterator_index: usize,
+}
+
+impl FrameReturnJob {
+    pub(crate) fn new(frame: Frame, payload: ReturnPayload) -> Self {
+        let contract_check = frame.return_contract.map(|contract| {
+            let value = match payload {
+                ReturnPayload::Value(value) => value,
+                ReturnPayload::Vacuum => Value::None,
+            };
+            ContractCheckJob::new(value, contract)
+        });
+        Self {
+            frame,
+            payload,
+            contract_check,
+            iterator_index: 0,
+        }
+    }
+
+    pub(crate) fn discard(frame: Frame) -> Self {
+        Self {
+            frame,
+            payload: ReturnPayload::Vacuum,
+            contract_check: None,
+            iterator_index: 0,
+        }
+    }
+
+    pub(crate) fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    pub(crate) fn continuation(&self) -> CallContinuation {
+        self.frame
+            .continuation
+            .expect("function frame continuation is missing")
+    }
+
+    pub(crate) fn step_with(
+        &mut self,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<ReturnPayload>, Error> {
+        let id = self.frame.code.home();
+        if id == program.identity() {
+            return self.step_with_resolved(program, meter);
+        }
+        if let Some(home) = context.get(id) {
+            return self.step_with_resolved(home, meter);
+        }
+        let home = meter.take_program(id)?;
+        let result = self.step_with_resolved(&home, meter);
+        meter.restore_program(home);
+        result
+    }
+
+    fn step_with_resolved(
+        &mut self,
+        program: &CompiledProgram,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<ReturnPayload>, Error> {
+        if let Some(job) = &mut self.contract_check {
+            match job.step(meter)? {
+                Progress::Continue => return Ok(Progress::Continue),
+                Progress::Done(false) => {
+                    let FrameCode::Function { home, definition } = self.frame.code else {
+                        return Err(Error::internal(
+                            "return contract is attached to a root frame",
+                        ));
+                    };
+                    if program.identity() != home {
+                        return Err(Error::internal("function home program is unavailable"));
+                    }
+                    let definition = program.function_definition(definition)?;
+                    let contract = self.frame.return_contract.unwrap();
+                    let call_name = if self.frame.foreign {
+                        match self.frame.display_name {
+                            Some(name) => string_text(name, meter)?,
+                            None => "function".to_owned(),
+                        }
+                    } else {
+                        definition.name.clone()
+                    };
+                    let label = if self.frame.foreign {
+                        None
+                    } else {
+                        program.diagnostic_name(definition.return_label)
+                    };
+                    let value = match self.payload {
+                        ReturnPayload::Value(value) => value,
+                        ReturnPayload::Vacuum => Value::None,
+                    };
+                    return Err(contract_violation(
+                        &format!("return value of {call_name}"),
+                        contract,
+                        label,
+                        value,
+                        meter,
+                    )?);
+                }
+                Progress::Done(true) => {
+                    self.contract_check = None;
+                    return Ok(Progress::Continue);
+                }
+            }
+        }
+        if self.iterator_index < self.frame.iterators.len() {
+            meter.work(1)?;
+            let job = self.frame.iterators[self.iterator_index].take();
+            self.iterator_index += 1;
+            if let Some(job) = job {
+                job.abort(meter)?;
+            }
+            return Ok(Progress::Continue);
+        }
+        if !self.frame.registers.is_empty() {
+            meter.work(1)?;
+            self.frame.registers.pop();
+            return Ok(Progress::Continue);
+        }
+        if !self.frame.receipts.is_empty() {
+            meter.work(1)?;
+            let receipt = self
+                .frame
+                .receipts
+                .pop()
+                .ok_or_else(|| Error::internal("frame receipt disappeared during return"))?;
+            meter.release_scratch(receipt);
+            return Ok(Progress::Continue);
+        }
+        Ok(Progress::Done(self.payload))
+    }
+
+    pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(job) = self.contract_check.take() {
+            job.abort(meter);
+        }
+        self.frame.abort(meter)
+    }
+}
+
+impl Trace for FrameReturnJob {
+    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        for job in self.frame.iterators.iter().flatten() {
+            job.trace_handles(visitor);
+        }
+        self.payload.trace_handles(visitor);
+        self.contract_check.trace_handles(visitor);
+        self.frame.finally_exit.trace_handles(visitor);
+    }
+}

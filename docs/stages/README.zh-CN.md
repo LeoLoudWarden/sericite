@@ -59,7 +59,7 @@ python -m unittest discover -s tests   # 运行该阶段的测试套件
 
 每个 tag 上的代码都是当时完整可运行的状态，测试套件在当时全部通过。想对比两个阶段的变化，用 `git diff stage-1 stage-2`。
 
-注意：`stage-1` 到 `stage-6` 的快照保持当时的扁平布局（`mica/` 在仓库根目录）；0.1.0 的发布打磨提交将代码迁移到了 `src/mica/`，0.2.0 更名后为 `src/sericite/`。文章中的文件路径（如 `mica/engine.py`）对应各 stage 的快照，在 `main` 上请对应到 `src/sericite/engine.py`。
+注意：`stage-1` 到 `stage-6` 的快照保持当时的扁平布局（`mica/` 在仓库根目录）；0.1.0 的发布打磨提交将代码迁移到了 `src/mica/`，0.2.0 更名后为 `src/sericite/`。文章中的文件路径（如 `mica/engine.py`）对应 0.1.0–0.23.x 的 Python 参考实现；0.24 起实现改为 `crates/sericite-core/` 的 Rust 核心，旧路径不再存在。
 
 ## 写给想动手复刻的人
 

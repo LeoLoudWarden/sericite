@@ -7,12 +7,11 @@ import os
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from itertools import count
 from pathlib import Path
 from urllib.parse import urlparse
-
-import requests
-from dotenv import load_dotenv
 
 from sericite import SericiteError, SericiteLimits
 
@@ -66,7 +65,7 @@ def _log_json(label: str, payload) -> None:
         )
 
 
-def _post_with_wait_log(call_id: int, **kwargs):
+def _post_with_wait_log(call_id: int, *, url: str, payload: dict, api_key: str) -> dict:
     stopped = threading.Event()
 
     def report_wait():
@@ -81,7 +80,17 @@ def _post_with_wait_log(call_id: int, **kwargs):
     waiter = threading.Thread(target=report_wait, daemon=True)
     waiter.start()
     try:
-        return requests.post(**kwargs)
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=90) as response:
+            return json.loads(response.read().decode("utf-8"))
     finally:
         stopped.set()
         waiter.join()
@@ -120,29 +129,26 @@ def make_llm_chat(api_url: str, api_key: str, model: str):
             body["tools"] = payload["tools"]
         call_id = next(call_ids)
         _log_line(
-            f"call #{call_id} request: model={model}, "
-            f"messages={len(messages)}, tools={len(body.get('tools', []))}"
+            f"call #{call_id} request: model={model}, messages={len(messages)}, tools={len(body.get('tools', []))}"
         )
         _log_json(f"call #{call_id} request", body)
         started = time.monotonic()
-        resp = None
+        data = None
         for attempt in range(3):
             try:
-                resp = _post_with_wait_log(
-                    call_id,
-                    url=api_url,
-                    json=body,
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    timeout=90,
+                data = _post_with_wait_log(
+                    call_id, url=api_url, payload=body, api_key=api_key
                 )
                 break
-            except (
-                requests.exceptions.ReadTimeout,
-                requests.exceptions.ConnectionError,
-            ) as exc:
+            except (TimeoutError, urllib.error.URLError) as exc:
+                if isinstance(exc, urllib.error.HTTPError):
+                    detail = exc.read().decode("utf-8", errors="replace")[:500]
+                    _log_warning(f"HTTP {exc.code}: {detail}")
+                    raise SericiteError(
+                        f"llm_chat: HTTP {exc.code}", kind="runtime_error"
+                    ) from None
                 _log_warning(
-                    f"call #{call_id} network error: {type(exc).__name__} "
-                    f"(attempt {attempt + 1}/3)"
+                    f"call #{call_id} network error: {type(exc).__name__} (attempt {attempt + 1}/3)"
                 )
                 _log_json(
                     f"call #{call_id} network error",
@@ -150,44 +156,28 @@ def make_llm_chat(api_url: str, api_key: str, model: str):
                 )
                 if attempt == 2:
                     raise SericiteError(
-                        "llm_chat: network failure after retries",
-                        kind="runtime_error",
+                        "llm_chat: network failure after retries", kind="runtime_error"
                     ) from None
         elapsed = time.monotonic() - started
         _log_json(
             f"call #{call_id} response metadata",
-            {
-                "http_status": resp.status_code,
-                "elapsed_seconds": round(elapsed, 3),
-            },
+            {"http_status": 200, "elapsed_seconds": round(elapsed, 3)},
         )
-        try:
-            resp.raise_for_status()
-        except requests.exceptions.HTTPError:
-            _log_warning(f"HTTP {resp.status_code}: {resp.text[:500]}")
-            raise SericiteError(
-                f"llm_chat: HTTP {resp.status_code}", kind="runtime_error"
-            ) from None
-        data = resp.json()
         _log_json(f"call #{call_id} response body", data)
         raw_message = data["choices"][0]["message"]
         calls = []
         for raw_call in raw_message.get("tool_calls") or []:
-            fn = raw_call["function"]
+            function = raw_call["function"]
             try:
-                args = json.loads(fn.get("arguments") or "{}")
+                args = json.loads(function.get("arguments") or "{}")
             except ValueError:
                 args = {}
-            calls.append({"id": raw_call["id"], "name": fn["name"], "args": args})
+            calls.append({"id": raw_call["id"], "name": function["name"], "args": args})
         content = raw_message.get("content") or ""
         _log_line(
-            f"call #{call_id} response: HTTP {resp.status_code}, "
-            f"{elapsed:.3f}s, content={len(content)} chars, tool_calls={len(calls)}"
+            f"call #{call_id} response: HTTP 200, {elapsed:.3f}s, content={len(content)} chars, tool_calls={len(calls)}"
         )
-        assistant_message = {
-            "role": "assistant",
-            "content": content,
-        }
+        assistant_message = {"role": "assistant", "content": content}
         if calls:
             assistant_message["tool_calls"] = calls
         return {
@@ -202,25 +192,31 @@ def make_llm_chat(api_url: str, api_key: str, model: str):
 def make_http_get():
     def http_get(url):
         try:
-            resp = requests.get(str(url), timeout=60)
-        except requests.exceptions.RequestException:
+            with urllib.request.urlopen(str(url), timeout=60) as response:
+                return response.read(MAX_FETCH_CHARS).decode("utf-8")
+        except (OSError, UnicodeError, urllib.error.URLError):
             raise SericiteError(
                 "http_get: network failure", kind="runtime_error"
             ) from None
-        try:
-            resp.raise_for_status()
-        except requests.exceptions.HTTPError:
-            _log_warning(f"http_get: HTTP {resp.status_code}: {url}")
-            raise SericiteError(
-                f"http_get: HTTP {resp.status_code}", kind="runtime_error"
-            ) from None
-        return resp.text[:MAX_FETCH_CHARS]
 
     return http_get
 
 
 def get_max_rounds():
     return MAX_ROUNDS
+
+
+def load_dotenv(path) -> None:
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        os.environ.setdefault(name.strip(), value.strip().strip("'\""))
 
 
 def configure():
@@ -230,8 +226,7 @@ def configure():
     model = os.environ.get("API_MODEL")
     if not (api_url and api_key and model):
         raise RuntimeError(
-            "API_URL, API_KEY, and API_MODEL are required; "
-            "set them in demos/root-agent/.env or the environment"
+            "API_URL, API_KEY, and API_MODEL are required; set them in demos/root-agent/.env or the environment"
         )
     manual_files = {
         f"/workspace{DOC_VFS_DIR}/{path.relative_to(DOC_SOURCE_DIR).as_posix()}": path.read_text(
@@ -240,7 +235,7 @@ def configure():
         for path in sorted(DOC_SOURCE_DIR.rglob("*.zh-CN.md"))
     }
     return {
-        "limits": SericiteLimits(max_instructions=100_000_000),
+        "limits": SericiteLimits(max_work=100_000_000),
         "addons": {
             "llm_chat": make_llm_chat(_normalize_api_url(api_url), api_key, model),
             "http_get": make_http_get(),

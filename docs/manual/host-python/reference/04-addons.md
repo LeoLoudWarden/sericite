@@ -62,11 +62,15 @@ Violating the data or copy contract uses the catchable `addon_error`.
 | Raises an ordinary `Exception` outside the contract | The current VM terminates with an uncatchable `host_error`; the host receives `SericiteError` |
 | Raises other `BaseException` such as `KeyboardInterrupt` or `SystemExit` | Passes through the driving call unchanged, handed back to the host |
 
-A contract kind should come from an actual error name in the [script error registry](../../scripting/reference/05-errors.md#catchable-kinds). `file_error` and `lookup_error` are compile-time filter groups, not actual kinds an addon callback should raise. `host_error` and `internal_error` describe governance or implementation failures and should not be used as normal business return values.
+A contract kind should come from an actual error name in the [script error registry](../../scripting/reference/05-errors.md#catchable-kinds). `file_error` and `lookup_error` are compile-time filter groups, not actual kinds an addon callback should raise. `compile_resource_exhausted`, `host_error`, and `internal_error` are not accepted as contract kinds a callback may raise; raising them or any other invalid kind is handled as `host_error`. `host_error` and `internal_error` describe governance or implementation failures and should not be used as normal business return values.
 
 An ordinary contract error can be caught by the script, so its `message` is the host's own responsibility to keep free of secrets. If the failure should let the script recover, do not use `resource_exhausted`; use `runtime_error`, `addon_error`, or another ordinary kind that matches the actual semantics.
 
 A host exception outside the contract does not pass the original exception text or traceback to the script. The safe `host_error` message contains the addon name and the host exception type name, but not the original exception message. The script cannot catch it through a specific filter, `except ...`, or a bare `except`.
+
+### Suspension and resumption
+
+Before a host callback runs, the VM is in `waiting_host_call`. After the Python host completes the callback and returns a response, the VM resumes from the original continuation without repeating argument collection or entry charges. A `BaseException` raised by the callback passes through the driving call back to the host; the VM may remain in `waiting_host_call`, and the host can explicitly `dispose()` the session. The callback's own CPU, memory, blocking, and external side effects belong to the host and are not governed by VM quotas.
 
 ### Reentrancy
 
@@ -78,17 +82,19 @@ Observation callbacks use stricter, independent reentrancy rules; see the [obser
 
 A root's `input_provider` and `output_writer` are also trusted host code, but they are not functions imported through `__addon__`.
 
-- An input provider signals a temporary input wait with `None`, `EOFError`, or `StopIteration`; a permanent close should raise `SericiteError(kind="input_error")`.
+- An input provider uses `None`, `EOFError`, or `StopIteration` to report a temporary wait for input. Once the input source has closed permanently, you can raise `SericiteError(kind="input_error")` so the script handles the error at the triggering `input()`.
 - A provider must return a string or `None`, and a writer must synchronously accept one string.
-- A provider returning any other type, a writer raising an untranslated ordinary `Exception`, and similar unexpected failures are currently converted by the unified execution path into an uncatchable `internal_error`; they are not the addon callback's `host_error`.
-- The host should catch and translate its own expected errors rather than relying on unexpected exceptions to pass diagnostics to the script.
+- Unexpected failures such as a provider returning another type or a writer raising an untranslated ordinary `Exception` become uncatchable `internal_error` on the unified execution path; they are not addon-callback `host_error` failures.
+- A `SericiteError` raised by a provider or writer enters the script exception path of the triggering `input()` or `print()`, preserving its kind and message.
+- The host should catch and translate expected errors itself rather than relying on unexpected exceptions to convey diagnostics to the script.
+- Callbacks must not re-enter the same VM's driving methods.
 - A writer failure happens on the `print()` path that triggered it; output and output events already committed are not retracted.
 
 For creation parameters, see the [engine reference](01-engine-and-limits.md#input-and-output); for usage, see [execution sessions and virtual IO](../guides/02-sessions-and-io.md).
 
 ## Cost and trust responsibility
 
-The CPU, memory, blocking, and external side effects inside a host callback are not governed by the engine's instruction quota. The engine is responsible for the cost of call dispatch, argument and return-value copying, and engine-side result construction.
+The CPU, memory, blocking, and external side effects inside a host callback are not governed by VM quotas. The engine is responsible for the cost of call dispatch, argument and return-value copying, and engine-side result construction.
 
 Granting an addon is therefore an explicit promise of trust. The capability implementer should, on their own:
 

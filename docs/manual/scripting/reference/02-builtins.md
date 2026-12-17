@@ -36,9 +36,9 @@ With no values, only `end` is output. `sep=""` or `end=""` means no separator or
 
 Every call produces one complete chunk of output, including the separator and trailing text; it all counts toward the output quota. Output may first be forwarded through the VM's configured writer; see [VM output](06-vm.md#output-forwarding-and-buffering).
 
-A finite output quota is measured in UTF-8 bytes. Text containing lone surrogates or other content that cannot be encoded as UTF-8 raises `conversion_error`; that output chunk is not committed.
+A finite output quota is measured in UTF-8 bytes. Any content that cannot be UTF-8 encoded raises `conversion_error`, and that output chunk is not committed. Invalid scalar values are rejected earlier during compilation or conversion.
 
-Containers use safe recursive rendering; cyclic or repeated structures use placeholders and are not expanded infinitely.
+Containers use safe recursive rendering. Only cycles along the current ancestor chain use placeholders; acyclic shared values are expanded independently at each position.
 
 ## `len`
 
@@ -60,8 +60,10 @@ Converts an `int`, `float`, `bool`, or `str` to an integer. `int()` returns `0`.
 - Integers pass through unchanged, still subject to the integer bit-width quota.
 - Booleans become `1` or `0`.
 - Floats truncate toward zero; NaN and infinities cannot be converted and raise `conversion_error`.
-- Strings ignore surrounding whitespace and parse as a signed decimal integer; invalid text raises `conversion_error`.
+- Strings ignore surrounding whitespace and parse as signed decimal integers. Underscores and other extra forms are rejected with `conversion_error`, like other invalid text.
 - Other types raise `type_error`.
+
+Decimal parsing and rendering use Sericite's own implementation and do not read host integer-conversion thresholds; the result is bounded by the current `max_integer_bits`.
 
 Allowing booleans to be converted here does not mean booleans can take part in ordinary arithmetic.
 
@@ -74,7 +76,7 @@ float(value) -> float
 
 Converts an `int`, `float`, `bool`, or `str` to a float. `float()` returns `0.0`.
 
-Strings ignore surrounding whitespace and accept ordinary decimal float spellings as well as implementation-supported special float texts such as `nan` and `inf`. Invalid text raises `conversion_error`; other types raise `type_error`.
+Strings ignore surrounding whitespace and accept ordinary decimal float spellings as well as the special float texts defined by the language, including `nan` and `inf`. Invalid text raises `conversion_error`; other types raise `type_error`.
 
 ## `str`
 
@@ -83,9 +85,9 @@ str() -> str
 str(value) -> str
 ```
 
-Returns the value's string representation. Strings return themselves; other scalars, containers, records, schemas, functions, modules, and handles use Sericite's safe rendering rules. `str()` returns the empty string.
+Returns the value's string representation. Strings return themselves; other scalars, containers, records, schemas, functions, modules, and handles use Sericite's safe rendering rules. `str()` with no arguments returns the empty string.
 
-Containers are rendered recursively, and string elements are quoted inside containers. The rendered result is subject to `max_string_bytes`, and exceeding it may raise `resource_exhausted`.
+Containers are rendered recursively, and string elements are quoted inside containers. The rendered result is subject to `max_text_codepoints`, and exceeding it may raise `resource_exhausted`.
 
 ## `bool`
 
@@ -122,7 +124,7 @@ Generates values by Python `range`'s integer-interval rules, but returns a list 
 | `stop` | none | the ending value, excluded from the result |
 | `step` | `1` | the step, which can be negative |
 
-All three parameters must be strictly `int`; booleans are not accepted. A parameter count other than 1 to 3 raises `arity_error`; a type error raises `type_error`; a zero step also raises `type_error`. The result length is subject to `max_list_size`.
+All three parameters must be strictly `int`; booleans are not accepted. A parameter count other than 1 to 3 raises `arity_error`; a type error raises `type_error`; a zero step also raises `type_error`. The result length is subject to `max_sequence_length`.
 
 ```python
 print(range(4))

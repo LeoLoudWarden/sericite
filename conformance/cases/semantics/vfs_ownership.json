@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "detached_vfs_supports_all_file_methods_and_keywords",
+      "source": "fs = VFS()\nfs.make_dir(path='/tree/empty')\nfs.write_file(path='/tree/file.txt', text='a')\nfs.copy_file(source_path='/tree/file.txt', destination_path='/tree/copy.txt')\nfs.rename_file(old_path='/tree/copy.txt', new_path='/tree/renamed.txt')\nfs.copy_dir(source_path='/tree', destination_path='/copy')\nfs.rename_dir(old_path='/copy', new_path='/moved')\nprint(fs.list_dir(path='/moved'))\nprint(fs.read_file(path='/moved/renamed.txt'))\nprint(fs.path_exists(path='/moved/empty'))\nfs.delete_file(path='/moved/renamed.txt')\nfs.delete_dir(path='/moved')\nprint(fs.list_dir(path='/'))\nvm = VM(source=\"write_file('/result.txt', read_file('/tree/file.txt') + '!')\", fs=fs)\nvm.run()\nreturned = vm.take_fs()\nprint(returned.read_file(path='/result.txt'))\n",
+      "expected": {"state": "done", "stdout": "['empty', 'file.txt', 'renamed.txt']\na\nTrue\n['tree']\na!\n"}
+    },
+    {
+      "name": "successful_vfs_transfer_consumes_every_old_alias",
+      "source": "fs = VFS()\nalias = fs\nfs.write_file('/value.txt', 'kept')\nvm = VM('x = 1', fs=fs)\nfor handle in [fs, alias]:\n    try:\n        handle.read_file('/value.txt')\n    except runtime_error:\n        print('consumed')\nvm.run()\nreturned = vm.take_fs()\nvm.dispose()\nprint(returned.read_file('/value.txt'))\nprint(returned == fs)\n",
+      "expected": {"state": "done", "stdout": "consumed\nconsumed\nkept\nFalse\n"}
+    },
+    {
+      "name": "failed_vm_creation_does_not_consume_detached_vfs",
+      "source": "fs = VFS()\nfs.write_file('/bad.sericite', '(')\nfor entry in ['/bad.sericite', '/missing.sericite']:\n    try:\n        VM(entry_file=entry, fs=fs)\n    except syntax_error:\n        print('syntax')\n    except file_not_found:\n        print('missing')\ntry:\n    VM('(', fs=fs)\nexcept syntax_error:\n    print('source syntax')\nprint(fs.read_file('/bad.sericite'))\nfs.write_file('/good.sericite', \"print('ok')\")\nvm = VM(entry_file='/good.sericite', fs=fs)\nprint(vm.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "syntax\nmissing\nsource syntax\n(\nok\n"}
+    },
+    {
+      "name": "take_fs_requires_terminal_state_and_preserves_failure_ownership",
+      "source": "vm = VM('input()')\ntry:\n    vm.take_fs()\nexcept runtime_error:\n    print('ready')\nvm.run()\ntry:\n    vm.take_fs()\nexcept runtime_error:\n    print('waiting')\nvm.terminate()\nfs = vm.take_fs()\ntry:\n    vm.take_fs()\nexcept runtime_error:\n    print('taken')\nvm.dispose()\nfs.write_file('/alive', 'yes')\nprint(fs.read_file('/alive'))\n",
+      "expected": {"state": "done", "stdout": "ready\nwaiting\ntaken\nyes\n"}
+    },
+    {
+      "name": "vfs_and_vm_validate_closed_arguments_without_consuming",
+      "source": "fs = VFS()\ntry:\n    fs.write_file(path='/a', text='x', unknown=1)\nexcept type_error:\n    print('unknown')\ntry:\n    fs.read_file()\nexcept type_error:\n    print('missing')\ntry:\n    fs.read_file('/a', '/extra')\nexcept type_error:\n    print('extra')\ntry:\n    VM(entry_file='/main.sericite')\nexcept type_error:\n    print('entry fs')\ntry:\n    VM('x = 1', fs=1)\nexcept type_error:\n    print('fs type')\ntry:\n    VM()\nexcept type_error:\n    print('source missing')\nfs.write_file('/valid', 'yes')\nprint(fs.read_file('/valid'))\n",
+      "expected": {"state": "done", "stdout": "unknown\nmissing\nextra\nentry fs\nfs type\nsource missing\nyes\n"}
+    },
+    {
+      "name": "vfs_values_have_handle_identity_truthiness_and_stable_rendering",
+      "source": "fs = VFS()\nalias = fs\nother = VFS()\nprint(fs == alias)\nprint(fs == other)\nprint(bool(fs))\nprint(fs)\nprint(repr(fs))\n",
+      "expected": {"state": "done", "stdout": "True\nFalse\nTrue\n<VFS>\n<VFS>\n"}
+    }
+  ]
+}

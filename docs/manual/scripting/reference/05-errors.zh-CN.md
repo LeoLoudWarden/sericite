@@ -84,6 +84,7 @@ raise
 |---|---|
 | `runtime_error` | 一般运行失败、无效生命周期或对象状态操作 |
 | `syntax_error` | 源码编码、解析、语言白名单或静态过滤器校验失败 |
+| `compile_resource_exhausted` | 本次局部编译会话的工作量、堆、源码规模或发射指令等配额耗尽 |
 | `type_error` | 运算、调用、转换或 API 参数类型不受支持 |
 | `name_error` | 当前词法作用域中名字未定义 |
 | `arity_error` | 用户函数实参数量、重复绑定或未知关键字错误 |
@@ -98,12 +99,14 @@ raise
 | `attribute_error` | 模块、record、VM、VFS 或容器的成员不存在或不可访问 |
 | `contract_error` | record 构造、字段写入、注解或 `wrap()` 契约失败 |
 | `file_not_found` | 文件或目录源不存在 |
-| `file_exists` | 不覆盖操作的目标已存在，或 `make_dir()` 目标已存在 |
+| `file_exists` | 不覆盖操作的目标已存在（文件操作的目标为目录时报 `is_directory`），或 `make_dir()` 目标已存在 |
 | `is_directory` | 文件操作遇到目录 |
 | `not_directory` | 目录操作遇到文件，或中间路径段是文件 |
-| `file_limit_error` | 文件数、单文件大小或文件存储约束拒绝变更 |
+| `file_limit_error` | 文件内建的文件数、单文件大小或文件存储约束拒绝变更 |
 | `addon_error` | addon 的数据边界或值复制契约被违反 |
 | `resource_exhausted` | 指令、内存、输出、调用帧、规模、VM 数量或深度等资源耗尽 |
+
+`compile_resource_exhausted` 只表示局部编译会话耗尽，与运行账户的 `resource_exhausted` 不同；控制方可以创建或驱动子程序时处理它，但不因此增加自己的运行配额。
 
 `file_limit_error` 是普通可恢复错误。处理后可以收缩文件世界并重试，不会仅因该错误终止会话。
 

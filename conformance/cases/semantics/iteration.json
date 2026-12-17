@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "iteration_list_tuple_string_and_dict",
+      "source": "for item in [1, 2]:\n    print(item)\nfor item in (3, 4):\n    print(item)\nfor item in 'A绢🙂':\n    print(item)\nfor key in {'x': 1, 'y': 2}:\n    print(key)\n",
+      "expected": {"state": "done", "stdout": "1\n2\n3\n4\nA\n绢\n🙂\nx\ny\n"}
+    },
+    {
+      "name": "iteration_else_continue_and_break",
+      "source": "for item in []:\n    print(item)\nelse:\n    print(10)\nfor item in [1, 2, 3, 4]:\n    if item == 2:\n        continue\n    if item == 4:\n        break\n    print(item)\nelse:\n    print(99)\n",
+      "expected": {"state": "done", "stdout": "10\n1\n3\n"}
+    },
+    {
+      "name": "iteration_list_live_view_and_dict_key_snapshot",
+      "source": "items = [1, 2]\nfor item in items:\n    print(item)\n    if item == 1:\n        items[1] = 9\ndata = {'a': 1}\nfor key in data:\n    print(key)\n    data['b'] = 2\nprint(len(data))\n",
+      "expected": {"state": "done", "stdout": "1\n9\na\n2\n"}
+    },
+    {
+      "name": "iteration_nested_loop_reentry_resets_cursor",
+      "source": "for outer in [1, 2]:\n    for key in {'a': 1, 'b': 2}:\n        print(key)\n    print(outer)\n",
+      "expected": {"state": "done", "stdout": "a\nb\n1\na\nb\n2\n"}
+    },
+    {
+      "name": "iteration_nested_fixed_length_targets",
+      "source": "a, (b, c) = (1, (2, 3))\nprint(a)\nprint(b)\nprint(c)\nfor x, (y, z) in [(4, (5, 6)), (7, (8, 9))]:\n    print(x)\n    print(y)\n    print(z)\n",
+      "expected": {"state": "done", "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n"}
+    },
+    {
+      "name": "iteration_singleton_string_and_dict_unpacking",
+      "source": "(a,) = [1]\nb, = (2,)\nc, d = '绢🙂'\ne, f = {'x': 1, 'y': 2}\nprint(a)\nprint(b)\nprint(c)\nprint(d)\nprint(e)\nprint(f)\n",
+      "expected": {"state": "done", "stdout": "1\n2\n绢\n🙂\nx\ny\n"}
+    },
+    {
+      "name": "iteration_unpack_not_enough_values",
+      "source": "a, b = [1]\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "value_error"}
+    },
+    {
+      "name": "iteration_unpack_too_many_values",
+      "source": "a, b = [1, 2, 3]\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "value_error"}
+    },
+    {
+      "name": "iteration_non_iterable_is_type_error",
+      "source": "for item in 1:\n    print(item)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    }
+  ]
+}

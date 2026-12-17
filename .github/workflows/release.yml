@@ -1,4 +1,4 @@
-name: release
+name: Release
 
 on:
   push:
@@ -12,18 +12,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: rustup show
       - uses: astral-sh/setup-uv@v6
-      - name: Verify release metadata
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          pkg="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/sericite/__init__.py)"
-          fail() { echo "::error::$*"; exit 1; }
-          [ -n "$pkg" ] || fail "could not read __version__ from src/sericite/__init__.py"
-          [ "$tag" = "$pkg" ] || fail "tag v$tag does not match __version__ $pkg"
-          grep -q "^## \[$pkg\]" CHANGELOG.md || fail "CHANGELOG.md has no [$pkg] section"
-          minor="${pkg%.*}.x"
-          grep -q "| $minor |" SECURITY.md || fail "SECURITY.md has no $minor row"
-      - run: uv build
+        with:
+          python-version: "3.13"
+      - run: cargo test --workspace --locked
+      - run: uv run --project docs/site --locked mkdocs build -f docs/site/mkdocs.yml --strict
+      - run: uv build --clear
+      - run: uvx twine check dist/*
+      - run: python scripts/check_distribution.py
+      - run: python scripts/check_release.py
+      - run: uv venv .package-test
+      - run: uv pip install --python .package-test/bin/python dist/*.whl
+      - run: .package-test/bin/python tests/python/smoke.py
+      - run: CARGO=/nonexistent uv pip install --python .package-test/bin/python --reinstall dist/*.tar.gz
+      - run: .package-test/bin/python tests/python/smoke.py
       - uses: actions/upload-artifact@v4
         with:
           name: dist

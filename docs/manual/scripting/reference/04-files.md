@@ -1,8 +1,8 @@
 # Files and directories
 
-All file contents are `str`; reads and writes are Unicode text, with no binary interface. Scripts cannot access the real disk through these functions.
+All file contents are `str`; reads and writes are Unicode text, with no binary interface.
 
-A detached VFS handle provides the same-named methods with the same path, return, and error contracts as this document; for ownership rules, see [VFS](07-vfs.md).
+The functions below operate on the current program's workspace.
 
 ## Paths
 
@@ -80,11 +80,12 @@ Renames or moves a file and implicitly creates missing target parent directories
 
 - Source does not exist: `file_not_found`.
 - Source is a directory: `is_directory`.
-- Target already exists, whether file or directory: `file_exists`, no overwrite.
+- Target already exists as a file: `file_exists`, no overwrite.
+- Target is a directory: `is_directory`.
 - A target intermediate path segment is a file: `not_directory`.
 - After normalization the source and target are the same: the target already exists, so `file_exists` is raised.
 
-Renaming does not increase the file count, but path and directory metadata growth may still be subject to the file storage quota.
+Renaming does not increase the file count, but growth in path and directory metadata may still fail the file built-in's total-storage check.
 
 ## `copy_file`
 
@@ -159,6 +160,8 @@ Returns `True` when the file or directory exists, otherwise `False`. The root al
 
 ## File limits and error recovery
 
-A program's file operations are constrained by `max_fs_files`, `max_fs_file_bytes`, and `max_fs_storage_bytes`; see [VM limits](06-vm.md#limits). When these constraints refuse a change, they produce `file_limit_error`.
+File changes may be constrained by file count, per-file size, and total storage. A refused change raises `file_limit_error`.
+
+`file_limit_error` is an ordinary catchable error; the program can shrink its files and retry.
 
 If several kinds of file failures are handled the same way, use the fixed filter `except file_error`; its members are in the [errors reference](05-errors.md#fixed-filter-groups).

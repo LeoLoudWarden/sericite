@@ -3,7 +3,7 @@ import runpy
 import sys
 from pathlib import Path
 
-from ..engine import SericiteLimits
+from .._limits import SericiteLimits
 from ._sources import _CombinedSource
 
 
@@ -56,8 +56,7 @@ def _resolve_addons_path(
         candidate.resolve().relative_to(root)
     except ValueError as exc:
         raise _CliError(
-            f"automatic addons '{candidate}' resolve outside the project root; "
-            "use --addons to select an external file explicitly"
+            f"automatic addons '{candidate}' resolve outside the project root; use --addons to select an external file explicitly"
         ) from exc
     return str(candidate)
 

@@ -2,16 +2,14 @@ name: Documentation
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
     paths:
-      - "docs/manual/**"
-      - "docs/site/**"
+      - "docs/**"
       - ".readthedocs.yaml"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
-      - "docs/manual/**"
-      - "docs/site/**"
+      - "docs/**"
       - ".readthedocs.yaml"
       - ".github/workflows/docs.yml"
 

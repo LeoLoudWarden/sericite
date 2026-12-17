@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "vfs_blank_root_and_normalized_missing_paths",
+      "source": "for path in ['', '/', '.', '../..', '/missing', 'a/b', '../../outside.txt']:\n    print(path_exists(path))\n",
+      "expected": {"state": "done", "stdout": "True\nTrue\nTrue\nTrue\nFalse\nFalse\nFalse\n"}
+    },
+    {
+      "name": "vfs_read_missing_and_directory_errors",
+      "source": "try:\n    read_file('/missing')\nexcept file_not_found:\n    print('missing')\ntry:\n    read_file('/')\nexcept is_directory:\n    print('directory')\n",
+      "expected": {"state": "done", "stdout": "missing\ndirectory\n"}
+    },
+    {
+      "name": "vfs_path_arguments_must_be_strings",
+      "source": "try:\n    read_file(1)\nexcept type_error:\n    print('read type')\ntry:\n    path_exists(None)\nexcept type_error:\n    print('exists type')\n",
+      "expected": {"state": "done", "stdout": "read type\nexists type\n"}
+    }
+  ]
+}

@@ -165,7 +165,7 @@ session ended · done
 
 语句级单步把函数调用作为一条语句执行；指令级单步可以进入函数内部（语义见[VM 参考](../../docs/manual/scripting/reference/06-vm.zh-CN.md)）。
 
-目标 VM 的指令配额为 20,000 条。长源码只显示当前位置附近的窗口，避免自调试时反复打印整份调试器源码。
+目标 VM 的工作量配额为 2,000,000，足够完成 D(D(P)) 自指链。长源码只显示当前位置附近的窗口，避免自调试时反复打印整份调试器源码。
 
 当前快照 API 不提供 opcode 名称或操作数，因此 `i` 展示每条内部指令执行后的源码位置和状态变化，不是反汇编。快照的完整字段与限制见[VM 参考](../../docs/manual/scripting/reference/06-vm.zh-CN.md)。
 
@@ -174,7 +174,7 @@ session ended · done
 - `debugger.sericite`：输入协议、目标 VFS、命令循环与 VM 生命周期。
 - `debugger_lib/display.sericite`：源码窗口、快照面板与 watchpoint 展示。
 - `debugger_lib/session.sericite`：watchpoint 状态和语句/指令驱动。
-- `tests/test_sericite_debugger.py`：真实 CLI 测试，包括完整的 D(D(P)) 链路。
+- `tests/python/test_demos.py`：真实 CLI 测试，包括 watchpoint 和完整的 D(D(P)) 链路。
 
 demo 不需要 Python addon 配置、宿主目标文件目录、网络、LLM 或第三方依赖。
 

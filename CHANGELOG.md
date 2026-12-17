@@ -7,6 +7,26 @@
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-17
+
+### Added
+- Rust 编写的自有编译器、寄存器 VM、值系统、增量 Job 和自管堆，编译为单个 WASM 构件，由 Python 宿主通过 `wasmtime` 加载。
+- 独立的编译配额 `CompileLimits` 与 `compile_resource_exhausted` 错误。
+- 单 root Python 宿主、宿主 VFS 句柄、输入输出回调、宿主 addon、断点、单步、快照和有界观察会话。
+- 宿主快照的错误帧在 `function`、`line` 外新增逻辑源码字段 `filename`，用于区分入口与 import 模块；脚本异常 record 和脚本内快照的帧仍只含 `function`、`line`。
+- 完整 CLI、交互式 REPL、多文件项目装载和可信 addon 配置。
+- 通用 wheel 与 sdist 均携带 WASM 构件，运行时不需要 Rust 工具链。
+
+### Changed
+- 执行引擎由 Python 参考实现改为 Rust/WASM 实现；源码仍编译为 Sericite 自有指令流执行，不经过宿主 `exec`/`eval`。
+- 资源配额改为工作量、存活堆、累计分配、对象数、工作区和编译配额等独立口径，旧 `SericiteLimits` 字段不逐字段兼容。
+- 语言语义调整：十进制解析与渲染不读取宿主整数转换阈值，整数输入采用封闭十进制语法；字符串限定为合法 Unicode 标量并封闭转义集合；标识符使用固定 Unicode 16.0.0 XID 规则且不做 NFKC 归一化；NaN 不能作为 dict 键；渲染只压缩祖先链循环；非整数浮点幂使用 Sericite 自有确定算法。
+- Python 宿主改为一个引擎只创建一个 root；`VMHandle` 补充 `waiting_host_call` 状态、`disposed`、`view()` 和上下文管理器。
+- `max_workspace_*` 收窄为脚本文件内建的单次变更检查；VFS 句柄方法、Python 宿主文件管理、`files=` 预置和 `fs=` 依附不再受这三项限制，VM 可以接管已有超限工作区，一般工作量与内存计量保持生效。三项配置由每台 VM 独立决定，不参与父子层级或调用链的继承收紧。
+
+### Fixed
+- 待投递的 GC 销毁事件改为最多保留 1024 条的有界队列；溢出时清空队列并故障关闭活跃观察会话，避免形成无界宿主事件历史。
+
 ## [0.23.1] - 2026-12-02
 
 ### Fixed

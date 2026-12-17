@@ -2,7 +2,7 @@ import errno
 import os
 import sys
 
-from ..errors import SericiteError
+from .._errors import SericiteError
 
 
 class _StdoutClosed(BaseException):

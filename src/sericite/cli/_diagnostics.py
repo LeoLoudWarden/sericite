@@ -1,76 +1,53 @@
-from ..errors import SericiteError
-from ._sources import _CombinedSource, _ReplSourceMap
+from .._errors import SericiteError
+from ._sources import _CombinedSource
 
 
 def _format_error(
     error: SericiteError,
     source: _CombinedSource,
     *,
+    snapshot: dict[str, object] | None = None,
     line_offset: int = 0,
-    source_map: dict[int, tuple[_CombinedSource, int]] | _ReplSourceMap | None = None,
 ) -> str:
-    def current_location(line: int | None) -> tuple[str, int | None]:
-        mapped_line = None if line is None else max(1, line - line_offset)
-        return source.location(mapped_line)
+    details = snapshot.get("error") if snapshot else None
+    if not isinstance(details, dict):
+        details = {}
+    kind = details.get("kind", error.kind)
+    message = details.get("message", error.message)
+    frames = details.get("frames", [])
+    if not isinstance(frames, list):
+        frames = []
 
     def location(
-        line: int | None, source_id: int | None, logical: str | None = None
+        frame: dict[str, object] | None, line: int | None
     ) -> tuple[str, int | None]:
-        if logical is not None and not logical.startswith("<sericite:"):
-            return logical, line
-        if source_map is None:
-            return current_location(line)
-        entry = source_map.get(source_id)
-        if entry is None:
-            return "<sericite>", None
-        mapped_source, offset = entry
-        mapped_line = None if line is None else max(1, line - offset)
-        return mapped_source.location(mapped_line)
+        filename = frame.get("filename") if frame else None
+        if isinstance(filename, str) and not filename.startswith("<sericite"):
+            return filename, line
+        mapped = None if line is None else max(1, line - line_offset)
+        return source.location(mapped)
 
-    root_source = error.filename in (None, "<sericite>", "<sericite:vm_0>")
-    frame_sources = error._frame_sources
-    frame_filenames = error._frame_filenames
-    if root_source:
-        if not error.frames and error._trace_vm_id is None:
-            filename, line = current_location(error.line)
-        else:
-            last = len(error.frames) - 1
-            source_id = (
-                frame_sources[-1]
-                if error.frames and len(frame_sources) == len(error.frames)
-                else None
-            )
-            logical = (
-                frame_filenames[last]
-                if last >= 0 and last < len(frame_filenames)
-                else None
-            )
-            filename, line = location(error.line, source_id, logical)
-        text = str(
-            SericiteError(
-                error.message,
-                kind=error.kind,
-                filename=filename,
-                line=line,
-                column=error.column,
-            )
-        )
+    last = frames[-1] if frames else None
+    if isinstance(error.filename, str) and not error.filename.startswith("<sericite"):
+        filename, line = error.filename, error.line
+    elif error.line is not None:
+        mapped = max(1, error.line - line_offset)
+        filename, line = source.location(mapped)
     else:
-        text = str(error)
-    if not error.frames:
-        return text
-    lines = [text, "Traceback (most recent call last):"]
-    for index, frame in enumerate(error.frames):
-        logical = frame_filenames[index] if index < len(frame_filenames) else None
-        if logical is not None and not logical.startswith("<sericite:"):
-            filename, line = logical, frame.line
-        elif root_source or logical == "<sericite:vm_0>":
-            source_id = frame_sources[index] if index < len(frame_sources) else None
-            filename, line = location(frame.line, source_id)
-        elif logical is not None:
-            filename, line = logical, frame.line
-        else:
-            filename, line = error.filename, frame.line
-        shown_line = "?" if line is None else line
-        lines.append(f'  File "{filename}", line {shown_line}, in {frame.function}')
+        filename, line = location(last, details.get("line"))
+    shown_line = "?" if line is None else line
+    shown_column = (
+        f":{error.column}" if line is not None and error.column is not None else ""
+    )
+    lines = [f"{filename}:{shown_line}{shown_column}: {kind}: {message}"]
+    if frames:
+        lines.append("Traceback (most recent call last):")
+        for frame in frames:
+            if not isinstance(frame, dict):
+                continue
+            filename, line = location(frame, frame.get("line"))
+            shown_line = "?" if line is None else line
+            lines.append(
+                f'  File "{filename}", line {shown_line}, in {frame.get("function", "<module>")}'
+            )
     return "\n".join(lines)

@@ -2,7 +2,7 @@
 
 这里收录在 Python 程序中嵌入 Sericite 的指南和 API 参考，面向需要由现有应用创建、配置、驱动和检查 VM 的开发者。
 
-Sericite-PY 是 Sericite 语言的 Python 参考实现。Sericite 源码借用 Python 的一部分语法，但会编译为 Sericite 自己的指令流，不会交给 Python 的 `exec()` 或 `eval()` 执行。语言本身不依赖 Python，本手册描述的是当前 Python 宿主的公开接口。
+Sericite 的引擎核心以 Rust 编写并编译为 WASM，由 Python 宿主通过 `wasmtime` 加载。Sericite 源码借用 Python 的一部分语法，但会由自有编译器生成寄存器指令，不会交给 Python 的 `exec()` 或 `eval()` 执行。本手册描述的是当前 Python 宿主的公开接口。
 
 ## 安装与准备
 
@@ -12,7 +12,7 @@ Sericite-PY 是 Sericite 语言的 Python 参考实现。Sericite 源码借用 P
 pip install sericite
 ```
 
-发行包名和导入包名都是 `sericite`，引擎没有第三方运行时依赖。
+发行包名和导入包名都是 `sericite`。Python 宿主依赖 `wasmtime` 加载发行包携带的 WASM 构件；运行时不需要 Rust 工具链。
 
 本手册示例中的外层代码是 Python，传给 `create_root()` 的字符串才是 Sericite 源码。需要编写这些脚本时，请阅读[脚本手册](../scripting/README.zh-CN.md)；只需要从终端运行程序、准备项目文件或编写可信 addon 配置时，请阅读[命令行手册](../cli/README.zh-CN.md)。
 

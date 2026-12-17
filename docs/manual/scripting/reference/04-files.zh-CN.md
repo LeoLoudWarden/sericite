@@ -1,8 +1,8 @@
 # 文件与目录
 
-所有文件内容都是 `str`，读写均为 Unicode 文本，不提供二进制接口。脚本不能经这些函数访问真实磁盘。
+所有文件内容都是 `str`，读写均为 Unicode 文本，不提供二进制接口。
 
-分离的 VFS 句柄提供同名方法，路径、返回和错误契约与本文一致；所有权规则见 [VFS](07-vfs.zh-CN.md)。
+以下函数操作当前程序的工作区。
 
 ## 路径
 
@@ -80,11 +80,12 @@ rename_file(old_path, new_path) -> None
 
 - 源不存在：`file_not_found`。
 - 源是目录：`is_directory`。
-- 目标已存在，无论文件或目录：`file_exists`，不覆盖。
+- 目标已存在且是文件：`file_exists`，不覆盖。
+- 目标是目录：`is_directory`。
 - 目标中间路径段是文件：`not_directory`。
 - 规范化后源与目标相同：目标已经存在，因此报 `file_exists`。
 
-重命名不增加文件数，但路径和目录元数据增长仍可能受文件存储配额约束。
+重命名不增加文件数，但路径和目录元数据增长仍可能无法通过文件内建的总存储检查。
 
 ## `copy_file`
 
@@ -159,6 +160,8 @@ path_exists(path) -> bool
 
 ## 文件限制与错误恢复
 
-程序的文件操作受 `max_fs_files`、`max_fs_file_bytes` 和 `max_fs_storage_bytes` 的约束，详见 [VM 配额](06-vm.zh-CN.md#配额)。这些约束拒绝变更时产生 `file_limit_error`。
+文件变更可能受文件数、单文件大小和总存储量限制。拒绝变更时产生 `file_limit_error`。
+
+`file_limit_error` 是普通可捕获错误；程序可以收缩文件后重试。
 
 如果多种文件失败采用同一处理方式，可使用固定过滤器 `except file_error`，其成员见[错误参考](05-errors.zh-CN.md#固定过滤器组)。

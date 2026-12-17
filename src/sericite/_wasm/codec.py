@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass
+from typing import Any
+
+MAGIC = b"SCV1"
+MAX_DEPTH = 64
+MAX_NODES = 100_000
+
+
+@dataclass(frozen=True)
+class HostCall:
+    call_id: int
+    callback_id: int
+    name: str
+    args: list[Any]
+    kwargs: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ContractFailure:
+    kind: str
+    message: str
+
+
+@dataclass(frozen=True)
+class HostFailure:
+    exception_type: str
+
+
+def _u32(value: int) -> bytes:
+    return value.to_bytes(4, "little")
+
+
+def _u64(value: int) -> bytes:
+    return value.to_bytes(8, "little")
+
+
+def _text(value: str) -> bytes:
+    encoded = value.encode("utf-8")
+    return _u32(len(encoded)) + encoded
+
+
+def encode_value(value: Any, depth: int = 0, nodes: list[int] | None = None) -> bytes:
+    if nodes is None:
+        nodes = [0]
+    nodes[0] += 1
+    if nodes[0] > MAX_NODES or depth > MAX_DEPTH:
+        raise ValueError("host value exceeds its structural budget")
+    if value is None:
+        return b"\x00"
+    if value is False:
+        return b"\x01"
+    if value is True:
+        return b"\x02"
+    if type(value) is int:
+        negative = value < 0
+        magnitude = -value if negative else value
+        payload = magnitude.to_bytes((magnitude.bit_length() + 31) // 32 * 4, "little")
+        return b"\x03" + bytes([negative]) + _u32(len(payload)) + payload
+    if type(value) is float:
+        return b"\x04" + struct.pack("<d", value)
+    if type(value) is str:
+        return b"\x05" + _text(value)
+    if type(value) in (list, tuple):
+        tag = b"\x06" if type(value) is list else b"\x07"
+        return (
+            tag
+            + _u32(len(value))
+            + b"".join(encode_value(item, depth + 1, nodes) for item in value)
+        )
+    if type(value) is dict:
+        result = bytearray(b"\x08" + _u32(len(value)))
+        for key, item in value.items():
+            result.extend(encode_value(key, depth + 1, nodes))
+            result.extend(encode_value(item, depth + 1, nodes))
+        return bytes(result)
+    raise ValueError(f"unsupported host value type: {type(value).__name__}")
+
+
+class _Reader:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.position = 0
+        self.nodes = 0
+
+    def read(self, length: int) -> bytes:
+        end = self.position + length
+        if end > len(self.data):
+            raise ValueError("host value is truncated")
+        result = self.data[self.position : end]
+        self.position = end
+        return result
+
+    def u32(self) -> int:
+        return int.from_bytes(self.read(4), "little")
+
+    def u64(self) -> int:
+        return int.from_bytes(self.read(8), "little")
+
+    def text(self) -> str:
+        try:
+            return self.read(self.u32()).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("host text is not valid UTF-8") from exc
+
+    def value(self, depth: int = 0) -> Any:
+        self.nodes += 1
+        if self.nodes > MAX_NODES or depth > MAX_DEPTH:
+            raise ValueError("host value exceeds its structural budget")
+        tag = self.read(1)[0]
+        if tag == 0:
+            return None
+        if tag == 1:
+            return False
+        if tag == 2:
+            return True
+        if tag == 3:
+            negative = self.read(1)[0]
+            if negative not in (0, 1):
+                raise ValueError("host integer sign is invalid")
+            length = self.u32()
+            if length % 4:
+                raise ValueError("host integer limb data is invalid")
+            magnitude = int.from_bytes(self.read(length), "little")
+            return -magnitude if negative else magnitude
+        if tag == 4:
+            return struct.unpack("<d", self.read(8))[0]
+        if tag == 5:
+            return self.text()
+        if tag in (6, 7):
+            values = [self.value(depth + 1) for _ in range(self.u32())]
+            return values if tag == 6 else tuple(values)
+        if tag == 8:
+            result = {}
+            for _ in range(self.u32()):
+                key = self.value(depth + 1)
+                result[key] = self.value(depth + 1)
+            return result
+        raise ValueError(f"unknown host value tag: {tag}")
+
+
+def _single_value(data: bytes) -> Any:
+    reader = _Reader(data)
+    result = reader.value()
+    if reader.position != len(reader.data):
+        raise ValueError("host value has trailing data")
+    return result
+
+
+def decode_value(data: bytes) -> Any:
+    return _single_value(data)
+
+
+def encode_host_call(call: HostCall) -> bytes:
+    request = bytearray(MAGIC)
+    request.append(1)
+    request.extend(_u64(call.call_id))
+    request.extend(_u64(call.callback_id))
+    request.extend(_text(call.name))
+    request.extend(encode_value(call.args))
+    request.extend(encode_value(call.kwargs))
+    return bytes(request)
+
+
+def decode_host_call(data: bytes) -> HostCall:
+    if not data.startswith(MAGIC + b"\x01"):
+        raise ValueError("host call has an invalid header")
+    reader = _Reader(data[len(MAGIC) + 1 :])
+    call_id = reader.u64()
+    callback_id = reader.u64()
+    name = reader.text()
+    args = reader.value()
+    kwargs = reader.value()
+    if reader.position != len(reader.data):
+        raise ValueError("host call has trailing data")
+    if type(args) is not list or type(kwargs) is not dict:
+        raise ValueError("host call arguments have invalid shapes")
+    if any(type(key) is not str for key in kwargs):
+        raise ValueError("host call keyword names must be strings")
+    return HostCall(call_id, callback_id, name, args, kwargs)
+
+
+def encode_response(value: Any) -> bytes:
+    return MAGIC + b"\x00" + encode_value(value)
+
+
+def encode_contract_failure(failure: ContractFailure) -> bytes:
+    return MAGIC + b"\x01" + _text(failure.kind) + _text(failure.message)
+
+
+def encode_host_failure(failure: HostFailure) -> bytes:
+    return MAGIC + b"\x02" + _text(failure.exception_type)
+
+
+def decode_response(data: bytes) -> Any:
+    if not data.startswith(MAGIC):
+        raise ValueError("host response has an invalid header")
+    if len(data) <= len(MAGIC):
+        raise ValueError("host response is incomplete")
+    kind = data[len(MAGIC)]
+    if kind == 0:
+        return _single_value(data[len(MAGIC) + 1 :])
+    reader = _Reader(data[len(MAGIC) + 1 :])
+    if kind == 1:
+        kind_name = reader.text()
+        message = reader.text()
+        if reader.position != len(reader.data):
+            raise ValueError("host response has trailing data")
+        return ContractFailure(kind_name, message)
+    if kind == 2:
+        exception_type = reader.text()
+        if reader.position != len(reader.data):
+            raise ValueError("host response has trailing data")
+        return HostFailure(exception_type)
+    raise ValueError(f"unknown host response kind: {kind}")

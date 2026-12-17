@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "cases": [
+    {"name": "negative_dunder_name_is_rejected", "source": "__hidden = 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_dunder_attribute_is_rejected", "source": "value = object.__class__\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_chained_comparison_is_rejected", "source": "value = 1 < 2 < 3\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_identity_comparison_is_rejected", "source": "value = 1 is 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_lambda_is_rejected", "source": "value = lambda: 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_with_statement_is_rejected", "source": "with open('x') as value:\n    pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_async_function_is_rejected", "source": "async def value():\n    pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_starred_assignment_target_is_rejected", "source": "first, *rest = [1, 2]\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_slice_assignment_is_rejected", "source": "value = [1]\nvalue[:] = []\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_set_literal_is_rejected", "source": "value = {1, 2}\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_dict_double_star_unpack_is_rejected", "source": "value = {**{}}\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_list_star_unpack_is_rejected", "source": "value = *[1]\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_schema_method_is_rejected", "source": "class Value:\n    def method(self):\n        pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_schema_inheritance_is_rejected", "source": "class Child(dict):\n    pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_schema_field_default_is_rejected", "source": "class Value:\n    field = 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_wildcard_import_is_rejected", "source": "from util import *\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_any_outside_annotation_is_rejected", "source": "value = any\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_builtin_rebinding_is_rejected", "source": "print = 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_positional_after_keyword_is_rejected", "source": "def value(a, b):\n    pass\nvalue(a=1, 2)\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_conflicting_global_declaration_is_rejected", "source": "def value(x):\n    global x\n", "expected": {"error_kind": "syntax_error", "stdout": ""}}
+  ]
+}

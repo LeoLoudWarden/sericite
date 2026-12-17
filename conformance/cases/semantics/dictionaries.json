@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "dict_scalar_keys_update_len_and_truthiness",
+      "source": "values = {'a': 1, 2: 'two', None: 3, True: 4, 1.5: 'float'}\nprint(values['a'])\nprint(values[2])\nprint(values[None])\nprint(values[True])\nprint(values[1.5])\nprint(len(values))\nvalues['a'] = 9\nprint(values['a'])\nprint(len(values))\nprint(not {})\nprint(not values)\nprint(values == values)\nprint(len(dict()))\nnested = {'items': list('ab'), 'inner': {'x': 7}}\nprint(nested['items'])\nprint(nested['inner']['x'])\n",
+      "expected": {
+        "state": "done",
+        "stdout": "1\ntwo\n3\n4\nfloat\n5\n9\n5\nTrue\nFalse\nTrue\n0\n['a', 'b']\n7\n"
+      }
+    },
+    {
+      "name": "dict_duplicate_and_numeric_equivalent_keys_keep_one_entry",
+      "source": "values = {'a': 1, 'a': 2, 1: 'integer'}\nprint(values['a'])\nprint(len(values))\nvalues[1.0] = 'float'\nprint(values[1])\nprint(len(values))\nvalues[9007199254740992.0] = 'wide'\nprint(values[9007199254740992])\nprint(len(values))\n",
+      "expected": {
+        "state": "done",
+        "stdout": "2\n2\nfloat\n2\nwide\n3\n"
+      }
+    },
+    {
+      "name": "dict_growth_and_collision_probes_preserve_entries",
+      "source": "values = dict()\nvalues[0] = 'zero'\nvalues[4] = 'four'\ni = 0\nwhile i < 10:\n    values[i + 10] = i * 3\n    i = i + 1\nprint(values[0])\nprint(values[4])\nprint(values[10])\nprint(values[19])\nprint(len(values))\n",
+      "expected": {
+        "state": "done",
+        "stdout": "zero\nfour\n0\n27\n12\n"
+      }
+    },
+    {
+      "name": "dict_missing_key_is_key_error",
+      "source": "print({}['missing'])\n",
+      "expected": {
+        "state": "error",
+        "stdout": "",
+        "error_kind": "key_error"
+      }
+    },
+    {
+      "name": "dict_unhashable_key_is_type_error",
+      "source": "values = {}\nvalues[[1]] = 2\n",
+      "expected": {
+        "state": "error",
+        "stdout": "",
+        "error_kind": "type_error"
+      }
+    }
+  ]
+}

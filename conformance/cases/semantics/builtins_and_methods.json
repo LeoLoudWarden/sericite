@@ -1,0 +1,66 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "constructors_and_range_follow_closed_interfaces",
+      "source": "print(list('ab'), tuple({'x': 1}), bool(0), range(3, 0, -1))\n",
+      "expected": {"state": "done", "stdout": "['a', 'b'] ('x',) False [3, 2, 1]\n"}
+    },
+    {
+      "name": "string_split_join_and_replace",
+      "source": "print('  a  b '.split())\nprint(','.join(['a', 'b']))\nprint('a,b,c'.replace(',', ';', 1))\n",
+      "expected": {"state": "done", "stdout": "['a', 'b']\na,b\na;b,c\n"}
+    },
+    {
+      "name": "string_strip_and_splitlines_rules",
+      "source": "print('  abba  '.strip(' ab'))\nprint('abba'.lstrip('ab'), 'abba'.rstrip('ab'))\nprint('a\\nb\\r\\nc'.splitlines(True))\nprint(''.splitlines(), '\\n'.splitlines())\n",
+      "expected": {"state": "done", "stdout": "\n \n['a\\n', 'b\\r\\n', 'c']\n[] ['']\n"}
+    },
+    {
+      "name": "string_find_and_partition_boundaries",
+      "source": "text = 'abcabc'\nprint(text.find('bc'), text.find('bc', 2), text.find('x'))\nprint(text.find('', 100), text.find('', -100), text.find('', 6))\nprint('a=b=c'.partition('='))\nprint('a=b=c'.rpartition('='))\nprint('abc'.partition('x'), 'abc'.rpartition('x'))\n",
+      "expected": {"state": "done", "stdout": "1 4 -1\n-1 0 6\n('a', '=', 'b=c')\n('a=b', '=', 'c')\n('abc', '', '') ('', '', 'abc')\n"}
+    },
+    {
+      "name": "string_replace_empty_needle_and_large_count",
+      "source": "print('ab'.replace('', '-'), 'ab'.replace('', '-', 2))\nprint('aaaa'.replace('aa', 'b'), 'aaa'.replace('aa', 'x'))\nprint('aaa'.replace('a', 'b', 9223372036854775808))\nprint('abc'.replace('a', 'x', 0))\n",
+      "expected": {"state": "done", "stdout": "-a-b- -a-b\nbb xa\nbbb\nabc\n"}
+    },
+    {
+      "name": "string_join_accepts_closed_iterable_sources",
+      "source": "print('-'.join('a绢🙂'))\nprint(','.join({'a': 1, 'b': 2}))\nprint('--'.join(('a', 'b')))\nstrip = '  a  '.strip\njoin = ','.join\nprint(strip(), join(['a', 'b']))\n",
+      "expected": {"state": "done", "stdout": "a-绢-🙂\na,b\na--b\na a,b\n"}
+    },
+    {
+      "name": "string_method_missing_argument_is_arity_error",
+      "source": "result = 'a'.replace('a')\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}
+    },
+    {
+      "name": "string_empty_split_separator_is_type_error",
+      "source": "result = 'a'.split('')\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "repr_escapes_top_level_strings",
+      "source": "print(repr('a\\n'))\nprint(str('a\\n'))\n",
+      "expected": {"state": "done", "stdout": "'a\\n'\na\n\n"}
+    },
+    {
+      "name": "dict_views_preserve_insertion_order",
+      "source": "data = {'a': 1, 'b': 2}\nprint(data.keys(), data.values(), data.items())\n",
+      "expected": {"state": "done", "stdout": "['a', 'b'] [1, 2] [('a', 1), ('b', 2)]\n"}
+    },
+    {
+      "name": "list_and_tuple_structural_search",
+      "source": "items = [[1], [2], [1]]\nprint(items.count([1]), items.index([2]), (1, 2).index(2))\n",
+      "expected": {"state": "done", "stdout": "2 1 1\n"}
+    },
+    {
+      "name": "input_returns_lines_without_newline",
+      "source": "print(len(input()), input())\n",
+      "inputs": ["abc", "next"],
+      "expected": {"state": "done", "stdout": "3 next\n"}
+    }
+  ]
+}

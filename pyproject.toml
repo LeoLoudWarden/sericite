@@ -10,10 +10,12 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
-authors = [{ name = "LeoLoudWarden" }]
+authors = [
+  { name = "LeoLoudWarden" },
+]
 keywords = ["language", "interpreter", "virtual-machine", "sandbox", "isolation", "scripting-language"]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 2 - Pre-Alpha",
   "Intended Audience :: Developers",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.12",
@@ -21,10 +23,7 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
   "Topic :: Software Development :: Interpreters",
 ]
-dependencies = []
-
-[project.optional-dependencies]
-demo = ["requests", "python-dotenv"]
+dependencies = ["wasmtime>=51,<52"]
 
 [project.scripts]
 sericite = "sericite.cli:main"
@@ -32,37 +31,47 @@ sericite = "sericite.cli:main"
 [project.urls]
 Homepage = "https://github.com/LeoLoudWarden/sericite"
 Documentation = "https://sericite.readthedocs.io/"
-Repository = "https://github.com/LeoLoudWarden/sericite"
+Repository = "https://github.com/LeoLoudWarden/sericite.git"
 Issues = "https://github.com/LeoLoudWarden/sericite/issues"
-Changelog = "https://github.com/LeoLoudWarden/sericite/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = ["ruff>=0.17.2"]
 
 [tool.hatch.version]
 path = "src/sericite/__init__.py"
 
+[tool.hatch.build.hooks.custom]
+path = "scripts/hatch_build.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/sericite"]
+artifacts = ["src/sericite/_wasm/artifacts"]
 
 [tool.hatch.build.targets.sdist]
 only-include = [
-    "src",
-    "tests",
-    "docs",
-    "examples",
-    "demos",
-    "benchmarks",
-    ".github",
-    "CHANGELOG.md",
-    "CONTRIBUTING.md",
-    "SECURITY.md",
-    "README.zh-CN.md",
+  "src",
+  "crates",
+  "conformance",
+  "spec",
+  "docs",
+  "examples",
+  "benchmarks",
+  "tests/python",
+  "scripts",
+  "Cargo.toml",
+  "Cargo.lock",
+  "uv.lock",
+  "rust-toolchain.toml",
+  "LICENSE",
+  "NOTICE",
+  "CHANGELOG.md",
+  "SECURITY.md",
+  "CONTRIBUTING.md",
+  "README.md",
+  "README.zh-CN.md",
 ]
+artifacts = ["src/sericite/_wasm/artifacts"]
 
 [tool.ruff]
 target-version = "py312"
-# Markdown holds hand-tuned examples and frozen history; keep the formatter off it.
 extend-exclude = ["*.md"]
-
-[dependency-groups]
-dev = [
-    "ruff>=0.17.2",
-]

@@ -4,23 +4,36 @@ English readers: this project's development workflow is currently documented in 
 
 ## 开发环境
 
+- Rust stable 与 `wasm32-unknown-unknown` 目标（工具链配置见 `rust-toolchain.toml`）。
 - Python ≥ 3.12，包管理用 [uv](https://docs.astral.sh/uv/)。
-- 引擎本体零第三方依赖；`demo` 的依赖在 `pyproject.toml` 的 `demo` extra 里。
+- Rust 核心不引入第三方依赖；Python 宿主通过 `wasmtime` 加载 WASM 构件，不使用 PyO3。
 
 ## 验证
 
-修改引擎、编译器或脚本接口后，必须先运行回归套件：
+修改核心、宿主或脚本接口后，必须先运行回归套件：
 
 ```bash
-uv sync --extra demo
-uv run ruff check .
-uv run ruff format --check .
-uv run python -m unittest discover -s tests
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+python scripts/build_wasm.py
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked python tests/python/smoke.py
+uv run --locked python -m unittest discover -s tests/python -p 'test_*.py'
+uv run --locked python conformance/run_conformance.py
+uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
 ```
 
-lint 与格式检查由 CI 强制执行（ruff，配置见 `pyproject.toml`）。仓库采用 `src/` 布局，直接运行 `python -m unittest` 前需要先安装本项目（`uv sync` 会自动处理）。
+lint 与格式检查由 CI 强制执行。仓库采用 `src/` 布局；Python 宿主测试和一致性测试需要先构建 WASM 构件。CI 在 Ubuntu 上运行，覆盖 Python 3.12、3.13 和 3.14。
 
-CI 只在 Ubuntu 上运行。CLI 测试的子进程统一使用 `-X utf8` 和显式 UTF-8 管道，避免依赖开发者终端的 locale；在 Windows 等其他系统本地验证时仍运行上述同一组命令，不维护单独的测试流程。
+发布前还需要构建并检查分发包：
+
+```bash
+uv build --clear
+uvx twine check dist/*
+python scripts/check_distribution.py
+```
 
 ## 发版
 
@@ -29,14 +42,14 @@ CI 只在 Ubuntu 上运行。CLI 测试的子进程统一使用 `-X utf8` 和显
 3. 新 minor 版本在 `SECURITY.md` 的支持版本表加一行（patch 版本不动）。
 4. 打 tag 并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`。
 
-`release.yml` 会先校验 tag 与 `__version__`、CHANGELOG 节、`SECURITY.md` 的 minor 行是否一致；任一项不符则构建失败，不会发布。
+`release.yml` 会先校验 tag 与 `__version__`、CHANGELOG 节、`SECURITY.md` 的 minor 行是否一致，并运行核心测试、严格文档构建、分发包检查与 wheel/sdist smoke test；任一项不符则构建失败，不会发布。
 
 ## 设计纪律
 
 - 理念问题以 [`docs/design.zh-CN.md`](docs/design.zh-CN.md) 为准。改理念先改它，不要在别处另造表述。
-- 架构不变量见 [`docs/architecture.zh-CN.md`](docs/architecture.zh-CN.md)。新语法必须先过编译器白名单，禁止引入 `exec`/`eval`。
-- 不给引擎加网络/设备等内建能力；能力的正确形态是 FFI 授予。安全边界见 [`docs/security.zh-CN.md`](docs/security.zh-CN.md)。
-- 修改 CLI 命令、项目加载、addon 配置或退出码时，同步更新中英文 CLI 参考（[英文](docs/manual/cli/reference/01-cli.md)、[中文](docs/manual/cli/reference/01-cli.zh-CN.md)）与端到端测试。完整验证需安装 `demo` extra；离线 root-agent 测试不得依赖真实 API。
+- 架构不变量见 [`docs/architecture.zh-CN.md`](docs/architecture.zh-CN.md)。新语法必须先经编译器校验，禁止引入宿主 `exec`/`eval` 或绕过自有指令流。
+- 不给引擎加网络/设备等内建能力；能力的正确形态是 addon 或宿主回调授予。安全边界见 [`docs/security.zh-CN.md`](docs/security.zh-CN.md)。
+- 修改 CLI 命令、项目加载、addon 配置或退出码时，同步更新中英文 CLI 参考（[英文](docs/manual/cli/reference/01-cli.md)、[中文](docs/manual/cli/reference/01-cli.zh-CN.md)）与端到端测试。离线 root-agent 测试不得依赖真实 API。
 
 ## 文档流程
 
@@ -48,7 +61,7 @@ CI 只在 Ubuntu 上运行。CLI 测试的子进程统一使用 `-X utf8` 和显
 
 正文只保留理解当前论述或完成当前任务所必需的链接，例如精确契约、安全边界、外部一手资料及必须查阅的其他文档。语言切换、返回索引、上下篇导航和一般性的"相关文档"链接不写入正文。保留的正文引用在相关文件变动时仍须检查。
 
-在线手册只发布 `docs/manual/`，跟随 `main` 更新，不与 PyPI 发版同步。站点构建是 `docs/site/` 下独立、非打包的 uv 项目，其 `uv.lock` 需要纳入版本控制；根项目的 `/uv.lock` 仍保持本地忽略。修改手册或站点配置后运行：
+在线手册只发布 `docs/manual/`，跟随 `main` 更新，不与 PyPI 发版同步。站点构建是 `docs/site/` 下独立、非打包的 uv 项目，其 `uv.lock` 需要纳入版本控制。修改手册或站点配置后运行：
 
 ```bash
 uv sync --project docs/site --locked

@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "fstring_empty_literal_and_escaped_braces",
+      "source": "print(f\"hello\")\nprint(f\"\")\nprint(f\"{{literal}}\")\nprint(F\"upper\")\n",
+      "expected": {"state": "done", "stdout": "hello\n\n{literal}\nupper\n"}
+    },
+    {
+      "name": "fstring_interpolation_uses_str_and_multiple_parts",
+      "source": "name = \"world\"\nnumber = 3\nitems = [1, 2]\nprint(f\"hello {name}: {number + 1}, {items}\")\n",
+      "expected": {"state": "done", "stdout": "hello world: 4, [1, 2]\n"}
+    },
+    {
+      "name": "fstring_expressions_and_adjacent_strings",
+      "source": "value = 4\nprint(f\"{value * 2 + 1}|{\"yes\" if value > 3 else \"no\"}|{len([value, value])}\")\nprint(f\"hello \" f\"{value}\")\n",
+      "expected": {"state": "done", "stdout": "9|yes|2\nhello 4\n"}
+    },
+    {
+      "name": "fstring_escaped_braces_around_interpolation",
+      "source": "name = \"world\"\nprint(f\"{{{name}}}\")\n",
+      "expected": {"state": "done", "stdout": "{world}\n"}
+    },
+    {
+      "name": "fstring_multiline_and_nested_literals",
+      "source": "name = \"world\"\ntext = f\"\"\"hello\n{name}\n\"\"\"\nprint(text, end=\"\")\nprint(f\"outer {f'inner {len(name)}'}\")\n",
+      "expected": {"state": "done", "stdout": "hello\nworld\nouter inner 5\n"}
+    },
+    {
+      "name": "fstring_closure_names_resolve_normally",
+      "source": "def make():\n    value = \"captured\"\n    def read():\n        return f\"value={value}\"\n    return read\nprint(make()())\n",
+      "expected": {"state": "done", "stdout": "value=captured\n"}
+    },
+    {
+      "name": "fstring_interpolations_evaluate_once_left_to_right",
+      "source": "calls = []\ndef mark(value):\n    calls.append(value)\n    return value\ntext = f\"{mark(1)}-{mark(2)}-{mark(3)}\"\nprint(text)\nprint(calls)\n",
+      "expected": {"state": "done", "stdout": "1-2-3\n[1, 2, 3]\n"}
+    },
+    {
+      "name": "fstring_expression_error_restores_exception_flow",
+      "source": "try:\n    text = f\"prefix{1 / 0}\"\nexcept zero_division:\n    text = \"caught\"\nprint(text)\n",
+      "expected": {"state": "done", "stdout": "caught\n"}
+    }
+  ]
+}

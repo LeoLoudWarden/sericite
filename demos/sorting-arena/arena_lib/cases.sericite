@@ -62,15 +62,7 @@ def nearly_sorted_values():
 
 
 def make_cases():
-    return [
-        {"name": "mixed", "input": join_numbers(random_values(100))},
-        {
-            "name": "reversed",
-            "input": join_numbers(reverse_values(reference_sort(random_values(100)))),
-        },
-        {"name": "nearly sorted", "input": join_numbers(nearly_sorted_values())},
-        {"name": "duplicates", "input": join_numbers(random_values(10))},
-    ]
+    return [{"name": "mixed", "input": join_numbers(random_values(100))}, {"name": "reversed", "input": join_numbers(reverse_values(reference_sort(random_values(100))))}, {"name": "nearly sorted", "input": join_numbers(nearly_sorted_values())}, {"name": "duplicates", "input": join_numbers(random_values(10))}]
 
 
 def expected_tokens(text):

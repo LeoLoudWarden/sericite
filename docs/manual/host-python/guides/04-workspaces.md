@@ -29,7 +29,7 @@ vm.dispose()
 assert fs.path_exists("/result.txt")
 ```
 
-`entry_file` must be provided together with `fs`. The engine reads and compiles the entry from the workspace and uses the entry's directory as the module resolution root; file operations such as `read_file()` and `write_file()` are still rooted at the workspace root. So the example's `import util` reads `/util.sericite` and does not search Python's module path or the real disk.
+The entry file must exist in the workspace; provide it with a detached VFS through `fs=` or preset the entry and dependencies with `files=`. The engine reads and compiles the entry from the workspace and uses the entry's directory as the module resolution root; file operations such as `read_file()` and `write_file()` are still rooted at the workspace root. So the example's `import util` reads `/util.sericite` and does not search Python's module path or the real disk.
 
 If you use `source` directly and also provide `fs`, modules resolve from the workspace root. `source` and `entry_file` must be used exactly one at a time; for the detailed parameters, see [Engine and limits](../reference/01-engine-and-limits.md#sericiteenginecreate_root).
 
@@ -62,6 +62,6 @@ The difference between the two kinds of handles:
 - `VFSHandle` operates only on a workspace in the detached state;
 - `VMHandle` operates on the workspace currently attached to that VM.
 
-These are trusted host management channels and do not count against script resource metering, but the file-count, per-file-size, and total-storage limits still apply. Script-side VM handles do not provide these file proxies; a script can only operate on the current session's files or use an explicitly held detached VFS.
+These are trusted host management channels. They do not execute scripts or check `max_workspace_*`; path processing, data copying, and result construction are still charged to the work and memory accounts of the handle's own session. Script-side VM handles do not provide these file proxies; a script can only operate on the current session's files or use an explicitly held detached VFS.
 
 For all methods, path rules, and errors, see the [VFS and files reference](../reference/03-vfs-and-files.md); the common path and directory behavior is defined by the [script files reference](../../scripting/reference/04-files.md).

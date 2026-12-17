@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "fstring_str_and_repr_conversions",
+      "source": "text = \"hello\"\nitems = [text, 1]\nprint(f\"{text!s}|{text!r}\")\nprint(f\"{items!s}\")\nprint(f\"{items!r}\")\n",
+      "expected": {"state": "done", "stdout": "hello|'hello'\n['hello', 1]\n['hello', 1]\n"}
+    },
+    {
+      "name": "fstring_ascii_conversion_escapes_non_ascii_recursively",
+      "source": "text = \"hé你好😀\"\nprint(f\"{text!a}\")\nprint(f\"{[text]!a}\")\nprint(f\"{text!r}\")\n",
+      "expected": {"state": "done", "stdout": "'h\\xe9\\u4f60\\u597d\\U0001f600'\n['h\\xe9\\u4f60\\u597d\\U0001f600']\n'hé你好😀'\n"}
+    },
+    {
+      "name": "fstring_debug_form_and_explicit_conversion_override",
+      "source": "name = \"world\"\nnumber = 3\nprint(f\"{name=}\")\nprint(f\"{number + 1=}\")\nprint(f\"{name = }\")\nprint(f\"{name=!s}\")\nprint(f\"{name=!a}\")\n",
+      "expected": {"state": "done", "stdout": "name='world'\nnumber + 1=4\nname = 'world'\nname=world\nname='world'\n"}
+    },
+    {
+      "name": "fstring_comparison_and_keyword_equals_are_not_debug_markers",
+      "source": "def identity(value):\n    return value\nprint(f\"{1 == 1}|{1 != 1}|{identity(value=3)}\")\nprint(f\"{[1] == [1]}\")\n",
+      "expected": {"state": "done", "stdout": "True|False|3\nTrue\n"}
+    },
+    {
+      "name": "fstring_conversion_targets_evaluate_once",
+      "source": "calls = []\ndef mark(value):\n    calls.append(value)\n    return value\nprint(f\"{mark('a')!r}-{mark('b')!s}-{mark('c')!a}\")\nprint(calls)\n",
+      "expected": {"state": "done", "stdout": "'a'-b-'c'\n['a', 'b', 'c']\n"}
+    },
+    {
+      "name": "fstring_nested_conversion_uses_inner_scope",
+      "source": "name = \"world\"\nprint(f\"outer {f'inner {name!r}'!s}\")\n",
+      "expected": {"state": "done", "stdout": "outer inner 'world'\n"}
+    }
+  ]
+}

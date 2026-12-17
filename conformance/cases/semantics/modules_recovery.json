@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "matrix_module_syntax_failure_can_be_fixed_and_retried",
+      "source": "try:\n    import broken\nexcept syntax_error:\n    print('rejected')\nwrite_file('/broken.sericite', 'value = 42')\nimport broken\nprint(broken.value)\n",
+      "files": {"/broken.sericite": "value = lambda: 1\n"},
+      "expected": {"state": "done", "stdout": "rejected\n42\n"}
+    },
+    {
+      "name": "matrix_module_runtime_failure_is_not_cached",
+      "source": "try:\n    import broken\nexcept raise_error:\n    print('rejected')\nwrite_file('/broken.sericite', 'value = 42')\nimport broken\nprint(broken.value)\n",
+      "files": {"/broken.sericite": "raise 'bad'\n"},
+      "expected": {"state": "done", "stdout": "rejected\n42\n"}
+    },
+    {
+      "name": "matrix_from_package_prefers_existing_export_over_submodule",
+      "source": "from pkg import child\nprint(child)\n",
+      "files": {
+        "/pkg/__init__.sericite": "child = 'export'\n",
+        "/pkg/child.sericite": "child = 'module'\n"
+      },
+      "expected": {"state": "done", "stdout": "export\n"}
+    },
+    {
+      "name": "matrix_from_import_supports_multiple_aliases_in_order",
+      "source": "from util import first as a, second as b\nprint(a, b)\n",
+      "files": {"/util.sericite": "first = 1\nsecond = 2\n"},
+      "expected": {"state": "done", "stdout": "1 2\n"}
+    },
+    {
+      "name": "matrix_module_globals_are_independent_from_importer",
+      "source": "value = 'main'\nimport util\nprint(value, util.value, util.get())\n",
+      "files": {"/util.sericite": "value = 'module'\ndef get():\n    return value\n"},
+      "expected": {"state": "done", "stdout": "main module module\n"}
+    },
+    {
+      "name": "matrix_diamond_import_executes_module_once",
+      "source": "import left\nimport right\nprint(left.value, right.value)\n",
+      "files": {
+        "/common.sericite": "print('common')\nvalue = 1\n",
+        "/left.sericite": "import common\nvalue = common.value + 1\n",
+        "/right.sericite": "import common\nvalue = common.value + 2\n"
+      },
+      "expected": {"state": "done", "stdout": "common\n2 3\n"}
+    },
+    {
+      "name": "matrix_from_package_loads_missing_submodule_then_caches_it",
+      "source": "from pkg import child\nfrom pkg import child\nprint(child.value)\n",
+      "files": {
+        "/pkg/__init__.sericite": "",
+        "/pkg/child.sericite": "print('load')\nvalue = 42\n"
+      },
+      "expected": {"state": "done", "stdout": "load\n42\n"}
+    }
+  ]
+}

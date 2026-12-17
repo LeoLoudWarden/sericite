@@ -2,7 +2,7 @@
 
 `VFSHandle` is a plain-text in-memory workspace handle held by a Python host. It can prepare files in advance, move exclusively into a VM, and be taken back after that VM reaches a terminal state.
 
-A handle is returned by [`SericiteEngine.create_vfs`](01-engine-and-limits.md#sericiteenginecreate_vfs) or [`VMHandle.take_fs`](02-vm.md#vmhandletake_fs) and should not be instantiated directly. The common authority for file paths, directory behavior, and public file errors is the [script files and directories reference](../../scripting/reference/04-files.md). For a complete handoff example, see [Preparing a workspace](../guides/04-workspaces.md).
+A handle is returned by [`SericiteEngine.create_vfs`](01-engine-and-limits.md#sericiteenginecreate_vfs) or [`VMHandle.take_fs`](02-vm.md#vmhandletake_fs) and should not be instantiated directly. The common authority for file paths, directory behavior, and path-related errors is the [script files and directories reference](../../scripting/reference/04-files.md). For a complete handoff example, see [Preparing a workspace](../guides/04-workspaces.md).
 
 ## Ownership and state
 
@@ -13,7 +13,7 @@ The attachment state of the file tree and the validity of a `VFSHandle` are two 
 | Detached | Not yet attached to a VM | Through a valid `VFSHandle` |
 | Attached | Exclusively owned by one VM | Through that VM's `VMHandle` |
 
-A `VFSHandle` itself is either valid or invalidated. A successful VM creation permanently invalidates the original handle that moved the file tree in; calling its file methods afterward raises `runtime_error`. The file tree attaching to a VM and the old handle becoming invalid are two results of the same commit, not two successive phases of the file tree.
+A `VFSHandle` itself is either valid or invalidated. A successful VM creation permanently invalidates the original handle that moved the file tree in; calling its file methods afterward raises `runtime_error`. The file tree attaching to a VM and the old handle becoming invalid are two results of the same commit, not two successive phases of the file tree. `VFSHandle` also provides a `disposed` property, an idempotent `dispose()` method, and a `with` context manager for releasing a detached handle that is no longer needed.
 
 A VFS is attached to at most one VM at any time, and there is no shared write permission. What is transferred is the file tree, not the module cache, virtual IO, local variables, addons, breakpoints, the module resolution root, or accumulated resource usage.
 
@@ -26,7 +26,7 @@ engine.create_root(entry_file="/main.sericite", fs=workspace)
 
 `fs` must be a valid handle in the current engine, and its file tree must be detached. After the whole creation succeeds, the file tree attaches to the new VM and the old handle is permanently invalidated. If entry reading, source compilation, argument, or quota checking fails, the file tree stays detached and the original handle remains usable.
 
-When no `fs` is provided, the root gets an empty VFS. Using `entry_file` requires an explicit `fs`; `source` and `entry_file` cannot be provided together.
+When no `fs` is provided, the root gets an empty VFS. `files=` can also preset virtual paths and text before creation. Using `entry_file` requires the entry to exist in the final workspace, which can be supplied by `fs` or preset by `files`; `source` and `entry_file` cannot be provided together.
 
 ### Taking back from a VM
 
@@ -65,11 +65,6 @@ Host calls do not execute scripts and provide no streaming file handles, byte mo
 
 ## Limits and metering
 
-Host file management is a trusted channel and does not count against script resource metering, but the file constraints themselves still apply:
+Host file management is a trusted channel. It does not execute scripts or check `max_workspace_files`, `max_workspace_file_octets`, or `max_workspace_octets`. Path normalization, data copying, and result construction are still charged to the general work and memory accounts of the handle's own session. Changes through either `VFSHandle` or host `VMHandle` are governed by path, type, and conflict rules and remain atomic; neither handle raises `file_limit_error` for file count, per-file size, or total storage.
 
-- Expanding operations on a `VFSHandle` use the file-count, per-file-size, and total-storage constraints in the engine's default `SericiteLimits`.
-- Expanding operations on a `VMHandle` use that VM's corresponding limits.
-- File constraints are judged against the current file world before and after the operation, allowing shrinkage and operations that do not expand already-over-limit items further.
-- A refused change raises an ordinary `file_limit_error`, does not terminate the VM, and keeps the operation atomic.
-
-These are host management rules; they do not mean scripts can use them to bypass their own execution metering. When a script calls file built-ins or detached-VFS methods inside the script, it is still metered by the caller and by the execution environment the file operation actually belongs to.
+For the distinction between script file built-ins and the VFS container, including an example, see the [script VFS reference](../../scripting/reference/07-vfs.md#file-limits-and-the-vfs-container).

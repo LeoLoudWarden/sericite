@@ -165,7 +165,7 @@ Every target VM receives an isolated copy of the `debugger_lib` helper modules. 
 
 Statement stepping treats a function call as one statement; instruction stepping can enter the function (see the [VM reference](../../docs/manual/scripting/reference/06-vm.md)).
 
-The target VM has a 20,000-instruction quota. Long sources show only a window around the current position instead of repeatedly printing the entire debugger source.
+The target VM has a work quota of 2,000,000, sufficient for the complete D(D(P)) chain. Long sources show only a window around the current position instead of repeatedly printing the entire debugger source.
 
 The current snapshot API does not expose opcode names or operands, so `i` shows source positions and state after each internal instruction, not disassembly. See the [VM reference](../../docs/manual/scripting/reference/06-vm.md) for the full snapshot fields and limits.
 
@@ -174,7 +174,7 @@ The current snapshot API does not expose opcode names or operands, so `i` shows 
 - `debugger.sericite`: input protocol, target VFS, command loop, and VM lifecycle.
 - `debugger_lib/display.sericite`: source window, snapshot panel, and watchpoint presentation.
 - `debugger_lib/session.sericite`: watchpoint state and statement/instruction driving.
-- `tests/test_sericite_debugger.py`: real CLI tests, including the complete D(D(P)) chain.
+- `tests/python/test_demos.py`: real CLI tests, including watchpoints and the complete D(D(P)) chain.
 
 The demo needs no Python addon configuration, host target-file directory, network, LLM, or third-party dependency.
 

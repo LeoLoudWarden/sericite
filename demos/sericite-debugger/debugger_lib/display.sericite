@@ -62,12 +62,7 @@ def render_source(snapshot, source_lines):
 
 def render(snapshot, source_lines, source, watch):
     print(f"\n╭─ {'CHILD VM ':─<67}")
-    print(
-        f"│ state {snapshot['state']} · instructions "
-        f"{snapshot['instruction_count']} · last "
-        f"{line_number(snapshot['last_line'])} → next "
-        f"{line_number(snapshot['next_line'])}"
-    )
+    print(f"│ state {snapshot['state']} · work {snapshot['work']} · last {line_number(snapshot['last_line'])} → next {line_number(snapshot['next_line'])}")
     if watch == "":
         watch = "off"
     print(f"│ target {len(source)} chars · watch {watch}")

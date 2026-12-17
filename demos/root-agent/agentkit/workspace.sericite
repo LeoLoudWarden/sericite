@@ -1,7 +1,7 @@
 from . import display
 from __addon__ import llm_chat, http_get
 
-RUN_INSTRUCTION_LIMIT = 2000000
+RUN_WORK_LIMIT = 2000000
 RUN_OUTPUT_LIMIT = 1048576
 
 
@@ -71,14 +71,7 @@ def run_path(state, path):
     display.begin_run(display.config["vm_label"])
     run = None
     try:
-        run = VM(
-            entry_file=path,
-            fs=state["fs"],
-            addons={"llm_chat": llm_chat, "http_get": http_get},
-            max_instructions=RUN_INSTRUCTION_LIMIT,
-            max_output_bytes=RUN_OUTPUT_LIMIT,
-            output_writer=display.write_live,
-        )
+        run = VM(entry_file=path, fs=state["fs"], addons={"llm_chat": llm_chat, "http_get": http_get}, max_work=RUN_WORK_LIMIT, max_output_octets=RUN_OUTPUT_LIMIT, output_writer=display.write_live)
         output = run.run()
     except ... as e:
         display.finish_run()

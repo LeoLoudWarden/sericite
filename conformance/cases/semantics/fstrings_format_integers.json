@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "fstring_integer_bases_padding_sign_character_and_grouping",
+      "source": "value = 255\nprint(f\"{value:d}|{value:#x}|{value:#X}|{value:#b}|{value:#o}\")\nprint(f\"{value:08d}|{value:+06d}|{65:c}\")\nprint(f\"{1234567:,d}|{1234567:_d}\")\n",
+      "expected": {"state": "done", "stdout": "255|0xff|0XFF|0b11111111|0o377\n00000255|+00255|A\n1,234,567|1_234_567\n"}
+    },
+    {
+      "name": "fstring_integer_zero_padding_around_sign_and_prefix",
+      "source": "print(f\"{-255:08d}|{-255:#08x}\")\nprint(f\"{255:<08d}|{255:>08d}|{255:^08d}|{255:*>08d}\")\nprint(f\"{255:#08x}\")\n",
+      "expected": {"state": "done", "stdout": "-0000255|-0x000ff\n25500000|00000255|00255000|*****255\n0x0000ff\n"}
+    },
+    {
+      "name": "fstring_integer_base_grouping_and_large_values",
+      "source": "print(f\"{305419896:_x}\")\nprint(f\"{342391:_o}\")\nprint(f\"{179:_b}\")\nprint(f\"{2 ** 80:d}|{2 ** 80:x}\")\nprint(f\"{- (2 ** 80):x}\")\n",
+      "expected": {"state": "done", "stdout": "1234_5678\n123_4567\n1011_0011\n1208925819614629174706176|100000000000000000000\n-100000000000000000000\n"}
+    },
+    {
+      "name": "fstring_integer_dynamic_base_and_prefix_spec",
+      "source": "base = \"x\"\nprint(f\"{255:{base}}\")\nprint(f\"{255:{'#06' + 'x'}}\")\n",
+      "expected": {"state": "done", "stdout": "ff\n0x00ff\n"}
+    },
+    {
+      "name": "fstring_character_format_supports_unicode_and_alignment",
+      "source": "print(f\"{65:c}|{128512:c}|{65:*>5c}\")\nprint(len(f\"{0:c}\"))\n",
+      "expected": {"state": "done", "stdout": "A|😀|****A\n1\n"}
+    },
+    {
+      "name": "fstring_character_rejects_negative_values",
+      "source": "result = f\"{-1:c}\"\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "fstring_integer_z_is_invalid",
+      "source": "result = f\"{1:z+04d}\"\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "fstring_nondecimal_comma_grouping_is_invalid",
+      "source": "result = f\"{255:,x}\"\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "fstring_character_sign_is_invalid",
+      "source": "result = f\"{65:+c}\"\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "fstring_integer_string_presentation_is_type_error",
+      "source": "result = f\"{1:s}\"\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    }
+  ]
+}

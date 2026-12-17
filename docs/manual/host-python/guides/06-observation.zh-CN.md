@@ -78,7 +78,7 @@ def sink(event):
 observation = engine.observe(sink)
 root = engine.create_root("print('live')")
 root.run()
-assert scenes[0]["vm_id"] == root.snapshot()["vm_id"]
+assert scenes[0]["vm_id"] == 0
 assert scenes[0]["stdout"] == "live\n"
 observation.close()
 root.dispose()
@@ -94,6 +94,6 @@ root.dispose()
 
 ## 自动回收通知
 
-显式 `dispose()` 会同步产生销毁事件；Python 垃圾回收产生的销毁通知则延迟投递。需要显式控制投递时点时，调用 `observation.poll()`。接收条件和后续引擎入口的冲刷规则见[观察参考](../reference/05-observation.zh-CN.md#垃圾回收通知)。
+显式 `dispose()` 会同步产生销毁事件；Python 垃圾回收产生的销毁通知则延迟投递。需要显式控制投递时点时，调用 `observation.poll()`。待投递 GC 事件最多保留 1024 条；溢出会清空队列并以 `failure="observation event queue overflow"` 故障关闭观察会话。接收条件和后续引擎入口的冲刷规则见[观察参考](../reference/05-observation.zh-CN.md#垃圾回收通知)。
 
 观察 sink 应保持有界、非阻塞，并在用完后关闭。其宿主侧成本不受脚本执行配额托管。

@@ -1,12 +1,5 @@
 def new_state():
-    return {
-        "watch": "",
-        "watch_hit": False,
-        "before_present": False,
-        "after_present": False,
-        "before_value": None,
-        "after_value": None,
-    }
+    return {"watch": "", "watch_hit": False, "before_present": False, "after_present": False, "before_value": None, "after_value": None, "before": None}
 
 
 def note_watch(state, before, after):
@@ -33,16 +26,16 @@ def note_watch(state, before, after):
 
 
 def step_statement(sub, state):
-    before = sub.snapshot()
     snapshot = sub.step()
-    note_watch(state, before, snapshot)
+    note_watch(state, state["before"], snapshot)
+    state["before"] = snapshot
     return snapshot
 
 
 def step_instruction(sub, state):
-    before = sub.snapshot()
     snapshot = sub.step_instruction()
-    note_watch(state, before, snapshot)
+    note_watch(state, state["before"], snapshot)
+    state["before"] = snapshot
     return snapshot
 
 
@@ -60,6 +53,7 @@ def continue_to_watchpoint(sub, state):
         note_watch(state, before, snapshot)
         if state["watch_hit"]:
             break
+    state["before"] = snapshot
     return snapshot
 
 
@@ -69,4 +63,6 @@ def run_without_watchpoints(sub, state):
         sub.run()
     except ...:
         pass
-    return sub.snapshot()
+    snapshot = sub.snapshot()
+    state["before"] = snapshot
+    return snapshot

@@ -19,7 +19,7 @@ def configure():
     for path in sorted((BASE_DIR / "entries").glob("*.sericite")):
         entries["/entries/" + path.name] = path.read_text(encoding="utf-8")
     return {
-        "limits": SericiteLimits(max_instructions=20_000_000),
+        "limits": SericiteLimits(max_work=20_000_000),
         "addons": {"random_int": random_int},
         "files": entries,
     }

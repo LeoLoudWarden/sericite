@@ -78,7 +78,7 @@ By default, the CLI discovers a trusted Python configuration file named `__addon
 | `limits` | `SericiteLimits`; the entry program's complete quota configuration |
 | `files` | `dict[str, str]`; virtual paths and plain-text contents written to the VFS before running |
 
-Unknown keys, a missing or non-callable `configure()`, a non-dict return, or invalid field types all cause startup to fail. Addon import names are still validated by the language rules; `files` remains subject to the file-count, per-file-size, and total-storage limits.
+Unknown keys, a missing or non-callable `configure()`, a non-dict return, or invalid field types all cause startup to fail. Addon import names are still validated by the language rules; presetting through `files` is trusted and skips the three script file-built-in change checks.
 
 Scripts use granted functions through `from __addon__ import name`. Every source module that needs an addon must import it itself; see [`__addon__`: the capability entry point](../../scripting/reference/01-language.md#__addon__-the-capability-entry-point).
 
@@ -87,8 +87,7 @@ The startup order is fixed:
 ```text
 Read source and build the project snapshot
 → Run the Python configuration file and configure()
-→ Create the entry VM and compile the entry source
-→ Write the project files and configured files
+→ Create the entry VM, write project and configured files, read/compile the entry source
 → Run the Sericite program
 ```
 

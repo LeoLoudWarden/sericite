@@ -1,0 +1,61 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "successful_module_is_cached_per_vm",
+      "source": "import util\nimport util\nprint(util.answer)\n",
+      "files": {"/util.sericite": "print('load')\nanswer = 42\n"},
+      "expected": {"state": "done", "stdout": "load\n42\n"}
+    },
+    {
+      "name": "circular_import_reports_full_chain",
+      "source": "try:\n    import a\nexcept import_error as e:\n    print(e.message)\n",
+      "files": {"/a.sericite": "import b\n", "/b.sericite": "import a\n"},
+      "expected": {"state": "done", "stdout": "circular import: a -> b -> a\n"}
+    },
+    {
+      "name": "package_circular_import_reports_qualified_chain",
+      "source": "try:\n    import pkg.a\nexcept import_error as e:\n    print(e.message)\n",
+      "files": {
+        "/pkg/__init__.sericite": "",
+        "/pkg/a.sericite": "from . import b\n",
+        "/pkg/b.sericite": "from . import a\n"
+      },
+      "expected": {"state": "done", "stdout": "circular import: pkg.a -> pkg.b -> pkg.a\n"}
+    },
+    {
+      "name": "granted_module_function_uses_definition_home",
+      "source": "from util import read_other\nfs = VFS()\nfs.write_file('/other.sericite', \"value = 'caller'\\n\")\nsub = VM('from __addon__ import read_other\\nprint(read_other())', addons={'read_other': read_other}, fs=fs)\nprint(sub.run(), end='')\n",
+      "files": {
+        "/util.sericite": "def read_other():\n    import other\n    return other.value\n",
+        "/other.sericite": "value = 'home'\n"
+      },
+      "expected": {"state": "done", "stdout": "home\n"}
+    },
+    {
+      "name": "foreign_import_hides_home_module_name",
+      "source": "def load():\n    import private_helper\nsub = VM('from __addon__ import load\\nload()', addons={'load': load})\ntry:\n    sub.run()\nexcept import_error as e:\n    print(e.message)\n",
+      "expected": {"state": "done", "stdout": "module import failed\n"}
+    },
+    {
+      "name": "package_relative_import_uses_definition_module",
+      "entry_file": "/app/main.sericite",
+      "files": {
+        "/app/main.sericite": "from lib.util import answer\nprint(answer)\n",
+        "/app/lib/__init__.sericite": "",
+        "/app/lib/util.sericite": "from .value import answer\n",
+        "/app/lib/value.sericite": "answer = 42\n"
+      },
+      "expected": {"state": "done", "stdout": "42\n"}
+    },
+    {
+      "name": "package_and_file_with_same_name_are_rejected",
+      "source": "import ambiguous\n",
+      "files": {
+        "/ambiguous.sericite": "answer = 1\n",
+        "/ambiguous/__init__.sericite": "answer = 2\n"
+      },
+      "expected": {"state": "error", "stdout": "", "error_kind": "import_error"}
+    }
+  ]
+}

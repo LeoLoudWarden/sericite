@@ -1,5 +1,5 @@
 from arena_lib.cases import expected_tokens, make_cases
-from arena_lib.judge import CASE_INSTRUCTION_LIMIT, error_note, run_case
+from arena_lib.judge import CASE_WORK_LIMIT, error_note, run_case
 
 CASES = make_cases()
 
@@ -12,7 +12,7 @@ def insert_ranked(ranked, result):
     ranked.append(result)
     index = len(ranked) - 1
     while index > 0:
-        if ranked[index - 1]["instructions"] <= result["instructions"]:
+        if ranked[index - 1]["work"] <= result["work"]:
             break
         ranked[index] = ranked[index - 1]
         index = index - 1
@@ -22,12 +22,9 @@ def insert_ranked(ranked, result):
 def print_header(entry_count):
     print("╭──────────────────────────────────────────────────────────────────────╮")
     print("│  SERICITE / SORTING ARENA                                            │")
-    print("│  Untrusted code in. Correct answers and instruction counts out.      │")
+    print("│  Untrusted code in. Correct answers and work accounts out.      │")
     print("╰──────────────────────────────────────────────────────────────────────╯")
-    print(
-        f"  {entry_count} submissions · {len(CASES)} test cases · "
-        f"{CASE_INSTRUCTION_LIMIT:,}-instruction ceiling per case"
-    )
+    print(f"  {entry_count} submissions · {len(CASES)} test cases · {CASE_WORK_LIMIT:,}-work ceiling per case")
     print("  Every submission gets a fresh VM. No network, host files, or shared state.")
     print("  Fresh random cases from Python random_int · granted to the judge only")
 
@@ -50,19 +47,19 @@ def judge_entry(source, name):
             failure = "wrong_answer"
             print(f"    × {case['name']:16}wrong answer")
             break
-        total = total + result["instructions"]
-        print(f"    ✓ {case['name']:16}{result['instructions']:9,} instructions")
+        total = total + result["work"]
+        print(f"    ✓ {case['name']:16}{result['work']:9,} work")
     if accepted:
-        print(f"    → qualified · {total:,} instructions total")
-    return {"name": name, "instructions": total, "error": failure, "ok": accepted}
+        print(f"    → qualified · {total:,} work total")
+    return {"name": name, "work": total, "error": failure, "ok": accepted}
 
 
 def print_standings(qualified, rejected):
     print("\n╭─ FINAL STANDINGS ────────────────────────────────────────────────────╮")
-    print("  RANK  CONTESTANT                  TOTAL INSTRUCTIONS")
+    print("  RANK  CONTESTANT                  TOTAL WORK")
     rank = 1
     for result in qualified:
-        print(f"  {rank:<6}{result['name']:24}{result['instructions']:,}")
+        print(f"  {rank:<6}{result['name']:24}{result['work']:,}")
         rank = rank + 1
     for result in rejected:
         print(f"  {'DQ':6}{result['name']:24}{result['error']}")

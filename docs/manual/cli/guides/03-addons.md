@@ -112,11 +112,11 @@ from sericite import SericiteLimits
 
 def configure():
     return {
-        "limits": SericiteLimits(max_instructions=100_000),
+        "limits": SericiteLimits(max_work=100_000),
     }
 ```
 
-The entry program above can execute at most 100000 instructions. When the limit is exceeded, the program terminates with `resource_exhausted`, and a one-shot command exits with status code 1.
+The entry program above can consume at most 100000 work. When the limit is exceeded, the program terminates with `resource_exhausted`, and a one-shot command exits with status code 1.
 
 The default quotas are intended for development and debugging. When running programs that are not fully trusted, tighten the limits explicitly for the task instead of switching to unlimited quotas just to get rid of resource errors.
 

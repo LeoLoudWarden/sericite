@@ -19,38 +19,32 @@
 
 ## 运行
 
-在仓库根目录安装 demo extra：
+复制 `.env.example` 为本目录的 `.env`，配置 OpenAI 兼容端点的 `API_URL` / `API_KEY` / `API_MODEL`，然后在仓库根目录运行：
 
 ```bash
-uv sync --extra demo
-```
-
-复制 `.env.example` 为本目录的 `.env`，配置 OpenAI 兼容端点的 `API_URL` / `API_KEY` / `API_MODEL`，然后运行：
-
-```bash
-uv run --extra demo sericite demos/root-agent/agent.sericite
+uv run sericite demos/root-agent/agent.sericite
 ```
 
 `__addon__.py` 顶部的 `MAX_ROUNDS` 控制外层 LLM 会话的最大轮数，默认 80。
 
-也可以用 `DEMO_ENV` 指定另一个环境文件。不要把 API 密钥提交到仓库；addon 配置文件的信任边界见 [CLI 参考](../../docs/manual/cli/reference/01-cli.zh-CN.md#数据与信任边界)。
+也可以用 `DEMO_ENV` 指定另一个环境文件。不要把 API 密钥提交到仓库；addon 配置文件的信任边界见 [CLI 参考](../../docs/manual/cli/reference/01-cli.zh-CN.md#addon-配置)。
 
 ## 无真实 API 的完整验证
 
 在一个终端启动本地桩：
 
 ```bash
-uv run --extra demo demos/root-agent/mock_server.py
+uv run python demos/root-agent/mock_server.py
 ```
 
 在另一个终端运行同一个 root 应用：
 
 ```bash
 API_URL=http://127.0.0.1:8399/v1/chat/completions API_KEY=mock API_MODEL=mock \
-  uv run --extra demo sericite demos/root-agent/agent.sericite
+  uv run sericite demos/root-agent/agent.sericite
 ```
 
-桩按固定脚本扮演外层和子 Agent，覆盖文件写入、`run(path)`、模块导入、修改模块后重跑、失败产物保留，以及外层模型写入并运行子 Agent 源码、再进入更深 VM 的完整链。它证明链路可重复运行，不证明任意真实模型都能同样顺畅地使用工具。`tests/test_demos.py` 会在临时端口自动执行这条链。
+桩按固定脚本扮演外层和子 Agent，覆盖文件写入、`run(path)`、模块导入、修改模块后重跑、失败产物保留，以及外层模型写入并运行子 Agent 源码、再进入更深 VM 的完整链。它证明链路可重复运行，不证明任意真实模型都能同样顺畅地使用工具。`tests/python/test_demos.py` 会在临时端口自动执行这条链。
 
 ## 实时展示与日志
 
@@ -74,7 +68,7 @@ API_URL=http://127.0.0.1:8399/v1/chat/completions API_KEY=mock API_MODEL=mock \
 - 两种展示都不改变传回模型的原始工具结果。VM stdout 仍保留缓冲，因为 `run()` 还要把同一段文本作为工具结果返回；缓冲语义见 [VM 参考](../../docs/manual/scripting/reference/06-vm.zh-CN.md#输出转发与缓冲)。
 
 ```bash
-uv run --extra demo sericite demos/root-agent/agent.sericite --verbose
+uv run sericite demos/root-agent/agent.sericite --verbose
 ```
 
 ### stderr 日志
@@ -105,4 +99,4 @@ LOG_LLM_FULL_JSON = False
 - `prompt_outer.txt`：只放控制区的外层提示词；`prompt_inner.txt`：预置到模型工作区的内层提示词，由模型编写的子 Agent 读取。
 - `mock_server.py`：本地 OpenAI 兼容桩；`.env.example`：环境变量模板。
 
-`requests` 与 `python-dotenv` 只属于 `demo` extra，不是引擎或基础 CLI 的运行时依赖。通用参数、多文件项目、退出码和信任边界见 [CLI 参考](../../docs/manual/cli/reference/01-cli.zh-CN.md)；需要由既有 Python 系统掌管 VM 生命周期时，使用 [Python 宿主手册](../../docs/manual/host-python/README.zh-CN.md)中的嵌入 API。
+宿主网络和环境文件读取只使用 Python 标准库，不需要额外 demo 依赖。通用参数、多文件项目、退出码和信任边界见 [CLI 参考](../../docs/manual/cli/reference/01-cli.zh-CN.md)；需要由既有 Python 系统掌管 VM 生命周期时，使用 [Python 宿主手册](../../docs/manual/host-python/README.zh-CN.md)中的嵌入 API。

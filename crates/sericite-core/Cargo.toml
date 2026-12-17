@@ -1,0 +1,11 @@
+[package]
+name = "sericite-core"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Experimental governed execution kernel for Sericite"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]

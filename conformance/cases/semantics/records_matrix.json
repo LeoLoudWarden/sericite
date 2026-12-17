@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "matrix_record_field_write_checks_contract",
+      "source": "class Point:\n    x: int\npoint = Point(1)\npoint.x = 'bad'\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "contract_error"}
+    },
+    {
+      "name": "matrix_record_constructor_rejects_unknown_and_missing_fields",
+      "source": "class Point:\n    x: int\n    y: int\nPoint(1, z=2)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "contract_error"}
+    },
+    {
+      "name": "matrix_wrap_rejects_extra_fields",
+      "source": "class Point:\n    x: int\nwrap(Point, {'x': 1, 'y': 2})\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "contract_error"}
+    },
+    {
+      "name": "matrix_nested_schema_width_accepts_extra_actual_fields",
+      "source": "class Inner:\n    x: int\nclass Outer:\n    inner: Inner\nclass Extended:\n    x: int\n    extra: str\nvalue = Outer(Extended(1, 'ok'))\nprint(value.inner.x, value.inner.extra)\n",
+      "expected": {"state": "done", "stdout": "1 ok\n"}
+    },
+    {
+      "name": "matrix_unwrap_preserves_schema_declaration_order",
+      "source": "class Value:\n    second: int\n    first: str\nprint(unwrap(Value(2, 'a')))\n",
+      "expected": {"state": "done", "stdout": "{'second': 2, 'first': 'a'}\n"}
+    },
+    {
+      "name": "matrix_record_structural_equality_uses_schema_and_payload",
+      "source": "class A:\n    x: int\nclass B:\n    x: int\nclass C:\n    x: str\nprint(A(1) == B(1), A(1) == B(2), A(1) == C('1'))\n",
+      "expected": {"state": "done", "stdout": "True False False\n"}
+    },
+    {
+      "name": "matrix_foreign_record_diagnostic_hides_schema_label",
+      "source": "class Secret:\n    x: int\ndef make():\n    return Secret(1)\nchild = VM('from __addon__ import make\\nvalue = make()\\nvalue.missing', addons={'make': make})\nchild.run()\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "attribute_error", "error_message_excludes": ["Secret"]}
+    },
+    {
+      "name": "matrix_foreign_function_attribute_diagnostic_hides_schema_label",
+      "source": "class SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param.missing\nchild = VM('from __addon__ import PubFn\\nclass PublicSchema:\\n    secret_field: int\\ntry:\\n    PubFn(PublicSchema(1))\\nexcept attribute_error as error:\\n    print(error.message)', addons={'PubFn': SecretFn})\nprint(child.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "record {secret_field: int} has no field 'missing'\n"}
+    },
+    {
+      "name": "matrix_parameter_contract_uses_width_check",
+      "source": "class Point:\n    x: int\nclass Extended:\n    x: int\n    y: int\ndef get(value: Point):\n    return value.x\nprint(get(Extended(40, 2)))\n",
+      "expected": {"state": "done", "stdout": "40\n"}
+    },
+    {
+      "name": "matrix_schema_is_not_a_dictionary",
+      "source": "class Point:\n    x: int\npoint = Point(1)\nprint(point == {'x': 1})\n",
+      "expected": {"state": "done", "stdout": "False\n"}
+    }
+  ]
+}

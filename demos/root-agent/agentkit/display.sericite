@@ -48,19 +48,12 @@ def write_live(text):
             live["shown"] += 1
         elif not live["folded"]:
             live["folded"] = True
-            print_tagged(
-                config["vm_label"], "vm", "… folding live output; tail follows"
-            )
+            print_tagged(config["vm_label"], "vm", "… folding live output; tail follows")
 
 
 def finish_run():
     if not config["verbose"] and live["folded"]:
-        print_tagged(
-            config["vm_label"],
-            "vm",
-            f"… display folded · {live['chars']} chars / "
-            f"{live['lines']} lines total",
-        )
+        print_tagged(config["vm_label"], "vm", f"… display folded · {live['chars']} chars / {live['lines']} lines total")
         for line in live["tail"]:
             print_live_line(line)
 
@@ -69,27 +62,9 @@ def truncate_output(output):
     feedback["truncations"] += 1
     total = len(output)
     if feedback["truncations"] == 1:
-        print_tagged(
-            config["controller"],
-            "root",
-            f"↳ output truncated · {total} chars · "
-            "suggested file_write + file_read",
-        )
-        advice = (
-            f"提示：本次输出共 {total} 字符，仅返回前 {MAX_RESULT_CHARS} 字符。"
-            "处理大文本时，请用 file_write 将完整内容写入当前工作区，"
-            "再使用 file_read 工具读取。"
-        )
+        print_tagged(config["controller"], "root", f"↳ output truncated · {total} chars · suggested file_write + file_read")
+        advice = f"提示：本次输出共 {total} 字符，仅返回前 {MAX_RESULT_CHARS} 字符。处理大文本时，请用 file_write 将完整内容写入当前工作区，再使用 file_read 工具读取。"
     else:
-        print_tagged(
-            config["controller"],
-            "root",
-            f"↳ output truncated again · {total} chars · "
-            "use file_write + file_read",
-        )
-        advice = (
-            f"再次截断：本次输出共 {total} 字符，仍只返回前 {MAX_RESULT_CHARS} 字符。"
-            "请不要重复打印或重跑大段输出；请用 file_write 写入当前工作区，"
-            "再改用 file_read 工具。"
-        )
+        print_tagged(config["controller"], "root", f"↳ output truncated again · {total} chars · use file_write + file_read")
+        advice = f"再次截断：本次输出共 {total} 字符，仍只返回前 {MAX_RESULT_CHARS} 字符。请不要重复打印或重跑大段输出；请用 file_write 写入当前工作区，再改用 file_read 工具。"
     return f"{output[:MAX_RESULT_CHARS]}\n\n[{advice}]"
