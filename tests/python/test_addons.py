@@ -137,6 +137,14 @@ class PythonAddonTests(unittest.TestCase):
         self.assertEqual(vm.run(), "42\n84\n")
         vm.dispose()
 
+    def test_root_exec_resumes_host_addon_call(self) -> None:
+        vm = SericiteEngine().create_root(
+            "from __addon__ import cb\nx = 1\n", addons={"cb": lambda: 3}
+        )
+        self.assertEqual(vm.run(), "")
+        self.assertEqual(vm.exec("print(cb())"), "3\n")
+        vm.dispose()
+
     def test_script_addon_uses_definition_home_for_all_workspace_operations(
         self,
     ) -> None:

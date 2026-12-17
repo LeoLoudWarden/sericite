@@ -1421,6 +1421,21 @@ pub(crate) fn exec_host_vm(
     let result = (|| {
         loop {
             let progress = job.step(&context, meter);
+            if job.host_call().is_some() {
+                let run = job
+                    .run
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("exec run is missing"))?;
+                let program = run
+                    .program
+                    .take()
+                    .ok_or_else(|| Error::internal("exec program is missing"))?;
+                let execution = run
+                    .execution
+                    .take()
+                    .ok_or_else(|| Error::internal("exec execution is missing"))?;
+                return Ok((program, execution));
+            }
             match progress {
                 Ok(Progress::Continue) => {}
                 Ok(Progress::Done(_)) => {

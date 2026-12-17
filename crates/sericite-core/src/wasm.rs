@@ -349,6 +349,7 @@ pub extern "C" fn sericite_session_exec(input_len: u32) -> u32 {
     };
     match with_session(|session| session.exec(&source)) {
         Ok(view) => match record_session(&view) {
+            Ok(()) if view.host_call.is_some() => 26,
             Ok(()) => 0,
             Err(error) => fail(error),
         },
