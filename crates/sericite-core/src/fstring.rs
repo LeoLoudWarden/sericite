@@ -1,4 +1,5 @@
-use crate::compiler::Expression;
+use crate::accounting::PrimitiveContext;
+use crate::compiler::CompileSession;
 use crate::error::{Error, ResourceKind};
 use crate::heap::decode_codepoint;
 
@@ -23,14 +24,6 @@ pub(crate) enum Conversion {
 }
 
 #[derive(Debug)]
-pub(crate) struct ExpressionPart {
-    pub value: Expression,
-    pub conversion: Conversion,
-    pub debug: Option<String>,
-    pub spec: Option<Vec<Part>>,
-}
-
-#[derive(Debug)]
 pub(crate) struct Metadata {
     pub source: String,
     pub conversion: Conversion,
@@ -38,21 +31,36 @@ pub(crate) struct Metadata {
     pub spec: Option<Vec<RawPart>>,
 }
 
-#[derive(Debug)]
-pub(crate) enum Part {
-    Text(String),
-    Expression(ExpressionPart),
+enum ScanFrame {
+    Formatted {
+        quote: u8,
+        delimiter: usize,
+        depth: u32,
+    },
+    Expression {
+        delimiter: usize,
+        depth: u32,
+        delimiters: Vec<u8>,
+        in_spec: bool,
+    },
 }
 
-struct Scanner<'a> {
+struct Scanner<'a, 'session, 'meter> {
     bytes: &'a [u8],
     max_depth: u32,
-    work: &'a mut dyn FnMut(usize) -> Result<(), Error>,
+    charge_work: bool,
+    session: &'session mut CompileSession<'meter>,
 }
 
-impl Scanner<'_> {
+impl Scanner<'_, '_, '_> {
+    fn push<T>(&mut self, values: &mut Vec<T>, value: T) -> Result<(), Error> {
+        self.session.push_temporary(values, value)
+    }
+
     fn consume(&mut self, position: &mut usize, width: usize) -> Result<(), Error> {
-        (self.work)(width)?;
+        if self.charge_work {
+            self.session.work(width as u64)?;
+        }
         *position += width;
         Ok(())
     }
@@ -126,64 +134,12 @@ impl Scanner<'_> {
         Err(Error::syntax("unterminated string in f-string"))
     }
 
-    fn expression(
+    fn start_formatted(
         &mut self,
         position: &mut usize,
-        line: &mut u32,
-        delimiter: usize,
+        frames: &mut Vec<ScanFrame>,
         depth: u32,
     ) -> Result<(), Error> {
-        let mut delimiters = Vec::new();
-        let mut in_spec = false;
-        while *position < self.bytes.len() {
-            match self.bytes[*position] {
-                b'\'' | b'"' => self.plain_string(position, line)?,
-                b'f' | b'F' if matches!(self.bytes.get(*position + 1), Some(b'\'' | b'"')) => {
-                    self.formatted(position, line, depth + 1)?;
-                }
-                b':' if delimiters.is_empty() => {
-                    in_spec = true;
-                    self.consume(position, 1)?;
-                }
-                b'#' if !in_spec => {
-                    while *position < self.bytes.len()
-                        && !matches!(self.bytes[*position], b'\r' | b'\n')
-                    {
-                        self.consume(position, 1)?;
-                    }
-                }
-                b'\r' | b'\n' => self.newline(position, line, delimiter)?,
-                b'(' | b'[' | b'{' => {
-                    if delimiters.len() >= self.max_depth as usize {
-                        return Err(Error::compile_resource(
-                            ResourceKind::SyntaxNesting,
-                            "f-string expression nesting limit exceeded",
-                        ));
-                    }
-                    delimiters.push(match self.bytes[*position] {
-                        b'(' => b')',
-                        b'[' => b']',
-                        _ => b'}',
-                    });
-                    self.consume(position, 1)?;
-                }
-                b')' | b']' | b'}' => {
-                    if self.bytes[*position] == b'}' && delimiters.is_empty() {
-                        self.consume(position, 1)?;
-                        return Ok(());
-                    }
-                    if delimiters.pop() != Some(self.bytes[*position]) {
-                        return Err(Error::syntax("mismatched delimiter in f-string"));
-                    }
-                    self.consume(position, 1)?;
-                }
-                _ => self.codepoint(position)?,
-            }
-        }
-        Err(Error::syntax("unterminated f-string expression"))
-    }
-
-    fn formatted(&mut self, position: &mut usize, line: &mut u32, depth: u32) -> Result<(), Error> {
         if depth > self.max_depth {
             return Err(Error::compile_resource(
                 ResourceKind::SyntaxNesting,
@@ -207,45 +163,185 @@ impl Scanner<'_> {
         for _ in 0..delimiter {
             self.consume(position, 1)?;
         }
-        while *position < self.bytes.len() {
-            if self.bytes[*position] == quote
-                && (delimiter == 1
-                    || (self.bytes.get(*position + 1) == Some(&quote)
-                        && self.bytes.get(*position + 2) == Some(&quote)))
-            {
-                for _ in 0..delimiter {
-                    self.consume(position, 1)?;
-                }
-                return Ok(());
+        self.push(
+            frames,
+            ScanFrame::Formatted {
+                quote,
+                delimiter,
+                depth,
+            },
+        )?;
+        Ok(())
+    }
+
+    fn run_frames(
+        &mut self,
+        position: &mut usize,
+        line: &mut u32,
+        frames: &mut Vec<ScanFrame>,
+    ) -> Result<(), Error> {
+        while !frames.is_empty() {
+            if *position >= self.bytes.len() {
+                return Err(match frames.last() {
+                    Some(ScanFrame::Expression { .. }) => {
+                        Error::syntax("unterminated f-string expression")
+                    }
+                    _ => Error::syntax("unterminated f-string"),
+                });
             }
-            match self.bytes[*position] {
-                b'\\' => {
-                    self.consume(position, 1)?;
-                    if *position >= self.bytes.len() {
-                        return Err(Error::syntax("unterminated f-string escape"));
+            match frames.last_mut() {
+                Some(ScanFrame::Formatted {
+                    quote,
+                    delimiter,
+                    depth,
+                }) => {
+                    let quote = *quote;
+                    let delimiter = *delimiter;
+                    let depth = *depth;
+                    if self.bytes[*position] == quote
+                        && (delimiter == 1
+                            || (self.bytes.get(*position + 1) == Some(&quote)
+                                && self.bytes.get(*position + 2) == Some(&quote)))
+                    {
+                        for _ in 0..delimiter {
+                            self.consume(position, 1)?;
+                        }
+                        frames.pop();
+                        continue;
                     }
-                    if matches!(self.bytes[*position], b'\r' | b'\n') {
-                        self.newline(position, line, 3)?;
-                    } else {
-                        self.codepoint(position)?;
+                    match self.bytes[*position] {
+                        b'\\' => {
+                            self.consume(position, 1)?;
+                            if *position >= self.bytes.len() {
+                                return Err(Error::syntax("unterminated f-string escape"));
+                            }
+                            if matches!(self.bytes[*position], b'\r' | b'\n') {
+                                self.newline(position, line, 3)?;
+                            } else {
+                                self.codepoint(position)?;
+                            }
+                        }
+                        b'\r' | b'\n' => self.newline(position, line, delimiter)?,
+                        b'{' | b'}' => {
+                            let byte = self.bytes[*position];
+                            self.consume(position, 1)?;
+                            if self.bytes.get(*position) == Some(&byte) {
+                                self.consume(position, 1)?;
+                            } else if byte == b'{' {
+                                self.push(
+                                    frames,
+                                    ScanFrame::Expression {
+                                        delimiter,
+                                        depth,
+                                        delimiters: Vec::new(),
+                                        in_spec: false,
+                                    },
+                                )?;
+                            } else {
+                                return Err(Error::syntax("unmatched '}' in f-string"));
+                            }
+                        }
+                        _ => self.codepoint(position)?,
                     }
                 }
-                b'\r' | b'\n' => self.newline(position, line, delimiter)?,
-                b'{' | b'}' => {
-                    let byte = self.bytes[*position];
-                    self.consume(position, 1)?;
-                    if self.bytes.get(*position) == Some(&byte) {
-                        self.consume(position, 1)?;
-                    } else if byte == b'{' {
-                        self.expression(position, line, delimiter, depth)?;
-                    } else {
-                        return Err(Error::syntax("unmatched '}' in f-string"));
+                Some(ScanFrame::Expression {
+                    delimiter,
+                    depth,
+                    delimiters,
+                    in_spec,
+                }) => {
+                    let outer_delimiter = *delimiter;
+                    let depth = *depth;
+                    match self.bytes[*position] {
+                        b'\'' | b'"' => self.plain_string(position, line)?,
+                        b'f' | b'F'
+                            if matches!(self.bytes.get(*position + 1), Some(b'\'' | b'"')) =>
+                        {
+                            self.start_formatted(position, frames, depth + 1)?;
+                        }
+                        b':' if delimiters.is_empty() => {
+                            *in_spec = true;
+                            self.consume(position, 1)?;
+                        }
+                        b'#' if !*in_spec => {
+                            while *position < self.bytes.len()
+                                && !matches!(self.bytes[*position], b'\r' | b'\n')
+                            {
+                                self.consume(position, 1)?;
+                            }
+                        }
+                        b'\r' | b'\n' => self.newline(position, line, outer_delimiter)?,
+                        b'(' | b'[' | b'{' => {
+                            if delimiters.len() >= self.max_depth as usize {
+                                return Err(Error::compile_resource(
+                                    ResourceKind::SyntaxNesting,
+                                    "f-string expression nesting limit exceeded",
+                                ));
+                            }
+                            self.push(
+                                delimiters,
+                                match self.bytes[*position] {
+                                    b'(' => b')',
+                                    b'[' => b']',
+                                    _ => b'}',
+                                },
+                            )?;
+                            self.consume(position, 1)?;
+                        }
+                        b')' | b']' | b'}' => {
+                            if self.bytes[*position] == b'}' && delimiters.is_empty() {
+                                self.consume(position, 1)?;
+                                frames.pop();
+                                continue;
+                            }
+                            if delimiters.pop() != Some(self.bytes[*position]) {
+                                return Err(Error::syntax("mismatched delimiter in f-string"));
+                            }
+                            self.consume(position, 1)?;
+                        }
+                        _ => self.codepoint(position)?,
                     }
                 }
-                _ => self.codepoint(position)?,
+                None => return Err(Error::internal("f-string scanner frame is missing")),
             }
         }
-        Err(Error::syntax("unterminated f-string"))
+        Ok(())
+    }
+
+    fn expression(
+        &mut self,
+        position: &mut usize,
+        line: &mut u32,
+        delimiter: usize,
+        depth: u32,
+    ) -> Result<(), Error> {
+        let checkpoint = self.session.temporary_checkpoint();
+        let result = (|| {
+            let mut frames = Vec::new();
+            self.push(
+                &mut frames,
+                ScanFrame::Expression {
+                    delimiter,
+                    depth,
+                    delimiters: Vec::new(),
+                    in_spec: false,
+                },
+            )?;
+            self.run_frames(position, line, &mut frames)
+        })();
+        self.session.release_temporary_since(checkpoint);
+        result
+    }
+
+    fn formatted(&mut self, position: &mut usize, line: &mut u32, depth: u32) -> Result<(), Error> {
+        let checkpoint = self.session.temporary_checkpoint();
+        let result = (|| {
+            let mut frames = Vec::new();
+            self.start_formatted(position, &mut frames, depth)?;
+            self.run_frames(position, line, &mut frames)
+        })();
+        self.session.release_temporary_since(checkpoint);
+        result
     }
 }
 
@@ -254,26 +350,30 @@ pub(crate) fn scan(
     position: &mut usize,
     line: &mut u32,
     max_depth: u32,
-    work: &mut dyn FnMut(usize) -> Result<(), Error>,
+    session: &mut CompileSession<'_>,
 ) -> Result<(), Error> {
     Scanner {
         bytes: source.as_bytes(),
         max_depth,
-        work,
+        charge_work: true,
+        session,
     }
     .formatted(position, line, 0)
 }
 
-fn split_spec(source: &str) -> Result<(String, Option<String>), Error> {
+fn split_spec(
+    source: &str,
+    session: &mut CompileSession<'_>,
+) -> Result<(String, Option<String>), Error> {
     let bytes = source.as_bytes();
     let mut position = 0;
     let mut line = 1;
     let mut delimiters = Vec::new();
-    let mut work = |_| Ok(());
     let mut scanner = Scanner {
         bytes,
         max_depth: u32::MAX,
-        work: &mut work,
+        charge_work: false,
+        session,
     };
     while position < bytes.len() {
         match bytes[position] {
@@ -282,11 +382,14 @@ fn split_spec(source: &str) -> Result<(String, Option<String>), Error> {
                 scanner.formatted(&mut position, &mut line, 0)?;
             }
             b'(' | b'[' | b'{' => {
-                delimiters.push(match bytes[position] {
-                    b'(' => b')',
-                    b'[' => b']',
-                    _ => b'}',
-                });
+                scanner.push(
+                    &mut delimiters,
+                    match bytes[position] {
+                        b'(' => b')',
+                        b'[' => b']',
+                        _ => b'}',
+                    },
+                )?;
                 position += 1;
             }
             b')' | b']' | b'}' => {
@@ -307,19 +410,24 @@ fn split_spec(source: &str) -> Result<(String, Option<String>), Error> {
     Ok((source.to_owned(), None))
 }
 
-pub(crate) fn parse_metadata(source: &str) -> Result<Metadata, Error> {
-    let (source, spec) = split_spec(source)?;
-    let spec = spec.map(|text| parse_spec_parts(&text)).transpose()?;
+pub(crate) fn parse_metadata(
+    source: &str,
+    session: &mut CompileSession<'_>,
+) -> Result<Metadata, Error> {
+    let (source, spec) = split_spec(source, session)?;
+    let spec = spec
+        .map(|text| parse_spec_parts(&text, session))
+        .transpose()?;
     let bytes = source.as_bytes();
     let mut position = 0;
     let mut line = 1;
     let mut delimiters = Vec::new();
     let mut debug = None;
-    let mut work = |_| Ok(());
     let mut scanner = Scanner {
         bytes,
         max_depth: u32::MAX,
-        work: &mut work,
+        charge_work: false,
+        session,
     };
     while position < bytes.len() {
         match bytes[position] {
@@ -328,11 +436,14 @@ pub(crate) fn parse_metadata(source: &str) -> Result<Metadata, Error> {
                 scanner.formatted(&mut position, &mut line, 0)?;
             }
             b'(' | b'[' | b'{' => {
-                delimiters.push(match bytes[position] {
-                    b'(' => b')',
-                    b'[' => b']',
-                    _ => b'}',
-                });
+                scanner.push(
+                    &mut delimiters,
+                    match bytes[position] {
+                        b'(' => b')',
+                        b'[' => b']',
+                        _ => b'}',
+                    },
+                )?;
                 position += 1;
             }
             b')' | b']' | b'}' => {
@@ -413,7 +524,10 @@ pub(crate) fn parse_metadata(source: &str) -> Result<Metadata, Error> {
     })
 }
 
-pub(crate) fn parse_parts(source: &str) -> Result<Vec<RawPart>, Error> {
+pub(crate) fn parse_parts(
+    source: &str,
+    session: &mut CompileSession<'_>,
+) -> Result<Vec<RawPart>, Error> {
     let bytes = source.as_bytes();
     let prefix = usize::from(matches!(bytes.first(), Some(b'f' | b'F')));
     let quote = *bytes
@@ -455,24 +569,27 @@ pub(crate) fn parse_parts(source: &str) -> Result<Vec<RawPart>, Error> {
                     return Err(Error::syntax("unmatched '}' in f-string"));
                 }
                 if !text.is_empty() {
-                    parts.push(RawPart::Text(std::mem::take(&mut text)));
+                    session.push_temporary(&mut parts, RawPart::Text(std::mem::take(&mut text)))?;
                 }
                 let expression_start = position;
                 let expression_line = line;
-                let mut work = |_| Ok(());
                 Scanner {
                     bytes: &bytes[..end],
                     max_depth: u32::MAX,
-                    work: &mut work,
+                    charge_work: false,
+                    session,
                 }
                 .expression(&mut position, &mut line, delimiter, 0)?;
                 let expression_end = position - 1;
                 let raw = std::str::from_utf8(&bytes[expression_start..expression_end])
                     .map_err(|_| Error::syntax("invalid UTF-8 in f-string expression"))?;
-                parts.push(RawPart::Expression(RawExpression {
-                    source: raw.to_owned(),
-                    line: expression_line,
-                }));
+                session.push_temporary(
+                    &mut parts,
+                    RawPart::Expression(RawExpression {
+                        source: raw.to_owned(),
+                        line: expression_line,
+                    }),
+                )?;
             }
             b'\\' => {
                 text.push('\\');
@@ -507,12 +624,15 @@ pub(crate) fn parse_parts(source: &str) -> Result<Vec<RawPart>, Error> {
         }
     }
     if !text.is_empty() || parts.is_empty() {
-        parts.push(RawPart::Text(text));
+        session.push_temporary(&mut parts, RawPart::Text(text))?;
     }
     Ok(parts)
 }
 
-fn parse_spec_parts(source: &str) -> Result<Vec<RawPart>, Error> {
+pub(crate) fn parse_spec_parts(
+    source: &str,
+    session: &mut CompileSession<'_>,
+) -> Result<Vec<RawPart>, Error> {
     let bytes = source.as_bytes();
     let mut parts = Vec::new();
     let mut text = String::new();
@@ -532,24 +652,27 @@ fn parse_spec_parts(source: &str) -> Result<Vec<RawPart>, Error> {
                     return Err(Error::syntax("unmatched '}' in format spec"));
                 }
                 if !text.is_empty() {
-                    parts.push(RawPart::Text(std::mem::take(&mut text)));
+                    session.push_temporary(&mut parts, RawPart::Text(std::mem::take(&mut text)))?;
                 }
                 let expression_start = position;
                 let expression_line = line;
-                let mut work = |_| Ok(());
                 Scanner {
                     bytes,
                     max_depth: u32::MAX,
-                    work: &mut work,
+                    charge_work: false,
+                    session,
                 }
                 .expression(&mut position, &mut line, 3, 0)?;
                 let expression_end = position - 1;
                 let raw = std::str::from_utf8(&bytes[expression_start..expression_end])
                     .map_err(|_| Error::syntax("invalid UTF-8 in dynamic format spec"))?;
-                parts.push(RawPart::Expression(RawExpression {
-                    source: raw.to_owned(),
-                    line: expression_line,
-                }));
+                session.push_temporary(
+                    &mut parts,
+                    RawPart::Expression(RawExpression {
+                        source: raw.to_owned(),
+                        line: expression_line,
+                    }),
+                )?;
             }
             b'\r' | b'\n' => {
                 let newline = bytes[position];
@@ -574,7 +697,7 @@ fn parse_spec_parts(source: &str) -> Result<Vec<RawPart>, Error> {
         }
     }
     if !text.is_empty() {
-        parts.push(RawPart::Text(text));
+        session.push_temporary(&mut parts, RawPart::Text(text))?;
     }
     Ok(parts)
 }

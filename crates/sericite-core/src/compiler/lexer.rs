@@ -344,9 +344,7 @@ pub(super) fn lex_region(
             b'f' | b'F' if matches!(bytes.get(position + 1), Some(b'\'' | b'"')) => {
                 let token_line = line;
                 let max_depth = session.max_syntax_nesting();
-                fstring::scan(source, &mut position, &mut line, max_depth, &mut |width| {
-                    session.work(width as u64)
-                })?;
+                fstring::scan(source, &mut position, &mut line, max_depth, session)?;
                 push_token(
                     &mut tokens,
                     Token {

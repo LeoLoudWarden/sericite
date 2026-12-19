@@ -191,7 +191,7 @@ CompileLimits(
 | `max_compile_work` | 10,000,000 | 本次编译的局部工作量 |
 | `max_compile_heap_bytes` | 67,108,864 | 编译过程的当前临时堆与保留产物 |
 | `max_source_octets` | 4,194,304 | 单份 UTF-8 源码大小 |
-| `max_syntax_nesting` | 64 | 词法、语法和分析结构的嵌套深度 |
+| `max_syntax_nesting` | 64 | 词法分隔符和完整语法树的最大高度。表达式叶节点计 1 层；运算符、调用、属性/索引后缀、条件表达式、嵌套语句块和 f-string 均计入同一上限 |
 | `max_emitted_instructions` | 100,000 | 整个编译会话实际生成的逻辑指令总数 |
 
 `CompileLimits` 也是不可变 dataclass，字段验证拒绝 `bool`、负数、超位宽整数和其他类型，非法值由 Python 抛出 `TypeError`。
