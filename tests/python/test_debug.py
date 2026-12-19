@@ -61,6 +61,19 @@ class DebugApiTests(unittest.TestCase):
         self.assertEqual(vm.snapshot()["locals"]["result"], 4294967296)
         vm.dispose()
 
+    def test_stepping_decodes_binary_snapshots_with_large_integer_locals(self):
+        for method_name in ("step", "step_instruction"):
+            with self.subTest(method=method_name):
+                vm = SericiteEngine().create_root("value = 255\nvalue = value + 1\n")
+                for steps in range(1, 21):
+                    snapshot = getattr(vm, method_name)()
+                    if snapshot["state"] == "done":
+                        break
+                else:
+                    self.fail("stepping did not finish")
+                self.assertEqual(snapshot["locals"]["value"], 256)
+                vm.dispose()
+
     def test_terminal_error_is_preserved_in_snapshot(self):
         vm = SericiteEngine().create_root("int('bad')\n")
         with self.assertRaises(SericiteError) as caught:

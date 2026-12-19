@@ -665,11 +665,11 @@ class WasmHost:
 
     def step_statement(self) -> Result:
         status = self.exports["sericite_session_step_statement"](self.store)
-        return self._result(status)
+        return self._result(status, binary_output=True)
 
     def step_instruction(self) -> Result:
         status = self.exports["sericite_session_step_instruction"](self.store)
-        return self._result(status)
+        return self._result(status, binary_output=True)
 
     def add_breakpoint(self, line: int, path: str | None) -> Result:
         input_length = self._write_input(path or "")
