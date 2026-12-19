@@ -97,10 +97,25 @@ class ObservationGcTests(unittest.TestCase):
         root = engine.create_root("print('discard this event')")
         root.run()
         self.assertEqual(engine._delivery_queue, [])
+        self.assertEqual(engine._raw_inbox, [])
+        self.assertEqual(root._result.events, [])
         self.assertFalse(hasattr(engine, "_pending_events"))
         del root
         gc.collect()
         self.assertEqual(engine._delivery_queue, [])
+        self.assertEqual(engine._raw_inbox, [])
+
+    def test_closing_last_observer_discards_pending_gc_delivery(self):
+        engine = SericiteEngine()
+        observation = engine.observe(lambda event: None)
+        root = engine.create_root("x = 1\n")
+        root.run()
+        del root
+        gc.collect()
+        self.assertTrue(engine._delivery_queue)
+        observation.close()
+        self.assertEqual(engine._delivery_queue, [])
+        self.assertEqual(engine._registry.records, {})
 
 
 if __name__ == "__main__":

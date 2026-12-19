@@ -48,7 +48,6 @@ class SessionView:
     paused: bool
 
 
-MAX_PENDING_GC_EVENTS = 1024
 ATTACHED_VFS = (0xFFFFFFFFFFFFFFFF, 0)
 
 
@@ -577,6 +576,8 @@ class SericiteEngine:
     def _remove_observation(self, observation: SericiteObservation) -> None:
         if observation in self._observations:
             self._observations.remove(observation)
+        if not self._has_observations():
+            self._delivery_queue.clear()
 
     def _reject_observation_reentry(self) -> None:
         if self._in_observation or self._in_output_writer:
@@ -774,6 +775,7 @@ class SericiteEngine:
 
     def _dispatch_result(self, result: Result) -> None:
         self._raw_inbox.extend(result.events)
+        result.events.clear()
         self._flush_observations()
 
     def _snapshot(self, vm_id: int) -> dict[str, object]:
