@@ -26,7 +26,7 @@ pub enum WorkspaceAttachment {
     Consumed,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct WorkspaceFile {
     pub(crate) path: Vec<u8>,
     pub(crate) text: StringValue,
@@ -50,7 +50,7 @@ pub(crate) struct PreparedWorkspaceFile {
     pub(crate) receipt: AllocationReceipt,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct WorkspaceDirectory {
     pub(crate) path: Vec<u8>,
 }
@@ -61,7 +61,7 @@ impl WorkspaceDirectory {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct WorkspaceDirectoryBatch {
     pub(crate) directories: Vec<WorkspaceDirectory>,
 }
@@ -80,7 +80,7 @@ pub(crate) struct PreparedWorkspaceTree {
     pub(crate) receipt: AllocationReceipt,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct VirtualFileSystem {
     pub(crate) files: Vec<WorkspaceFile>,
     pub(crate) directory_batches: Vec<WorkspaceDirectoryBatch>,
@@ -102,6 +102,45 @@ impl VirtualFileSystem {
 
     pub fn storage_octets(&self) -> u64 {
         self.storage_octets
+    }
+
+    pub(crate) fn staged_heap_bytes(&self) -> Result<u64, Error> {
+        fn add(total: &mut u64, amount: u64) -> Result<(), Error> {
+            *total = total
+                .checked_add(amount)
+                .ok_or_else(|| Error::internal("staged workspace size overflow"))?;
+            Ok(())
+        }
+
+        let mut bytes = WORKSPACE_OVERHEAD_BYTES;
+        add(
+            &mut bytes,
+            (self.files.capacity() as u64)
+                .checked_mul(size_of::<WorkspaceFile>() as u64)
+                .ok_or_else(|| Error::internal("staged workspace size overflow"))?,
+        )?;
+        add(
+            &mut bytes,
+            (self.directory_batches.capacity() as u64)
+                .checked_mul(size_of::<WorkspaceDirectoryBatch>() as u64)
+                .ok_or_else(|| Error::internal("staged workspace size overflow"))?,
+        )?;
+        for file in &self.files {
+            add(&mut bytes, file.path.capacity() as u64)?;
+            add(&mut bytes, file.text.bytes.capacity() as u64)?;
+        }
+        for batch in &self.directory_batches {
+            add(
+                &mut bytes,
+                (batch.directories.capacity() as u64)
+                    .checked_mul(size_of::<WorkspaceDirectory>() as u64)
+                    .ok_or_else(|| Error::internal("staged workspace size overflow"))?,
+            )?;
+            for directory in &batch.directories {
+                add(&mut bytes, directory.path.capacity() as u64)?;
+            }
+        }
+        Ok(bytes)
     }
 
     pub fn attachment(&self) -> WorkspaceAttachment {

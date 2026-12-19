@@ -1,3 +1,12 @@
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented
+)]
+
 use crate::accounting::Meter;
 use crate::dict::DictAccessJob;
 use crate::error::{Error, ErrorKind};
@@ -199,7 +208,6 @@ enum DecodeTask {
     String {
         handle: Handle,
         end: usize,
-        position: usize,
     },
     Sequence {
         kind: SequenceKind,
@@ -245,7 +253,7 @@ impl ValueDecoder {
         })
     }
 
-    fn read(&mut self, length: usize) -> Result<&[u8], Error> {
+    fn checked_end(&self, length: usize) -> Result<usize, Error> {
         let end = self
             .position
             .checked_add(length)
@@ -253,17 +261,31 @@ impl ValueDecoder {
         if end > self.input.len() {
             return Err(addon_error("host value is truncated"));
         }
-        let result = &self.input[self.position..end];
+        Ok(end)
+    }
+
+    fn read(&mut self, length: usize) -> Result<&[u8], Error> {
+        let end = self.checked_end(length)?;
+        let result = self
+            .input
+            .get(self.position..end)
+            .ok_or_else(|| Error::internal("checked host value bounds are invalid"))?;
         self.position = end;
         Ok(result)
     }
 
     fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(self.read(4)?.try_into().unwrap()))
+        self.read(4)?
+            .try_into()
+            .map(u32::from_le_bytes)
+            .map_err(|_| Error::internal("host value u32 has an invalid width"))
     }
 
     fn u64(&mut self) -> Result<u64, Error> {
-        Ok(u64::from_le_bytes(self.read(8)?.try_into().unwrap()))
+        self.read(8)?
+            .try_into()
+            .map(u64::from_le_bytes)
+            .map_err(|_| Error::internal("host value u64 has an invalid width"))
     }
 
     fn check_nodes(&mut self, meter: &Meter<'_>) -> Result<(), Error> {
@@ -321,20 +343,13 @@ impl ValueDecoder {
                     }
                     5 => {
                         let length = self.u32()? as usize;
+                        let end = self.checked_end(length)?;
                         let handle = meter.allocate_string(length)?;
                         self.created.push(handle);
                         if length == 0 {
                             self.values.push(Value::String(handle));
                         } else {
-                            let end = self
-                                .position
-                                .checked_add(length)
-                                .ok_or_else(|| addon_error("host text length overflow"))?;
-                            self.tasks.push(DecodeTask::String {
-                                handle,
-                                end,
-                                position: self.position,
-                            });
+                            self.tasks.push(DecodeTask::String { handle, end });
                         }
                     }
                     kind @ (6 | 7) => {
@@ -357,8 +372,11 @@ impl ValueDecoder {
                     }
                     8 => {
                         let count = self.u32()? as usize;
-                        let handle =
-                            meter.allocate_dict(count, count.max(1).next_power_of_two())?;
+                        let table_capacity = count
+                            .max(1)
+                            .checked_next_power_of_two()
+                            .ok_or_else(|| addon_error("host dict size overflow"))?;
+                        let handle = meter.allocate_dict(count, table_capacity)?;
                         self.created.push(handle);
                         self.tasks.push(DecodeTask::Dict {
                             handle,
@@ -379,8 +397,7 @@ impl ValueDecoder {
                 count,
                 index,
             } => {
-                let bytes = self.read(4)?;
-                let limb = u32::from_le_bytes(bytes.try_into().unwrap());
+                let limb = self.u32()?;
                 meter.work(1)?;
                 meter.bigint_mut(handle)?.limbs.push(limb);
                 if index + 1 == count {
@@ -401,13 +418,13 @@ impl ValueDecoder {
                     });
                 }
             }
-            DecodeTask::String {
-                handle,
-                end,
-                position,
-            } => {
-                let next = (position + 64).min(end);
-                for &byte in &self.input[self.position..next] {
+            DecodeTask::String { handle, end } => {
+                let next = self.position.saturating_add(64).min(end);
+                let chunk = self
+                    .input
+                    .get(self.position..next)
+                    .ok_or_else(|| addon_error("host value is truncated"))?;
+                for &byte in chunk {
                     meter.write_render_byte(handle, byte)?;
                 }
                 self.position = next;
@@ -417,11 +434,7 @@ impl ValueDecoder {
                     }
                     self.values.push(Value::String(handle));
                 } else {
-                    self.tasks.push(DecodeTask::String {
-                        handle,
-                        end,
-                        position: next,
-                    });
+                    self.tasks.push(DecodeTask::String { handle, end });
                 }
             }
             DecodeTask::Sequence {
@@ -583,10 +596,11 @@ impl ValueDecoder {
         if self.position != self.input.len() {
             return Err(addon_error("host value has trailing data"));
         }
-        Ok((
-            self.values.pop().unwrap(),
-            std::mem::take(&mut self.created),
-        ))
+        let value = self
+            .values
+            .pop()
+            .ok_or_else(|| Error::internal("host value result is missing"))?;
+        Ok((value, std::mem::take(&mut self.created)))
     }
 
     pub fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {

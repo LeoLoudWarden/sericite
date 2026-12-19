@@ -4,6 +4,7 @@ import gc
 import unittest
 
 from sericite import SericiteEngine, SericiteError, SericiteLimits
+from sericite._api import VFSHandle
 
 
 class HostExecutionTests(unittest.TestCase):
@@ -95,6 +96,139 @@ class HostExecutionTests(unittest.TestCase):
                 self.assertEqual(vm.snapshot(), before)
                 self.assertEqual(vm.state, "terminated")
 
+    def test_host_callback_dispose_is_deferred_and_stops_cleanly(self):
+        engine = SericiteEngine()
+        events = []
+        observation = engine.observe(events.append)
+        root = None
+
+        def kill():
+            root.dispose()
+            return 1
+
+        root = engine.create_root(
+            "from __addon__ import kill\n"
+            "print('before')\n"
+            "x = kill()\n"
+            "print('after', x)\n",
+            addons={"kill": kill},
+        )
+        self.assertEqual(root.run(), "before\n")
+        self.assertTrue(root.disposed)
+        self.assertEqual(
+            [event.kind for event in events],
+            ["vm.created", "vm.output", "vm.state_changed", "vm.disposed"],
+        )
+        observation.close()
+
+    def test_host_callback_reentry_covers_steps_and_vfs(self):
+        engine = SericiteEngine()
+        root = None
+        errors = []
+
+        def callback():
+            operations = (
+                lambda: root.step(),
+                lambda: root.step_instruction(),
+                lambda: workspace.read_file("/missing"),
+                workspace.dispose,
+            )
+            for operation in operations:
+                try:
+                    operation()
+                except SericiteError as error:
+                    errors.append(error.kind)
+            return 1
+
+        root = engine.create_root(
+            "from __addon__ import callback\nresult = callback()\n",
+            addons={"callback": callback},
+        )
+        created = root._host.create_vfs()
+        self.assertEqual(created.status, 0)
+        workspace = VFSHandle(engine, root._host, root._host._last_handle())
+        self.assertEqual(root.run(), "")
+        self.assertEqual(errors, ["runtime_error"] * 4)
+        self.assertFalse(workspace.disposed)
+        workspace.dispose()
+        root.dispose()
+
+    def test_dispose_running_target_stops_after_current_instruction(self):
+        root = SericiteEngine().create_root(
+            "target = None\n"
+            "def kill():\n"
+            "    target.dispose()\n"
+            "    return 1\n"
+            "target_source = 'from __addon__ import kill\\n"
+            'print("before")\\n'
+            "x = kill()\\n"
+            'print("after", x)\'\n'
+            "target = VM(target_source, addons={'kill': kill})\n"
+            "print(target.run(), end='')\n"
+        )
+        self.assertEqual(root.run(), "before\n")
+        self.assertEqual(root.state, "done")
+        root.dispose()
+
+    def test_values_captured_from_a_disposed_child_remain_valid(self):
+        for expression in ("[1, 2, 3]", "'child text'", "10 ** 100"):
+            with self.subTest(expression=expression):
+                root = SericiteEngine().create_root(
+                    "held = []\n"
+                    "def capture(value):\n"
+                    "    held.append(value)\n"
+                    "    return 1\n"
+                    'child_source = "from __addon__ import capture\\n'
+                    f'capture({expression})"\n'
+                    "child = VM(child_source, addons={'capture': capture})\n"
+                    "child.run()\n"
+                    "child.dispose()\n"
+                    "print(held)\n"
+                )
+                root.run()
+                snapshot = root.snapshot()
+                self.assertNotIn("internal_error", repr(snapshot))
+                self.assertEqual(snapshot["state"], "done")
+                root.dispose()
+
+    def test_sibling_grant_cannot_relax_definer_limits(self):
+        root = SericiteEngine().create_root(
+            "held = []\n"
+            "def capture(value):\n"
+            "    held.append(value)\n"
+            "    return 1\n"
+            "source = 'from __addon__ import capture\\n"
+            "def make_child():\\n"
+            '    return VM("i = 0\\\\nwhile i < 3000:\\\\n    i += 1", max_work=-1)\\n'
+            "capture(make_child)'\n"
+            "definer = VM(source, addons={'capture': capture}, max_work=1000)\n"
+            "definer.run()\n"
+            "caller_source = 'from __addon__ import make_child\\n"
+            "try:\\n"
+            "    child = make_child()\\n"
+            "    child.run()\\n"
+            "except resource_exhausted:\\n"
+            '    print("limited")\'\n'
+            "caller = VM(caller_source, addons={'make_child': held[0]}, max_work=100000)\n"
+            "print(caller.run(), end='')"
+        )
+        self.assertEqual(root.run(), "limited\n")
+        root.dispose()
+
+    def test_take_fs_does_not_replay_committed_events(self):
+        engine = SericiteEngine()
+        events = []
+        observation = engine.observe(events.append)
+        root = engine.create_root("child = VM('x = 1')\n", argv=["entry"])
+        root.run()
+        before = list(events)
+        fs = root.take_fs()
+        self.assertEqual(events, before)
+        self.assertEqual([event.kind for event in events].count("vm.created"), 2)
+        fs.dispose()
+        observation.close()
+        root.dispose()
+
     def test_take_fs_requires_a_terminal_state(self):
         engine = SericiteEngine()
         vm = engine.create_root("x = 1\n")
@@ -103,6 +237,33 @@ class HostExecutionTests(unittest.TestCase):
 
 
 class HostWorkspaceTests(unittest.TestCase):
+    def test_output_writer_failure_preserves_fs_and_allows_retry(self):
+        engine = SericiteEngine()
+        events = []
+        observation = engine.observe(events.append)
+        fs = engine.create_vfs()
+        fs.write_file("/a.txt", "hi")
+        with self.assertRaises(SericiteError) as caught:
+            engine.create_root(
+                "print(1)\n",
+                fs=fs,
+                limits=SericiteLimits(max_work=20),
+                output_writer=lambda text: None,
+            )
+        self.assertEqual(caught.exception.kind, "resource_exhausted")
+        self.assertFalse(fs.disposed)
+        self.assertEqual(events, [])
+
+        root = engine.create_root("print(read_file('/a.txt'))\n", fs=fs)
+        self.assertTrue(fs.disposed)
+        self.assertEqual(root.run(), "hi\n")
+        self.assertEqual(
+            [event.kind for event in events],
+            ["vm.created", "vm.output", "vm.state_changed"],
+        )
+        observation.close()
+        root.dispose()
+
     def test_detached_workspace_moves_only_after_success(self):
         engine = SericiteEngine()
         fs = engine.create_vfs()

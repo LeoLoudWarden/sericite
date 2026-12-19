@@ -34,6 +34,19 @@ class CliTests(unittest.TestCase):
             check=False,
         )
 
+    def run_cli_bytes(
+        self, *args: object, stdin: bytes = b"", env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "sericite", *(str(arg) for arg in args)],
+            input=stdin,
+            capture_output=True,
+            cwd=PROJECT_ROOT,
+            env=env,
+            timeout=30,
+            check=False,
+        )
+
     def write(self, directory: Path, name: str, text: str) -> Path:
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,6 +75,63 @@ class CliTests(unittest.TestCase):
         result = self.run_cli("-", stdin="print('from stdin')\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "from stdin\n")
+
+    def test_crlf_bom_sources_and_data_bytes_are_preserved(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:
+            directory = Path(tmp)
+            (directory / "util.sericite").write_bytes(b"value = 1\r\n")
+            main = directory / "main.sericite"
+            main.write_bytes(
+                b"\xef\xbb\xbfimport util\r\nprint(read_file('/data.txt'), end='')\r\n"
+            )
+            data = b"\xef\xbb\xbfa\r\nb\rc\n"
+            (directory / "data.txt").write_bytes(data)
+            result = self.run_cli_bytes("--include-files", "data.txt", main)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, data)
+        self.assertEqual(result.stderr, b"")
+
+    def test_stdin_source_uses_utf8_even_with_legacy_data_override(self):
+        environment = dict(os.environ, PYTHONIOENCODING="cp936")
+        result = self.run_cli_bytes(
+            "-", stdin="print('绢')\n".encode(), env=environment
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "绢\n".encode("gbk"))
+
+        invalid = self.run_cli_bytes(
+            "-", stdin="print('绢')\n".encode("gbk"), env=environment
+        )
+        self.assertEqual(invalid.returncode, 1)
+        self.assertIn(b"unable to read source", invalid.stderr)
+
+    def test_legacy_stdout_override_has_a_controlled_encoding_error(self):
+        result = self.run_cli_bytes(
+            "-c",
+            "print('🙂')",
+            env=dict(os.environ, PYTHONIOENCODING="cp936"),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"conversion_error", result.stderr)
+        self.assertNotIn(b"UnicodeEncodeError", result.stderr)
+
+    def test_explicit_pipe_encoding_preserves_lf_with_translating_stream(self):
+        program = (
+            "import sys\n"
+            "sys.stdout.reconfigure(newline='\\r\\n')\n"
+            "from sericite.cli import main\n"
+            "raise SystemExit(main(['-c', 'print(42)']))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", program],
+            capture_output=True,
+            cwd=PROJECT_ROOT,
+            env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"42\n")
 
     def test_stdin_eof_is_catchable(self):
         result = self.run_cli(
@@ -193,6 +263,16 @@ class CliTests(unittest.TestCase):
             result = self.run_cli("--include-files", "*.txt", "-c", "pass")
             self.assertEqual(result.returncode, 2)
 
+    def test_static_module_with_invalid_utf8_is_an_encoding_error(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:
+            directory = Path(tmp)
+            main = self.write(directory, "main.sericite", "import broken\n")
+            (directory / "broken.sericite").write_bytes(b"\xff")
+            result = self.run_cli_bytes(main)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"unable to decode project module", result.stderr)
+        self.assertNotIn(b"module 'broken' not found", result.stderr)
+
     def test_addons_callbacks_limits_and_files(self):
         with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:
             directory = Path(tmp)
@@ -297,6 +377,14 @@ class CliTests(unittest.TestCase):
             ">>> >>> 42\n>>> 'hello'\n>>> >>> []\n>>> ... ... >>> 42\n>>> >>> 40\n>>> ",
         )
         self.assertIn("<stdin>:1: zero_division", result.stderr)
+
+    def test_repl_accepts_crlf_input(self):
+        result = self.run_cli_bytes(
+            stdin=b"def one():\r\n    return 1\r\n\r\none()\r\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b">>> ... ... >>> 1\n>>> ")
+        self.assertEqual(result.stderr, b"")
 
     def test_repl_input_shares_stdin(self):
         result = self.run_cli(stdin="name = input()\nworld\nname\n")

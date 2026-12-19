@@ -1,17 +1,26 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from wasmtime import Engine, Instance, Module, Store
+from wasmtime import Engine, Instance, Module, Store, Trap, WasmtimeError
 
 from .._errors import SericiteError
 from .events import decode_events
 from .snapshot import decode_error_frames
 
 WASM = Path(__file__).resolve().with_name("artifacts") / "sericite_core.wasm"
-ABI_VERSION = 2
+ABI_VERSION = 3
+_RESPONSE_CONTROLS = {"sericite_response_begin", "sericite_response_finish"}
+_RESPONSE_READ_PREFIXES = (
+    "sericite_output_",
+    "sericite_stdout_",
+    "sericite_host_call_",
+    "sericite_events_",
+    "sericite_last_",
+    "sericite_error_",
+)
 
 
 def _encode_utf8(
@@ -51,6 +60,9 @@ class Result:
     error_column: int | None
     error_frames: tuple[dict[str, Any], ...]
 
+    def with_events(self, events: list[dict[str, Any]]) -> Result:
+        return replace(self, events=events)
+
 
 class WasmModule:
     def __init__(self) -> None:
@@ -61,19 +73,60 @@ class WasmModule:
         return WasmHost(self)
 
 
+class _ExportGuard:
+    def __init__(self, host: WasmHost, exports: Any) -> None:
+        self._host = host
+        self._exports = exports
+
+    def __getitem__(self, name: str) -> Any:
+        value = self._exports[name]
+        if name == "memory":
+            return value
+
+        def call(store: Store, *args: Any) -> Any:
+            if store is not self._host.store:
+                raise SericiteError("WASM store mismatch", kind="internal_error")
+            return self._host._call(name, *args)
+
+        return call
+
+
 class WasmHost:
     def __init__(self, module: WasmModule | None = None) -> None:
         if module is None:
             module = WasmModule()
+        self._poisoned = False
+        self._driving = False
+        self._close_pending = False
         self.store = Store(module.engine)
         self.instance = Instance(self.store, module.module, [])
-        self.exports = self.instance.exports(self.store)
+        self._exports = self.instance.exports(self.store)
+        self.exports = _ExportGuard(self, self._exports)
         version = self.exports["sericite_abi_version"](self.store)
         if version != ABI_VERSION:
             raise RuntimeError(
                 f"unsupported Sericite ABI version {version}; expected {ABI_VERSION}"
             )
         self.memory = self.exports["memory"]
+
+    def _call(self, name: str, *args: Any) -> Any:
+        if self._poisoned:
+            raise SericiteError("WASM host is poisoned", kind="internal_error")
+        try:
+            transactional = (
+                name.startswith("sericite_")
+                and name not in _RESPONSE_CONTROLS
+                and name not in {"sericite_abi_version", "sericite_input_resize"}
+                and not name.startswith(_RESPONSE_READ_PREFIXES)
+            )
+            if not transactional:
+                return self._exports[name](self.store, *args)
+            self._exports["sericite_response_begin"](self.store)
+            status = self._exports[name](self.store, *args)
+            return self._exports["sericite_response_finish"](self.store, status)
+        except (Trap, WasmtimeError):
+            self._poisoned = True
+            raise SericiteError("WASM engine trapped", kind="internal_error") from None
 
     def _write_input(
         self,
@@ -127,13 +180,22 @@ class WasmHost:
         self.memory.write(self.store, request, input_pointer)
         return len(request), int(entry_file is not None), len(files or {})
 
-    def _result(self, status: int) -> Result:
+    def _result(self, status: int, *, binary_output: bool = False) -> Result:
+        try:
+            return self._read_result(status, binary_output=binary_output)
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+            self._poisoned = True
+            raise SericiteError(
+                "invalid WASM response", kind="internal_error"
+            ) from None
+
+    def _read_result(self, status: int, *, binary_output: bool = False) -> Result:
         output_pointer = self.exports["sericite_output_ptr"](self.store)
         output_length = self.exports["sericite_output_len"](self.store)
         output_bytes = self.memory.read(
             self.store, output_pointer, output_pointer + output_length
         )
-        output = output_bytes.decode("utf-8", errors="replace")
+        output = "" if binary_output and status == 0 else output_bytes.decode("utf-8")
         stdout_pointer = self.exports["sericite_stdout_ptr"](self.store)
         stdout_length = self.exports["sericite_stdout_len"](self.store)
         stdout = self.memory.read(
@@ -275,10 +337,12 @@ class WasmHost:
                 int(debug_result),
             )
         result = self._result(status)
+        events = list(result.events)
         if status == 0:
             for value in inputs or []:
                 result = self.feed_input(value)
-        return result
+                events.extend(result.events)
+        return result.with_events(events)
 
     def open_root(
         self,
@@ -376,12 +440,15 @@ class WasmHost:
                 len(host_addons or {}),
             )
         result = self._result(status)
+        events = list(result.events)
         if result.status == 0 and argv is not None:
             result = self.install_argv(argv)
+            events.extend(result.events)
         if result.status == 0:
             for value in inputs or []:
                 result = self.feed_input(value)
-        return result
+                events.extend(result.events)
+        return result.with_events(events)
 
     def _write_text_list(self, values: list[str]) -> int:
         request = bytearray()
@@ -455,6 +522,13 @@ class WasmHost:
         status = self.exports["sericite_session_take_fs"](self.store)
         return self._result(status)
 
+    def commit_workspace(self, handle: tuple[int, int]) -> Result:
+        index, generation = handle
+        status = self.exports["sericite_session_commit_workspace"](
+            self.store, index, generation
+        )
+        return self._result(status)
+
     def dispose_vfs(self, handle: tuple[int, int]) -> Result:
         index, generation = handle
         status = self.exports["sericite_session_vfs_dispose"](
@@ -484,7 +558,7 @@ class WasmHost:
         status = self.exports["sericite_session_vfs_list_dir"](
             self.store, index, generation, input_length
         )
-        return self._result(status)
+        return self._result(status, binary_output=True)
 
     def write_file(self, handle: tuple[int, int], path: str, text: str) -> Result:
         index, generation = handle
@@ -571,13 +645,23 @@ class WasmHost:
 
     def snapshot(self) -> Result:
         status = self.exports["sericite_session_snapshot"](self.store)
-        return self._result(status)
+        return self._result(status, binary_output=True)
 
     def snapshot_vm(self, handle: dict[str, int]) -> Result:
         status = self.exports["sericite_session_snapshot_vm"](
             self.store, handle["index"], handle["generation"]
         )
-        return self._result(status)
+        return self._result(status, binary_output=True)
+
+    def observe_snapshot(self) -> Result:
+        status = self.exports["sericite_session_observe_snapshot"](self.store)
+        return self._result(status, binary_output=True)
+
+    def observe_snapshot_vm(self, handle: dict[str, int]) -> Result:
+        status = self.exports["sericite_session_observe_snapshot_vm"](
+            self.store, handle["index"], handle["generation"]
+        )
+        return self._result(status, binary_output=True)
 
     def step_statement(self) -> Result:
         status = self.exports["sericite_session_step_statement"](self.store)
@@ -605,7 +689,7 @@ class WasmHost:
 
     def breakpoints(self) -> Result:
         status = self.exports["sericite_session_breakpoints"](self.store)
-        return self._result(status)
+        return self._result(status, binary_output=True)
 
     def complete_host_call(self, call_id: int, response: bytes) -> Result:
         input_pointer = self.exports["sericite_input_resize"](self.store, len(response))
@@ -613,6 +697,10 @@ class WasmHost:
         status = self.exports["sericite_session_complete_host_call"](
             self.store, call_id, len(response)
         )
+        return self._result(status)
+
+    def request_dispose(self) -> Result:
+        status = self.exports["sericite_session_request_dispose"](self.store)
         return self._result(status)
 
     def close_session(self) -> Result:
@@ -653,9 +741,8 @@ class WasmHost:
             return opened
         resumed = self.resume_session()
         closed = self.close_session()
-        if resumed.status != 0:
-            return resumed
-        return resumed if closed.status == 0 else closed
+        result = resumed if resumed.status != 0 or closed.status == 0 else closed
+        return result.with_events([*opened.events, *resumed.events, *closed.events])
 
     def execute(
         self,
@@ -682,4 +769,5 @@ class WasmHost:
             return opened
         resumed = self.resume_session()
         closed = self.close_session()
-        return resumed if resumed.status != 0 else closed
+        result = resumed if resumed.status != 0 else closed
+        return result.with_events([*opened.events, *resumed.events, *closed.events])

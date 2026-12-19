@@ -84,6 +84,21 @@ class PythonAddonTests(unittest.TestCase):
                 SericiteEngine().create_root("", addons={name: lambda: None})
             self.assertEqual(caught.exception.kind, "type_error")
 
+    def test_unicode_addon_name_is_preserved_in_host_failure(self) -> None:
+        def fail():
+            raise ValueError("secret")
+
+        vm = SericiteEngine().create_root(
+            "from __addon__ import 加倍\n加倍()\n", addons={"加倍": fail}
+        )
+        with self.assertRaises(SericiteError) as caught:
+            vm.run()
+        self.assertEqual(caught.exception.kind, "host_error")
+        self.assertIn("加倍", caught.exception.message)
+        self.assertIn("ValueError", caught.exception.message)
+        self.assertNotIn("secret", caught.exception.message)
+        vm.dispose()
+
     def test_builtin_addon_name_can_be_imported_with_alias(self) -> None:
         engine = SericiteEngine()
         vm = engine.create_root(

@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::Kernel;
 use crate::compiler::CompiledProgram;
-use crate::error::Error;
+use crate::error::{CoreError, Error, FaultCode, InternalFault};
 use crate::heap::{Handle, Object};
 use crate::trace::Trace;
 use crate::value::Value;
@@ -22,13 +22,27 @@ impl From<Error> for EngineError {
     }
 }
 
-impl From<EngineError> for Error {
+impl From<EngineError> for CoreError {
     fn from(error: EngineError) -> Self {
         match error {
-            EngineError::WorkLimitExceeded => Error::internal("engine work limit exceeded"),
-            EngineError::ScratchLimitExceeded => Error::internal("engine scratch limit exceeded"),
-            EngineError::InvalidGraph(error) => error,
+            EngineError::WorkLimitExceeded => CoreError::internal(InternalFault::new(
+                FaultCode::InternalBudget,
+                "engine",
+                "engine work limit exceeded",
+            )),
+            EngineError::ScratchLimitExceeded => CoreError::internal(InternalFault::new(
+                FaultCode::InternalBudget,
+                "engine",
+                "engine scratch limit exceeded",
+            )),
+            EngineError::InvalidGraph(error) => error.into(),
         }
+    }
+}
+
+impl From<EngineError> for Error {
+    fn from(error: EngineError) -> Self {
+        CoreError::from(error).into()
     }
 }
 

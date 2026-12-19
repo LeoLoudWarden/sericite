@@ -534,8 +534,8 @@ impl SequenceJob {
 impl Job for SequenceJob {
     type Output = Value;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        SequenceJob::step(self, meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
+        Ok(SequenceJob::step(self, meter)?)
     }
 }
 

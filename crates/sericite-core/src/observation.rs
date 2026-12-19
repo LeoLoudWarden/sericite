@@ -1,9 +1,9 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::accounting::ResourceLimits;
 use crate::debug::DebugPosition;
-use crate::error::ErrorKind;
+use crate::error::{Error, ErrorKind};
 use crate::heap::{Handle, VmState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,7 @@ pub enum HostEventData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostEvent {
+    pub sequence: u64,
     pub account_id: usize,
     pub parent_id: Option<usize>,
     pub depth: u32,
@@ -86,15 +87,37 @@ impl HostEvent {
 #[derive(Debug, Default, Clone)]
 pub struct ObservationBuffer {
     events: Rc<RefCell<Vec<HostEvent>>>,
+    last_sequence: Rc<Cell<u64>>,
 }
 
 impl ObservationBuffer {
-    pub fn push(&self, event: HostEvent) {
-        self.events.borrow_mut().push(event);
+    pub fn push(&self, mut event: HostEvent) -> Result<(), Error> {
+        if event.sequence == 0 {
+            let sequence = self
+                .last_sequence
+                .get()
+                .checked_add(1)
+                .ok_or_else(|| Error::internal("observation event sequence overflow"))?;
+            event.sequence = sequence;
+            self.last_sequence.set(sequence);
+        }
+        let mut events = self
+            .events
+            .try_borrow_mut()
+            .map_err(|_| Error::internal("observation event buffer is already borrowed"))?;
+        events
+            .try_reserve(1)
+            .map_err(|_| Error::internal("observation event buffer allocation failed"))?;
+        events.push(event);
+        Ok(())
     }
 
-    pub fn take(&self) -> Vec<HostEvent> {
-        std::mem::take(&mut *self.events.borrow_mut())
+    pub fn take(&self) -> Result<Vec<HostEvent>, Error> {
+        let mut events = self
+            .events
+            .try_borrow_mut()
+            .map_err(|_| Error::internal("observation event buffer is already borrowed"))?;
+        Ok(std::mem::take(&mut *events))
     }
 }
 
@@ -175,8 +198,9 @@ fn limits(output: &mut Vec<u8>, limits: ResourceLimits) {
 }
 
 pub fn encode_event(event: &HostEvent) -> Vec<u8> {
-    let mut output = b"SCE1".to_vec();
+    let mut output = b"SCE2".to_vec();
     output.push(event.kind());
+    u64_bytes(&mut output, event.sequence);
     u64_bytes(&mut output, event.account_id as u64);
     optional_u64(&mut output, event.parent_id);
     u32_bytes(&mut output, event.depth);

@@ -213,8 +213,8 @@ impl DecimalRenderJob {
 impl Job for DecimalRenderJob {
     type Output = DecimalText;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        self.step_with(meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
+        Ok(self.step_with(meter)?)
     }
 }
 
@@ -389,14 +389,15 @@ impl<'a> DecimalParseJob<'a> {
 impl Job for DecimalParseJob<'_> {
     type Output = Handle;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
         if self.finished {
             return Err(Error::new(
                 ErrorKind::InternalError,
                 "decimal parse job has already finished",
-            ));
+            )
+            .into());
         }
-        self.step_with(meter)
+        Ok(self.step_with(meter)?)
     }
 }
 
@@ -412,7 +413,7 @@ impl Kernel {
                 Err(error) => {
                     let handle = job.handle();
                     meter.release(handle)?;
-                    return Err(error);
+                    return Err(error.into());
                 }
             }
         }

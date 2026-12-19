@@ -158,7 +158,7 @@ impl FeedInputJob {
                 "VM cannot accept input in its current state",
             ));
         }
-        let mut route = meter.vm_input_route(target)?;
+        let mut route = meter.vm_operation_route(target)?;
         meter.swap_route(&mut route);
         let prepared = (|| {
             meter.work(1)?;
@@ -264,7 +264,7 @@ impl FeedBatchJob {
         Ok(Self {
             target,
             source,
-            route: meter.vm_input_route(target)?,
+            route: meter.vm_operation_route(target)?,
             prepared: MeteredVec::default(),
             current: None,
             index: 0,

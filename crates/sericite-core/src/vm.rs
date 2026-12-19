@@ -10,9 +10,9 @@ use crate::compare::CompareJob;
 use crate::compiler::CompiledProgram;
 use crate::debug::DebugPosition;
 use crate::deep::{ContainsJob, DeepCompareJob};
-use crate::diagnostic::contract_violation;
+use crate::diagnostic::{DiagnosticView, contract_violation};
 use crate::dict::{DictAccessJob, DictBuildJob};
-use crate::error::{Error, ErrorFrame, ErrorKind};
+use crate::error::{Error, ErrorFrame, ErrorKind, with_cleanup};
 use crate::exception::{BareRaiseJob, ExceptionRecordJob, RaiseJob};
 use crate::float::{NumericJob, NumericOperation, canonicalize, from_bits};
 use crate::function::{
@@ -132,7 +132,7 @@ pub(crate) struct PendingConcat {
 
 #[derive(Debug)]
 pub(crate) struct PendingNative {
-    pub(crate) job: NativeCallJob,
+    pub(crate) job: Box<NativeCallJob>,
     continuation: CallContinuation,
 }
 
@@ -1138,16 +1138,15 @@ impl RegisterVm {
             return_contract: self.return_contract,
             caller: self.callers.take(),
         };
-        frame.foreign = frame
-            .home
-            .as_ref()
-            .is_some_and(|home| home.handle != self.home_handle());
+        frame.foreign = frame.home.as_ref().is_some_and(|home| {
+            DiagnosticView::new(self.session_home).hides_definition(home.handle)
+        });
         let home_account = frame
             .home
             .as_ref()
             .map(|home| home.state.borrow().account)
             .ok_or_else(|| Error::internal("call frame home is missing"))?;
-        let mut route = meter.route_with_home(home_account)?;
+        let mut route = meter.causal_route_with(home_account)?;
         std::mem::swap(&mut meter.route, &mut route);
         caller.route = Some(route);
         if self.root_frame.is_none() {
@@ -1579,7 +1578,7 @@ impl RegisterVm {
     }
 
     fn foreign(&self) -> bool {
-        self.home_handle() != self.session_home
+        DiagnosticView::new(self.session_home).hides_definition(self.home_handle())
     }
 
     fn is_home_module(
@@ -1801,12 +1800,13 @@ impl RegisterVm {
         let parent = meter.ledger.account(account)?.parent();
         let depth = meter.ledger.account(account)?.nesting_level();
         meter.heap.observation.push(crate::observation::HostEvent {
+            sequence: 0,
             account_id: account,
             parent_id: parent,
             depth,
             handle: self.debug_target,
             data: crate::observation::HostEventData::Output { text },
-        });
+        })?;
         Ok(())
     }
 
@@ -1827,7 +1827,7 @@ impl RegisterVm {
         let writer_home = meter.function(writer.function)?.home_ref.clone();
         let spec = FunctionCallSpec {
             caller_home: self.home_handle(),
-            foreign: self.foreign(),
+            session_home: self.session_home,
             continuation,
             diagnostic_label: None,
             operands_start: 0,
@@ -2538,13 +2538,10 @@ impl RegisterVm {
             meter.restore_program(current);
         }
         let release_result = self.release_retired_imports(meter);
+        let result = with_cleanup(result, release_result);
         if let Err(error) = &result {
             self.terminal_error = Some(error.clone());
         }
-        if let Err(error) = &release_result {
-            self.terminal_error = Some(error.clone());
-        }
-        release_result?;
         result
     }
 
@@ -3942,7 +3939,7 @@ impl RegisterVm {
                 )?;
                 drop(root);
                 self.pending = Some(PendingOperation::Native(PendingNative {
-                    job,
+                    job: Box::new(job),
                     continuation,
                 }));
             }
@@ -3958,7 +3955,7 @@ impl RegisterVm {
                     target,
                     FunctionCallSpec {
                         caller_home: self.home_handle(),
-                        foreign: self.foreign(),
+                        session_home: self.session_home,
                         continuation,
                         diagnostic_label,
                         operands_start: arguments_start,
@@ -4291,7 +4288,17 @@ impl RegisterVm {
         self.home.take().map(|home| home.handle)
     }
 
-    pub fn dispose(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+    pub fn dispose(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let previous = meter.disposal_mode;
+        if meter.rooted_disposal && previous != crate::accounting::DisposalMode::Sweep {
+            meter.disposal_mode = crate::accounting::DisposalMode::Deferred;
+        }
+        let result = self.dispose_inner(meter);
+        meter.disposal_mode = previous;
+        result
+    }
+
+    fn dispose_inner(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         let mut homes = Vec::new();
         self.trace_handles(&mut |handle| {
             if matches!(meter.heap.object(handle), Ok(crate::heap::Object::Home(_)))

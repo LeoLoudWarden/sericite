@@ -126,6 +126,35 @@ class ObservationSessionTests(unittest.TestCase):
         self.assertEqual(root.state, "done")
         root.dispose()
 
+    def test_base_exception_preserves_other_observers_and_pending_facts(self):
+        engine = SericiteEngine()
+        good_events = []
+        interrupted = []
+
+        def interrupt(event):
+            if event.kind == "vm.output":
+                interrupted.append(event)
+                raise KeyboardInterrupt
+
+        engine.observe(interrupt)
+        good = engine.observe(good_events.append)
+        root = engine.create_root("print('x')")
+        with self.assertRaises(KeyboardInterrupt):
+            root.run()
+        self.assertEqual(
+            [event.kind for event in good_events], ["vm.created", "vm.output"]
+        )
+        root.run()
+        self.assertEqual(len(interrupted), 1)
+        self.assertEqual(
+            [event.kind for event in good_events],
+            ["vm.created", "vm.output", "vm.state_changed"],
+        )
+        sequences = [event.sequence for event in good_events]
+        self.assertEqual(sequences, sorted(set(sequences)))
+        good.close()
+        root.dispose()
+
     def test_reentry_is_rejected_but_close_and_readonly_snapshot_work(self):
         engine = SericiteEngine()
         errors = []
@@ -251,6 +280,36 @@ class ObservationSessionTests(unittest.TestCase):
             self.assertEqual(observed.snapshot()["work"], plain_root_work)
             self.assertEqual(observation.snapshot(1)["work"], plain_child_work)
             observed.dispose()
+
+    def test_observation_is_neutral_at_the_exact_work_limit(self):
+        engine = SericiteEngine(SericiteLimits(max_work=15))
+        root = engine.create_root("x = 1\nprint(x)\n")
+        self.assertEqual(root.run(), "1\n")
+        self.assertEqual(root.view().work, 15)
+        observation = engine.observe(lambda event: None)
+        snapshot = observation.snapshot(0)
+        self.assertEqual(snapshot["work"], 15)
+        self.assertEqual(root.view().work, 15)
+        self.assertEqual(root.state, "done")
+        observation.close()
+        root.dispose()
+
+    def test_snapshot_inside_output_sink_does_not_consume_target_work(self):
+        engine = SericiteEngine(SericiteLimits(max_work=24))
+        scenes = []
+        observation = None
+
+        def sink(event):
+            if event.kind == "vm.output":
+                scenes.append(observation.snapshot(event.vm_id))
+
+        observation = engine.observe(sink)
+        root = engine.create_root("x = 1\nprint(x)\n")
+        self.assertEqual(root.run(), "1\n")
+        self.assertEqual(root.state, "done")
+        self.assertEqual(len(scenes), 1)
+        observation.close()
+        root.dispose()
 
     def test_opening_resource_failure_is_consistent_in_observation(self):
         engine = SericiteEngine(SericiteLimits(max_work=1))

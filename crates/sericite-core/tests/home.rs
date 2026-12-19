@@ -35,6 +35,87 @@ fn home_identity_survives_exec_and_old_module_receipts_are_released() {
 }
 
 #[test]
+fn captured_child_values_survive_dispose_and_outer_collection() {
+    let mut kernel = Kernel::default();
+    kernel.enable_rooted_disposal();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            concat!(
+                "held = []\n",
+                "def capture(value):\n",
+                "    held.append(value)\n",
+                "    return 1\n",
+                "child = VM('from __addon__ import capture\\ncapture([1, 2, 3])', addons={'capture': capture})\n",
+                "child.run()\n",
+                "child.dispose()\n"
+            ),
+            CompileLimits::default(),
+        )
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+    let held = vm.register(&program, "held").unwrap().as_handle().unwrap();
+    assert_eq!(meter.sequence(held).unwrap().elements().len(), 1);
+    let captured = meter.sequence(held).unwrap().elements()[0]
+        .as_handle()
+        .unwrap();
+    assert_eq!(meter.sequence(captured).unwrap().elements().len(), 3);
+    drop(meter);
+    let mut roots = EngineRoots::default();
+    roots.add_session(&program, &vm);
+    kernel.run_collection(&roots).unwrap();
+    let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+    assert_eq!(meter.sequence(captured).unwrap().elements().len(), 3);
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    drop(meter);
+    kernel.run_collection(&EngineRoots::default()).unwrap();
+    let meter = kernel.meter(kernel.route(&[root]).unwrap());
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn running_vm_dispose_stops_without_stale_execution_edges() {
+    let mut kernel = Kernel::default();
+    kernel.enable_rooted_disposal();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            concat!(
+                "target = None\n",
+                "def kill():\n",
+                "    target.dispose()\n",
+                "    return 1\n",
+                "target = VM('from __addon__ import kill\\nprint(\"before\")\\nx = kill()\\nprint(\"after\", x)', addons={'kill': kill})\n",
+                "result = target.run()\n"
+            ),
+            CompileLimits::default(),
+        )
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+    let result = vm
+        .register(&program, "result")
+        .unwrap()
+        .as_string()
+        .unwrap();
+    assert_eq!(meter.string(result).unwrap().as_bytes(), b"before\n");
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    drop(meter);
+    kernel.run_collection(&EngineRoots::default()).unwrap();
+    let meter = kernel.meter(kernel.route(&[root]).unwrap());
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
 fn collection_preserves_home_and_its_session_resources() {
     let mut kernel = Kernel::default();
     let root = kernel.root();

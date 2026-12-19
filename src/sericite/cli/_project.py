@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import fnmatch
 import glob
 import os
@@ -141,9 +142,18 @@ class _ProjectLoader:
             if host is None:
                 continue
             try:
-                text = host.read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeError):
-                continue
+                text = host.read_bytes().decode("utf-8-sig")
+            except UnicodeError as exc:
+                raise _ProjectError(
+                    f"unable to decode project module '{host}': {exc}"
+                ) from exc
+            except OSError as exc:
+                if exc.errno == errno.ENOENT:
+                    continue
+                detail = exc.strerror or str(exc)
+                raise _ProjectError(
+                    f"unable to read project module '{host}': {detail}"
+                ) from exc
             self.files[virtual_path] = text
             self.scan(text, virtual_path)
 
@@ -218,7 +228,10 @@ def _load_project(
                     f"project file '{host}' resolves outside the project root"
                 ) from exc
             try:
-                text = resolved.read_text(encoding="utf-8-sig")
+                encoding = (
+                    "utf-8-sig" if virtual_path.endswith(".sericite") else "utf-8"
+                )
+                text = resolved.read_bytes().decode(encoding)
             except (OSError, UnicodeError) as exc:
                 detail = exc.strerror if isinstance(exc, OSError) else str(exc)
                 raise _ProjectError(

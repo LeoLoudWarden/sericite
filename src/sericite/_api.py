@@ -60,6 +60,8 @@ class VFSHandle:
         self._engine._begin_operation()
         if self._disposed:
             raise SericiteError("VFS handle has been consumed")
+        if self._host._driving:
+            raise SericiteError("host session is already running")
 
     def _update(self, result: Result) -> Result:
         if result.status != 0:
@@ -119,6 +121,8 @@ class VFSHandle:
         self._engine._begin_operation()
         if self._disposed:
             return
+        if self._host._driving:
+            raise SericiteError("host session is already running")
         self._disposed = True
         self._update(self._host.dispose_vfs(self._raw))
 
@@ -194,7 +198,7 @@ class VMHandle:
         self._engine._begin_operation()
         if self._disposed:
             raise SericiteError("VM has been disposed")
-        if self._driving:
+        if self._host._driving:
             raise SericiteError("VM is already running")
 
     def _update(self, result: Result) -> Result:
@@ -289,7 +293,12 @@ class VMHandle:
             if (
                 observed
                 and result.status == 0
-                and not (result.done or result.waiting_input or result.paused)
+                and not (
+                    result.done
+                    or result.waiting_input
+                    or result.paused
+                    or result.terminated
+                )
             ):
                 self._update(result)
                 continue
@@ -298,6 +307,24 @@ class VMHandle:
                 self._engine._dispatch_result(result)
                 continue
             return self._update(result)
+
+    def _begin_drive(self) -> None:
+        self._driving = True
+        self._host._driving = True
+
+    def _close_now(self) -> None:
+        self._host._close_pending = False
+        self._addons.clear()
+        result = self._host.close_session()
+        self._engine._dispatch_result(result)
+        if result.status != 0:
+            raise SericiteError.from_result(result)
+
+    def _end_drive(self) -> None:
+        self._driving = False
+        self._host._driving = False
+        if self._host._close_pending:
+            self._close_now()
 
     def run(self, inputs: list[str] | tuple[str, ...] | None = None) -> str:
         self._require_live()
@@ -310,17 +337,17 @@ class VMHandle:
                 )
             for value in inputs:
                 self._update(self._host.feed_input(value))
-        self._driving = True
+        self._begin_drive()
         try:
             return self._drive().stdout
         finally:
-            self._driving = False
+            self._end_drive()
 
     def exec(self, source: str) -> str:
         self._require_live()
         if not isinstance(source, str):
             raise SericiteError("VM.exec source must be a string", kind="type_error")
-        self._driving = True
+        self._begin_drive()
         try:
             output_offset = len(self._result.stdout)
             result = self._host.exec(source)
@@ -333,7 +360,7 @@ class VMHandle:
                 return self._drive().stdout[output_offset:]
             return result.stdout
         finally:
-            self._driving = False
+            self._end_drive()
 
     def terminate(self) -> None:
         self._require_live()
@@ -407,13 +434,21 @@ class VMHandle:
 
     def step(self) -> dict[str, object]:
         self._require_live()
-        result = self._update(self._host.step_statement())
-        return decode_snapshot(result.raw_output)
+        self._begin_drive()
+        try:
+            result = self._update(self._host.step_statement())
+            return decode_snapshot(result.raw_output)
+        finally:
+            self._end_drive()
 
     def step_instruction(self) -> dict[str, object]:
         self._require_live()
-        result = self._update(self._host.step_instruction())
-        return decode_snapshot(result.raw_output)
+        self._begin_drive()
+        try:
+            result = self._update(self._host.step_instruction())
+            return decode_snapshot(result.raw_output)
+        finally:
+            self._end_drive()
 
     def add_breakpoint(self, line: int, path: str | None = None) -> None:
         self._require_live()
@@ -460,17 +495,30 @@ class VMHandle:
         self._engine._begin_operation()
         if self._disposed:
             return
+        if self._host._driving:
+            self._disposed = True
+            self._host._close_pending = True
+            result = self._host.request_dispose()
+            self._engine._dispatch_result(result)
+            if result.status != 0:
+                self._disposed = False
+                self._host._close_pending = False
+                raise SericiteError.from_result(result)
+            return
         self._disposed = True
-        self._addons.clear()
-        result = self._host.close_session()
-        self._engine._dispatch_result(result)
-        if result.status != 0:
-            raise SericiteError.from_result(result)
+        self._close_now()
 
     def __del__(self) -> None:
         if getattr(self, "_disposed", True):
             return
         self._disposed = True
+        if self._host._driving:
+            self._host._close_pending = True
+            try:
+                self._host.request_dispose()
+            except Exception:  # noqa: BLE001, S110
+                pass
+            return
         try:
             self._addons.clear()
             result = self._host.collect_session()
@@ -503,6 +551,7 @@ class SericiteEngine:
         self._root: weakref.ref[VMHandle] | None = None
         self._registry = VmRegistry()
         self._observations: list[SericiteObservation] = []
+        self._raw_inbox: list[dict[str, object]] = []
         self._delivery_queue: list[SericiteEvent] = []
         self._input_provider = None
         self._in_observation = False
@@ -529,24 +578,52 @@ class SericiteEngine:
 
     def _begin_operation(self) -> None:
         self._reject_observation_reentry()
-        self._flush_observations()
+        self._flush_observations(deliver_gc=True)
 
-    def _flush_observations(self) -> None:
-        while self._delivery_queue:
-            events = self._delivery_queue
-            self._delivery_queue = []
-            for event in events:
-                self._publish(event)
+    def _flush_observations(self, *, deliver_gc: bool = False) -> None:
+        if self._in_observation:
+            return
+        while self._raw_inbox or self._delivery_queue:
+            if self._delivery_queue:
+                event = self._delivery_queue[0]
+                deferred_gc = (
+                    event.kind == "vm.disposed" and event.data["reason"] == "gc"
+                )
+                if deferred_gc and not deliver_gc and not self._raw_inbox:
+                    return
+                if not deferred_gc or deliver_gc:
+                    self._delivery_queue.pop(0)
+                    self._publish(event)
+                    continue
+            raw = self._raw_inbox.pop(0)
+            event = self._registry.apply(raw)
+            if event is None:
+                continue
+            if event.kind == "vm.disposed" and event.data["reason"] == "gc":
+                if not self._has_observations():
+                    continue
+                if len(self._delivery_queue) >= MAX_PENDING_GC_EVENTS:
+                    self._delivery_queue.clear()
+                    for observation in list(self._observations):
+                        observation._fail("observation event queue overflow")
+                    continue
+            self._delivery_queue.append(event)
 
     def _publish(self, event: SericiteEvent) -> None:
+        interrupted: BaseException | None = None
         for observation in list(self._observations):
             if observation.closed:
                 continue
             self._in_observation = True
             try:
                 observation._deliver(event)
+            except BaseException as error:  # noqa: BLE001
+                if interrupted is None:
+                    interrupted = error
             finally:
                 self._in_observation = False
+        if interrupted is not None:
+            raise interrupted
 
     def _has_observations(self) -> bool:
         return any(not observation.closed for observation in self._observations)
@@ -669,7 +746,11 @@ class SericiteEngine:
             argv=argv,
         )
         if result.status == 0 and output_writer_id is not None:
-            result = host.install_host_output_writer(output_writer_id)
+            installed = host.install_host_output_writer(output_writer_id)
+            result = installed.with_events([*result.events, *installed.events])
+        if result.status == 0 and fs is not None:
+            committed = host.commit_workspace((fs._index, fs._generation))
+            result = committed.with_events([*result.events, *committed.events])
         if result.status != 0:
             if fs is None:
                 host.close_session()
@@ -683,23 +764,12 @@ class SericiteEngine:
         return handle
 
     def _dispatch_result(self, result: Result) -> None:
-        for raw in result.events:
-            event = self._registry.apply(raw)
-            if event.kind == "vm.disposed" and event.data["reason"] == "gc":
-                if not self._has_observations():
-                    continue
-                if len(self._delivery_queue) >= MAX_PENDING_GC_EVENTS:
-                    self._delivery_queue.clear()
-                    for observation in list(self._observations):
-                        observation._fail("observation event queue overflow")
-                    continue
-                self._delivery_queue.append(event)
-            else:
-                self._publish(event)
+        self._raw_inbox.extend(result.events)
+        self._flush_observations()
 
     def _snapshot(self, vm_id: int) -> dict[str, object]:
         if not self._in_observation:
-            self._flush_observations()
+            self._flush_observations(deliver_gc=True)
         if type(vm_id) is not int or vm_id < 0:
             raise SericiteError("VM id must be a non-negative int", kind="type_error")
         record = self._registry.records.get(vm_id)
@@ -708,7 +778,11 @@ class SericiteEngine:
         host = record.host()
         if host is None:
             raise SericiteError("VM host is unavailable", kind="runtime_error")
-        result = host.snapshot() if vm_id == 0 else host.snapshot_vm(record.handle)
+        result = (
+            host.observe_snapshot()
+            if vm_id == 0
+            else host.observe_snapshot_vm(record.handle)
+        )
         self._dispatch_result(result)
         if result.status != 0:
             raise SericiteError.from_result(result)

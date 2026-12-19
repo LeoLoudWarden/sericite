@@ -82,6 +82,49 @@ class SemanticDifferenceTests(unittest.TestCase):
         self.assertEqual(runtime_error.kind, "resource_exhausted")
         self.assertEqual(runtime_error.message, "work limit exceeded")
 
+    def test_compile_limits_apply_to_exec(self) -> None:
+        engine = SericiteEngine(compile_limits=CompileLimits(max_source_octets=8))
+        root = engine.create_root("x = 1\n")
+        with self.assertRaises(SericiteError) as caught:
+            root.exec("y = 2\nz = 3\nprint(y + z)\n")
+        self.assertEqual(caught.exception.kind, "compile_resource_exhausted")
+        root.dispose()
+
+        root = SericiteEngine().create_root("x = 1\n")
+        self.assertEqual(root.exec("#" + "a" * 70000 + "\n"), "")
+        root.dispose()
+
+    def test_compile_limits_apply_to_nested_vm_and_import(self) -> None:
+        large = "#" + "a" * 70000 + "\n"
+        for source, files in (
+            (
+                "child = VM(read_file('/child.sericite'))\nchild.run()\n",
+                {"/child.sericite": large},
+            ),
+            ("import large\n", {"/large.sericite": large}),
+        ):
+            with self.subTest(source=source):
+                root = SericiteEngine().create_root(source, files=files)
+                self.assertEqual(root.run(), "")
+                root.dispose()
+
+        for source, files in (
+            (
+                "child = VM(read_file('/child.sericite'))\nchild.run()\n",
+                {"/child.sericite": large},
+            ),
+            ("import large\n", {"/large.sericite": large}),
+        ):
+            with self.subTest(source=source, limited=True):
+                engine = SericiteEngine(
+                    compile_limits=CompileLimits(max_source_octets=256)
+                )
+                root = engine.create_root(source, files=files)
+                with self.assertRaises(SericiteError) as caught:
+                    root.run()
+                self.assertEqual(caught.exception.kind, "compile_resource_exhausted")
+                root.dispose()
+
     def test_unicode_scalars_and_the_closed_escape_set_are_enforced(self) -> None:
         sources = [
             r"value = '\uD800'" + "\n",
@@ -100,6 +143,13 @@ class SemanticDifferenceTests(unittest.TestCase):
     def test_identifier_spelling_is_not_nfkc_normalized(self) -> None:
         source = "a\u0301 = 1\ná = 2\nprint(a\u0301, á)\n"
         self.assertEqual(self.run_source(source), "1 2\n")
+
+    def test_non_ascii_schema_and_field_names_stay_unicode_in_diagnostics(self) -> None:
+        error = self.script_error("class 记录:\n    字段: int\n记录()\n")
+        self.assertEqual(error.kind, "contract_error")
+        self.assertIn("记录", error.message)
+        self.assertIn("字段", error.message)
+        self.assertNotIn("å", error.message)
 
     def test_nan_dict_keys_are_rejected(self) -> None:
         error = self.script_error("values = {}\nvalues[float('nan')] = 1\n")

@@ -2,7 +2,8 @@ use crate::Kernel;
 use crate::accounting::{AccountId, Meter, ResourceLimits};
 use crate::compiler::CompileLimits;
 use crate::debug::DebugPosition;
-use crate::error::{Error, ErrorKind};
+use crate::engine::EngineRoots;
+use crate::error::{Error, ErrorKind, with_cleanup};
 use crate::function::HostCallView;
 use crate::heap::Handle;
 use crate::home::HomeReference;
@@ -46,6 +47,7 @@ pub struct HostSession {
     observed_state: crate::heap::VmState,
     terminated: bool,
     disposed: bool,
+    stop_requested: bool,
     vfs_override: Option<Handle>,
 }
 
@@ -283,7 +285,9 @@ impl HostSession {
         debug_result: bool,
     ) -> Result<Self, Error> {
         let mut kernel = Kernel::new(limits);
+        kernel.enable_rooted_disposal();
         let account = kernel.root();
+        kernel.ledger.set_compile_limits(account, compile_limits);
         let program = kernel.compile_root(account, source, compile_limits)?;
         let compile_work = program.compile_work();
         let route = kernel.route(&[account])?;
@@ -310,6 +314,7 @@ impl HostSession {
             observed_state,
             terminated: false,
             disposed: false,
+            stop_requested: false,
             vfs_override: None,
         })
     }
@@ -328,7 +333,9 @@ impl HostSession {
             ));
         }
         let mut kernel = Kernel::new(limits);
+        kernel.enable_rooted_disposal();
         let account = kernel.root();
+        kernel.ledger.set_compile_limits(account, compile_limits);
         let workspace = {
             let route = kernel.route(&[account])?;
             kernel.meter(route).allocate_workspace(account)?
@@ -391,6 +398,7 @@ impl HostSession {
             observed_state,
             terminated: false,
             disposed: false,
+            stop_requested: false,
             vfs_override: None,
         })
     }
@@ -410,7 +418,9 @@ impl HostSession {
             ));
         }
         let mut kernel = Kernel::new(limits);
+        kernel.enable_rooted_disposal();
         let account = kernel.root();
+        kernel.ledger.set_compile_limits(account, compile_limits);
         {
             let route = kernel.route(&[account])?;
             kernel.meter(route).require_detached_workspace(workspace)?;
@@ -468,6 +478,7 @@ impl HostSession {
             observed_state,
             terminated: false,
             disposed: false,
+            stop_requested: false,
             vfs_override: None,
         })
     }
@@ -475,7 +486,7 @@ impl HostSession {
     pub fn reopen_with_workspace(
         &mut self,
         options: HostSessionOptions<'_>,
-        workspace: Handle,
+        mut workspace: Handle,
     ) -> Result<(), Error> {
         let HostSessionOptions {
             source,
@@ -490,7 +501,18 @@ impl HostSession {
                 "exactly one of source and entry_file is required",
             ));
         }
-        self.vfs_override = Some(workspace);
+        self.kernel.ledger.set_limits(self.account, limits);
+        self.kernel
+            .ledger
+            .set_compile_limits(self.account, compile_limits);
+        let original = workspace;
+        workspace = {
+            let route = self.kernel.route(&[self.account])?;
+            self.kernel
+                .meter(route)
+                .stage_detached_workspace(workspace)?
+        };
+        self.vfs_override = Some(original);
         let previous_execution = self.execution.take();
         let previous_program = self.program.take();
         {
@@ -504,16 +526,16 @@ impl HostSession {
                 meter.dispose_program(program)?;
             }
         }
-        self.kernel.take_events();
+        let _ = self.kernel.take_events()?;
         self.pending_host_call = None;
         self.creation_pending = false;
         self.opening_error = None;
         self.terminal_error = None;
         self.failed = false;
         self.terminated = false;
+        self.stop_requested = false;
         self.compile_work = 0;
         self.debug_result = debug_result;
-        self.kernel.ledger.set_limits(self.account, limits);
         let prepared = {
             let route = self.kernel.route(&[self.account])?;
             let mut meter = self.kernel.meter(route);
@@ -685,6 +707,7 @@ impl HostSession {
             crate::heap::VmState::Ready
         };
         meter.heap.observation.push(crate::observation::HostEvent {
+            sequence: 0,
             account_id: home.account,
             parent_id: None,
             depth: 0,
@@ -695,7 +718,7 @@ impl HostSession {
                 addons,
                 state,
             },
-        });
+        })?;
         Ok(())
     }
 
@@ -722,6 +745,7 @@ impl HostSession {
         let route = self.kernel.route(&[self.account])?;
         let meter = self.kernel.meter(route);
         meter.heap.observation.push(HostEvent {
+            sequence: 0,
             account_id: self.account,
             parent_id: None,
             depth: 0,
@@ -733,7 +757,7 @@ impl HostSession {
                 error_kind,
                 breakpoint,
             },
-        });
+        })?;
         self.observed_state = new_state;
         Ok(())
     }
@@ -798,7 +822,7 @@ impl HostSession {
             live_heap_bytes,
             retired: execution.map_or(0, RegisterVm::instructions_retired),
             frame_depth: execution.map_or(0, RegisterVm::frame_depth),
-            events: self.kernel.take_events(),
+            events: self.kernel.take_events()?,
             done: execution.is_some_and(RegisterVm::is_done),
             waiting_input: execution.is_some_and(RegisterVm::waiting_input),
             paused: execution.is_some_and(RegisterVm::paused),
@@ -810,15 +834,32 @@ impl HostSession {
     }
 
     pub fn snapshot(&mut self) -> Result<SnapshotInput, Error> {
+        self.snapshot_using(false)
+    }
+
+    pub fn observation_snapshot(&mut self) -> Result<SnapshotInput, Error> {
+        self.snapshot_using(true)
+    }
+
+    fn snapshot_using(&mut self, observation: bool) -> Result<SnapshotInput, Error> {
         if let Some(execution) = &self.execution {
             let id = self
                 .program
                 .ok_or_else(|| Error::internal("host session program is missing"))?;
             let route = self.kernel.route(&[self.account])?;
             let mut meter = self.kernel.meter(route);
-            let program = meter.take_program(id)?;
-            let result = execution.snapshot(&program, &mut meter);
-            meter.restore_program(program);
+            if observation {
+                meter.ledger.begin_observation()?;
+            }
+            let result = (|| {
+                let program = meter.take_program(id)?;
+                let result = execution.snapshot(&program, &mut meter);
+                meter.restore_program(program);
+                result
+            })();
+            if observation {
+                meter.ledger.end_observation();
+            }
             return result;
         }
         let error = self.terminal_error.as_ref().map(|error| ErrorSnapshot {
@@ -845,28 +886,71 @@ impl HostSession {
     }
 
     pub fn snapshot_vm(&mut self, handle: Handle) -> Result<SnapshotInput, Error> {
+        self.snapshot_vm_using(handle, false)
+    }
+
+    pub fn observation_snapshot_vm(&mut self, handle: Handle) -> Result<SnapshotInput, Error> {
+        self.snapshot_vm_using(handle, true)
+    }
+
+    fn snapshot_vm_using(
+        &mut self,
+        handle: Handle,
+        observation: bool,
+    ) -> Result<SnapshotInput, Error> {
         let route = {
             let route = self.kernel.route(&[self.account])?;
             let meter = self.kernel.meter(route);
-            meter.vm_target_route(handle)?
+            meter.vm_operation_route(handle)?
         };
         let mut meter = self.kernel.meter(route);
-        crate::native::vm_snapshot_input(handle, &mut meter)
+        if observation {
+            meter.ledger.begin_observation()?;
+        }
+        let result = crate::native::vm_snapshot_input(handle, &mut meter);
+        if observation {
+            meter.ledger.end_observation();
+        }
+        result
     }
 
     pub fn finish_snapshot(
         &mut self,
         input: SnapshotInput,
     ) -> Result<crate::snapshot::Snapshot, Error> {
+        self.finish_snapshot_using(input, false)
+    }
+
+    pub fn finish_observation_snapshot(
+        &mut self,
+        input: SnapshotInput,
+    ) -> Result<crate::snapshot::Snapshot, Error> {
+        self.finish_snapshot_using(input, true)
+    }
+
+    fn finish_snapshot_using(
+        &mut self,
+        input: SnapshotInput,
+        observation: bool,
+    ) -> Result<crate::snapshot::Snapshot, Error> {
         let route = self.kernel.route(&[self.account])?;
         let mut meter = self.kernel.meter(route);
-        let mut job = crate::snapshot::SnapshotJob::new(input);
-        loop {
-            match job.step(&mut meter)? {
-                crate::job::Progress::Continue => {}
-                crate::job::Progress::Done(snapshot) => return Ok(snapshot),
-            }
+        if observation {
+            meter.ledger.begin_observation()?;
         }
+        let result = (|| {
+            let mut job = crate::snapshot::SnapshotJob::new(input);
+            loop {
+                match job.step(&mut meter)? {
+                    crate::job::Progress::Continue => {}
+                    crate::job::Progress::Done(snapshot) => return Ok(snapshot),
+                }
+            }
+        })();
+        if observation {
+            meter.ledger.end_observation();
+        }
+        result
     }
 
     fn take_opening_error(&mut self) -> Result<(), Error> {
@@ -883,6 +967,37 @@ impl HostSession {
         Ok(())
     }
 
+    fn collect_requested(&mut self) -> Result<(), Error> {
+        if !self.kernel.should_collect() {
+            return Ok(());
+        }
+        let mut program = None;
+        if let Some(id) = self.program {
+            let route = self.kernel.route(&[self.account])?;
+            let mut meter = self.kernel.meter(route);
+            program = Some(meter.take_program(id)?);
+        }
+        let result = {
+            let mut roots = EngineRoots::default();
+            if let (Some(program), Some(execution)) = (program.as_deref(), self.execution.as_ref())
+            {
+                roots.add_session(program, execution);
+            }
+            for workspace in self.kernel.heap.detached_workspaces() {
+                roots.add_value(Value::Vfs(workspace));
+            }
+            self.kernel
+                .maybe_collect(&roots)
+                .map(|_| ())
+                .map_err(Error::from)
+        };
+        if let Some(program) = program {
+            let route = self.kernel.route(&[self.account])?;
+            self.kernel.meter(route).restore_program(program);
+        }
+        result
+    }
+
     pub fn waiting_host_call(&self) -> bool {
         self.pending_host_call.is_some()
     }
@@ -895,6 +1010,10 @@ impl HostSession {
         if self.pending_host_call.is_some() {
             return Ok(Progress::Continue);
         }
+        let retired_before = self
+            .execution
+            .as_ref()
+            .map_or(0, |execution| execution.instructions_retired());
         let route = self.kernel.route(&[self.account])?;
         let mut meter = self.kernel.meter(route);
         let result = {
@@ -913,7 +1032,32 @@ impl HostSession {
             }
             result
         };
-        self.sync_root_execution(result.as_ref().err().map(|error| error.kind))?;
+        let stopped = self.stop_requested
+            && self.execution.as_mut().is_some_and(|execution| {
+                let safe = !execution.has_pending()
+                    && execution.frame_depth() <= 1
+                    && (execution.is_done() || execution.instructions_retired() > retired_before);
+                if safe {
+                    execution.terminate();
+                }
+                safe
+            });
+        let stop_result = if stopped {
+            self.terminated = true;
+            self.emit_root_state(crate::heap::VmState::Terminated, StateReason::Dispose, None)
+        } else {
+            Ok(())
+        };
+        let mut result = with_cleanup(result, stop_result);
+        result = if stopped && result.is_ok() {
+            Ok(Progress::Done(()))
+        } else {
+            result
+        };
+        let sync = self.sync_root_execution(result.as_ref().err().map(|error| error.kind));
+        let result = with_cleanup(result, sync);
+        let collection = self.collect_requested();
+        let result = with_cleanup(result, collection);
         if result.is_err() {
             self.failed = true;
         }
@@ -998,7 +1142,9 @@ impl HostSession {
                 }
                 result
             };
-            self.sync_root_execution(result.as_ref().err().map(|error| error.kind))?;
+            let sync = self.sync_root_execution(result.as_ref().err().map(|error| error.kind));
+            let result = with_cleanup(result, sync);
+            let result = with_cleanup(result, self.collect_requested());
             if let Err(error) = result {
                 self.failed = true;
                 return Err(error);
@@ -1145,14 +1291,14 @@ impl HostSession {
         vm.execution = Some(Box::new(execution));
         let result = operation(handle, &mut meter);
         drop(meter);
-        let events = self.kernel.take_events();
+        let events = self.kernel.take_events()?;
         for event in events {
             if matches!(event.data, HostEventData::Disposed { .. })
                 && (event.handle == handle || event.handle == replaced_handle)
             {
                 continue;
             }
-            self.kernel.heap.observation.push(event);
+            self.kernel.heap.observation.push(event)?;
         }
         let route = self.kernel.route(&[self.account])?;
         let mut meter = self.kernel.meter(route);
@@ -1162,14 +1308,14 @@ impl HostSession {
         self.pending_host_call = self.execution.as_ref().and_then(RegisterVm::host_call);
         let released = meter.remove_detached(handle);
         drop(meter);
-        let events = self.kernel.take_events();
+        let events = self.kernel.take_events()?;
         for event in events {
             if matches!(event.data, HostEventData::Disposed { .. })
                 && (event.handle == handle || event.handle == replaced_handle)
             {
                 continue;
             }
-            self.kernel.heap.observation.push(event);
+            self.kernel.heap.observation.push(event)?;
         }
         match (result, released) {
             (Ok(value), Ok(_)) => Ok(value),
@@ -1233,6 +1379,10 @@ impl HostSession {
         Ok(view)
     }
 
+    pub fn request_dispose(&mut self) {
+        self.stop_requested = true;
+    }
+
     pub fn terminate(&mut self) -> Result<(), Error> {
         if !matches!(
             self.observed_state,
@@ -1255,6 +1405,13 @@ impl HostSession {
 
     pub fn take_fs(&mut self) -> Result<Handle, Error> {
         self.with_native_vm(|target, meter| meter.take_vm_workspace(target))
+    }
+
+    pub fn commit_detached_workspace(&mut self, workspace: Handle) -> Result<(), Error> {
+        let route = self.kernel.route(&[self.account])?;
+        self.kernel
+            .meter(route)
+            .commit_detached_workspace(workspace)
     }
 
     pub fn set_vfs_override(&mut self, handle: Option<Handle>) {
@@ -1514,6 +1671,7 @@ impl HostSession {
             let route = self.kernel.route(&[self.account])?;
             let meter = self.kernel.meter(route);
             meter.heap.observation.push(HostEvent {
+                sequence: 0,
                 account_id: self.account,
                 parent_id: None,
                 depth: 0,
@@ -1526,9 +1684,10 @@ impl HostSession {
                         self.observed_state
                     },
                 },
-            });
+            })?;
         }
         self.disposed = true;
+        self.collect_requested()?;
         self.view()
     }
 }

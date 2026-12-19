@@ -191,8 +191,8 @@ impl BigIntAddJob {
 impl Job for BigIntAddJob {
     type Output = Handle;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        self.step_with(meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
+        Ok(self.step_with(meter)?)
     }
 }
 
@@ -263,8 +263,8 @@ impl BigIntNegateJob {
 impl Job for BigIntNegateJob {
     type Output = Handle;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        self.step_with(meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
+        Ok(self.step_with(meter)?)
     }
 }
 
@@ -450,8 +450,8 @@ impl BigIntMultiplyJob {
 impl Job for BigIntMultiplyJob {
     type Output = Handle;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        self.step_with(meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
+        Ok(self.step_with(meter)?)
     }
 }
 
@@ -843,8 +843,8 @@ impl BigIntDivModJob {
 impl Job for BigIntDivModJob {
     type Output = Handle;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        self.step_with(meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
+        Ok(self.step_with(meter)?)
     }
 }
 
@@ -1027,8 +1027,8 @@ fn output_initialize_one<C: PrimitiveContext>(
 impl Job for BigIntPowerJob {
     type Output = Handle;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        self.step_with(meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
+        Ok(self.step_with(meter)?)
     }
 }
 
@@ -1173,8 +1173,8 @@ impl BigIntShiftJob {
 impl Job for BigIntShiftJob {
     type Output = Handle;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        self.step_with(meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
+        Ok(self.step_with(meter)?)
     }
 }
 
@@ -1202,7 +1202,7 @@ impl BigIntJob {
 impl Job for BigIntJob {
     type Output = Handle;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
         match self {
             Self::Add(job) => job.step(meter),
             Self::Negate(job) => job.step(meter),

@@ -42,7 +42,7 @@ Python host (`src/sericite/`) responsibilities:
 - `_limits`: `SericiteLimits` and `CompileLimits` definitions and validation.
 - `_errors`: `SericiteError` and error-kind mapping.
 - `_observation`: `SericiteEvent`, `SericiteObservation`, independent event copies, and the bounded GC notification queue.
-- `_wasm/host`, `_wasm/codec`, `_wasm/snapshot`, `_wasm/events`: persistent HostSession and SCV1/SCS1/SCE1 codec and call responses.
+- `_wasm/host`, `_wasm/codec`, `_wasm/snapshot`, `_wasm/events`: persistent HostSession and SCV1/SCS1/SCE2 codec and call responses.
 - `cli`: source reading, project snapshot, trusted addon configuration, root argv, one-shot execution, REPL, and host diagnostics. The CLI does not change compilation, scheduling, or isolation invariants (see the [CLI reference](manual/cli/reference/01-cli.md)).
 
 ## 3. Design invariants
@@ -68,6 +68,7 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - e. A damaged caller `pc` degrades to an unknown line and must not raise diagnostic-side exceptions.
   - f. Stack capture, snapshots, and script record materialization are metered.
   - g. When quota runs out during diagnostic construction: an ordinary error may become the current VM's `resource_exhausted`; an existing `resource_exhausted`, `internal_error`, or `host_error` is preserved with an empty call stack, never recursively replaced.
+  - h. Internal failures are classified as `CoreError` Language/Internal/Host. Reachable invalid internal states return errors instead of using raw panics; primary and cleanup failures use one precedence rule. A WASM trap is sanitized to `internal_error` at the Python boundary, and the current host is poisoned rather than resuming a potentially damaged session.
 8. **Implementation review for new capabilities.** New capabilities must consider isolation, resource accounting, lifecycle, and debug semantics together, not merely runnable syntax. All script-side dynamic consumption goes through the unified Meter and AccountRoute; child VM consumption is charged to relevant ancestors.
 9. **Engine-owned value semantics.** Sericite value semantics are defined by the engine itself and do not directly inherit host-language implicit behavior (for example, bool does not participate in arithmetic).
 10. **Resource-error propagation and catchability.**
@@ -104,6 +105,8 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - a. The engine's account graph and permanent accounting structures do not own Python host handles; the host holds WasmHost/handles through weak references, and live descendants retain the ancestor quota chain through account parent-child links.
   - b. Unreachable VMs are eventually deregistered by Python weak-reference collection and Rust incremental GC/disposal queues; self-references and cross-VM cycles must not cause permanent leaks. Disposal/collection paths must not run scripts, addons, or output writers.
   - c. `dispose()` can cascade-deregister a target subtree from any state; a running target stops after the current instruction exits safely without running its `finally`. Consumed work, cumulative allocation, and output are not refunded.
+  - d. A passive heap value remains valid while reachable from any live execution root or pending Job, including after its creating VM is disposed. Explicit disposal removes the target's control roots, and passive values are reclaimed only by unified whole-graph collection at a safe point with complete roots; compile-time constants follow the same rule. VM/Home invalidation applies only to the target control subtree and never destroys a foreign defining environment merely referenced through a grant. VFS exclusive transfer remains a separate protocol.
+  - e. Disposal of a running target first records a stop request. Settlement waits until the current logical instruction retires, pending/foreign frames detach, and execution returns to the driver's base frame depth. Output or a debug snapshot is completed before dismantling; settlement and the disposed event each occur exactly once.
 18. **Module loading and caching.**
   - a. Module imports reuse the caller VM frame stack and unified scheduling without creating a child VM; name resolution, VFS reads, and module cache belong to the defining Home, and loading/cache establishment use caller/home causal metering.
   - b. Only after a module frame succeeds may it enter the success cache; exception unwinding or `exec()` discarding unfinished execution must clean up Loading state and leave no half-built state that pollutes later imports.
@@ -125,6 +128,7 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - c. An observation callback may only close observation sessions and read read-only snapshots; it must not re-enter other operations of the same engine, including creation, driving, disposal, VFS operations, new subscriptions, or `poll()`.
   - d. GC disposal notifications may only queue plain-data tombstones; collection paths must never call observation sinks. Delivery is delayed to `poll()` or a safe engine entry while preserving sequence order. At most 1024 pending GC events are retained; overflow clears the queue and fails observation sessions. Explicit disposal must not queue an extra GC tombstone.
   - e. `SericiteObservation.snapshot()` exposes host-safe snapshots of live VMs by in-engine ID, including inside callbacks. It must not return or cache VM handles or context, grant driving or modification permission, or retain references that block VM collection. Disposed VMs cannot be snapshotted.
+  - f. Core events receive stable monotonic sequence numbers on commit. Python uses an inbox and per-observation cursors for application and delivery. Duplicate transmission is idempotent, and protocol inconsistency becomes a controlled `internal_error`. A sink `BaseException` is returned to the host; other observers and unfinished events remain in the inbox for a later safe entry without replaying old facts. Observation snapshots use an independent shadow budget and never write target or ancestor accounts.
 
 ## 4. Script interface
 
@@ -140,6 +144,7 @@ Quotas are defined by `SericiteLimits`; field lists and defaults are in the [Pyt
 
 - A child VM inherits its parent's execution quotas by default, and `VM()` arguments can only tighten these quotas; on the Python side cumulative fields use `None` for no local upper bound, while the script side uses `-1`. The three `max_workspace_*` fields are independent per-VM external-storage operation settings and do not participate in inherited tightening.
 - Only cumulative quota fields accept unbounded values; structural fields such as `max_live_descendants`, `max_nesting_depth`, `max_frames`, and workspace limits are always finite.
+- Effective `CompileLimits` are stored with each Account and inherited by child VMs with field-by-field tightening over the complete caller/home route. Root compilation, `exec()`, script `VM()`, and import must not fall back to another default set. Local compilation usage remains independent per compilation session.
 - Work, cumulative allocation, output, and child VM consumption are charged to all relevant ancestors; any finite ancestor is a hard ceiling. Unlimited accounts still accumulate ledgers.
 - Live heap and cumulative allocation are separate: collection may reduce live bytes, but cumulative allocation, work, and output are never refunded. Memory accounting describes the logical capacity of Sericite-managed objects, not host-process RSS.
 - `max_workspace_*` uses only the attached VM's independent configuration in script file built-ins, comparing the current workspace's file count, per-file body bytes, and total storage before and after an operation to allow shrinkage and non-expanding operations; existing VFS size does not block attachment, and VFS handles and host management skip this check.

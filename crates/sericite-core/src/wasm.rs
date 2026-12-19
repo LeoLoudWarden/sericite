@@ -35,10 +35,11 @@ static mut ERROR_FILENAME: Vec<u8> = Vec::new();
 static mut ERROR_FRAMES: Vec<u8> = Vec::new();
 static mut HOST_SESSION: Option<HostSession> = None;
 static mut LAST_HANDLE: Option<Handle> = None;
+static mut RESPONSE_VIEW_VALID: bool = false;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_abi_version() -> u32 {
-    2
+    3
 }
 
 #[unsafe(no_mangle)]
@@ -244,6 +245,7 @@ fn record_session(view: &SessionView) -> Result<(), Error> {
         std::ptr::addr_of_mut!(LAST_FAILURE_KIND).write(view.failure_kind.map_or(0, error_status));
         std::ptr::addr_of_mut!(LAST_TERMINATED).write(view.terminated as u32);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(view.frame_depth);
+        std::ptr::addr_of_mut!(RESPONSE_VIEW_VALID).write(true);
     }
     Ok(())
 }
@@ -426,11 +428,23 @@ pub extern "C" fn sericite_session_install_host_output_writer(callback_id: u64) 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_fail_input(kind_len: u32, message_len: u32) -> u32 {
-    let input = match input_bytes(kind_len + message_len) {
+    let total_len = match kind_len.checked_add(message_len) {
+        Some(length) => length,
+        None => return fail(Error::type_error("host input lengths overflow")),
+    };
+    let input = match input_bytes(total_len) {
         Ok(input) => input,
         Err(error) => return fail(error),
     };
-    let kind = match std::str::from_utf8(&input[..kind_len as usize]) {
+    let kind_bytes = match input.get(..kind_len as usize) {
+        Some(bytes) => bytes,
+        None => return fail(Error::type_error("host error kind length is invalid")),
+    };
+    let message_bytes = match input.get(kind_len as usize..) {
+        Some(bytes) => bytes,
+        None => return fail(Error::type_error("host error text length is invalid")),
+    };
+    let kind = match std::str::from_utf8(kind_bytes) {
         Ok(kind) => kind,
         Err(_) => {
             return fail(Error::internal(
@@ -438,7 +452,7 @@ pub extern "C" fn sericite_session_fail_input(kind_len: u32, message_len: u32) -
             ));
         }
     };
-    let message = match std::str::from_utf8(&input[kind_len as usize..]) {
+    let message = match std::str::from_utf8(message_bytes) {
         Ok(message) => message,
         Err(_) => {
             return fail(Error::conversion(
@@ -507,6 +521,18 @@ pub extern "C" fn sericite_session_take_fs() -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_commit_workspace(index: u64, generation: u32) -> u32 {
+    let Ok(index) = usize::try_from(index) else {
+        return fail(Error::type_error("workspace handle index is out of range"));
+    };
+    match with_session(|session| session.commit_detached_workspace(Handle::new(index, generation)))
+    {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_vfs_dispose(index: u64, generation: u32) -> u32 {
     match with_session(|session| session.dispose_vfs(Handle::new(index as usize, generation))) {
         Ok(()) => {
@@ -541,18 +567,23 @@ fn with_vfs_handle<R>(
 }
 
 fn input_pair(first_len: u32, second_len: u32) -> Result<(String, String), Error> {
-    let input = input_bytes(
-        first_len
-            .checked_add(second_len)
-            .ok_or_else(|| Error::type_error("host input lengths overflow"))?,
-    )?;
-    if input.len() != (first_len + second_len) as usize {
+    let total_len = first_len
+        .checked_add(second_len)
+        .ok_or_else(|| Error::type_error("host input lengths overflow"))?;
+    let input = input_bytes(total_len)?;
+    if input.len() != total_len as usize {
         return Err(Error::type_error("host text pair length mismatch"));
     }
-    let first = std::str::from_utf8(&input[..first_len as usize])
+    let first_bytes = input
+        .get(..first_len as usize)
+        .ok_or_else(|| Error::type_error("host first text length is invalid"))?;
+    let second_bytes = input
+        .get(first_len as usize..)
+        .ok_or_else(|| Error::type_error("host second text length is invalid"))?;
+    let first = std::str::from_utf8(first_bytes)
         .map_err(|_| Error::type_error("host text is not valid UTF-8"))?
         .to_owned();
-    let second = std::str::from_utf8(&input[first_len as usize..])
+    let second = std::str::from_utf8(second_bytes)
         .map_err(|_| Error::type_error("host text is not valid UTF-8"))?
         .to_owned();
     Ok((first, second))
@@ -879,7 +910,37 @@ fn reset_observations() {
         std::ptr::addr_of_mut!(LAST_WAITING_INPUT).write(0);
         std::ptr::addr_of_mut!(LAST_PAUSED).write(0);
         std::ptr::addr_of_mut!(LAST_FAILED).write(0);
+        std::ptr::addr_of_mut!(LAST_FAILURE_KIND).write(0);
+        std::ptr::addr_of_mut!(LAST_TERMINATED).write(0);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(0);
+        std::ptr::addr_of_mut!(LAST_ERROR_LINE).write(0);
+        std::ptr::addr_of_mut!(LAST_ERROR_COLUMN).write(0);
+        std::ptr::addr_of_mut!(LAST_HANDLE).write(None);
+        std::ptr::addr_of_mut!(RESPONSE_VIEW_VALID).write(false);
+        (&mut *std::ptr::addr_of_mut!(ERROR_FILENAME)).clear();
+        (&mut *std::ptr::addr_of_mut!(ERROR_FRAMES)).clear();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_response_begin() {
+    reset_observations();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_response_finish(status: u32) -> u32 {
+    if unsafe { std::ptr::addr_of!(RESPONSE_VIEW_VALID).read() } {
+        return status;
+    }
+    let session = unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) };
+    let Some(session) = session.as_mut() else {
+        return status;
+    };
+    let result = session.view().and_then(|view| record_session(&view));
+    match result {
+        Ok(()) => status,
+        Err(_) if status != 0 && status != 26 => status,
+        Err(error) => fail(error),
     }
 }
 
@@ -1232,6 +1293,17 @@ pub extern "C" fn sericite_session_complete_host_call(call_id: u64, input_len: u
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_request_dispose() -> u32 {
+    match with_session(|session| {
+        session.request_dispose();
+        Ok(())
+    }) {
+        Ok(()) => 0,
+        Err(error) => fail(error),
+    }
+}
+
 fn close_host_session(collect: bool) -> u32 {
     let session = unsafe { (&mut *std::ptr::addr_of_mut!(HOST_SESSION)).take() };
     let mut session = match session {
@@ -1241,6 +1313,10 @@ fn close_host_session(collect: bool) -> u32 {
             return 0;
         }
     };
+    let previous = match session.view() {
+        Ok(view) => view,
+        Err(error) => return fail(error),
+    };
     let result = if collect {
         session.collect()
     } else {
@@ -1248,7 +1324,11 @@ fn close_host_session(collect: bool) -> u32 {
     };
     match result {
         Ok(view) => {
-            record_events(&view);
+            let mut response = previous;
+            response.events.extend(view.events);
+            if let Err(error) = record_session(&response) {
+                return fail(error);
+            }
             if session.has_detached_workspaces() {
                 unsafe {
                     std::ptr::addr_of_mut!(HOST_SESSION).write(Some(session));
@@ -1256,7 +1336,10 @@ fn close_host_session(collect: bool) -> u32 {
             }
             0
         }
-        Err(error) => fail(error),
+        Err(error) => {
+            let _ = record_session(&previous);
+            fail(error)
+        }
     }
 }
 
@@ -1484,7 +1567,28 @@ fn debug_result(
     session: &mut HostSession,
     result: Result<crate::snapshot::SnapshotInput, Error>,
 ) -> u32 {
-    match result.and_then(|input| session.finish_snapshot(input)) {
+    debug_result_using(session, result, false)
+}
+
+fn observation_debug_result(
+    session: &mut HostSession,
+    result: Result<crate::snapshot::SnapshotInput, Error>,
+) -> u32 {
+    debug_result_using(session, result, true)
+}
+
+fn debug_result_using(
+    session: &mut HostSession,
+    result: Result<crate::snapshot::SnapshotInput, Error>,
+    observation: bool,
+) -> u32 {
+    match result.and_then(|input| {
+        if observation {
+            session.finish_observation_snapshot(input)
+        } else {
+            session.finish_snapshot(input)
+        }
+    }) {
         Ok(snapshot) => {
             let bytes = encode_snapshot(&snapshot);
             if let Err(error) = set_output_bytes(&bytes) {
@@ -1532,6 +1636,33 @@ pub extern "C" fn sericite_session_snapshot_vm(index: u64, generation: u32) -> u
     };
     let result = session.snapshot_vm(Handle { index, generation });
     debug_result(session, result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_observe_snapshot() -> u32 {
+    let Some(session) = (unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) }).as_mut() else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    let result = session.observation_snapshot();
+    observation_debug_result(session, result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_session_observe_snapshot_vm(index: u64, generation: u32) -> u32 {
+    let Some(session) = (unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) }).as_mut() else {
+        return fail(Error::new(
+            ErrorKind::RuntimeError,
+            "no host session is open",
+        ));
+    };
+    let Ok(index) = usize::try_from(index) else {
+        return fail(Error::type_error("VM handle index is out of range"));
+    };
+    let result = session.observation_snapshot_vm(Handle { index, generation });
+    observation_debug_result(session, result)
 }
 
 #[unsafe(no_mangle)]

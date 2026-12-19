@@ -1,5 +1,5 @@
 use crate::accounting::Meter;
-use crate::error::Error;
+use crate::error::CoreResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress<T> {
@@ -10,5 +10,5 @@ pub enum Progress<T> {
 pub trait Job {
     type Output;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error>;
+    fn step(&mut self, meter: &mut Meter<'_>) -> CoreResult<Progress<Self::Output>>;
 }

@@ -937,8 +937,8 @@ impl FloatText {
 impl Job for FloatRenderJob {
     type Output = FloatText;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        self.step_with(meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
+        Ok(self.step_with(meter)?)
     }
 }
 

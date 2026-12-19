@@ -58,7 +58,7 @@ class SericiteObservation:
         engine._reject_observation_reentry()
         if self._closed:
             return
-        engine._flush_observations()
+        engine._flush_observations(deliver_gc=True)
 
     def snapshot(self, vm_id: int) -> dict[str, object]:
         if self._closed:
@@ -76,6 +76,7 @@ class SericiteObservation:
     def _deliver(self, event: SericiteEvent) -> None:
         if self._closed or event.sequence <= self._after_sequence:
             return
+        self._after_sequence = event.sequence
         try:
             self._sink(copy.deepcopy(event))
         except Exception as error:  # noqa: BLE001
@@ -124,7 +125,12 @@ class VmRegistry:
             state=state,
         )
 
-    def apply(self, raw: dict[str, Any]) -> SericiteEvent:
+    def apply(self, raw: dict[str, Any]) -> SericiteEvent | None:
+        sequence = raw["sequence"]
+        if type(sequence) is not int or sequence <= 0:
+            raise SericiteError("invalid observation sequence", kind="internal_error")
+        if sequence <= self.next_sequence:
+            return None
         kind = raw["kind"]
         vm_id = raw["account_id"]
         data = raw["data"]
@@ -133,11 +139,14 @@ class VmRegistry:
                 self.records[0].state = data["state"]
             else:
                 if vm_id in self.records:
-                    raise RuntimeError("duplicate VM identity")
+                    raise SericiteError("duplicate VM identity", kind="internal_error")
                 parent_id = raw["parent_id"]
-                parent = self.records[parent_id] if parent_id is not None else None
-                if parent is not None:
-                    parent.child_count += 1
+                parent = self.records.get(parent_id) if parent_id is not None else None
+                if parent is None:
+                    raise SericiteError(
+                        "VM parent identity is missing", kind="internal_error"
+                    )
+                parent.child_count += 1
                 host = parent.host
                 self.records[vm_id] = VmRecord(
                     vm_id=vm_id,
@@ -148,12 +157,17 @@ class VmRegistry:
                     state=data["state"],
                 )
         elif kind == "vm.state_changed":
-            self.records[vm_id].state = data["new_state"]
+            record = self.records.get(vm_id)
+            if record is None:
+                raise SericiteError(
+                    "state event identity is missing", kind="internal_error"
+                )
+            record.state = data["new_state"]
         elif kind == "vm.disposed":
             self.records.pop(vm_id, None)
-        self.next_sequence += 1
+        self.next_sequence = sequence
         return SericiteEvent(
-            sequence=self.next_sequence,
+            sequence=sequence,
             kind=kind,
             vm_id=vm_id,
             parent_id=raw["parent_id"],

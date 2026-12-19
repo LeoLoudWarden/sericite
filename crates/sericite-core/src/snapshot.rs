@@ -423,7 +423,12 @@ impl SafeValueJob {
                 start,
             } => {
                 let values = self.values.split_off(start);
-                self.values.push(kind.finish(handle, values, meter)?);
+                let value = kind.finish(handle, values, meter)?;
+                let exited = self.seen.pop();
+                if exited != Some(handle) {
+                    return Err(Error::internal("snapshot ancestor stack is inconsistent"));
+                }
+                self.values.push(value);
             }
             Task::Display(DisplayTask::Running { mut job, mut sink }) => {
                 let result = (|| {
@@ -718,7 +723,10 @@ impl SnapshotJob {
 
     pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Snapshot>, Error> {
         if self.index == self.locals.len() && self.current.is_none() {
-            let mut snapshot = self.snapshot.take().unwrap();
+            let mut snapshot = self
+                .snapshot
+                .take()
+                .ok_or_else(|| Error::internal("snapshot job has already finished"))?;
             snapshot.locals = self
                 .locals
                 .iter()

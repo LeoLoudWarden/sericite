@@ -1,9 +1,9 @@
 import argparse
 import runpy
-import sys
 from pathlib import Path
 
 from .._limits import SericiteLimits
+from ._hostio import _read_source_stdin
 from ._sources import _CombinedSource
 
 
@@ -13,7 +13,7 @@ class _CliError(Exception):
 
 def _read_file(path: str, role: str) -> str:
     try:
-        return Path(path).read_text(encoding="utf-8-sig")
+        return Path(path).read_bytes().decode("utf-8-sig")
     except (OSError, UnicodeError) as exc:
         detail = exc.strerror if isinstance(exc, OSError) else str(exc)
         raise _CliError(
@@ -30,7 +30,11 @@ def _load_source(
     elif args.command is not None:
         parts.append(("<command>", args.command))
     elif source_name == "-":
-        parts.append(("<stdin>", sys.stdin.read().removeprefix("\ufeff")))
+        try:
+            source = _read_source_stdin()
+        except UnicodeError as exc:
+            raise _CliError(f"unable to read source '<stdin>': {exc}") from exc
+        parts.append(("<stdin>", source))
     else:
         assert source_name is not None
         parts.append((source_name, _read_file(source_name, "source")))

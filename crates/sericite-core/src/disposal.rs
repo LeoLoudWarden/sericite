@@ -51,6 +51,7 @@ pub struct DisposalJob {
     initial: Option<Handle>,
     retain_tombstone: bool,
     reason: StateReason,
+    control_account: Option<AccountId>,
     pending_disposals: Vec<(AccountId, Handle, VmState, StateReason)>,
     report: DisposalReport,
 }
@@ -162,6 +163,7 @@ impl DisposalJob {
             } else {
                 StateReason::Gc
             },
+            control_account: None,
             pending_disposals: Vec::new(),
             report: DisposalReport::default(),
         }
@@ -177,6 +179,12 @@ impl DisposalJob {
             return Ok(());
         }
         if matches!(meter.heap.object(handle)?, crate::heap::Object::Home(_)) {
+            if let Some(root) = self.control_account {
+                let account = meter.heap.home(handle)?.state().borrow().account;
+                if !meter.ledger.controls_account(root, account)? {
+                    return Ok(());
+                }
+            }
             let parts = meter.detach_home(handle)?;
             self.report.bytes += parts.released_bytes;
             self.report.objects += 1;
@@ -442,6 +450,9 @@ impl DisposalJob {
 
     pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<DisposalReport>, EngineError> {
         if let Some(handle) = self.initial.take() {
+            if let Ok(crate::heap::Object::Vm(vm)) = meter.heap.object(handle) {
+                self.control_account = vm.child_account;
+            }
             self.release_object(handle, meter)?;
             return Ok(Progress::Continue);
         }
@@ -601,13 +612,27 @@ impl DisposalJob {
             &mut kernel.programs,
             &mut kernel.debug,
             route,
+            kernel.rooted_disposal,
         );
+        meter.disposal_mode = crate::accounting::DisposalMode::Sweep;
         let spare = self.required_spare(&meter);
         self.queue.ensure_spare(spare)?;
-        self.step(&mut meter)
+        let result = self.step(&mut meter);
+        meter.disposal_mode = crate::accounting::DisposalMode::Immediate;
+        result
     }
 
-    pub fn run(mut self, meter: &mut Meter<'_>) -> Result<DisposalReport, Error> {
+    pub fn run(self, meter: &mut Meter<'_>) -> Result<DisposalReport, Error> {
+        let previous = meter.disposal_mode;
+        if meter.rooted_disposal && previous != crate::accounting::DisposalMode::Sweep {
+            meter.disposal_mode = crate::accounting::DisposalMode::Deferred;
+        }
+        let result = self.run_inner(meter);
+        meter.disposal_mode = previous;
+        result
+    }
+
+    fn run_inner(mut self, meter: &mut Meter<'_>) -> Result<DisposalReport, Error> {
         loop {
             match self.step(meter) {
                 Ok(Progress::Continue) => {}

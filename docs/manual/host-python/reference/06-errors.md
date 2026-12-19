@@ -102,6 +102,8 @@ Script error kinds fall into three categories the host needs to distinguish:
 
 An uncaught ordinary error usually puts the target into `error`; quota exhaustion puts it into `resource_exhausted`. `host_error` and `internal_error` also appear as error terminal states in the state view, with the specific kind read from the exception or from event/snapshot diagnostics.
 
+A Rust/WASM trap is sanitized to `internal_error` at the Python boundary and poisons the current host. The host must not resume a potentially damaged session or read an old response. This failure is isolated from independent engines.
+
 A script file built-in whose constraint refuses a change uses the ordinary, catchable `file_limit_error`, unlike the `resource_exhausted` of an exhausted execution quota. The script can retry after shrinking the file world, and the host should not mistake it for the whole VM's execution budget being exhausted. Host handles and VFS handle methods do not perform these three file-limit checks.
 
 `waiting_input`, `waiting_host_call`, and `paused` are not exceptions: the driving method returns normally and the target's execution state is still recoverable. `dispose()` destroying a running target does not run the target script's `finally`, so a script cleanup block cannot be the only guarantee of host resource safety.

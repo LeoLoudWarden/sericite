@@ -77,6 +77,7 @@ pub struct Kernel {
     engine: EngineLedger,
     collection_policy: CollectionPolicy,
     last_collection_allocation: u64,
+    pub(crate) rooted_disposal: bool,
 }
 
 impl Default for Kernel {
@@ -95,7 +96,12 @@ impl Kernel {
             engine: EngineLedger::default(),
             collection_policy: CollectionPolicy::default(),
             last_collection_allocation: 0,
+            rooted_disposal: false,
         }
+    }
+
+    pub fn enable_rooted_disposal(&mut self) {
+        self.rooted_disposal = true;
     }
 
     pub fn root(&self) -> AccountId {
@@ -125,6 +131,7 @@ impl Kernel {
             &mut self.programs,
             &mut self.debug,
             route,
+            self.rooted_disposal,
         )
     }
 
@@ -144,7 +151,7 @@ impl Kernel {
         self.heap.dict(handle)
     }
 
-    pub fn take_events(&mut self) -> Vec<crate::observation::HostEvent> {
+    pub fn take_events(&mut self) -> Result<Vec<crate::observation::HostEvent>, Error> {
         self.heap.observation.take()
     }
 
