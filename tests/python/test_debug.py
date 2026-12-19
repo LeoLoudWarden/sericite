@@ -2,11 +2,31 @@ from __future__ import annotations
 
 import unittest
 from dataclasses import FrozenInstanceError
+from unittest.mock import patch
 
 from sericite import SericiteEngine, SericiteError, SericiteFrame, SericiteLimits
+from sericite._wasm.snapshot import Reader
 
 
 class DebugApiTests(unittest.TestCase):
+    def test_snapshot_protocol_depth_and_controlled_errors(self):
+        nested = b"\x00"
+        for _ in range(64):
+            nested = b"\x06" + (1).to_bytes(4, "little") + nested
+        Reader(nested).value()
+        with self.assertRaises(ValueError):
+            Reader(b"\x06" + (1).to_bytes(4, "little") + nested).value()
+
+        vm = SericiteEngine().create_root("")
+        with (
+            patch("sericite._api.decode_snapshot", side_effect=ValueError("secret")),
+            self.assertRaises(SericiteError) as caught,
+        ):
+            vm.snapshot()
+        self.assertEqual(caught.exception.kind, "internal_error")
+        self.assertNotIn("secret", caught.exception.message)
+        vm.dispose()
+
     def test_breakpoint_pause_resume_and_snapshot(self):
         vm = SericiteEngine().create_root("x = 1\nx += 1\nprint(x)\n")
         vm.add_breakpoint(2)

@@ -17,6 +17,7 @@ use crate::value::{SequenceKind, Value};
 
 pub const MAGIC: &[u8] = b"SCV1";
 const MAX_DEPTH: u32 = 64;
+const MAX_NODES: u64 = 100_000;
 
 fn addon_error(message: &'static str) -> Error {
     Error::new(ErrorKind::AddonError, message)
@@ -64,10 +65,9 @@ impl ValueEncoder {
         }
     }
 
-    fn check_nodes(&mut self, meter: &Meter<'_>) -> Result<(), Error> {
+    fn check_nodes(&mut self) -> Result<(), Error> {
         self.nodes += 1;
-        let limits = meter.current_limits()?;
-        if self.nodes > limits.max_sequence_length + limits.max_mapping_entries {
+        if self.nodes > MAX_NODES {
             return Err(addon_error("host value exceeds its node budget"));
         }
         Ok(())
@@ -80,7 +80,7 @@ impl ValueEncoder {
         match task {
             EncodeTask::Value(value, depth) => {
                 meter.work(1)?;
-                self.check_nodes(meter)?;
+                self.check_nodes()?;
                 match value {
                     Value::None => self.output.push(0),
                     Value::Bool(value) => self.output.push(if value { 2 } else { 1 }),
@@ -288,10 +288,9 @@ impl ValueDecoder {
             .map_err(|_| Error::internal("host value u64 has an invalid width"))
     }
 
-    fn check_nodes(&mut self, meter: &Meter<'_>) -> Result<(), Error> {
+    fn check_nodes(&mut self) -> Result<(), Error> {
         self.nodes += 1;
-        let limits = meter.current_limits()?;
-        if self.nodes > limits.max_sequence_length + limits.max_mapping_entries {
+        if self.nodes > MAX_NODES {
             return Err(addon_error("host value exceeds its node budget"));
         }
         Ok(())
@@ -307,7 +306,7 @@ impl ValueDecoder {
                     return Err(addon_error("host value nesting is too deep"));
                 }
                 meter.work(1)?;
-                self.check_nodes(meter)?;
+                self.check_nodes()?;
                 let tag = self.read(1)?[0];
                 match tag {
                     0 => self.values.push(Value::None),

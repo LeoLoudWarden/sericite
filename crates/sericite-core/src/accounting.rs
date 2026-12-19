@@ -1232,10 +1232,6 @@ impl<'a> Meter<'a> {
         self.ledger.route(&seeds)
     }
 
-    pub(crate) fn current_limits(&self) -> Result<ResourceLimits, Error> {
-        Ok(self.ledger.account(self.current_account())?.limits())
-    }
-
     fn compile_limits_for_route(&self, route: &AccountRoute) -> Result<CompileLimits, Error> {
         let first = route
             .accounts

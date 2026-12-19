@@ -4,6 +4,7 @@ import struct
 from typing import Any
 
 MAGIC = b"SCS1"
+MAX_DEPTH = 64
 
 
 class Reader:
@@ -41,7 +42,9 @@ class Reader:
         if self.position != len(self.data):
             raise ValueError("trailing snapshot data")
 
-    def value(self) -> Any:
+    def value(self, depth: int = 0) -> Any:
+        if depth > MAX_DEPTH:
+            raise ValueError("snapshot value nesting is too deep")
         tag = self.u8()
         if tag == 0:
             return None
@@ -61,13 +64,19 @@ class Reader:
         if tag == 5:
             return self.text()
         if tag == 6:
-            return [self.value() for _ in range(self.u32())]
+            return [self.value(depth + 1) for _ in range(self.u32())]
         if tag == 7:
-            return tuple(self.value() for _ in range(self.u32()))
+            return tuple(self.value(depth + 1) for _ in range(self.u32()))
         if tag == 8:
-            return {self.value(): self.value() for _ in range(self.u32())}
+            return {
+                self.value(depth + 1): self.value(depth + 1) for _ in range(self.u32())
+            }
         if tag == 9:
-            return {"<record>": {self.text(): self.value() for _ in range(self.u32())}}
+            return {
+                "<record>": {
+                    self.text(): self.value(depth + 1) for _ in range(self.u32())
+                }
+            }
         if tag == 10:
             return self.text()
         raise ValueError(f"unknown snapshot value tag {tag}")

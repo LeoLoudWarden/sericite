@@ -28,6 +28,15 @@ CONTRACT_ERROR_KINDS = set(ERROR_KINDS.values()) - {
 }
 
 
+def _read_snapshot(data: bytes) -> dict[str, object]:
+    try:
+        return decode_snapshot(data)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise SericiteError(
+            "invalid VM snapshot response", kind="internal_error"
+        ) from error
+
+
 @dataclass(frozen=True)
 class SessionView:
     state: str
@@ -430,14 +439,14 @@ class VMHandle:
     def snapshot(self) -> dict[str, object]:
         self._require_live()
         result = self._read_result(self._host.snapshot())
-        return decode_snapshot(result.raw_output)
+        return _read_snapshot(result.raw_output)
 
     def step(self) -> dict[str, object]:
         self._require_live()
         self._begin_drive()
         try:
             result = self._update(self._host.step_statement())
-            return decode_snapshot(result.raw_output)
+            return _read_snapshot(result.raw_output)
         finally:
             self._end_drive()
 
@@ -446,7 +455,7 @@ class VMHandle:
         self._begin_drive()
         try:
             result = self._update(self._host.step_instruction())
-            return decode_snapshot(result.raw_output)
+            return _read_snapshot(result.raw_output)
         finally:
             self._end_drive()
 
@@ -786,7 +795,7 @@ class SericiteEngine:
         self._dispatch_result(result)
         if result.status != 0:
             raise SericiteError.from_result(result)
-        snapshot = decode_snapshot(result.raw_output)
+        snapshot = _read_snapshot(result.raw_output)
         snapshot.update(
             vm_id=record.vm_id,
             parent_id=record.parent_id,

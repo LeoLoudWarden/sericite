@@ -159,8 +159,9 @@ def encode_host_call(call: HostCall) -> bytes:
     request.extend(_u64(call.call_id))
     request.extend(_u64(call.callback_id))
     request.extend(_text(call.name))
-    request.extend(encode_value(call.args))
-    request.extend(encode_value(call.kwargs))
+    nodes = [0]
+    request.extend(encode_value(call.args, nodes=nodes))
+    request.extend(encode_value(call.kwargs, nodes=nodes))
     return bytes(request)
 
 

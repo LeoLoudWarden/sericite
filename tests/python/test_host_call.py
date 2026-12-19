@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import struct
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from wasmtime import Trap
 
@@ -47,6 +47,29 @@ class ValueCodecTests(unittest.TestCase):
         decoded = decode_value(encoded)
         self.assertEqual(struct.pack("<d", decoded), struct.pack("<d", value))
 
+    def test_host_call_encoder_shares_one_node_budget(self) -> None:
+        with patch("sericite._wasm.codec.MAX_NODES", 100):
+            encode_host_call(HostCall(1, 2, "x", [None] * 60, {}))
+            encode_host_call(
+                HostCall(
+                    1,
+                    2,
+                    "x",
+                    [],
+                    {str(index): None for index in range(20)},
+                )
+            )
+            with self.assertRaises(ValueError):
+                encode_host_call(
+                    HostCall(
+                        1,
+                        2,
+                        "x",
+                        [None] * 60,
+                        {str(index): None for index in range(20)},
+                    )
+                )
+
     def test_host_call_and_failure_shapes(self) -> None:
         call = HostCall(3, 7, "double", [21], {"scale": 2})
         self.assertEqual(decode_host_call(encode_host_call(call)), call)
@@ -70,12 +93,16 @@ class ValueCodecTests(unittest.TestCase):
 
 class HostCallDriverTests(unittest.TestCase):
     def open_host(
-        self, source: str, addons: dict[str, int], debug: bool = False
+        self,
+        source: str,
+        addons: dict[str, int],
+        debug: bool = False,
+        max_work: int | None = 1_000_000,
     ) -> WasmHost:
         host = WasmHost()
         result = host.open_root(
             source,
-            limits=SericiteLimits().to_abi(),
+            limits=SericiteLimits(max_work=max_work).to_abi(),
             compile_limits=CompileLimits().to_abi(),
             debug_result=debug,
             host_addons=addons,
@@ -102,6 +129,33 @@ class HostCallDriverTests(unittest.TestCase):
         self.assertEqual(resumed.text, "2a")
         self.assertTrue(resumed.done)
         self.assertEqual(host.close_session().status, 0)
+
+    def test_host_call_node_budget_matches_both_protocol_endpoints(self) -> None:
+        for count, accepted in ((99_998, True), (100_000, False)):
+            with self.subTest(count=count):
+                host = self.open_host(
+                    "from __addon__ import identity\n"
+                    "try:\n"
+                    f"    print(identity(*[None] * {count}))\n"
+                    "except addon_error:\n"
+                    "    print('caught')\n",
+                    {"identity": 1},
+                    max_work=2_000_000,
+                )
+                result = host.resume_session()
+                if accepted:
+                    self.assertEqual(result.status, 26, result)
+                    call = decode_host_call(result.host_call)
+                    self.assertEqual(len(call.args), count)
+                    completed = host.complete_host_call(
+                        call.call_id, encode_response(None)
+                    )
+                    self.assertEqual(completed.status, 0, completed)
+                    result = host.resume_session()
+                self.assertEqual(result.status, 0, result)
+                self.assertEqual(result.stdout, "None\n" if accepted else "caught\n")
+                self.assertTrue(result.done)
+                self.assertEqual(host.close_session().status, 0)
 
     def test_nested_arguments_keywords_and_unicode_response(self) -> None:
         host = self.open_host(
