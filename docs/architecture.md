@@ -201,7 +201,7 @@ When adding an opcode, native, VM method, or cross-boundary channel, answer in o
 
 ## 6. Measured performance
 
-The current benchmark entry point is [benchmarks/instruction.py](../benchmarks/instruction.py). It measures root execution of a 1000-iteration loop and reports retired instructions, work, and median time side by side. Results describe only the current machine, workload, and WASM artifact and are not a cross-platform performance promise. When comparing implementation changes, repeat runs on the same machine, Python/Wasmtime version, and quotas, and check semantics and budget tests as well.
+The benchmark entry points are collected in [benchmarks/README](../benchmarks/README.md), covering compilation, root and nested VM creation, several execution workloads, and run/step debugging. Wall-clock time is reported separately from retired instruction counts, runtime work, and compilation work. Results describe only the current machine, workload, and WASM artifact and are not a cross-platform performance promise. When comparing implementation changes, repeat runs on the same machine, Python/Wasmtime version, and quotas, and check semantics and budget tests as well.
 
 ## 7. Current implementation capabilities
 

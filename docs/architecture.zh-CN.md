@@ -201,7 +201,7 @@ Python 宿主（`src/sericite/`）主要职责：
 
 ## 6. 实测性能
 
-当前性能基准入口是 [benchmarks/instruction.py](../benchmarks/instruction.py)。它测量一个 1000 次循环的 root 执行时间，并同时输出退休指令数、工作量与中位时间。结果只代表当前机器、当前工作负载和当前 WASM 构件，不构成跨平台性能承诺。比较实现变化时，应在同一机器、同一 Python/Wasmtime 版本和相同配额下重复运行，并同时检查语义与预算测试。
+性能基准入口汇总在 [benchmarks/README](../benchmarks/README.zh-CN.md)，覆盖编译、root 与嵌套 VM 创建、多类执行负载以及运行/单步调试。墙钟时间、退休指令数、运行工作量和编译工作量分别报告。结果只代表当前机器、工作负载和 WASM 构件，不构成跨平台性能承诺；比较实现变化时，应在同一机器、同一 Python/Wasmtime 版本和相同配额下重复运行，并同时检查语义与预算测试。
 
 ## 7. 当前实现能力概览
 
