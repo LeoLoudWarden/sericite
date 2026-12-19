@@ -1091,6 +1091,8 @@ pub struct Meter<'a> {
     pub(crate) rooted_disposal: bool,
     pub(crate) disposal_mode: DisposalMode,
     disposal_reason: StateReason,
+    vm_drive_active: bool,
+    vm_delegate: Option<Handle>,
 }
 
 impl<'a> Meter<'a> {
@@ -1113,6 +1115,8 @@ impl<'a> Meter<'a> {
             rooted_disposal,
             disposal_mode: DisposalMode::Immediate,
             disposal_reason: StateReason::Gc,
+            vm_drive_active: false,
+            vm_delegate: None,
         }
     }
 
@@ -1131,11 +1135,42 @@ impl<'a> Meter<'a> {
             rooted_disposal: self.rooted_disposal,
             disposal_mode: self.disposal_mode,
             disposal_reason: self.disposal_reason,
+            vm_drive_active: false,
+            vm_delegate: None,
         }
     }
 
     pub(crate) fn current_account(&self) -> AccountId {
         self.route.accounts[0]
+    }
+
+    pub(crate) fn vm_drive_active(&self) -> bool {
+        self.vm_drive_active
+    }
+
+    pub(crate) fn enter_vm_drive(&mut self) {
+        self.vm_drive_active = true;
+    }
+
+    pub(crate) fn exit_vm_drive(&mut self) {
+        self.vm_drive_active = false;
+        self.vm_delegate = None;
+    }
+
+    pub(crate) fn delegate_vm(&mut self, target: Handle) -> Result<(), Error> {
+        if !self.vm_drive_active || self.vm_delegate.is_some() {
+            return Err(Error::internal("VM delegation state is invalid"));
+        }
+        self.vm_delegate = Some(target);
+        Ok(())
+    }
+
+    pub(crate) fn vm_delegate(&self) -> Option<Handle> {
+        self.vm_delegate
+    }
+
+    pub(crate) fn take_vm_delegate(&mut self) -> Option<Handle> {
+        self.vm_delegate.take()
     }
 
     pub(crate) fn reborrow(&mut self) -> Meter<'_> {

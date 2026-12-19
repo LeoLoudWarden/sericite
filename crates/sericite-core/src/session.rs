@@ -1691,3 +1691,56 @@ impl HostSession {
         self.view()
     }
 }
+
+#[cfg(test)]
+mod drive_stack_tests {
+    use super::*;
+
+    const NESTED_SOURCE: &str = "
+n = int(read_file('/depth'))
+if n == 0:
+    print('leaf')
+else:
+    fs = VFS()
+    fs.write_file('/main', read_file('/main'))
+    fs.write_file('/depth', str(n - 1))
+    child = VM(entry_file='/main', fs=fs)
+    print(child.run(), end='')
+";
+
+    fn collect(session: &mut HostSession) {
+        let id = session.program.unwrap();
+        let program = session.kernel.programs.take(id).unwrap();
+        let mut roots = EngineRoots::default();
+        roots.add_session(&program, session.execution.as_ref().unwrap());
+        session.kernel.run_collection(&roots).unwrap();
+        session.kernel.programs.restore(program);
+    }
+
+    #[test]
+    fn active_drive_stack_survives_collection_at_every_slice() {
+        let mut session = HostSession::new_with_files(
+            None,
+            Some("/main"),
+            &[("/main", NESTED_SOURCE), ("/depth", "8")],
+            ResourceLimits {
+                max_work: None,
+                max_nesting_depth: 256,
+                max_live_descendants: 512,
+                ..ResourceLimits::default()
+            },
+            CompileLimits::default(),
+            false,
+        )
+        .unwrap();
+        for _ in 0..100_000 {
+            if session.view().unwrap().done {
+                break;
+            }
+            session.step().unwrap();
+            collect(&mut session);
+        }
+        assert_eq!(session.view().unwrap().stdout, b"leaf\n");
+        assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+    }
+}

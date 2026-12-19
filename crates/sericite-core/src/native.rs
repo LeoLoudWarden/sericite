@@ -46,7 +46,7 @@ use crate::vfs::{PathNormalizeJob, WorkspaceQueryJob, WorkspaceQueryKind};
 use crate::vm::RegisterVm;
 
 #[derive(Debug)]
-struct VmStdoutJob {
+pub(crate) struct VmStdoutJob {
     target: Handle,
     reader: Option<StdoutReader>,
     output: Option<Handle>,
@@ -460,7 +460,7 @@ impl Trace for BreakpointListJob {
 }
 
 mod vm_run;
-use vm_run::*;
+pub(crate) use vm_run::*;
 
 #[derive(Debug)]
 struct VmExecJob {
@@ -472,7 +472,7 @@ struct VmExecJob {
     program: Option<ProgramId>,
     execution: Option<Box<RegisterVm>>,
     output_offset: usize,
-    run: Option<VmRunJob>,
+    run: Option<VmRunSlot>,
 }
 
 impl VmExecJob {
@@ -610,7 +610,7 @@ impl VmExecJob {
         let mut program = meter.take_program(id)?;
         program.push_history_reserved(parts.program);
         meter.restore_program(program);
-        self.run = Some(VmRunJob::from_exec(
+        self.run = Some(VmRunSlot::new(VmRunJob::from_exec(
             self.target,
             parts.route,
             id,
@@ -619,7 +619,7 @@ impl VmExecJob {
             self.output_offset,
             parts.buffer_output,
             parts.initial_state,
-        ));
+        )));
         Ok(())
     }
 
@@ -719,7 +719,7 @@ impl VmExecJob {
     }
 
     fn host_call(&self) -> Option<HostCallView> {
-        self.run.as_ref().and_then(VmRunJob::host_call)
+        self.run.as_ref().and_then(VmRunSlot::host_call)
     }
 
     fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
@@ -733,7 +733,7 @@ impl VmExecJob {
     }
 
     fn abort(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        if let Some(run) = self.run.take() {
+        if let Some(mut run) = self.run.take() {
             return run.abort(meter);
         }
         let execution = match self.execution.take() {
@@ -766,7 +766,8 @@ pub(crate) fn exec_host_vm(
                 let run = job
                     .run
                     .as_mut()
-                    .ok_or_else(|| Error::internal("exec run is missing"))?;
+                    .ok_or_else(|| Error::internal("exec run is missing"))?
+                    .driver_mut()?;
                 let program = run
                     .program
                     .take()
@@ -922,7 +923,7 @@ enum NativePhase {
         addons: MeteredVec<(Handle, Value)>,
         output_writer: Option<OutputWriter>,
     },
-    RunVm(VmRunJob),
+    RunVm(VmRunSlot),
     RunVmInputs(VmRunInputsJob),
     ReadVmStdout(VmStdoutJob),
     SnapshotVm(VmSnapshotJob),
@@ -2158,7 +2159,7 @@ impl NativeCallJob {
                 None if meter.vm(target)?.state() == VmState::Terminated => {
                     NativePhase::ReadVmStdout(VmStdoutJob::new(target, meter)?)
                 }
-                None => NativePhase::RunVm(VmRunJob::new(target, meter)?),
+                None => NativePhase::RunVm(VmRunSlot::new(VmRunJob::new(target, meter)?)),
             };
             return Ok(Self {
                 phase,
@@ -2188,14 +2189,14 @@ impl NativeCallJob {
             {
                 NativePhase::SnapshotVm(VmSnapshotJob::new(target, meter)?)
             }
-            NativeMethod::VmStep => {
-                NativePhase::RunVm(VmRunJob::new_debug(target, VmDrive::Step, meter)?)
-            }
-            NativeMethod::VmStepInstruction => NativePhase::RunVm(VmRunJob::new_debug(
+            NativeMethod::VmStep => NativePhase::RunVm(VmRunSlot::new(VmRunJob::new_debug(
                 target,
-                VmDrive::StepInstruction,
+                VmDrive::Step,
                 meter,
-            )?),
+            )?)),
+            NativeMethod::VmStepInstruction => NativePhase::RunVm(VmRunSlot::new(
+                VmRunJob::new_debug(target, VmDrive::StepInstruction, meter)?,
+            )),
             NativeMethod::VmTakeFs => NativePhase::TakeVm { target },
             NativeMethod::VmRun | NativeMethod::VmFeedInput => {
                 return Err(Error::internal("native VM dispatch state is invalid"));
@@ -2261,6 +2262,33 @@ impl NativeCallJob {
                 crate::error::ErrorKind::RuntimeError,
                 "no host call is pending",
             )),
+        }
+    }
+
+    pub(crate) fn take_delegated_vm(&mut self, target: Handle) -> Result<Box<VmRunJob>, Error> {
+        match &mut self.phase {
+            NativePhase::RunVm(slot) => slot.take(target),
+            NativePhase::RunVmInputs(job) => job.take_delegated_vm(target),
+            NativePhase::ExecVm(job) => match &mut job.run {
+                Some(slot) => slot.take(target),
+                None => Err(Error::internal("exec VM delegation slot is missing")),
+            },
+            _ => Err(Error::internal("native call does not contain a VM run")),
+        }
+    }
+
+    pub(crate) fn restore_delegated_vm(
+        &mut self,
+        child: &mut Option<Box<VmRunJob>>,
+    ) -> Result<(), Error> {
+        match &mut self.phase {
+            NativePhase::RunVm(slot) => slot.restore(child),
+            NativePhase::RunVmInputs(job) => job.restore_delegated_vm(child),
+            NativePhase::ExecVm(job) => match &mut job.run {
+                Some(slot) => slot.restore(child),
+                None => Err(Error::internal("exec VM restoration slot is missing")),
+            },
+            _ => Err(Error::internal("native call does not contain a VM run")),
         }
     }
 
@@ -2336,7 +2364,7 @@ impl NativeCallJob {
                 Self::release_output_writer(&mut output_writer, meter);
                 result
             }
-            NativePhase::RunVm(job) => job.abort(meter),
+            NativePhase::RunVm(mut job) => job.abort(meter),
             NativePhase::RunVmInputs(job) => job.abort(meter),
             NativePhase::ReadVmStdout(job) => job.abort(meter),
             NativePhase::SnapshotVm(job) => job.abort(meter),

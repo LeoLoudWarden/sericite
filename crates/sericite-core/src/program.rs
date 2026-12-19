@@ -25,10 +25,13 @@ impl<'a> ProgramContext<'a> {
     }
 
     pub fn get(&self, id: ProgramId) -> Option<&'a CompiledProgram> {
-        if self.program.identity() == id {
-            return Some(self.program);
+        let mut context = self;
+        loop {
+            if context.program.identity() == id {
+                return Some(context.program);
+            }
+            context = context.parent?;
         }
-        self.parent?.get(id)
     }
 }
 

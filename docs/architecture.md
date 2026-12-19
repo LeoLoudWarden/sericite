@@ -89,6 +89,7 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - b. The function also retains the **definer's environment**: closure cells, module variables in the defining Home, previously granted function environments, and built-in services such as IO/file system/child VM creation still resolve to the defining Home.
   - c. Reverse or cross combinations are not allowed; re-granting must fully preserve these defining-side environments.
   - d. A script output writer is called synchronously after output metering; its frame has an exception-unwinding boundary at the triggering `print()`, and a writer attempting to pause is rejected so a native call cannot hang halfway.
+  - e. A foreign frame commits global-name writes directly to the defining Home's module environment. Only the execution whose `session_home` is that Home may synchronize dirty root registers and clear the flag; a borrowing execution must never write definer variables into its own root frame.
 
 ### 3.4 Resource metering, reentry, and cross-VM values
 
@@ -129,6 +130,14 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - d. GC disposal notifications may only queue plain-data tombstones; collection paths must never call observation sinks. Delivery is delayed to `poll()` or a safe engine entry while preserving sequence order. At most 1024 pending GC events are retained; overflow clears the queue and fails observation sessions. Explicit disposal must not queue an extra GC tombstone.
   - e. `SericiteObservation.snapshot()` exposes host-safe snapshots of live VMs by in-engine ID, including inside callbacks. It must not return or cache VM handles or context, grant driving or modification permission, or retain references that block VM collection. Disposed VMs cannot be snapshotted.
   - f. Core events receive stable monotonic sequence numbers on commit. Python uses an inbox and per-observation cursors for application and delivery. Duplicate transmission is idempotent, and protocol inconsistency becomes a controlled `internal_error`. A sink `BaseException` is returned to the host; other observers and unfinished events remain in the inbox for a later safe entry without replaying old facts. Observation snapshots use an independent shadow budget and never write target or ancestor accounts.
+
+### 3.7 Host implementation boundaries
+
+22. **Explicit task stacks, decoupled from host stacks.**
+  - a. `run()`, `exec()`, `step()`, and `step_instruction()` share the root `RegisterVm` trampoline. Descendant `VmRunJob`s live in the root execution's metered task stack, and switching the current task is constant-time. VM nesting must not increase Rust/WASM call depth.
+  - b. `VmRunSlot` is the sole ownership boundary between native calls and the task stack. Capacity reservation precedes task migration; a vacant slot still traces its target; a completion is traced and cleanable before the parent adopts its value, and its continuation commits exactly once.
+  - c. Host calls, debug yields, GC, and incremental disposal all recognize the same task stack. Statement stepping preserves its starting frame depth and executed state across delegation; `exec()` extracting an execution must preserve the complete task stack with it.
+  - d. Program-context lookup, call-frame tracing, and circular-import diagnostics are iterative. Automatic destruction of call frames, stdout chunks, and output-writer chains must not recurse. Normal language-limit enforcement must not depend on a WASM Trap or host stack overflow.
 
 ## 4. Script interface
 

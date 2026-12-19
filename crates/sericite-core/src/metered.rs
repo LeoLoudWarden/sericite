@@ -256,17 +256,21 @@ impl CreatedBatch {
     }
 
     pub fn disown(&mut self, handle: Handle) -> bool {
-        if let Some(index) = self
-            .handles
-            .iter()
-            .position(|candidate| *candidate == handle)
-        {
-            self.handles.remove(index);
-            return true;
+        let mut current = self;
+        loop {
+            if let Some(index) = current
+                .handles
+                .iter()
+                .position(|candidate| *candidate == handle)
+            {
+                current.handles.remove(index);
+                return true;
+            }
+            let Some(next) = current.next.as_deref_mut() else {
+                return false;
+            };
+            current = next;
         }
-        self.next
-            .as_deref_mut()
-            .is_some_and(|next| next.disown(handle))
     }
 
     pub fn is_empty(&self) -> bool {

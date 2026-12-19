@@ -10,8 +10,108 @@
 use super::*;
 
 #[derive(Debug)]
+pub(crate) struct VmRunSlot {
+    target: Handle,
+    job: Option<Box<VmRunJob>>,
+}
+
+impl VmRunSlot {
+    pub(crate) fn new(job: VmRunJob) -> Self {
+        Self {
+            target: job.target,
+            job: Some(Box::new(job)),
+        }
+    }
+
+    pub(super) fn step(
+        &mut self,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
+        let job = self
+            .job
+            .as_mut()
+            .ok_or_else(|| Error::internal("delegated VM run is missing its driver"))?;
+        if meter.vm_drive_active() && !job.has_completion() {
+            meter.delegate_vm(self.target)?;
+            return Ok(Progress::Continue);
+        }
+        job.step(context, meter)
+    }
+
+    pub(super) fn take(&mut self, target: Handle) -> Result<Box<VmRunJob>, Error> {
+        if self.target != target {
+            return Err(Error::internal(
+                "VM delegation target does not match its slot",
+            ));
+        }
+        self.job
+            .take()
+            .ok_or_else(|| Error::internal("VM run has already been delegated"))
+    }
+
+    pub(super) fn restore(&mut self, child: &mut Option<Box<VmRunJob>>) -> Result<(), Error> {
+        let valid = child
+            .as_ref()
+            .is_some_and(|job| job.target == self.target && job.has_completion());
+        if !valid || self.job.is_some() {
+            return Err(Error::internal("completed VM run does not match its slot"));
+        }
+        self.job = child.take();
+        Ok(())
+    }
+
+    pub(super) fn created_len(&self) -> usize {
+        self.job.as_ref().map_or(0, |job| job.created_len())
+    }
+
+    pub(super) fn take_created(&mut self) -> Option<CreatedObjects> {
+        self.job.as_mut().and_then(|job| job.take_created())
+    }
+
+    pub(super) fn driver_mut(&mut self) -> Result<&mut VmRunJob, Error> {
+        self.job
+            .as_deref_mut()
+            .ok_or_else(|| Error::internal("delegated VM execution is missing its driver"))
+    }
+
+    pub(super) fn host_call(&self) -> Option<HostCallView> {
+        self.job.as_ref().and_then(|job| job.host_call())
+    }
+
+    pub(super) fn complete_host_call(
+        &mut self,
+        call_id: u64,
+        response: &[u8],
+    ) -> Result<(), Error> {
+        self.job
+            .as_mut()
+            .ok_or_else(|| Error::internal("delegated VM host call has no driver"))?
+            .complete_host_call(call_id, response)
+    }
+
+    pub(super) fn abort(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        match self.job.take() {
+            Some(job) => job.abort(meter),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn trace_with(
+        &self,
+        programs: Option<&ProgramStore>,
+        visitor: &mut dyn FnMut(Handle),
+    ) {
+        self.target.trace_handles(visitor);
+        if let Some(job) = &self.job {
+            job.trace_with(programs, visitor);
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) enum VmDriveJob {
-    Run(Box<VmRunJob>),
+    Run(VmRunSlot),
     Stdout(VmStdoutJob),
 }
 
@@ -20,7 +120,7 @@ impl VmDriveJob {
         if meter.vm(target)?.state() == VmState::Terminated {
             Ok(Self::Stdout(VmStdoutJob::new(target, meter)?))
         } else {
-            Ok(Self::Run(Box::new(VmRunJob::new(target, meter)?)))
+            Ok(Self::Run(VmRunSlot::new(VmRunJob::new(target, meter)?)))
         }
     }
 
@@ -58,7 +158,7 @@ impl VmDriveJob {
 
     pub(crate) fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
         match self {
-            Self::Run(job) => job.abort(meter),
+            Self::Run(mut job) => job.abort(meter),
             Self::Stdout(job) => job.abort(meter),
         }
     }
@@ -186,6 +286,23 @@ impl VmRunInputsJob {
         }
     }
 
+    pub(super) fn take_delegated_vm(&mut self, target: Handle) -> Result<Box<VmRunJob>, Error> {
+        match &mut self.drive {
+            Some(VmDriveJob::Run(slot)) => slot.take(target),
+            _ => Err(Error::internal("VM input run delegation slot is missing")),
+        }
+    }
+
+    pub(super) fn restore_delegated_vm(
+        &mut self,
+        child: &mut Option<Box<VmRunJob>>,
+    ) -> Result<(), Error> {
+        match &mut self.drive {
+            Some(VmDriveJob::Run(slot)) => slot.restore(child),
+            _ => Err(Error::internal("VM input run restoration slot is missing")),
+        }
+    }
+
     pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         if let Some(drive) = self.drive.take() {
             return drive.abort(meter);
@@ -245,6 +362,7 @@ pub(crate) struct VmRunJob {
     pub(crate) dispose_on_settle: bool,
     pub(crate) driver_frame_depth: u32,
     pub(crate) created: Vec<Handle>,
+    completion: Option<Result<Value, Error>>,
 }
 
 impl VmRunJob {
@@ -346,6 +464,7 @@ impl VmRunJob {
             dispose_on_settle: false,
             driver_frame_depth,
             created: Vec::new(),
+            completion: None,
         })
     }
 
@@ -381,6 +500,7 @@ impl VmRunJob {
             dispose_on_settle: false,
             driver_frame_depth,
             created: Vec::new(),
+            completion: None,
         }
     }
 
@@ -392,6 +512,9 @@ impl VmRunJob {
         let mut job = Self::new(target, meter)?;
         job.drive = drive;
         job.settle_state = VmState::Ready;
+        if let Some(execution) = job.execution.as_deref_mut() {
+            execution.reset_statement_drive();
+        }
         if let Some(execution) = job.execution.as_deref_mut()
             && execution.paused()
         {
@@ -416,6 +539,23 @@ impl VmRunJob {
         execution.complete_host_call(call_id, response)?;
         self.host_call = None;
         Ok(())
+    }
+
+    pub(crate) fn take_delegated_vm(&mut self, target: Handle) -> Result<Box<VmRunJob>, Error> {
+        self.execution
+            .as_deref_mut()
+            .ok_or_else(|| Error::internal("VM parent execution is missing"))?
+            .take_delegated_vm(target)
+    }
+
+    pub(crate) fn restore_delegated_vm(
+        &mut self,
+        child: &mut Option<Box<VmRunJob>>,
+    ) -> Result<(), Error> {
+        self.execution
+            .as_deref_mut()
+            .ok_or_else(|| Error::internal("VM parent execution is missing"))?
+            .restore_delegated_vm(child)
     }
 
     pub(crate) fn created_len(&self) -> usize {
@@ -645,11 +785,22 @@ impl VmRunJob {
         }
     }
 
+    pub(crate) fn has_completion(&self) -> bool {
+        self.completion.is_some()
+    }
+
+    pub(crate) fn set_completion(&mut self, result: Result<Value, Error>) {
+        self.completion = Some(result);
+    }
+
     pub(crate) fn step(
         &mut self,
         caller: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<Value>, Error> {
+        if let Some(completion) = self.completion.take() {
+            return completion.map(Progress::Done);
+        }
         if self.snapshot.is_some() {
             return self.step_snapshot(meter);
         }
@@ -766,6 +917,23 @@ impl VmRunJob {
     }
 
     pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if let Some(completion) = self.completion.take() {
+            let created = self.release_created(meter);
+            let value = match completion {
+                Ok(Value::Vm(handle))
+                | Ok(Value::Vfs(handle))
+                | Ok(Value::Dict(handle))
+                | Ok(Value::Record(handle))
+                | Ok(Value::String(handle))
+                | Ok(Value::BigInt(handle))
+                    if meter.is_live(handle) =>
+                {
+                    meter.release(handle)
+                }
+                _ => Ok(()),
+            };
+            return created.and(value);
+        }
         let state = if self.reader.is_some() {
             self.settle_state
         } else {
@@ -788,6 +956,9 @@ impl VmRunJob {
         self.target.trace_handles(visitor);
         for handle in &self.created {
             handle.trace_handles(visitor);
+        }
+        if let Some(Ok(value)) = &self.completion {
+            value.trace_handles(visitor);
         }
         if let (Some(programs), Some(id)) = (programs, self.program)
             && let Ok(program) = programs.get(id)

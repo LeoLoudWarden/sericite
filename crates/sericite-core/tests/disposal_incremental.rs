@@ -186,3 +186,47 @@ fn pending_jobs_do_not_release_borrowed_program_constants() {
         }
     }
 }
+
+const NESTED_ENTRY_SOURCE: &str = "
+n = int(read_file('/depth'))
+if n == 0:
+    print('leaf')
+else:
+    fs = VFS()
+    fs.write_file('/main', read_file('/main'))
+    fs.write_file('/depth', str(n - 1))
+    child = VM(entry_file='/main', fs=fs)
+    print(child.run(), end='')
+";
+
+fn nested_entry_session(depth: usize) -> HostSession {
+    let depth_text = depth.to_string();
+    HostSession::new_with_files(
+        None,
+        Some("/main"),
+        &[("/main", NESTED_ENTRY_SOURCE), ("/depth", &depth_text)],
+        ResourceLimits {
+            max_work: None,
+            max_nesting_depth: 256,
+            max_live_descendants: 512,
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap()
+}
+
+#[test]
+fn active_drive_stack_supports_incremental_disposal() {
+    for slices in [0, 16, 64, 256, 1024] {
+        let mut session = nested_entry_session(32);
+        for _ in 0..slices {
+            if session.view().unwrap().done {
+                break;
+            }
+            session.step().unwrap();
+        }
+        assert_eq!(session.dispose().unwrap().live_heap_bytes, 0, "{slices}");
+    }
+}

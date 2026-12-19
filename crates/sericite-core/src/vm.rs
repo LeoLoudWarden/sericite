@@ -31,7 +31,7 @@ use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
 use crate::metered::{CreatedBatch, CreatedObjects, MeteredVec};
 use crate::module::{ModuleEnvironment, ModuleLoadState};
-use crate::native::NativeCallJob;
+use crate::native::{NativeCallJob, VmRunJob};
 use crate::output::{PrintCallJob, VirtualStdout};
 use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::record::{AttributeJob, ContractCheckJob, SchemaBuildJob, resolve_contract};
@@ -174,6 +174,15 @@ impl OutputWriterState {
             meter.release_scratch(receipt);
         }
         call
+    }
+}
+
+impl Drop for OutputWriterState {
+    fn drop(&mut self) {
+        let mut previous = self.previous.take();
+        while let Some(mut state) = previous {
+            previous = state.previous.take();
+        }
     }
 }
 
@@ -414,6 +423,12 @@ impl Deref for RootRegisters<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct StatementDriveState {
+    start_depth: u32,
+    executed: bool,
+}
+
 #[derive(Debug)]
 pub struct RegisterVm {
     home: Option<HomeReference>,
@@ -426,6 +441,8 @@ pub struct RegisterVm {
     owned: Option<Box<CreatedBatch>>,
     pc: usize,
     pending: Option<PendingOperation>,
+    drive_stack: MeteredVec<Box<VmRunJob>>,
+    statement_drive: Option<StatementDriveState>,
     host_io_error: Option<Error>,
     output_writer: Option<Box<OutputWriterState>>,
     iterators: Vec<Option<NextJob>>,
@@ -570,15 +587,17 @@ impl RegisterVm {
             program: root.program,
             route: None,
             code: FrameCode::Root(program.identity()),
-            registers: root.registers,
+            registers: std::mem::take(&mut root.registers),
             owned,
             pc: 0,
             pending: None,
+            drive_stack: MeteredVec::default(),
+            statement_drive: None,
             host_io_error: None,
             output_writer: None,
-            iterators: root.iterators,
-            cells: root.cells,
-            errors: root.errors,
+            iterators: std::mem::take(&mut root.iterators),
+            cells: std::mem::take(&mut root.cells),
+            errors: std::mem::take(&mut root.errors),
             finally_exit: None,
             finally_body: None,
             unwinding: None,
@@ -586,7 +605,7 @@ impl RegisterVm {
             module_import: None,
             retired_imports: Vec::new(),
             return_contract: None,
-            frame_receipts: root.receipts,
+            frame_receipts: std::mem::take(&mut root.receipts),
             root_frame: None,
             callers: None,
             frame_depth: 1,
@@ -763,11 +782,49 @@ impl RegisterVm {
         self.frame_depth
     }
 
+    pub(crate) fn reset_statement_drive(&mut self) {
+        self.statement_drive = None;
+    }
+
     pub fn has_pending(&self) -> bool {
         self.pending.is_some() || self.unwinding.is_some()
     }
 
+    pub(crate) fn take_delegated_vm(&mut self, target: Handle) -> Result<Box<VmRunJob>, Error> {
+        if self.pending.is_none()
+            && let Some(state) = self.output_writer.as_deref_mut()
+            && let Some(call) = state.call.as_deref_mut()
+        {
+            return call.take_delegated_vm(target);
+        }
+        match &mut self.pending {
+            Some(PendingOperation::Call(job)) => job.take_delegated_vm(target),
+            Some(PendingOperation::Native(pending)) => pending.job.take_delegated_vm(target),
+            _ => Err(Error::internal("VM delegation continuation is missing")),
+        }
+    }
+
+    pub(crate) fn restore_delegated_vm(
+        &mut self,
+        child: &mut Option<Box<VmRunJob>>,
+    ) -> Result<(), Error> {
+        if self.pending.is_none()
+            && let Some(state) = self.output_writer.as_deref_mut()
+            && let Some(call) = state.call.as_deref_mut()
+        {
+            return call.restore_delegated_vm(child);
+        }
+        match &mut self.pending {
+            Some(PendingOperation::Call(job)) => job.restore_delegated_vm(child),
+            Some(PendingOperation::Native(pending)) => pending.job.restore_delegated_vm(child),
+            _ => Err(Error::internal("VM restoration continuation is missing")),
+        }
+    }
+
     pub fn host_call(&self) -> Option<HostCallView> {
+        if let Some(job) = self.drive_stack.last() {
+            return job.host_call();
+        }
         if let Some(state) = self.output_writer.as_deref()
             && let Some(call) = state.call.as_deref()
             && let Some(host_call) = call.host_call()
@@ -782,6 +839,9 @@ impl RegisterVm {
     }
 
     pub fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
+        if let Some(job) = self.drive_stack.last_mut() {
+            return job.complete_host_call(call_id, response);
+        }
         if self.pending.is_none()
             && let Some(state) = self.output_writer.as_deref_mut()
             && let Some(call) = state.call.as_deref_mut()
@@ -1015,6 +1075,9 @@ impl RegisterVm {
         program: &CompiledProgram,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
+        if self.home_handle() != self.session_home {
+            return Ok(());
+        }
         if !self.home().state.borrow().module_dirty {
             return Ok(());
         }
@@ -1156,7 +1219,7 @@ impl RegisterVm {
             self.callers = Some(Box::new(caller));
         }
         self.route = Some(meter.route.clone());
-        self.home = frame.home;
+        self.home = frame.home.take();
         self.program = frame.program;
         self.code = frame.code;
         self.registers = std::mem::take(&mut frame.registers);
@@ -1167,7 +1230,7 @@ impl RegisterVm {
         self.finally_exit = frame.finally_exit.take();
         self.frame_receipts = std::mem::take(&mut frame.receipts);
         self.continuation = frame.continuation.take();
-        self.module_import = frame.module_import;
+        self.module_import = frame.module_import.take();
         self.return_contract = frame.return_contract;
         self.frame_depth += 1;
         self.trace.push(TraceFrame {
@@ -1214,7 +1277,7 @@ impl RegisterVm {
             .ok_or_else(|| Error::internal("caller account route is missing"))?;
         meter.route = route.clone();
         self.route = Some(route);
-        self.home = caller.home;
+        self.home = caller.home.take();
         self.program = caller.program;
         self.code = caller.code;
         self.registers = std::mem::take(&mut caller.registers);
@@ -1225,7 +1288,7 @@ impl RegisterVm {
         self.finally_exit = caller.finally_exit.take();
         self.frame_receipts = std::mem::take(&mut caller.receipts);
         self.continuation = caller.continuation.take();
-        self.module_import = caller.module_import;
+        self.module_import = caller.module_import.take();
         self.return_contract = caller.return_contract;
         self.callers = caller.caller.take();
         self.frame_depth -= 1;
@@ -1386,6 +1449,9 @@ impl RegisterVm {
         }
         self.callers.trace_handles(visitor);
         self.root_frame.trace_handles(visitor);
+        for task in self.drive_stack.iter() {
+            task.trace_with(Some(programs), visitor);
+        }
         self.finally_exit.trace_handles(visitor);
         self.unwinding.trace_handles(visitor);
         for frame in &self.trace {
@@ -1460,6 +1526,9 @@ impl RegisterVm {
         }
         self.callers.trace_handles(visitor);
         self.root_frame.trace_handles(visitor);
+        for task in self.drive_stack.iter() {
+            task.trace_with(Some(programs), visitor);
+        }
     }
 
     fn write_register_to(
@@ -1493,12 +1562,15 @@ impl RegisterVm {
     }
 
     fn append_import_frame(frame: &Frame, names: &mut Vec<String>) {
-        if let Some(caller) = &frame.caller {
-            Self::append_import_frame(caller, names);
+        let start = names.len();
+        let mut current = Some(frame);
+        while let Some(frame) = current {
+            if let Some(job) = &frame.module_import {
+                names.push(job.name().to_owned());
+            }
+            current = frame.caller.as_deref();
         }
-        if let Some(job) = &frame.module_import {
-            names.push(job.name().to_owned());
-        }
+        names[start..].reverse();
     }
 
     fn circular_import_chain(
@@ -2433,6 +2505,9 @@ impl RegisterVm {
             && self.terminal_error.is_none()
         {
             self.step_with_context(program, parent, meter)?;
+            if meter.vm_delegate().is_some() || self.host_call().is_some() {
+                return Ok(Progress::Continue);
+            }
         }
         Ok(Progress::Done(()))
     }
@@ -2460,23 +2535,32 @@ impl RegisterVm {
         meter: &mut Meter<'_>,
     ) -> Result<Progress<()>, Error> {
         if self.done || self.paused() || self.waiting_input || self.terminal_error.is_some() {
+            self.statement_drive = None;
             return Ok(Progress::Done(()));
         }
-        let start_depth = self.frame_depth;
-        let mut executed = false;
+        let mut state = self.statement_drive.unwrap_or(StatementDriveState {
+            start_depth: self.frame_depth,
+            executed: false,
+        });
         loop {
-            if executed
-                && self.frame_depth <= start_depth
+            if state.executed
+                && self.frame_depth <= state.start_depth
                 && self.at_statement_start(program, meter)?
             {
+                self.statement_drive = None;
                 return Ok(Progress::Done(()));
             }
             if self.done || self.paused() || self.waiting_input || self.terminal_error.is_some() {
+                self.statement_drive = None;
                 return Ok(Progress::Done(()));
             }
             let before = self.instructions_retired;
             self.step_with_context(program, parent, meter)?;
-            executed |= self.instructions_retired > before;
+            state.executed |= self.instructions_retired > before;
+            if meter.vm_delegate().is_some() || self.host_call().is_some() {
+                self.statement_drive = Some(state);
+                return Ok(Progress::Continue);
+            }
         }
     }
 
@@ -2500,6 +2584,103 @@ impl RegisterVm {
     }
 
     pub(crate) fn step_with_context(
+        &mut self,
+        program: &CompiledProgram,
+        parent: Option<&ProgramContext<'_>>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        if meter.vm_drive_active() {
+            return self.step_slice_with_context(program, parent, meter);
+        }
+        meter.enter_vm_drive();
+        let result = self.drive_with_context(program, parent, meter);
+        meter.exit_vm_drive();
+        if let Err(error) = &result {
+            self.terminal_error = Some(error.clone());
+        }
+        result
+    }
+
+    fn drive_with_context(
+        &mut self,
+        program: &CompiledProgram,
+        parent: Option<&ProgramContext<'_>>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        let caller = ProgramContext::new(program, parent);
+        loop {
+            if self.drive_stack.is_empty() {
+                let progress = self.step_slice_with_context(program, parent, meter);
+                let Some(target) = meter.take_vm_delegate() else {
+                    return progress;
+                };
+                match progress {
+                    Ok(Progress::Continue) => {}
+                    Ok(Progress::Done(())) => {
+                        return Err(Error::internal(
+                            "VM delegation accompanied a terminal result",
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.drive_stack.try_reserve(1, meter)?;
+                let child = self.take_delegated_vm(target)?;
+                self.drive_stack.push_reserved(child);
+                continue;
+            }
+
+            let progress = {
+                let current = self
+                    .drive_stack
+                    .last_mut()
+                    .ok_or_else(|| Error::internal("VM drive stack is empty"))?;
+                current.step(&caller, meter)
+            };
+            let delegated = meter.take_vm_delegate();
+            let result = match progress {
+                Ok(Progress::Continue) => {
+                    let Some(target) = delegated else {
+                        return Ok(Progress::Continue);
+                    };
+                    self.drive_stack.try_reserve(1, meter)?;
+                    let child = self
+                        .drive_stack
+                        .last_mut()
+                        .ok_or_else(|| Error::internal("VM parent task is missing"))?
+                        .take_delegated_vm(target)?;
+                    self.drive_stack.push_reserved(child);
+                    continue;
+                }
+                Ok(Progress::Done(value)) => {
+                    if delegated.is_some() {
+                        return Err(Error::internal(
+                            "VM delegation accompanied a terminal result",
+                        ));
+                    }
+                    Ok(value)
+                }
+                Err(error) => Err(error),
+            };
+            let mut child = self.drive_stack.pop();
+            child
+                .as_mut()
+                .ok_or_else(|| Error::internal("completed VM task is missing"))?
+                .set_completion(result);
+            let restored = if let Some(parent) = self.drive_stack.last_mut() {
+                parent.restore_delegated_vm(&mut child)
+            } else {
+                self.restore_delegated_vm(&mut child)
+            };
+            if let Err(error) = restored {
+                if let Some(child) = child {
+                    self.drive_stack.push_reserved(child);
+                }
+                return Err(error);
+            }
+        }
+    }
+
+    fn step_slice_with_context(
         &mut self,
         program: &CompiledProgram,
         parent: Option<&ProgramContext<'_>>,
@@ -4184,6 +4365,10 @@ impl RegisterVm {
         self.pending.take()
     }
 
+    pub(crate) fn pop_drive_task(&mut self) -> Option<Box<VmRunJob>> {
+        self.drive_stack.pop()
+    }
+
     pub(crate) fn pop_retired_import(
         &mut self,
     ) -> Option<(Option<Handle>, Option<crate::program::ProgramId>)> {
@@ -4224,6 +4409,9 @@ impl RegisterVm {
     }
 
     pub(crate) fn pop_receipt(&mut self) -> Option<AllocationReceipt> {
+        if self.drive_stack.is_empty() && self.drive_stack.has_receipt() {
+            return self.drive_stack.take_receipt();
+        }
         if self.owned.as_ref().is_some_and(|batch| batch.is_empty()) {
             let batch = self.owned.take().unwrap();
             let (_, receipt, next) = batch.into_parts();
@@ -4254,6 +4442,9 @@ impl RegisterVm {
     }
 
     pub(crate) fn has_receipts(&self) -> bool {
+        if self.drive_stack.is_empty() && self.drive_stack.has_receipt() {
+            return true;
+        }
         if self.owned.as_ref().is_some_and(|batch| batch.is_empty()) {
             return true;
         }
@@ -4310,6 +4501,10 @@ impl RegisterVm {
         if let Some(pending) = self.pending.take() {
             self.abort_pending(pending, meter)?;
         }
+        while let Some(task) = self.drive_stack.pop() {
+            task.abort(meter)?;
+        }
+        self.drive_stack.release(meter);
         if let Some(mut unwinding) = self.unwinding.take()
             && let Some(job) = unwinding.discard.take()
         {
@@ -4379,6 +4574,9 @@ impl Trace for RegisterVm {
         }
         self.callers.trace_handles(visitor);
         self.root_frame.trace_handles(visitor);
+        for task in self.drive_stack.iter() {
+            task.trace_handles(visitor);
+        }
         self.output_writer.trace_handles(visitor);
         if let Some(pending) = &self.pending {
             match pending {

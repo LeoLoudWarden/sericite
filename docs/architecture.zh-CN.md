@@ -89,6 +89,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - b. 函数同时保留**定义方环境**：定义方函数的闭包 cell、定义方 Home 的模块变量、已授予函数环境，以及 IO/文件系统/子 VM 创建等内建服务仍解析回定义 Home。
   - c. 反向或交叉的组合都不允许；再次授予时必须完整保留这些定义方环境。
   - d. 脚本 output writer 在输出计量后同步调用；其帧在触发它的 `print()` 处有异常展开边界，writer 试图暂停会被拒绝，不让原生调用半途挂起。
+  - e. foreign 帧对全局名字的写入直接提交到定义方 Home 的模块环境；只有 `session_home` 与该 Home 相同的执行现场可以同步 dirty root registers 并清除标记。借用方 execution 不得把宿主变量写入自己的 root frame。
 
 ### 3.4 资源计量、重入与跨 VM 值
 
@@ -129,6 +130,14 @@ Python 宿主（`src/sericite/`）主要职责：
   - d. GC 销毁通知只能排队纯数据 tombstone，绝不能从回收路径调用观察 sink。投递延迟到 `poll()` 或安全引擎入口，同时保持序号顺序；待投递 GC 事件最多保留 1024 条，溢出清空队列并故障关闭观察会话。显式销毁不得再额外排队 GC tombstone。
   - e. `SericiteObservation.snapshot()` 按引擎内 ID 暴露存活 VM 的宿主安全快照，回调中也适用。不得返回或缓存 VM 句柄或上下文，不得授予驱动或修改权限，也不得保留引用阻碍 VM 回收。已销毁 VM 不能再快照。
   - f. 核心事件在提交时分配稳定单调序号；Python 使用 inbox 与每个观察会话的游标管理应用和投递。重复传输幂等，协议不一致转为受控 `internal_error`。sink 的 `BaseException` 交还宿主，其它观察者与未完成事件由 inbox 保留到后续安全入口，不重跑旧事实。观察快照使用独立的 shadow 预算，不写目标或祖先账户。
+
+### 3.7 宿主实现边界
+
+22. **显式任务栈与宿主栈解耦。**
+  - a. `run()`、`exec()`、`step()` 和 `step_instruction()` 共用根 `RegisterVm` 的 trampoline。后代 `VmRunJob` 保存在根 execution 的计量任务栈中，当前任务切换为常数时间；VM 嵌套深度不得增加 Rust/WASM 调用深度。
+  - b. `VmRunSlot` 是 native 与任务栈之间的唯一所有权边界。扩容预留先于任务迁移；空槽仍追踪 target；完成值在被父级收养前由 completion 追踪并提供清理路径，continuation 只提交一次。
+  - c. host-call、调试让出、GC 与增量销毁都识别同一任务栈。statement 单步跨让出保存起点帧深与已执行状态；`exec()` 抽出 execution 时必须连同完整任务栈一起保留。
+  - d. 程序上下文查找、调用帧追踪和循环导入诊断使用迭代遍历；调用帧、stdout 分块与 output-writer 链的自动析构不得递归。语言配额正常生效不得依赖 WASM Trap 或宿主栈溢出。
 
 ## 4. 脚本接口
 

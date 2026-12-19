@@ -10,6 +10,7 @@ use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit, ContractOperand};
 use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::module::CodeIdentity;
+use crate::native::VmRunJob;
 use crate::program::{ProgramContext, ProgramId};
 use crate::record::{ContractCheckJob, resolve_contract};
 use crate::sequence::ListAppendJob;
@@ -169,26 +170,36 @@ impl Frame {
     }
 }
 
+impl Drop for Frame {
+    fn drop(&mut self) {
+        let mut caller = self.caller.take();
+        while let Some(mut frame) = caller {
+            caller = frame.caller.take();
+        }
+    }
+}
+
 impl Trace for Frame {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        self.home.trace_handles(visitor);
-        self.display_name.trace_handles(visitor);
-        for value in self.registers.iter().flatten() {
-            value.trace_handles(visitor);
-        }
-        for job in self.iterators.iter().flatten() {
-            job.trace_handles(visitor);
-        }
-        for handle in &self.cells {
-            handle.trace_handles(visitor);
-        }
-        if let Some(contract) = self.return_contract {
-            contract.trace_handles(visitor);
-        }
-        self.module_import.trace_handles(visitor);
-        self.finally_exit.trace_handles(visitor);
-        if let Some(caller) = &self.caller {
-            caller.trace_handles(visitor);
+        let mut current = Some(self);
+        while let Some(frame) = current {
+            frame.home.trace_handles(visitor);
+            frame.display_name.trace_handles(visitor);
+            for value in frame.registers.iter().flatten() {
+                value.trace_handles(visitor);
+            }
+            for job in frame.iterators.iter().flatten() {
+                job.trace_handles(visitor);
+            }
+            for handle in &frame.cells {
+                handle.trace_handles(visitor);
+            }
+            if let Some(contract) = frame.return_contract {
+                contract.trace_handles(visitor);
+            }
+            frame.module_import.trace_handles(visitor);
+            frame.finally_exit.trace_handles(visitor);
+            current = frame.caller.as_deref();
         }
     }
 }
@@ -670,6 +681,23 @@ impl FunctionCallJob {
 
     pub(crate) fn continuation(&self) -> CallContinuation {
         self.continuation
+    }
+
+    pub(crate) fn take_delegated_vm(&mut self, target: Handle) -> Result<Box<VmRunJob>, Error> {
+        self.native_call
+            .as_deref_mut()
+            .ok_or_else(|| Error::internal("bound native VM call is missing"))?
+            .take_delegated_vm(target)
+    }
+
+    pub(crate) fn restore_delegated_vm(
+        &mut self,
+        child: &mut Option<Box<VmRunJob>>,
+    ) -> Result<(), Error> {
+        self.native_call
+            .as_deref_mut()
+            .ok_or_else(|| Error::internal("bound native VM call is missing"))?
+            .restore_delegated_vm(child)
     }
 
     pub(crate) fn takes_workspace(&self) -> bool {
