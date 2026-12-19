@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import struct
 import unittest
+from unittest.mock import Mock
 
-from sericite import CompileLimits, SericiteLimits
+from wasmtime import Trap
+
+from sericite import CompileLimits, SericiteError, SericiteLimits
 from sericite._wasm.codec import (
     ContractFailure,
     HostCall,
@@ -159,6 +162,8 @@ class HostCallDriverTests(unittest.TestCase):
         responses = [
             b"",
             b"SCV1\x00\x03\x00\x04",
+            b"SCV1\x00\x05\x64\x00\x00\x00x",
+            b"SCV1\x00\x08\x01\x00\x00\x80",
             encode_response(1) + b"trailing",
             b"SCV1\xffinvalid",
         ]
@@ -172,6 +177,50 @@ class HostCallDriverTests(unittest.TestCase):
                 failed = completed if completed.status != 0 else host.resume_session()
                 self.assertEqual(failed.status, 24, failed)
                 self.assertEqual(host.close_session().status, 0)
+
+    def test_overflowing_fail_input_lengths_are_a_controlled_error(self) -> None:
+        host = self.open_host("x = input()\n", {})
+        host._write_input("x")
+        result = host._result(host._call("sericite_session_fail_input", 0xFFFFFFFF, 2))
+        self.assertEqual(result.status, 7, result)
+        self.assertEqual(result.text, "host input lengths overflow")
+        self.assertEqual(host.close_session().status, 0)
+
+    def test_trap_is_sanitized_and_poisons_only_the_current_host(self) -> None:
+        host = object.__new__(WasmHost)
+        host.store = object()
+        host._exports = {"probe": Mock(side_effect=Trap("secret trap detail"))}
+        host._poisoned = False
+        with self.assertRaises(SericiteError) as caught:
+            host._call("probe")
+        self.assertEqual(caught.exception.kind, "internal_error")
+        self.assertNotIn("secret trap detail", caught.exception.message)
+        with self.assertRaises(SericiteError):
+            host._call("probe")
+
+    def test_every_truncated_string_response_is_an_addon_error(self) -> None:
+        response = encode_response("绢")
+        for end in range(len(response)):
+            with self.subTest(end=end):
+                host = self.open_host(
+                    "from __addon__ import identity\nidentity(1)\n",
+                    {"identity": 1},
+                )
+                call = decode_host_call(host.resume_session().host_call)
+                completed = host.complete_host_call(call.call_id, response[:end])
+                failed = completed if completed.status != 0 else host.resume_session()
+                self.assertEqual(failed.status, 24, failed)
+                self.assertEqual(host.close_session().status, 0)
+
+    def test_failed_command_does_not_replay_previous_events(self) -> None:
+        host = self.open_host("x = 1\n", {})
+        completed = host.resume_session()
+        self.assertTrue(completed.events)
+        status = host._call("sericite_session_add_breakpoint", 0, 0xFFFFFFFF)
+        failed = host._result(status)
+        self.assertEqual(failed.status, 7, failed)
+        self.assertEqual(failed.events, [])
+        self.assertEqual(host.close_session().status, 0)
 
     def test_host_value_structural_budget_is_enforced(self) -> None:
         value = 0

@@ -1,10 +1,15 @@
-import sys
 from collections.abc import Sequence
 
 from .._api import SericiteEngine, VMHandle
 from .._errors import SericiteError
 from ._diagnostics import _format_error
-from ._hostio import _read_stdin, _StdoutClosed, _write_stdout
+from ._hostio import (
+    _configure_stdio,
+    _read_stdin,
+    _StdoutClosed,
+    _write_stderr,
+    _write_stdout,
+)
 from ._options import _parse_args
 from ._project import _load_project, _ProjectError
 from ._repl import _repl
@@ -23,7 +28,7 @@ def _run_root(root: VMHandle, source: _CombinedSource) -> bool:
     try:
         root.run()
     except SericiteError as exc:
-        print(_format_error(exc, source, snapshot=_snapshot(root)), file=sys.stderr)
+        _write_stderr(_format_error(exc, source, snapshot=_snapshot(root)) + "\n")
         return False
     return True
 
@@ -36,6 +41,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _main(argv: Sequence[str] | None) -> int:
+    _configure_stdio()
     args = _parse_args(argv)
     items = args.items
     interactive = args.command is None and not items
@@ -64,7 +70,7 @@ def _main(argv: Sequence[str] | None) -> int:
         addons_path = _resolve_addons_path(args, source_name)
         config = _load_addons(addons_path) if addons_path else {}
     except (_CliError, _ProjectError) as exc:
-        print(f"sericite: {exc}", file=sys.stderr)
+        _write_stderr(f"sericite: {exc}\n")
         return 1
 
     files = dict(project_files)
@@ -82,7 +88,7 @@ def _main(argv: Sequence[str] | None) -> int:
             files=files,
         )
     except SericiteError as exc:
-        print(_format_error(exc, source), file=sys.stderr)
+        _write_stderr(_format_error(exc, source) + "\n")
         return 1
 
     if not _run_root(root, source):

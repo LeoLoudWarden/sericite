@@ -331,4 +331,130 @@ impl Error {
     pub fn internal(message: &'static str) -> Self {
         Self::new(ErrorKind::InternalError, message)
     }
+
+    pub fn after_cleanup(self, cleanup: Self) -> Self {
+        if matches!(
+            self.kind,
+            ErrorKind::InternalError | ErrorKind::HostError | ErrorKind::ResourceExhausted
+        ) {
+            self
+        } else {
+            cleanup
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultCode {
+    InvalidState,
+    Bounds,
+    StaleHandle,
+    InvalidGraph,
+    InternalBudget,
+    Allocation,
+    Protocol,
+    Unexpected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InternalFault {
+    pub code: FaultCode,
+    pub subsystem: &'static str,
+    pub operation: &'static str,
+}
+
+impl InternalFault {
+    pub const fn new(code: FaultCode, subsystem: &'static str, operation: &'static str) -> Self {
+        Self {
+            code,
+            subsystem,
+            operation,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostFault {
+    error: Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreError {
+    Language(Box<Error>),
+    Internal(InternalFault),
+    Host(Box<HostFault>),
+}
+
+impl CoreError {
+    pub const fn internal(fault: InternalFault) -> Self {
+        Self::Internal(fault)
+    }
+
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Language(error) => error.kind,
+            Self::Internal(_) => ErrorKind::InternalError,
+            Self::Host(_) => ErrorKind::HostError,
+        }
+    }
+}
+
+impl From<Error> for CoreError {
+    fn from(error: Error) -> Self {
+        match error.kind {
+            ErrorKind::InternalError => Self::Internal(InternalFault::new(
+                FaultCode::Unexpected,
+                "core",
+                error.message,
+            )),
+            ErrorKind::HostError => Self::Host(Box::new(HostFault { error })),
+            _ => Self::Language(Box::new(error)),
+        }
+    }
+}
+
+impl From<CoreError> for Error {
+    fn from(error: CoreError) -> Self {
+        match error {
+            CoreError::Language(error) => *error,
+            CoreError::Internal(fault) => Error::internal(fault.operation),
+            CoreError::Host(fault) => fault.error,
+        }
+    }
+}
+
+pub type CoreResult<T> = Result<T, CoreError>;
+
+pub fn with_cleanup<T>(primary: Result<T, Error>, cleanup: Result<(), Error>) -> Result<T, Error> {
+    match (primary, cleanup) {
+        (Err(primary), Err(cleanup)) => Err(primary.after_cleanup(cleanup)),
+        (primary, Ok(())) => primary,
+        (Ok(_), Err(error)) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_preserves_terminal_faults_and_upgrades_incomplete_failures() {
+        let internal = with_cleanup::<()>(
+            Err(Error::internal("primary")),
+            Err(Error::internal("cleanup")),
+        )
+        .unwrap_err();
+        assert_eq!(internal.message, "primary");
+
+        let upgraded = with_cleanup::<()>(
+            Err(Error::type_error("primary")),
+            Err(Error::internal("cleanup")),
+        )
+        .unwrap_err();
+        assert_eq!(upgraded.kind, ErrorKind::InternalError);
+        assert_eq!(upgraded.message, "cleanup");
+
+        let cleanup = with_cleanup(Ok(()), Err(Error::internal("cleanup"))).unwrap_err();
+        assert_eq!(cleanup.kind, ErrorKind::InternalError);
+    }
 }

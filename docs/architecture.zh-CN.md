@@ -42,7 +42,7 @@ Python 宿主（`src/sericite/`）主要职责：
 - `_limits`：`SericiteLimits` 与 `CompileLimits` 定义及验证。
 - `_errors`：`SericiteError` 与错误 kind 映射。
 - `_observation`：`SericiteEvent`、`SericiteObservation`、独立事件副本和有界 GC 通知队列。
-- `_wasm/host`、`_wasm/codec`、`_wasm/snapshot`、`_wasm/events`：持久 HostSession、SCV1/SCS1/SCE1 编解码和调用响应。
+- `_wasm/host`、`_wasm/codec`、`_wasm/snapshot`、`_wasm/events`：持久 HostSession、SCV1/SCS1/SCE2 编解码和调用响应。
 - `cli`：源码读取、项目快照、可信 addon 配置、root argv、一次性执行、REPL 和宿主诊断。CLI 不改变编译、调度或隔离不变量（命令行契约见 [CLI 参考](manual/cli/reference/01-cli.zh-CN.md)）。
 
 ## 3. 设计不变量
@@ -68,6 +68,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - e. 损坏的调用方 `pc` 以未知行号降级，不得抛出诊断侧异常。
   - f. 调用栈捕获、快照与脚本 record 物化均纳入计量。
   - g. 诊断构造中耗尽配额时：普通错误可转为当前 VM 的 `resource_exhausted`；已有 `resource_exhausted`、`internal_error` 或 `host_error` 时保留原错误并以空调用栈降级，不得递归替换。
+  - h. 内部故障按 `CoreError` 的 Language/Internal/Host 分类。可达的非法内部状态应返回错误而非裸 panic；主错误与清理错误按统一优先级合并。WASM Trap 在 Python 边界脱敏为 `internal_error`，当前 host 标为 poisoned，不继续驱动可能损坏的会话。
 8. **新增能力的实现审查。** 新增能力时同步考虑隔离、资源记账、生命周期和调试语义，不只做语法可运行。所有脚本侧动态消耗进入统一 Meter 与 AccountRoute；子 VM 的消耗计入相关祖先。
 9. **引擎定义值语义。** Sericite 值语义由引擎自身实现定义，不直接继承宿主语言的隐式行为（如 bool 不参与算术）。
 10. **资源错误传播与可捕获性。**
@@ -104,6 +105,8 @@ Python 宿主（`src/sericite/`）主要职责：
   - a. 引擎的账户图与永久计量结构不拥有 Python 宿主句柄；宿主通过弱引用持有 WasmHost/句柄，存活后代通过账户父子关系保留祖先配额链。
   - b. 不可达 VM 由 Python 弱引用回收和 Rust 增量 GC/销毁队列最终注销；自引用与跨 VM 环不得形成永久泄露。销毁/回收路径不得执行脚本、addon 或 output writer。
   - c. `dispose()` 可在任意状态级联注销目标子树；运行中目标在当前指令安全退出后停止，不执行目标脚本的 `finally`。已消耗的工作量、累计分配和 output 不退。
+  - d. 普通被动堆值只要仍可从任一存活执行根或 pending Job 到达，就不得因创建方 VM 销毁而失效。显式销毁只撤销目标控制根，被动值由统一全图回收在根完整的安全点处理；编译期常量也遵守同一规则。VM/Home 的逻辑失效只作用于目标控制子树，不能借授予引用销毁外部定义环境；VFS 排他移交仍走独立协议。
+  - e. 运行中销毁先记录停止请求，待当前逻辑指令退休、pending/foreign 帧脱离并回到驱动基准帧深后结算；输出或调试快照完成后再拆除现场，settle 与 disposed 事件恰好一次。
 18. **模块加载与缓存。**
   - a. 模块导入复用调用方 VM 的帧栈与统一调度，不创建子 VM；名称解析、VFS 读取和模块缓存归属定义 Home，加载与缓存建立使用 caller/home 因果计量。
   - b. 只有模块帧成功完成后才能进入成功缓存；异常展开或 `exec()` 丢弃未完成执行时必须清理对应 Loading 状态，不得留下污染后续导入的半成品。
@@ -125,6 +128,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - c. 观察回调只能关闭观察会话和读取只读快照，不得重入同一引擎的其他操作，包括创建、驱动、销毁、VFS 操作、新订阅或 `poll()`。
   - d. GC 销毁通知只能排队纯数据 tombstone，绝不能从回收路径调用观察 sink。投递延迟到 `poll()` 或安全引擎入口，同时保持序号顺序；待投递 GC 事件最多保留 1024 条，溢出清空队列并故障关闭观察会话。显式销毁不得再额外排队 GC tombstone。
   - e. `SericiteObservation.snapshot()` 按引擎内 ID 暴露存活 VM 的宿主安全快照，回调中也适用。不得返回或缓存 VM 句柄或上下文，不得授予驱动或修改权限，也不得保留引用阻碍 VM 回收。已销毁 VM 不能再快照。
+  - f. 核心事件在提交时分配稳定单调序号；Python 使用 inbox 与每个观察会话的游标管理应用和投递。重复传输幂等，协议不一致转为受控 `internal_error`。sink 的 `BaseException` 交还宿主，其它观察者与未完成事件由 inbox 保留到后续安全入口，不重跑旧事实。观察快照使用独立的 shadow 预算，不写目标或祖先账户。
 
 ## 4. 脚本接口
 
@@ -140,6 +144,7 @@ Python 宿主（`src/sericite/`）主要职责：
 
 - 子 VM 默认继承父 VM 的执行配额，`VM()` 参数只能收紧这些配额；Python 侧累计字段用 `None` 表示本层不设上限，脚本侧用 `-1`。三个 `max_workspace_*` 字段是每台 VM 独立的外存操作配置，不参与继承收紧。
 - 只有累计配额字段接受无限值；`max_live_descendants`、`max_nesting_depth`、`max_frames` 与工作区等结构性字段始终有限。
+- 有效 `CompileLimits` 随 Account 保存，子 VM 继承并在完整 caller/home 路由上逐项收紧；root、`exec()`、脚本 `VM()` 与 import 不得各自回退到另一套默认值。局部编译用量仍按每次编译独立计算。
 - 工作量、累计分配、输出和子 VM 消耗计入所有相关祖先，祖先链上任一有限环节超限即失败；无限账户仍持续累计账本。
 - 存活堆账与累计分配账分开：回收可降低存活量，但累计分配、工作量和输出不退款。内存账是 Sericite 自管对象的逻辑容量，不等同于宿主进程 RSS。
 - `max_workspace_*` 只在脚本文件内建中使用工作区依附 VM 的独立配置，比较操作前后当前工作区的文件数、单文件字节和总存储量，允许收缩和不进一步扩张的操作；VFS 现有规模不阻止依附，VFS 句柄与宿主管理不执行该检查。

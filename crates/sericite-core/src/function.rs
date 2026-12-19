@@ -1,6 +1,6 @@
 use crate::accounting::{AccountRoute, AllocationReceipt, Meter};
 use crate::compiler::CompiledProgram;
-use crate::diagnostic::{contract_violation, string_text};
+use crate::diagnostic::{DiagnosticView, contract_violation, string_text};
 use crate::dict::DictAccessJob;
 use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
@@ -361,7 +361,7 @@ pub(crate) enum CallCompletion {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FunctionCallSpec {
     pub(crate) caller_home: Handle,
-    pub(crate) foreign: bool,
+    pub(crate) session_home: Handle,
     pub(crate) continuation: CallContinuation,
     pub(crate) diagnostic_label: Option<u32>,
     pub(crate) operands_start: u32,
@@ -439,7 +439,7 @@ pub(crate) struct FunctionCallJob {
     parameter_index: usize,
     host_callback: Option<u64>,
     native_method: Option<crate::isa::NativeMethod>,
-    native_call: Option<crate::native::NativeCallJob>,
+    native_call: Option<Box<crate::native::NativeCallJob>>,
     host_call_id: Option<u64>,
     host_encoder: Option<ValueEncoder>,
     host_decoder: Option<ValueDecoder>,
@@ -458,7 +458,7 @@ impl FunctionCallJob {
     ) -> Result<Self, Error> {
         let FunctionCallSpec {
             caller_home,
-            foreign,
+            session_home,
             continuation,
             diagnostic_label,
             operands_start,
@@ -490,8 +490,12 @@ impl FunctionCallJob {
                 ));
             }
         }
-        let foreign =
-            foreign || (schema.is_none() && meter.function(target)?.home_ref.handle != caller_home);
+        let code_home = if schema.is_some() {
+            caller_home
+        } else {
+            meter.function(target)?.home_ref.handle
+        };
+        let foreign = DiagnosticView::new(session_home).hides_definition(code_home);
         let diagnostic_label = if foreign { None } else { diagnostic_label };
         let (definition_index, parameter_count, has_kwargs) =
             if host_callback.is_some() || native_method.is_some() {
@@ -671,7 +675,7 @@ impl FunctionCallJob {
     pub(crate) fn takes_workspace(&self) -> bool {
         self.native_call
             .as_ref()
-            .is_some_and(crate::native::NativeCallJob::takes_workspace)
+            .is_some_and(|call| call.takes_workspace())
     }
 
     pub(crate) fn trace_native_with_programs(
@@ -811,13 +815,13 @@ impl FunctionCallJob {
                 .cell(capture)?
                 .value
                 .ok_or_else(|| Error::internal("native receiver is uninitialized"))?;
-            self.native_call = Some(crate::native::NativeCallJob::method_bound(
+            self.native_call = Some(Box::new(crate::native::NativeCallJob::method_bound(
                 self.native_method.unwrap(),
                 receiver,
                 self.positionals,
                 self.keywords,
                 meter,
-            )?);
+            )?));
             return Ok(Progress::Continue);
         }
         let call = self.native_call.as_mut().unwrap();

@@ -4,6 +4,33 @@ use crate::heap::Handle;
 use crate::output::{PrintJob, TextRenderSink};
 use crate::value::{Contract, Value};
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DiagnosticView {
+    session_home: Handle,
+}
+
+impl DiagnosticView {
+    pub(crate) const fn new(session_home: Handle) -> Self {
+        Self { session_home }
+    }
+
+    pub(crate) fn hides_definition(self, code_home: Handle) -> bool {
+        code_home != self.session_home
+    }
+}
+
+fn push_utf8(output: &mut String, bytes: &[u8], meter: &mut Meter<'_>) -> Result<(), Error> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| Error::internal("diagnostic text is not valid UTF-8"))?;
+    for character in text.chars() {
+        for _ in 0..character.len_utf8() {
+            meter.work(1)?;
+        }
+        output.push(character);
+    }
+    Ok(())
+}
+
 fn render_schema_shape(
     schema: Handle,
     label: Option<&str>,
@@ -48,16 +75,13 @@ fn render_schema_shape(
     }
     if rendered.starts_with(b"schema(") && rendered.ends_with(b")") {
         text.push('{');
-        for byte in &rendered[7..rendered.len() - 1] {
-            meter.work(1)?;
-            text.push(char::from(*byte));
-        }
+        let fields = rendered
+            .get(7..rendered.len() - 1)
+            .ok_or_else(|| Error::internal("schema diagnostic bounds are invalid"))?;
+        push_utf8(&mut text, fields, meter)?;
         text.push('}');
     } else {
-        for byte in rendered {
-            meter.work(1)?;
-            text.push(char::from(byte));
-        }
+        push_utf8(&mut text, &rendered, meter)?;
     }
     Ok(text)
 }
@@ -103,11 +127,8 @@ pub(crate) fn value_type(value: Value) -> &'static str {
 
 pub(crate) fn string_text(handle: Handle, meter: &mut Meter<'_>) -> Result<String, Error> {
     let mut output = String::new();
-    for index in 0..meter.string(handle)?.as_bytes().len() {
-        let byte = meter.string(handle)?.as_bytes()[index];
-        meter.work(1)?;
-        output.push(char::from(byte));
-    }
+    let bytes = meter.string(handle)?.as_bytes().to_vec();
+    push_utf8(&mut output, &bytes, meter)?;
     Ok(output)
 }
 

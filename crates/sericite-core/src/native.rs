@@ -1,7 +1,16 @@
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented
+)]
+
 use crate::accounting::{
     AccountRoute, AllocationReceipt, Meter, ResourceLimits, ScratchMeter, VmGrants, VmLimitRequest,
 };
-use crate::compiler::{CompileLimits, CompiledProgram};
+use crate::compiler::CompiledProgram;
 use crate::conversion::{ConversionJob, ConversionKind};
 use crate::debug::DebugPosition;
 use crate::deep::SequenceSearchJob;
@@ -97,9 +106,15 @@ impl VmStdoutJob {
                 string.bytes.push(byte);
                 return Ok(Progress::Continue);
             }
-            let reader = self.reader.take().unwrap();
+            let reader = self
+                .reader
+                .take()
+                .ok_or_else(|| Error::internal("VM stdout reader is missing"))?;
             meter.restore_vm_stdout(self.target, reader.restore())?;
-            let output = self.output.take().unwrap();
+            let output = self
+                .output
+                .take()
+                .ok_or_else(|| Error::internal("VM stdout output is missing"))?;
             Ok(Progress::Done(Value::String(output)))
         })();
         if let Err(error) = result {
@@ -444,691 +459,8 @@ impl Trace for BreakpointListJob {
     }
 }
 
-#[derive(Debug)]
-enum VmDriveJob {
-    Run(Box<VmRunJob>),
-    Stdout(VmStdoutJob),
-}
-
-impl VmDriveJob {
-    fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        if meter.vm(target)?.state() == VmState::Terminated {
-            Ok(Self::Stdout(VmStdoutJob::new(target, meter)?))
-        } else {
-            Ok(Self::Run(Box::new(VmRunJob::new(target, meter)?)))
-        }
-    }
-
-    fn step(
-        &mut self,
-        context: &ProgramContext<'_>,
-        meter: &mut Meter<'_>,
-    ) -> Result<Progress<Value>, Error> {
-        match self {
-            Self::Run(job) => job.step(context, meter),
-            Self::Stdout(job) => job.step(meter),
-        }
-    }
-
-    fn host_call(&self) -> Option<HostCallView> {
-        match self {
-            Self::Run(job) => job.host_call(),
-            Self::Stdout(_) => None,
-        }
-    }
-
-    fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
-        match self {
-            Self::Run(job) => job.complete_host_call(call_id, response),
-            Self::Stdout(_) => Err(Error::new(
-                crate::error::ErrorKind::RuntimeError,
-                "no host call is pending",
-            )),
-        }
-    }
-
-    fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        match self {
-            Self::Run(job) => job.abort(meter),
-            Self::Stdout(job) => job.abort(meter),
-        }
-    }
-
-    fn trace_with(&self, programs: Option<&ProgramStore>, visitor: &mut dyn FnMut(Handle)) {
-        match self {
-            Self::Run(job) => job.trace_with(programs, visitor),
-            Self::Stdout(job) => job.trace_handles(visitor),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct VmRunInputsJob {
-    target: Handle,
-    source: Handle,
-    validation_index: usize,
-    batch: Option<FeedBatchJob>,
-    drive: Option<VmDriveJob>,
-}
-
-impl VmRunInputsJob {
-    fn new(target: Handle, source: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        if !matches!(
-            meter.sequence(source)?.kind(),
-            SequenceKind::List | SequenceKind::Tuple
-        ) {
-            return Err(Error::new(
-                ErrorKind::RuntimeError,
-                "VM.run inputs must be a list of strings",
-            ));
-        }
-        Ok(Self {
-            target,
-            source,
-            validation_index: 0,
-            batch: None,
-            drive: None,
-        })
-    }
-
-    fn validate_step(&mut self, meter: &mut Meter<'_>) -> Result<bool, Error> {
-        let length = meter.sequence(self.source)?.elements.len();
-        if self.validation_index < length {
-            let value = meter.sequence(self.source)?.elements[self.validation_index];
-            meter.work(1)?;
-            if value.as_string().is_none() {
-                return Err(Error::new(
-                    ErrorKind::RuntimeError,
-                    "VM.run inputs must be a list of strings",
-                ));
-            }
-            self.validation_index += 1;
-            return Ok(false);
-        }
-        self.batch = Some(FeedBatchJob::new(self.target, self.source, meter)?);
-        Ok(true)
-    }
-
-    fn step(
-        &mut self,
-        context: &ProgramContext<'_>,
-        meter: &mut Meter<'_>,
-    ) -> Result<Progress<Value>, Error> {
-        if let Some(drive) = &mut self.drive {
-            let result = drive.step(context, meter);
-            if result.is_err() {
-                self.drive = None;
-            }
-            return result;
-        }
-        if self.batch.is_none() {
-            if self.validation_index == meter.sequence(self.source)?.elements.len()
-                && matches!(
-                    meter.vm(self.target)?.state(),
-                    VmState::Running | VmState::Disposed
-                )
-            {
-                return Err(Error::new(
-                    ErrorKind::RuntimeError,
-                    "VM cannot accept input in its current state",
-                ));
-            }
-            self.validate_step(meter)?;
-            return Ok(Progress::Continue);
-        }
-        let batch = self.batch.as_mut().unwrap();
-        match batch.step(meter)? {
-            Progress::Continue => Ok(Progress::Continue),
-            Progress::Done(Value::None) => {
-                self.batch = None;
-                self.drive = Some(VmDriveJob::new(self.target, meter)?);
-                Ok(Progress::Continue)
-            }
-            Progress::Done(_) => Err(Error::internal("VM input batch returned a value")),
-        }
-    }
-
-    fn host_call(&self) -> Option<HostCallView> {
-        self.drive.as_ref().and_then(VmDriveJob::host_call)
-    }
-
-    fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
-        match &mut self.drive {
-            Some(drive) => drive.complete_host_call(call_id, response),
-            None => Err(Error::new(
-                crate::error::ErrorKind::RuntimeError,
-                "no host call is pending",
-            )),
-        }
-    }
-
-    fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        if let Some(drive) = self.drive.take() {
-            return drive.abort(meter);
-        }
-        if let Some(batch) = self.batch.take() {
-            return batch.abort(meter);
-        }
-        Ok(())
-    }
-}
-
-impl VmRunInputsJob {
-    fn trace_with(&self, programs: Option<&ProgramStore>, visitor: &mut dyn FnMut(Handle)) {
-        self.target.trace_handles(visitor);
-        self.source.trace_handles(visitor);
-        if let Some(batch) = &self.batch {
-            batch.trace_handles(visitor);
-        }
-        if let Some(drive) = &self.drive {
-            drive.trace_with(programs, visitor);
-        }
-    }
-}
-
-impl Trace for VmRunInputsJob {
-    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        self.trace_with(None, visitor);
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VmDrive {
-    Run,
-    Step,
-    StepInstruction,
-}
-
-#[derive(Debug)]
-struct VmRunJob {
-    target: Handle,
-    route: AccountRoute,
-    program: Option<ProgramId>,
-    execution: Option<Box<RegisterVm>>,
-    workspace: Handle,
-    reader: Option<StdoutReader>,
-    output: Option<Handle>,
-    output_offset: usize,
-    settle_state: VmState,
-    initial_state: VmState,
-    host_call: Option<HostCallView>,
-    drive: VmDrive,
-    snapshot: Option<SnapshotJob>,
-    created: Vec<Handle>,
-}
-
-impl VmRunJob {
-    fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        Self::with_resume(target, true, meter)
-    }
-
-    fn with_resume(target: Handle, resume: bool, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        let parts = meter.begin_vm_run(target)?;
-        let program = parts.program;
-        let execution = parts.execution;
-        let input = parts.input;
-        let workspace = parts.workspace;
-        let initial_state = parts.initial_state;
-        let buffer_output = parts.buffer_output;
-        let addons = parts.addons;
-        let output_writer = parts.output_writer;
-        let mut route = parts.route;
-        let mut execution = match execution {
-            Some(mut execution) => {
-                execution.set_buffer_output(buffer_output);
-                if resume && execution.paused() {
-                    execution.resume_from_pause();
-                }
-                execution.restore_input(input);
-                Some(execution)
-            }
-            None => {
-                meter.swap_route(&mut route);
-                let code = meter.take_program(program)?;
-                let created = RegisterVm::with_workspace(&code, workspace, meter);
-                meter.restore_program(code);
-                meter.swap_route(&mut route);
-                match created {
-                    Ok(mut execution) => {
-                        execution.set_buffer_output(buffer_output);
-                        execution.restore_input(input);
-                        Some(Box::new(execution))
-                    }
-                    Err(error) => {
-                        let state = if error.kind == ErrorKind::ResourceExhausted {
-                            VmState::ResourceExhausted
-                        } else {
-                            VmState::Error
-                        };
-                        meter.heap.vm_with_receipt_mut(target)?.0.terminal_error =
-                            Some(error.clone());
-                        meter.restore_vm_input(target, input)?;
-                        meter.finish_vm_run_observed(
-                            target,
-                            program,
-                            None,
-                            workspace,
-                            state,
-                            initial_state,
-                            StateReason::Error,
-                            Some(error.kind),
-                        )?;
-                        return Err(error);
-                    }
-                }
-            }
-        };
-        if let Some(execution) = execution.as_deref_mut() {
-            execution.set_debug_target(target);
-        }
-        if addons.has_receipt() || !addons.is_empty() {
-            execution
-                .as_deref_mut()
-                .ok_or_else(|| Error::internal("VM execution is missing"))?
-                .install_addons(addons, meter)?;
-        }
-        if let Some(writer) = output_writer {
-            execution
-                .as_deref_mut()
-                .ok_or_else(|| Error::internal("VM execution is missing"))?
-                .install_output_writer(Some(writer));
-            meter.set_vm_output_writer(target, None)?;
-        }
-        Ok(Self {
-            target,
-            route,
-            program: Some(program),
-            execution,
-            workspace,
-            reader: None,
-            output: None,
-            output_offset: 0,
-            settle_state: VmState::Done,
-            initial_state,
-            host_call: None,
-            drive: VmDrive::Run,
-            snapshot: None,
-            created: Vec::new(),
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn from_exec(
-        target: Handle,
-        route: AccountRoute,
-        program: ProgramId,
-        execution: Box<RegisterVm>,
-        workspace: Handle,
-        output_offset: usize,
-        buffer_output: bool,
-        initial_state: VmState,
-    ) -> Self {
-        let mut execution = execution;
-        execution.set_buffer_output(buffer_output);
-        execution.set_debug_target(target);
-        Self {
-            target,
-            route,
-            program: Some(program),
-            execution: Some(execution),
-            workspace,
-            reader: None,
-            output: None,
-            output_offset,
-            settle_state: VmState::Done,
-            initial_state,
-            host_call: None,
-            drive: VmDrive::Run,
-            snapshot: None,
-            created: Vec::new(),
-        }
-    }
-
-    fn new_debug(target: Handle, drive: VmDrive, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        let mut job = Self::new(target, meter)?;
-        job.drive = drive;
-        job.settle_state = VmState::Ready;
-        if let Some(execution) = job.execution.as_deref_mut()
-            && execution.paused()
-        {
-            execution.resume_from_pause();
-        }
-        Ok(job)
-    }
-
-    fn host_call(&self) -> Option<HostCallView> {
-        self.host_call.clone()
-    }
-
-    fn complete_host_call(&mut self, call_id: u64, response: &[u8]) -> Result<(), Error> {
-        let execution = self
-            .execution
-            .as_mut()
-            .ok_or_else(|| Error::internal("VM execution is missing"))?;
-        execution.complete_host_call(call_id, response)?;
-        self.host_call = None;
-        Ok(())
-    }
-
-    fn created_len(&self) -> usize {
-        self.created.len()
-    }
-
-    fn take_created(&mut self) -> Option<CreatedObjects> {
-        if self.created.is_empty() {
-            return None;
-        }
-        Some(CreatedObjects {
-            handles: std::mem::take(&mut self.created),
-            receipt: None,
-        })
-    }
-
-    fn release_created(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        for handle in self.created.drain(..) {
-            if meter.is_live(handle) {
-                meter.release(handle)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn settle(&mut self, meter: &mut Meter<'_>, state: VmState) -> Result<(), Error> {
-        let reason = match state {
-            VmState::Paused => StateReason::Breakpoint,
-            VmState::WaitingInput => StateReason::Input,
-            VmState::Error | VmState::ResourceExhausted => StateReason::Error,
-            _ => StateReason::Return,
-        };
-        self.settle_with(meter, state, reason, None)
-    }
-
-    fn settle_with(
-        &mut self,
-        meter: &mut Meter<'_>,
-        state: VmState,
-        reason: StateReason,
-        error_kind: Option<ErrorKind>,
-    ) -> Result<(), Error> {
-        if let Some(reader) = self.reader.take() {
-            self.execution
-                .as_mut()
-                .ok_or_else(|| Error::internal("VM execution is missing"))?
-                .restore_stdout(reader.restore());
-        }
-        let program = self
-            .program
-            .take()
-            .ok_or_else(|| Error::internal("VM run program is missing"))?;
-        meter.finish_vm_run_observed(
-            self.target,
-            program,
-            self.execution.take(),
-            self.workspace,
-            state,
-            self.initial_state,
-            reason,
-            error_kind,
-        )
-    }
-
-    fn begin_output(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        let stdout = self
-            .execution
-            .as_mut()
-            .ok_or_else(|| Error::internal("VM execution is missing"))?
-            .take_stdout();
-        let reader = StdoutReader::new(stdout, self.output_offset);
-        let length = reader.len();
-        match meter.allocate_string(length) {
-            Ok(output) => {
-                self.reader = Some(reader);
-                self.output = Some(output);
-                Ok(())
-            }
-            Err(error) => {
-                self.execution
-                    .as_mut()
-                    .ok_or_else(|| Error::internal("VM execution is missing"))?
-                    .restore_stdout(reader.restore());
-                self.settle(meter, self.settle_state)?;
-                Err(error)
-            }
-        }
-    }
-
-    fn begin_debug_snapshot(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        self.settle_state = if self
-            .execution
-            .as_ref()
-            .is_some_and(|execution| execution.paused())
-        {
-            VmState::Paused
-        } else if self
-            .execution
-            .as_ref()
-            .is_some_and(|execution| execution.waiting_input())
-        {
-            VmState::WaitingInput
-        } else if self
-            .execution
-            .as_ref()
-            .is_some_and(|execution| execution.is_done())
-        {
-            VmState::Done
-        } else {
-            VmState::Ready
-        };
-        let id = self
-            .program
-            .ok_or_else(|| Error::internal("VM debug program is missing"))?;
-        let program = meter.take_program(id)?;
-        let input = self
-            .execution
-            .as_ref()
-            .ok_or_else(|| Error::internal("VM execution is missing"))?
-            .snapshot(&program, meter);
-        meter.restore_program(program);
-        self.snapshot = Some(SnapshotJob::new(input?));
-        Ok(())
-    }
-
-    fn step_snapshot(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
-        let result = (|| {
-            let job = self
-                .snapshot
-                .as_mut()
-                .ok_or_else(|| Error::internal("VM snapshot job is missing"))?;
-            if let Progress::Done(snapshot) = job.step(meter)? {
-                let (output, created) = snapshot.into_value(meter)?;
-                self.created = created;
-                self.snapshot = None;
-                self.settle(meter, self.settle_state)?;
-                return Ok(Progress::Done(output));
-            }
-            Ok(Progress::Continue)
-        })();
-        if let Err(error) = result {
-            self.release_created(meter)?;
-            if let Some(output) = self.output.take() {
-                meter.release(output)?;
-            }
-            self.settle(meter, VmState::Error)?;
-            return Err(error);
-        }
-        result
-    }
-
-    fn step_output(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
-        let result = (|| {
-            let output = self
-                .output
-                .ok_or_else(|| Error::internal("VM output string is missing"))?;
-            let reader = self
-                .reader
-                .as_mut()
-                .ok_or_else(|| Error::internal("VM stdout reader is missing"))?;
-            if reader.reverse_step() {
-                meter.work(1)?;
-                return Ok(Progress::Continue);
-            }
-            if reader.skip_step() {
-                meter.work(1)?;
-                return Ok(Progress::Continue);
-            }
-            if let Some(byte) = reader.read_byte() {
-                meter.work(1)?;
-                let codepoints = if byte & 0xc0 == 0x80 {
-                    None
-                } else {
-                    Some(
-                        meter
-                            .string(output)?
-                            .len()
-                            .checked_add(1)
-                            .ok_or_else(|| Error::internal("VM output length overflow"))?,
-                    )
-                };
-                if let Some(codepoints) = codepoints {
-                    meter.check_text_codepoints(codepoints)?;
-                }
-                let string = meter.string_mut(output)?;
-                if let Some(codepoints) = codepoints {
-                    string.codepoints = codepoints;
-                }
-                string.bytes.push(byte);
-                return Ok(Progress::Continue);
-            }
-            self.settle(meter, self.settle_state)?;
-            let output = self
-                .output
-                .take()
-                .ok_or_else(|| Error::internal("VM output string is missing"))?;
-            Ok(Progress::Done(Value::String(output)))
-        })();
-        if let Err(error) = result {
-            if let Some(output) = self.output.take() {
-                meter.release(output)?;
-            }
-            self.settle(meter, self.settle_state)?;
-            return Err(error);
-        }
-        result
-    }
-
-    fn step(
-        &mut self,
-        caller: &ProgramContext<'_>,
-        meter: &mut Meter<'_>,
-    ) -> Result<Progress<Value>, Error> {
-        if self.snapshot.is_some() {
-            return self.step_snapshot(meter);
-        }
-        if self.reader.is_some() {
-            return self.step_output(meter);
-        }
-        meter.swap_route(&mut self.route);
-        let progress = {
-            let id = self
-                .program
-                .ok_or_else(|| Error::internal("VM run program is missing"))?;
-            let execution = self
-                .execution
-                .as_mut()
-                .ok_or_else(|| Error::internal("VM execution is missing"))?;
-            if let Some(program) = caller.get(id) {
-                match self.drive {
-                    VmDrive::Run => execution.step_with_context(program, Some(caller), meter),
-                    VmDrive::Step => {
-                        execution.step_statement_debug_with_context(program, Some(caller), meter)
-                    }
-                    VmDrive::StepInstruction => {
-                        execution.step_instruction_debug_with_context(program, Some(caller), meter)
-                    }
-                }
-            } else {
-                let program = meter.take_program(id)?;
-                let progress = match self.drive {
-                    VmDrive::Run => execution.step_with_context(&program, Some(caller), meter),
-                    VmDrive::Step => {
-                        execution.step_statement_debug_with_context(&program, Some(caller), meter)
-                    }
-                    VmDrive::StepInstruction => {
-                        execution.step_instruction_debug_with_context(&program, Some(caller), meter)
-                    }
-                };
-                meter.restore_program(program);
-                progress
-            }
-        };
-        meter.swap_route(&mut self.route);
-        if self.host_call.is_none()
-            && let Some(call) = self
-                .execution
-                .as_ref()
-                .and_then(|execution| execution.host_call())
-        {
-            self.host_call = Some(call);
-        }
-        match progress {
-            Ok(Progress::Continue) => {
-                if self
-                    .execution
-                    .as_ref()
-                    .is_some_and(|execution| execution.paused())
-                {
-                    self.settle_state = VmState::Paused;
-                    self.begin_output(meter)?;
-                } else if self
-                    .execution
-                    .as_ref()
-                    .is_some_and(|execution| execution.waiting_input())
-                {
-                    self.settle_state = VmState::WaitingInput;
-                    self.begin_output(meter)?;
-                }
-                Ok(Progress::Continue)
-            }
-            Ok(Progress::Done(())) => {
-                if self.drive == VmDrive::Run {
-                    self.begin_output(meter)?;
-                } else {
-                    self.begin_debug_snapshot(meter)?;
-                }
-                Ok(Progress::Continue)
-            }
-            Err(mut error) => {
-                let state = if error.kind == ErrorKind::ResourceExhausted {
-                    VmState::ResourceExhausted
-                } else {
-                    VmState::Error
-                };
-                self.settle_with(meter, state, StateReason::Error, Some(error.kind))?;
-                error.reset_trace_for_caller();
-                if matches!(
-                    error.kind,
-                    ErrorKind::ContractError | ErrorKind::AttributeError
-                ) {
-                    error.diagnostic = None;
-                }
-                Err(error)
-            }
-        }
-    }
-
-    fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        let state = if self.reader.is_some() {
-            self.settle_state
-        } else {
-            VmState::Ready
-        };
-        self.release_created(meter)?;
-        if let Some(output) = self.output.take() {
-            meter.release(output)?;
-        }
-        self.settle(meter, state)
-    }
-}
+mod vm_run;
+use vm_run::*;
 
 #[derive(Debug)]
 struct VmExecJob {
@@ -1189,7 +521,7 @@ impl VmExecJob {
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        let mut route = meter.vm_target_route(self.target)?;
+        let mut route = meter.vm_operation_route(self.target)?;
         meter.swap_route(&mut route);
         let prepared = (|| {
             let mut environment = {
@@ -1239,7 +571,7 @@ impl VmExecJob {
     }
 
     fn commit(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        let mut route = meter.vm_target_route(self.target)?;
+        let mut route = meter.vm_operation_route(self.target)?;
         meter.swap_route(&mut route);
         let id = self
             .program
@@ -1332,7 +664,10 @@ impl VmExecJob {
         };
         if let Some((chunk, width)) = prepared {
             meter.work(1)?;
-            let output = self.source_copy.as_mut().unwrap();
+            let output = self
+                .source_copy
+                .as_mut()
+                .ok_or_else(|| Error::internal("VM source copy is missing"))?;
             output.bytes.extend_from_slice(&chunk[..width]);
             output.codepoints += 1;
             self.source_position += width;
@@ -1359,11 +694,18 @@ impl VmExecJob {
                 self.copy_source_step(meter)?;
                 return Ok(Progress::Continue);
             }
-            let source = self.source_copy.take().unwrap();
-            let receipt = self.source_receipt.take().unwrap();
+            let source = self
+                .source_copy
+                .take()
+                .ok_or_else(|| Error::internal("VM source copy is missing"))?;
+            let receipt = self
+                .source_receipt
+                .take()
+                .ok_or_else(|| Error::internal("VM source receipt is missing"))?;
             let text = std::str::from_utf8(&source.bytes)
                 .map_err(|_| Error::internal("VM exec source is not valid UTF-8"))?;
-            let compiled = meter.compile_exec(self.target, text, CompileLimits::default());
+            let limits = meter.effective_compile_limits_for(self.target)?;
+            let compiled = meter.compile_exec(self.target, text, limits);
             meter.release_scratch(receipt);
             self.program = Some(meter.insert_program(compiled?));
             return Ok(Progress::Continue);
@@ -1811,7 +1153,7 @@ impl NativeCallJob {
             max_workspace_files: defaults.max_workspace_files,
             max_workspace_file_octets: defaults.max_workspace_file_octets,
             max_workspace_octets: defaults.max_workspace_octets,
-            ..meter.current_limits()?
+            ..meter.nested_vm_limits()?
         };
         for option in ResourceLimits::VM_FIRST_LIMIT_OPTION..ResourceLimits::VM_LIMIT_OPTION_END {
             let Some(value) = Self::optional_argument(arguments, registers, option)? else {
@@ -2124,14 +1466,16 @@ impl NativeCallJob {
                         })
                     } else {
                         let path = entry_file
-                            .expect("entry presence was checked")
+                            .ok_or_else(|| Error::internal("VM entry path is missing"))?
                             .as_string()
                             .ok_or_else(|| Error::type_error("VM entry_file must be a string"))?;
                         Ok(Self {
                             phase: NativePhase::NormalizeVmEntry {
                                 job: PathNormalizeJob::new(path, meter)?,
                                 path,
-                                workspace: detached_workspace.expect("entry workspace was checked"),
+                                workspace: detached_workspace.ok_or_else(|| {
+                                    Error::internal("VM entry workspace is missing")
+                                })?,
                                 buffer_output,
                                 resource_limits,
                                 addons: std::mem::take(&mut addons),
@@ -2505,11 +1849,15 @@ impl NativeCallJob {
                     NativeFunction::Bool => ConversionKind::Bool,
                     NativeFunction::List => ConversionKind::List,
                     NativeFunction::Tuple => ConversionKind::Tuple,
-                    NativeFunction::Dict | NativeFunction::Range => unreachable!(),
+                    NativeFunction::Dict | NativeFunction::Range => {
+                        return Err(Error::internal("native conversion target is invalid"));
+                    }
                     NativeFunction::Str
                     | NativeFunction::Repr
                     | NativeFunction::Ascii
-                    | NativeFunction::Format => unreachable!(),
+                    | NativeFunction::Format => {
+                        return Err(Error::internal("native conversion source is invalid"));
+                    }
                     NativeFunction::Input
                     | NativeFunction::Vm
                     | NativeFunction::Vfs
@@ -2525,7 +1873,9 @@ impl NativeCallJob {
                     | NativeFunction::RenameDir
                     | NativeFunction::CopyDir
                     | NativeFunction::Wrap
-                    | NativeFunction::Unwrap => unreachable!(),
+                    | NativeFunction::Unwrap => {
+                        return Err(Error::internal("native conversion name is invalid"));
+                    }
                 };
                 Ok(Self {
                     phase: NativePhase::Conversion(Box::new(ConversionJob::new(
@@ -2615,7 +1965,7 @@ impl NativeCallJob {
                         target, value, start, stop, meter,
                     )?)
                 }
-                _ => unreachable!(),
+                _ => return Err(Error::internal("native operation is invalid")),
             };
             return Ok(Self {
                 phase,
@@ -2669,7 +2019,7 @@ impl NativeCallJob {
                         meter,
                     )?
                 }
-                _ => unreachable!(),
+                _ => return Err(Error::internal("native operation is invalid")),
             };
             return Ok(Self {
                 phase: NativePhase::Text(Box::new(job)),
@@ -2702,7 +2052,7 @@ impl NativeCallJob {
                     let default = Self::optional_argument(arguments, registers, 1)?;
                     NativePhase::DictAccess(DictAccessJob::pop(target, key, default, meter)?)
                 }
-                _ => unreachable!(),
+                _ => return Err(Error::internal("native operation is invalid")),
             };
             return Ok(Self {
                 phase,
@@ -2847,10 +2197,12 @@ impl NativeCallJob {
                 meter,
             )?),
             NativeMethod::VmTakeFs => NativePhase::TakeVm { target },
-            NativeMethod::VmRun | NativeMethod::VmFeedInput => unreachable!(),
+            NativeMethod::VmRun | NativeMethod::VmFeedInput => {
+                return Err(Error::internal("native VM dispatch state is invalid"));
+            }
             NativeMethod::VmTerminate => NativePhase::TerminateVm { target },
             NativeMethod::VmDispose => NativePhase::DisposeVm { target },
-            _ => unreachable!(),
+            _ => return Err(Error::internal("native VM method is invalid")),
         };
         Ok(Self {
             phase,
@@ -3193,10 +2545,11 @@ impl NativeCallJob {
             } => {
                 let text = std::str::from_utf8(&source.bytes)
                     .map_err(|_| Error::internal("VM source is not valid UTF-8"))?;
+                let compile_limits = meter.effective_compile_limits()?;
                 let (child, program) = meter.compile_nested_with_metadata(
                     text,
                     std::mem::take(metadata),
-                    CompileLimits::default(),
+                    compile_limits,
                     resource_limits,
                 )?;
                 let source = std::mem::take(source);
@@ -3452,37 +2805,6 @@ impl NativeCallJob {
                 Ok(Progress::Done(ReturnPayload::Value(value)))
             }
         }
-    }
-}
-
-impl VmRunJob {
-    fn trace_with(&self, programs: Option<&ProgramStore>, visitor: &mut dyn FnMut(Handle)) {
-        self.target.trace_handles(visitor);
-        for handle in &self.created {
-            handle.trace_handles(visitor);
-        }
-        if let (Some(programs), Some(id)) = (programs, self.program)
-            && let Ok(program) = programs.get(id)
-        {
-            if programs.contains(id) {
-                let _ = programs.trace(id, visitor);
-            } else {
-                program.trace_handles(visitor);
-            }
-            if let Some(execution) = &self.execution {
-                execution.trace_for_program(program, programs, visitor);
-                self.output.trace_handles(visitor);
-                return;
-            }
-        }
-        self.execution.trace_handles(visitor);
-        self.output.trace_handles(visitor);
-    }
-}
-
-impl Trace for VmRunJob {
-    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        self.trace_with(None, visitor);
     }
 }
 

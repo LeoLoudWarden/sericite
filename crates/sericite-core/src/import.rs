@@ -1,5 +1,4 @@
 use crate::accounting::Meter;
-use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
 use crate::function::Frame;
 use crate::heap::Handle;
@@ -287,7 +286,8 @@ impl ModuleImportJob {
         };
         let metadata = ModuleMetadata::new(logical_path, self.name.clone(), package);
         let text_receipt = meter.allocate_scratch(text.capacity() as u64)?;
-        let program = meter.compile_module(&text, metadata.clone(), CompileLimits::default());
+        let compile_limits = meter.effective_compile_limits()?;
+        let program = meter.compile_module(&text, metadata.clone(), compile_limits);
         meter.release_scratch(text_receipt);
         meter.release(source)?;
         self.source = None;

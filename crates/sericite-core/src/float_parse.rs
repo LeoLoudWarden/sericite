@@ -766,8 +766,8 @@ impl<'a> FloatParseJob<'a> {
 impl Job for FloatParseJob<'_> {
     type Output = u64;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Self::Output>, Error> {
-        self.step_with(meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Self::Output>> {
+        Ok(self.step_with(meter)?)
     }
 }
 

@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use crate::compiler::CompileLimits;
 use crate::debug::{DebugPosition, DebugRegistry};
 use crate::disposal::{DisposalJob, DisposalQueue};
 use crate::error::{Error, ErrorKind, ResourceKind};
@@ -38,6 +41,20 @@ fn dict_allocation_size(entries: usize, table: usize) -> Result<u64, Error> {
     DICT_OVERHEAD_BYTES
         .checked_add(entry_bytes)
         .and_then(|bytes| bytes.checked_add(table_bytes))
+        .ok_or_else(|| Error::internal("dict allocation size overflow"))
+}
+
+fn dict_allocation_with_migration(
+    entries: usize,
+    table: usize,
+    migration: usize,
+) -> Result<u64, Error> {
+    dict_allocation_size(entries, table)?
+        .checked_add(
+            (migration as u64)
+                .checked_mul(DICT_SLOT_BYTES)
+                .ok_or_else(|| Error::internal("dict migration capacity overflow"))?,
+        )
         .ok_or_else(|| Error::internal("dict allocation size overflow"))
 }
 
@@ -106,6 +123,30 @@ impl ResourceLimits {
             (None, VmLimitRequest::Finite(requested)) => Some(requested),
             (ceiling, VmLimitRequest::Unlimited) => ceiling,
         }
+    }
+
+    fn tighten_execution(&mut self, ceiling: &Self) {
+        fn cumulative(current: Option<u64>, ceiling: Option<u64>) -> Option<u64> {
+            match (current, ceiling) {
+                (Some(current), Some(ceiling)) => Some(current.min(ceiling)),
+                (None, ceiling) => ceiling,
+                (current, None) => current,
+            }
+        }
+
+        self.max_work = cumulative(self.max_work, ceiling.max_work);
+        self.max_live_heap_bytes = self.max_live_heap_bytes.min(ceiling.max_live_heap_bytes);
+        self.max_allocation_bytes =
+            cumulative(self.max_allocation_bytes, ceiling.max_allocation_bytes);
+        self.max_heap_objects = self.max_heap_objects.min(ceiling.max_heap_objects);
+        self.max_integer_bits = self.max_integer_bits.min(ceiling.max_integer_bits);
+        self.max_text_codepoints = self.max_text_codepoints.min(ceiling.max_text_codepoints);
+        self.max_sequence_length = self.max_sequence_length.min(ceiling.max_sequence_length);
+        self.max_mapping_entries = self.max_mapping_entries.min(ceiling.max_mapping_entries);
+        self.max_output_octets = cumulative(self.max_output_octets, ceiling.max_output_octets);
+        self.max_nesting_depth = self.max_nesting_depth.min(ceiling.max_nesting_depth);
+        self.max_live_descendants = self.max_live_descendants.min(ceiling.max_live_descendants);
+        self.max_frames = self.max_frames.min(ceiling.max_frames);
     }
 
     pub(crate) fn tighten_vm_option(
@@ -218,6 +259,7 @@ impl Charge {
 pub struct Account {
     parent: Option<AccountId>,
     limits: ResourceLimits,
+    compile_limits: CompileLimits,
     work_used: u64,
     live_heap_bytes: u64,
     allocation_bytes: u64,
@@ -235,6 +277,10 @@ impl Account {
 
     pub fn limits(&self) -> ResourceLimits {
         self.limits
+    }
+
+    pub fn compile_limits(&self) -> CompileLimits {
+        self.compile_limits
     }
 
     pub fn work_used(&self) -> u64 {
@@ -268,6 +314,23 @@ impl Account {
     pub fn is_live(&self) -> bool {
         self.live
     }
+
+    fn observation_copy(&self) -> Self {
+        let mut account = self.clone();
+        account.limits = ResourceLimits::default();
+        account.work_used = 0;
+        account.live_heap_bytes = 0;
+        account.allocation_bytes = 0;
+        account.heap_objects = 0;
+        account.output_octets = 0;
+        account.live_descendants = 0;
+        account
+    }
+}
+
+#[derive(Debug, Default)]
+struct ObservationBudget {
+    accounts: HashMap<AccountId, Account>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,6 +351,7 @@ pub struct Ledger {
     next_code_identity: u64,
     next_host_call: u64,
     pending_retirements: Vec<AccountId>,
+    observation: Option<ObservationBudget>,
 }
 
 impl Ledger {
@@ -296,6 +360,7 @@ impl Ledger {
             accounts: vec![Account {
                 parent: None,
                 limits,
+                compile_limits: CompileLimits::default(),
                 work_used: 0,
                 live_heap_bytes: 0,
                 allocation_bytes: 0,
@@ -308,6 +373,7 @@ impl Ledger {
             next_code_identity: 0,
             next_host_call: 0,
             pending_retirements: Vec::new(),
+            observation: None,
         }
     }
 
@@ -360,6 +426,7 @@ impl Ledger {
             }
             current = account.parent;
         }
+        let compile_limits = self.account(parent)?.compile_limits();
         let id = self.accounts.len();
         self.accounts.try_reserve(1).map_err(|_| {
             Error::resource(
@@ -371,6 +438,7 @@ impl Ledger {
         self.accounts.push(Account {
             parent: Some(parent),
             limits,
+            compile_limits,
             work_used: 0,
             live_heap_bytes: 0,
             allocation_bytes: 0,
@@ -449,12 +517,31 @@ impl Ledger {
             .ok_or_else(|| Error::internal("account does not exist"))
     }
 
+    pub(crate) fn controls_account(
+        &self,
+        root: AccountId,
+        account: AccountId,
+    ) -> Result<bool, Error> {
+        let mut current = Some(account);
+        while let Some(id) = current {
+            if id == root {
+                return Ok(true);
+            }
+            current = self.account(id)?.parent;
+        }
+        Ok(false)
+    }
+
     pub(crate) fn account_count(&self) -> usize {
         self.accounts.len()
     }
 
     pub(crate) fn set_limits(&mut self, id: AccountId, limits: ResourceLimits) {
         self.accounts[id].limits = limits;
+    }
+
+    pub(crate) fn set_compile_limits(&mut self, id: AccountId, limits: CompileLimits) {
+        self.accounts[id].compile_limits = limits;
     }
 
     #[cfg(test)]
@@ -574,7 +661,57 @@ impl Ledger {
         account.output_octets += charge.output_octets;
     }
 
+    pub(crate) fn begin_observation(&mut self) -> Result<(), Error> {
+        if self.observation.is_some() {
+            return Err(Error::internal("observation budget is already active"));
+        }
+        self.observation = Some(ObservationBudget::default());
+        Ok(())
+    }
+
+    pub(crate) fn end_observation(&mut self) {
+        self.observation = None;
+    }
+
     pub fn charge(&mut self, route: &AccountRoute, charge: Charge) -> Result<(), Error> {
+        if self.observation.is_some() {
+            for &id in &route.accounts {
+                if !self
+                    .observation
+                    .as_ref()
+                    .is_some_and(|budget| budget.accounts.contains_key(&id))
+                {
+                    let account = self.account(id)?.observation_copy();
+                    if let Some(budget) = &mut self.observation {
+                        budget.accounts.insert(id, account);
+                    }
+                }
+                let budget = self
+                    .observation
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("observation budget is missing"))?;
+                let account = budget
+                    .accounts
+                    .get(&id)
+                    .ok_or_else(|| Error::internal("observation account is missing"))?;
+                if let Err(mut error) = Self::check(account, charge) {
+                    error.account = Some(id);
+                    return Err(error);
+                }
+            }
+            let budget = self
+                .observation
+                .as_mut()
+                .ok_or_else(|| Error::internal("observation budget is missing"))?;
+            for &id in &route.accounts {
+                let account = budget
+                    .accounts
+                    .get_mut(&id)
+                    .ok_or_else(|| Error::internal("observation account is missing"))?;
+                Self::commit(account, charge);
+            }
+            return Ok(());
+        }
         for &id in &route.accounts {
             let account = self.account(id)?;
             if let Err(mut error) = Self::check(account, charge) {
@@ -594,6 +731,18 @@ impl Ledger {
     }
 
     fn rollback(&mut self, route: &AccountRoute, charge: Charge) {
+        if let Some(budget) = &mut self.observation {
+            for &id in &route.accounts {
+                if let Some(account) = budget.accounts.get_mut(&id) {
+                    account.work_used -= charge.work;
+                    account.live_heap_bytes -= charge.live_bytes;
+                    account.allocation_bytes -= charge.allocation_bytes;
+                    account.heap_objects -= charge.objects;
+                    account.output_octets -= charge.output_octets;
+                }
+            }
+            return;
+        }
         for &id in &route.accounts {
             let account = &mut self.accounts[id];
             account.work_used -= charge.work;
@@ -605,6 +754,15 @@ impl Ledger {
     }
 
     fn release(&mut self, receipt: &AllocationReceipt) {
+        if let Some(budget) = &mut self.observation {
+            for &id in &receipt.route.accounts {
+                if let Some(account) = budget.accounts.get_mut(&id) {
+                    account.live_heap_bytes -= receipt.bytes;
+                    account.heap_objects -= receipt.objects;
+                }
+            }
+            return;
+        }
         for &id in &receipt.route.accounts {
             let account = &mut self.accounts[id];
             account.live_heap_bytes -= receipt.bytes;
@@ -613,6 +771,14 @@ impl Ledger {
     }
 
     fn release_bytes(&mut self, route: &AccountRoute, bytes: u64) {
+        if let Some(budget) = &mut self.observation {
+            for &id in &route.accounts {
+                if let Some(account) = budget.accounts.get_mut(&id) {
+                    account.live_heap_bytes -= bytes;
+                }
+            }
+            return;
+        }
         for &id in &route.accounts {
             self.accounts[id].live_heap_bytes -= bytes;
         }
@@ -629,6 +795,11 @@ impl Ledger {
         new_objects: u64,
         allocated_bytes: u64,
     ) -> Result<(), Error> {
+        if self.observation.is_some() {
+            return Err(Error::internal(
+                "observation cannot migrate script allocations",
+            ));
+        }
         let ids = old.route.accounts.iter().chain(
             new_route
                 .accounts
@@ -902,6 +1073,13 @@ impl ScratchContext for ScratchMeter<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DisposalMode {
+    Immediate,
+    Deferred,
+    Sweep,
+}
+
 pub struct Meter<'a> {
     pub(crate) ledger: &'a mut Ledger,
     pub(crate) heap: &'a mut Heap,
@@ -910,6 +1088,8 @@ pub struct Meter<'a> {
     pub(crate) route: AccountRoute,
     pub(crate) deferred: Option<&'a mut DisposalQueue>,
     pub(crate) workspace_owner: Option<AccountId>,
+    pub(crate) rooted_disposal: bool,
+    pub(crate) disposal_mode: DisposalMode,
     disposal_reason: StateReason,
 }
 
@@ -920,6 +1100,7 @@ impl<'a> Meter<'a> {
         programs: &'a mut ProgramStore,
         debug: &'a mut DebugRegistry,
         route: AccountRoute,
+        rooted_disposal: bool,
     ) -> Self {
         Self {
             ledger,
@@ -929,6 +1110,8 @@ impl<'a> Meter<'a> {
             route,
             deferred: None,
             workspace_owner: None,
+            rooted_disposal,
+            disposal_mode: DisposalMode::Immediate,
             disposal_reason: StateReason::Gc,
         }
     }
@@ -945,6 +1128,8 @@ impl<'a> Meter<'a> {
             route: self.route.clone(),
             deferred: Some(deferred),
             workspace_owner: None,
+            rooted_disposal: self.rooted_disposal,
+            disposal_mode: self.disposal_mode,
             disposal_reason: self.disposal_reason,
         }
     }
@@ -961,8 +1146,10 @@ impl<'a> Meter<'a> {
             &mut *self.programs,
             &mut *self.debug,
             self.route.clone(),
+            self.rooted_disposal,
         );
         meter.disposal_reason = self.disposal_reason;
+        meter.disposal_mode = self.disposal_mode;
         meter
     }
 
@@ -1004,9 +1191,9 @@ impl<'a> Meter<'a> {
         std::mem::swap(&mut self.route, route);
     }
 
-    pub(crate) fn route_with_home(&self, home: AccountId) -> Result<AccountRoute, Error> {
+    pub(crate) fn causal_route_with(&self, account: AccountId) -> Result<AccountRoute, Error> {
         let mut seeds = self.route.accounts.clone();
-        seeds.push(home);
+        seeds.push(account);
         self.ledger.route(&seeds)
     }
 
@@ -1014,12 +1201,56 @@ impl<'a> Meter<'a> {
         Ok(self.ledger.account(self.current_account())?.limits())
     }
 
+    fn compile_limits_for_route(&self, route: &AccountRoute) -> Result<CompileLimits, Error> {
+        let first = route
+            .accounts
+            .first()
+            .ok_or_else(|| Error::internal("compile policy route is empty"))?;
+        let mut limits = self.ledger.account(*first)?.compile_limits();
+        for account in route.accounts.iter().skip(1) {
+            limits.tighten(&self.ledger.account(*account)?.compile_limits());
+        }
+        Ok(limits)
+    }
+
+    pub(crate) fn effective_compile_limits(&self) -> Result<CompileLimits, Error> {
+        self.compile_limits_for_route(&self.route)
+    }
+
+    pub(crate) fn effective_compile_limits_for(
+        &self,
+        target: Handle,
+    ) -> Result<CompileLimits, Error> {
+        let route = self.vm_operation_route(target)?;
+        self.compile_limits_for_route(&route)
+    }
+
+    pub(crate) fn nested_vm_limits(&self) -> Result<ResourceLimits, Error> {
+        let first = self
+            .route
+            .accounts
+            .first()
+            .ok_or_else(|| Error::internal("nested VM route is empty"))?;
+        let mut limits = self.ledger.account(*first)?.limits();
+        for account in self.route.accounts.iter().skip(1) {
+            limits.tighten_execution(&self.ledger.account(*account)?.limits());
+        }
+        Ok(limits)
+    }
+
     pub(crate) fn create_nested_target(
         &mut self,
         limits: ResourceLimits,
     ) -> Result<(AccountId, AccountRoute), Error> {
-        let parent = self.route.accounts[0];
+        let parent = self
+            .route
+            .accounts
+            .first()
+            .copied()
+            .ok_or_else(|| Error::internal("nested VM caller is missing"))?;
+        let compile_limits = self.effective_compile_limits()?;
         let child = self.ledger.create_child(parent, limits)?;
+        self.ledger.set_compile_limits(child, compile_limits);
         let route = self.ledger.route(&[child])?;
         Ok((child, route))
     }
@@ -1305,10 +1536,14 @@ impl<'a> Meter<'a> {
         &mut self,
         capacity: usize,
     ) -> Result<(Vec<Value>, AllocationReceipt), Error> {
-        let requested_bytes = (capacity as u64)
-            .checked_mul(size_of::<Value>() as u64)
+        let requested_bytes = SEQUENCE_OVERHEAD_BYTES
+            .checked_add(
+                (capacity as u64)
+                    .checked_mul(size_of::<Value>() as u64)
+                    .ok_or_else(|| Error::internal("sequence growth size overflow"))?,
+            )
             .ok_or_else(|| Error::internal("sequence growth size overflow"))?;
-        let requested = Charge::allocation(requested_bytes, 0);
+        let requested = Charge::allocation(requested_bytes, 1);
         self.ledger.charge(&self.route, requested)?;
         let mut elements = Vec::new();
         if elements.try_reserve_exact(capacity).is_err() {
@@ -1319,7 +1554,9 @@ impl<'a> Meter<'a> {
                 "sequence growth allocation could not be reserved",
             ));
         }
-        let actual_bytes = elements.capacity() as u64 * size_of::<Value>() as u64;
+        let actual_bytes = SEQUENCE_OVERHEAD_BYTES
+            .checked_add(elements.capacity() as u64 * size_of::<Value>() as u64)
+            .ok_or_else(|| Error::internal("sequence growth size overflow"))?;
         if actual_bytes > requested_bytes {
             let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
             if let Err(error) = self.ledger.charge(&self.route, extra) {
@@ -1332,7 +1569,7 @@ impl<'a> Meter<'a> {
             AllocationReceipt {
                 route: self.route.clone(),
                 bytes: actual_bytes,
-                objects: 0,
+                objects: 1,
             },
         ))
     }
@@ -1343,12 +1580,22 @@ impl<'a> Meter<'a> {
         replacement: Vec<Value>,
         replacement_receipt: AllocationReceipt,
     ) -> Result<(), Error> {
-        let (sequence, receipt) = self.heap.sequence_with_receipt_mut(handle)?;
-        let old_bytes = sequence.elements.capacity() as u64 * size_of::<Value>() as u64;
-        receipt.bytes = receipt.bytes - old_bytes + replacement_receipt.bytes;
-        let route = receipt.route.clone();
-        sequence.elements = replacement;
-        self.ledger.release_bytes(&route, old_bytes);
+        let old_receipt = match self.heap.sequence_with_receipt_mut(handle) {
+            Ok((sequence, receipt)) => {
+                let old_receipt = receipt.clone();
+                *receipt = replacement_receipt;
+                sequence.elements = replacement;
+                old_receipt
+            }
+            Err(error) => {
+                self.ledger.rollback(
+                    &replacement_receipt.route,
+                    Charge::allocation(replacement_receipt.bytes, replacement_receipt.objects),
+                );
+                return Err(error);
+            }
+        };
+        self.ledger.release(&old_receipt);
         Ok(())
     }
 
@@ -1800,14 +2047,30 @@ impl<'a> Meter<'a> {
         handle: Handle,
         required: usize,
     ) -> Result<(), Error> {
-        let old_capacity = self.heap.dict(handle)?.entries.capacity();
+        let (old_capacity, table_capacity, migration_capacity) = {
+            let dict = self.heap.dict(handle)?;
+            (
+                dict.entries.capacity(),
+                dict.table.capacity(),
+                dict.migration
+                    .as_ref()
+                    .map_or(0, |migration| migration.table.capacity()),
+            )
+        };
         if old_capacity >= required {
             return Ok(());
         }
-        let requested_bytes = (required - old_capacity) as u64 * DICT_ENTRY_BYTES;
-        let requested = Charge::allocation(requested_bytes, 0);
+        let requested_bytes =
+            dict_allocation_with_migration(required, table_capacity, migration_capacity)?;
+        let requested = Charge::allocation(requested_bytes, 1);
         self.ledger.charge(&self.route, requested)?;
-        let (dict, receipt) = self.heap.dict_with_receipt_mut(handle)?;
+        let (dict, receipt) = match self.heap.dict_with_receipt_mut(handle) {
+            Ok(parts) => parts,
+            Err(error) => {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        };
         if dict
             .entries
             .try_reserve_exact(required - dict.entries.len())
@@ -1820,7 +2083,20 @@ impl<'a> Meter<'a> {
                 "dict entry allocation could not be reserved",
             ));
         }
-        let actual_bytes = (dict.entries.capacity() - old_capacity) as u64 * DICT_ENTRY_BYTES;
+        let actual_bytes = match dict_allocation_with_migration(
+            dict.entries.capacity(),
+            dict.table.capacity(),
+            dict.migration
+                .as_ref()
+                .map_or(0, |migration| migration.table.capacity()),
+        ) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                dict.entries.shrink_to(old_capacity);
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        };
         if actual_bytes > requested_bytes {
             let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
             if let Err(error) = self.ledger.charge(&self.route, extra) {
@@ -1829,7 +2105,13 @@ impl<'a> Meter<'a> {
                 return Err(error);
             }
         }
-        receipt.bytes += actual_bytes;
+        let old_receipt = receipt.clone();
+        *receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: actual_bytes,
+            objects: 1,
+        };
+        self.ledger.release(&old_receipt);
         Ok(())
     }
 
@@ -1838,12 +2120,21 @@ impl<'a> Meter<'a> {
         handle: Handle,
         table_capacity: usize,
     ) -> Result<(), Error> {
-        let old_entry_capacity = self.heap.dict(handle)?.entries.capacity();
-        let required_entries = self.heap.dict(handle)?.entries.len() + 1;
+        let (old_entry_capacity, old_table_capacity) = {
+            let dict = self.heap.dict(handle)?;
+            (dict.entries.capacity(), dict.table.capacity())
+        };
+        let required_entries = self
+            .heap
+            .dict(handle)?
+            .entries
+            .len()
+            .checked_add(1)
+            .ok_or_else(|| Error::internal("dict entry count overflow"))?;
         let new_entry_capacity = old_entry_capacity.max(required_entries);
-        let entry_bytes = (new_entry_capacity - old_entry_capacity) as u64 * DICT_ENTRY_BYTES;
-        let table_bytes = table_capacity as u64 * DICT_SLOT_BYTES;
-        let requested = Charge::allocation(entry_bytes + table_bytes, 0);
+        let requested_bytes =
+            dict_allocation_with_migration(new_entry_capacity, old_table_capacity, table_capacity)?;
+        let requested = Charge::allocation(requested_bytes, 1);
         self.ledger.charge(&self.route, requested)?;
         let mut table = Vec::new();
         if table.try_reserve_exact(table_capacity).is_err() {
@@ -1854,7 +2145,13 @@ impl<'a> Meter<'a> {
                 "dict migration table allocation failed",
             ));
         }
-        let (dict, receipt) = self.heap.dict_with_receipt_mut(handle)?;
+        let (dict, receipt) = match self.heap.dict_with_receipt_mut(handle) {
+            Ok(parts) => parts,
+            Err(error) => {
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        };
         if dict.entries.capacity() < required_entries
             && dict
                 .entries
@@ -1868,11 +2165,18 @@ impl<'a> Meter<'a> {
                 "dict entry allocation could not be reserved",
             ));
         }
-        let actual_entry_bytes =
-            (dict.entries.capacity() - old_entry_capacity) as u64 * DICT_ENTRY_BYTES;
-        let actual_table_bytes = table.capacity() as u64 * DICT_SLOT_BYTES;
-        let actual_bytes = actual_entry_bytes + actual_table_bytes;
-        let requested_bytes = entry_bytes + table_bytes;
+        let actual_bytes = match dict_allocation_with_migration(
+            dict.entries.capacity(),
+            dict.table.capacity(),
+            table.capacity(),
+        ) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                dict.entries.shrink_to(old_entry_capacity);
+                self.ledger.rollback(&self.route, requested);
+                return Err(error);
+            }
+        };
         if actual_bytes > requested_bytes {
             let extra = Charge::allocation(actual_bytes - requested_bytes, 0);
             if let Err(error) = self.ledger.charge(&self.route, extra) {
@@ -1881,11 +2185,17 @@ impl<'a> Meter<'a> {
                 return Err(error);
             }
         }
-        receipt.bytes += actual_bytes;
+        let old_receipt = receipt.clone();
+        *receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes: actual_bytes,
+            objects: 1,
+        };
         dict.migration = Some(DictMigration {
             table,
             next_entry: 0,
         });
+        self.ledger.release(&old_receipt);
         Ok(())
     }
 
@@ -1976,6 +2286,44 @@ impl<'a> Meter<'a> {
             self.current_account(),
             WorkspaceAttachment::Detached,
         )
+    }
+
+    pub(crate) fn stage_detached_workspace(&mut self, source: Handle) -> Result<Handle, Error> {
+        self.require_detached_workspace(source)?;
+        let work = {
+            let source_tree = self.heap.vfs(source)?;
+            source_tree
+                .storage_octets()
+                .checked_add(source_tree.file_count() as u64)
+                .and_then(|work| work.checked_add(source_tree.directory_count() as u64))
+                .and_then(|work| work.checked_add(1))
+                .ok_or_else(|| Error::internal("staged workspace work overflow"))?
+        };
+        self.work(work)?;
+        let staged = self.heap.vfs(source)?.clone();
+        let bytes = staged.staged_heap_bytes()?;
+        let charge = Charge::allocation(bytes, 1);
+        self.ledger.charge(&self.route, charge)?;
+        let index = match self.heap.reserve_slot() {
+            Ok(index) => index,
+            Err(error) => {
+                self.ledger.rollback(&self.route, charge);
+                return Err(error);
+            }
+        };
+        let receipt = AllocationReceipt {
+            route: self.route.clone(),
+            bytes,
+            objects: 1,
+        };
+        Ok(self.heap.insert(index, Object::Vfs(staged), receipt))
+    }
+
+    pub(crate) fn commit_detached_workspace(&mut self, source: Handle) -> Result<(), Error> {
+        self.require_detached_workspace(source)?;
+        let consumed = self.heap.vfs_with_receipt_mut(source)?.0.consume();
+        drop(consumed);
+        self.release(source)
     }
 
     pub fn require_detached_workspace(&self, handle: Handle) -> Result<(), Error> {
@@ -2705,6 +3053,7 @@ impl<'a> Meter<'a> {
             buffer_output: true,
             addons: crate::metered::MeteredVec::default(),
             output_writer: None,
+            stop_requested: false,
         };
         if vm.source.bytes.try_reserve_exact(source_capacity).is_err() {
             self.ledger.rollback(&self.route, requested);
@@ -2871,6 +3220,7 @@ impl<'a> Meter<'a> {
             .collect();
         addons.sort();
         self.heap.observation.push(crate::observation::HostEvent {
+            sequence: 0,
             account_id: child,
             parent_id: parent,
             depth,
@@ -2881,27 +3231,22 @@ impl<'a> Meter<'a> {
                 addons,
                 state: VmState::Ready,
             },
-        });
+        })?;
         Ok(())
     }
 
-    pub(crate) fn vm_target_route(&self, handle: Handle) -> Result<AccountRoute, Error> {
-        let child = self
+    pub(crate) fn vm_operation_route(&self, handle: Handle) -> Result<AccountRoute, Error> {
+        let target = self
             .heap
             .vm(handle)?
             .child_account
             .ok_or_else(|| Error::internal("VM child account is missing"))?;
-        self.ledger.route(&[child])
-    }
-
-    pub(crate) fn vm_input_route(&self, handle: Handle) -> Result<AccountRoute, Error> {
-        let child = self
-            .heap
-            .vm(handle)?
-            .child_account
-            .ok_or_else(|| Error::internal("VM child account is missing"))?;
-        let mut seeds = self.route.accounts.clone();
-        seeds.push(child);
+        let mut seeds = Vec::new();
+        seeds
+            .try_reserve_exact(self.route.accounts.len() + 1)
+            .map_err(|_| Error::internal("VM operation route allocation failed"))?;
+        seeds.push(target);
+        seeds.extend(self.route.accounts.iter().copied());
         self.ledger.route(&seeds)
     }
 
@@ -2925,6 +3270,7 @@ impl<'a> Meter<'a> {
         let parent = self.ledger.account(account)?.parent();
         let depth = self.ledger.account(account)?.nesting_level();
         self.heap.observation.push(HostEvent {
+            sequence: 0,
             account_id: account,
             parent_id: parent,
             depth,
@@ -2936,7 +3282,7 @@ impl<'a> Meter<'a> {
                 error_kind,
                 breakpoint,
             },
-        });
+        })?;
         Ok(())
     }
 
@@ -2950,12 +3296,13 @@ impl<'a> Meter<'a> {
         let parent = self.ledger.account(account)?.parent();
         let depth = self.ledger.account(account)?.nesting_level();
         self.heap.observation.push(HostEvent {
+            sequence: 0,
             account_id: account,
             parent_id: parent,
             depth,
             handle,
             data: HostEventData::Disposed { reason, state },
-        });
+        })?;
         Ok(())
     }
 
@@ -3064,9 +3411,6 @@ impl<'a> Meter<'a> {
                 "VM does not have an attached workspace",
             ));
         }
-        let child = vm
-            .child_account
-            .ok_or_else(|| Error::internal("VM child account is missing"))?;
         let old_state = vm.state;
         let mut initial_state = old_state;
         let state_change = if exec && old_state != VmState::Ready {
@@ -3096,7 +3440,7 @@ impl<'a> Meter<'a> {
         let buffer_output = vm.buffer_output;
         let addons = std::mem::take(&mut vm.addons);
         let output_writer = vm.output_writer;
-        let route = self.ledger.route(&[child])?;
+        let route = self.vm_operation_route(handle)?;
         if let Some((old_state, reason)) = state_change {
             self.emit_vm_state(handle, old_state, VmState::Ready, reason, None, None)?;
         }
@@ -3251,7 +3595,15 @@ impl<'a> Meter<'a> {
     }
 
     pub fn dispose_vm(&mut self, handle: Handle) -> Result<(), Error> {
+        if self.heap.vm(handle)?.state() == VmState::Running {
+            self.heap.vm_with_receipt_mut(handle)?.0.stop_requested = true;
+            return Ok(());
+        }
         DisposalJob::new(handle, true).run(self).map(|_| ())
+    }
+
+    pub(crate) fn vm_stop_requested(&self, handle: Handle) -> Result<bool, Error> {
+        Ok(self.heap.vm(handle)?.stop_requested)
     }
 
     pub(crate) fn detach_vm(&mut self, handle: Handle) -> Result<VmDisposalParts, Error> {
@@ -3378,6 +3730,22 @@ impl<'a> Meter<'a> {
     pub fn release(&mut self, handle: Handle) -> Result<(), Error> {
         if let Some(queue) = &mut self.deferred {
             queue.object(handle)?;
+            return Ok(());
+        }
+        let passive = matches!(
+            self.heap.object(handle)?,
+            Object::BigInt(_)
+                | Object::String(_)
+                | Object::Sequence(_)
+                | Object::Dict(_)
+                | Object::Function(_)
+                | Object::Cell(_)
+                | Object::Schema(_)
+                | Object::Record(_)
+                | Object::Module(_)
+        );
+        if passive && self.disposal_mode == DisposalMode::Deferred {
+            self.heap.request_collection();
             return Ok(());
         }
         if matches!(
@@ -3607,5 +3975,56 @@ impl Meter<'_> {
         line: u32,
     ) -> Option<DebugPosition> {
         self.debug.hit(target, main, active, metadata_path, line)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Kernel;
+
+    #[test]
+    fn growth_receipts_follow_the_committing_route() {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let left = kernel
+            .create_child(root, ResourceLimits::default())
+            .unwrap();
+        let right = kernel
+            .create_child(root, ResourceLimits::default())
+            .unwrap();
+
+        let sequence = kernel
+            .meter(kernel.route(&[left]).unwrap())
+            .allocate_sequence(SequenceKind::List, 3)
+            .unwrap();
+        let mut meter = kernel.meter(kernel.route(&[right]).unwrap());
+        let (elements, receipt) = meter.reserve_sequence_growth(6).unwrap();
+        meter
+            .commit_sequence_replacement(sequence, elements, receipt)
+            .unwrap();
+        assert_eq!(meter.live_heap_bytes(left).unwrap(), 0);
+        assert_eq!(meter.ledger.account(left).unwrap().heap_objects(), 0);
+        assert!(meter.live_heap_bytes(right).unwrap() > 0);
+        assert_eq!(meter.ledger.account(right).unwrap().heap_objects(), 1);
+        drop(meter);
+        kernel.release(right, sequence).unwrap();
+        assert_eq!(kernel.account(left).unwrap().live_heap_bytes(), 0);
+        assert_eq!(kernel.account(right).unwrap().live_heap_bytes(), 0);
+
+        let dict = kernel
+            .meter(kernel.route(&[left]).unwrap())
+            .allocate_dict(2, 2)
+            .unwrap();
+        let mut meter = kernel.meter(kernel.route(&[right]).unwrap());
+        meter.reserve_dict_entries(dict, 8).unwrap();
+        assert_eq!(meter.live_heap_bytes(left).unwrap(), 0);
+        assert_eq!(meter.ledger.account(left).unwrap().heap_objects(), 0);
+        assert!(meter.live_heap_bytes(right).unwrap() > 0);
+        assert_eq!(meter.ledger.account(right).unwrap().heap_objects(), 1);
+        drop(meter);
+        kernel.release(right, dict).unwrap();
+        assert_eq!(kernel.account(left).unwrap().live_heap_bytes(), 0);
+        assert_eq!(kernel.account(right).unwrap().live_heap_bytes(), 0);
     }
 }

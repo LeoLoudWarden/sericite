@@ -165,6 +165,7 @@ pub struct VmObject {
     pub(crate) buffer_output: bool,
     pub(crate) addons: MeteredVec<(Handle, Value)>,
     pub(crate) output_writer: Option<crate::home::OutputWriter>,
+    pub(crate) stop_requested: bool,
 }
 
 impl VmObject {
@@ -480,9 +481,22 @@ pub struct Heap {
     slots: Vec<Slot>,
     free: Vec<usize>,
     pub(crate) observation: ObservationBuffer,
+    collection_requested: bool,
 }
 
 impl Heap {
+    pub(crate) fn request_collection(&mut self) {
+        self.collection_requested = true;
+    }
+
+    pub(crate) fn collection_requested(&self) -> bool {
+        self.collection_requested
+    }
+
+    pub(crate) fn finish_collection_request(&mut self) {
+        self.collection_requested = false;
+    }
+
     pub(crate) fn reserve_slot(&mut self) -> Result<usize, Error> {
         if let Some(index) = self.free.pop() {
             return Ok(index);
@@ -530,6 +544,18 @@ impl Heap {
             .iter()
             .filter(|slot| slot.object.is_some())
             .count()
+    }
+
+    pub(crate) fn detached_workspaces(&self) -> impl Iterator<Item = Handle> + '_ {
+        self.slots.iter().enumerate().filter_map(|(index, slot)| {
+            let object = slot.object.as_ref()?;
+            match &object.object {
+                Object::Vfs(vfs) if vfs.attachment() == WorkspaceAttachment::Detached => {
+                    Some(Handle::new(index, slot.generation))
+                }
+                _ => None,
+            }
+        })
     }
 
     pub fn has_detached_workspaces(&self) -> bool {

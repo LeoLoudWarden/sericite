@@ -352,7 +352,7 @@ impl DeepCompareJob {
                 Ok(Progress::Done(false)) => return Ok(self.finish_false(meter)),
                 Err(error) => {
                     self.current = DeepTask::Scalar(job);
-                    return Err(error);
+                    return Err(error.into());
                 }
             },
             DeepTask::Sequence { left, right, index } => {
@@ -638,8 +638,8 @@ impl DeepCompareJob {
 impl Job for DeepCompareJob {
     type Output = bool;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<bool>, Error> {
-        DeepCompareJob::step(self, meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<bool>> {
+        Ok(DeepCompareJob::step(self, meter)?)
     }
 }
 
@@ -895,8 +895,8 @@ impl Trace for ContainsJob {
 impl Job for ContainsJob {
     type Output = bool;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<bool>, Error> {
-        ContainsJob::step(self, meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<bool>> {
+        Ok(ContainsJob::step(self, meter)?)
     }
 }
 

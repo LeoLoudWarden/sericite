@@ -52,6 +52,14 @@ class DebugApiTests(unittest.TestCase):
         self.assertEqual(snapshot["error"]["frames"][-1]["line"], 1)
         vm.dispose()
 
+    def test_snapshot_distinguishes_shared_dag_nodes_from_cycles(self):
+        vm = SericiteEngine().create_root("a = [1]\nb = [a, a]\nc = []\nc.append(c)\n")
+        vm.run()
+        snapshot = vm.snapshot()
+        self.assertEqual(snapshot["locals"]["b"], [[1], [1]])
+        self.assertEqual(snapshot["locals"]["c"], ["[...]"])
+        vm.dispose()
+
     def test_snapshot_is_an_independent_copy(self):
         vm = SericiteEngine().create_root("x = [1]\nprint(x)\n")
         vm.step()
@@ -185,6 +193,135 @@ class DebugApiTests(unittest.TestCase):
             [{"function": "<module>", "line": 2, "filename": "<sericite>"}],
         )
         vm.dispose()
+
+    def test_nested_foreign_diagnostics_hide_definition_details(self):
+        cases = [
+            (
+                (
+                    "def secret_helper(value):\n"
+                    "    return value / 0\n"
+                    "def entry():\n"
+                    "    return secret_helper(5)\n"
+                ),
+                (
+                    "except zero_division as error:\n"
+                    "    for frame in error.frames:\n"
+                    "        print(frame.function, frame.line)\n"
+                ),
+                ["<module> 3", "entry None", "function None"],
+                "division by zero",
+            ),
+            (
+                (
+                    "class SecretSchema:\n"
+                    "    value: int\n"
+                    "def secret_helper(value) -> SecretSchema:\n"
+                    "    return 'bad'\n"
+                    "def entry():\n"
+                    "    return secret_helper(1)\n"
+                ),
+                (
+                    "except contract_error as error:\n"
+                    "    print(error.message)\n"
+                    "    for frame in error.frames:\n"
+                    "        print(frame.function, frame.line)\n"
+                ),
+                [
+                    "return value of function: expected {value: int}, got str",
+                    "<module> 3",
+                    "entry None",
+                    "function None",
+                ],
+                "SecretSchema",
+            ),
+            (
+                (
+                    "def secret_helper():\n"
+                    "    import secret_module_name\n"
+                    "def entry():\n"
+                    "    secret_helper()\n"
+                ),
+                (
+                    "except import_error as error:\n"
+                    "    print(error.message)\n"
+                    "    for frame in error.frames:\n"
+                    "        print(frame.function, frame.line)\n"
+                ),
+                [
+                    "module import failed",
+                    "<module> 3",
+                    "entry None",
+                    "function None",
+                ],
+                "secret_module_name",
+            ),
+        ]
+        for definitions, handler, expected, hidden in cases:
+            with self.subTest(hidden=hidden):
+                body = "from __addon__ import entry\ntry:\n    entry()\n" + handler
+                root = SericiteEngine().create_root(
+                    definitions
+                    + "\nchild = VM("
+                    + repr(body)
+                    + ", addons={'entry': entry})\n"
+                    + "print(child.run(), end='')"
+                )
+                self.assertEqual(root.run().splitlines(), expected)
+                self.assertNotIn(hidden, root.stdout())
+                self.assertNotIn("secret_helper", root.stdout())
+                root.dispose()
+
+    def test_nested_foreign_host_error_and_observation_snapshot_are_sanitized(self):
+        engine = SericiteEngine()
+        events = []
+        observation = engine.observe(events.append)
+        root = engine.create_root(
+            "def secret_helper():\n"
+            "    return 1 / 0\n"
+            "def entry():\n"
+            "    return secret_helper()\n"
+            "child = VM('from __addon__ import entry\\nentry()', addons={'entry': entry})\n"
+            "child.run()\n"
+        )
+        with self.assertRaises(SericiteError) as caught:
+            root.run()
+        self.assertNotIn("secret_helper", repr(caught.exception.frames))
+        child_id = next(
+            event.vm_id
+            for event in events
+            if event.kind == "vm.created" and event.vm_id != 0
+        )
+        snapshot = observation.snapshot(child_id)
+        frames = snapshot["error"]["frames"]
+        self.assertEqual(frames[-1]["function"], "function")
+        self.assertIsNone(frames[-1]["line"])
+        self.assertIsNone(frames[-1]["filename"])
+        self.assertNotIn("secret_helper", repr(frames))
+        observation.close()
+        root.dispose()
+
+    def test_foreign_call_back_to_session_function_restores_local_frames(self):
+        body = (
+            "from __addon__ import entry\n"
+            "def local_helper():\n"
+            "    return 1 / 0\n"
+            "try:\n"
+            "    entry(local_helper)\n"
+            "except zero_division as error:\n"
+            "    for frame in error.frames:\n"
+            "        print(frame.function, frame.line)\n"
+        )
+        root = SericiteEngine().create_root(
+            "def entry(callback):\n"
+            "    return callback()\n"
+            "child = VM(" + repr(body) + ", addons={'entry': entry})\n"
+            "print(child.run(), end='')"
+        )
+        self.assertEqual(
+            root.run().splitlines(),
+            ["<module> 5", "entry None", "local_helper 3"],
+        )
+        root.dispose()
 
     def test_own_resource_exhaustion_degrades_to_empty_frames(self):
         vm = SericiteEngine(SericiteLimits(max_work=1)).create_root(

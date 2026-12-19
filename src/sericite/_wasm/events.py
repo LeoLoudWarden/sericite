@@ -5,7 +5,7 @@ from typing import Any
 
 from .._limits import SericiteLimits
 
-MAGIC = b"SCE1"
+MAGIC = b"SCE2"
 KINDS = {1: "vm.created", 2: "vm.state_changed", 3: "vm.output", 4: "vm.disposed"}
 LIMIT_NAMES = (
     "max_live_heap_bytes",
@@ -83,6 +83,7 @@ def read_event(reader: Reader) -> dict[str, Any]:
     kind = reader.u8()
     event = {
         "kind": KINDS[kind],
+        "sequence": reader.u64(),
         "account_id": reader.u64(),
         "parent_id": reader.optional_u64(),
         "depth": reader.u32(),

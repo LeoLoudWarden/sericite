@@ -57,7 +57,7 @@ fn deep_vm_tree_charges_every_disposed_object_and_finishes_cleanly() {
     };
     assert!(report.reclaimed() >= depth);
     assert!(report.work() >= report.reclaimed() as u64);
-    let events = kernel.take_events();
+    let events = kernel.take_events().unwrap();
     let disposed: Vec<_> = events
         .iter()
         .filter_map(|event| match &event.data {

@@ -524,7 +524,7 @@ impl DictAccessJob {
                 }
                 Err(error) => {
                     self.phase = AccessPhase::Compare { slot, job };
-                    return Err(error);
+                    return Err(error.into());
                 }
             },
             AccessPhase::InitializeMigration => {
@@ -712,8 +712,8 @@ impl DictAccessJob {
 impl Job for DictAccessJob {
     type Output = Value;
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
-        DictAccessJob::step(self, meter)
+    fn step(&mut self, meter: &mut Meter<'_>) -> crate::error::CoreResult<Progress<Value>> {
+        Ok(DictAccessJob::step(self, meter)?)
     }
 }
 

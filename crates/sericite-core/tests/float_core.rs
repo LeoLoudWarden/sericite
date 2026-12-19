@@ -198,7 +198,10 @@ fn special_float_text_is_owned_and_normalized() {
                 Err(error) => break error,
             }
         };
-        assert_eq!(error.kind, sericite_core::error::ErrorKind::ConversionError);
+        assert_eq!(
+            error.kind(),
+            sericite_core::error::ErrorKind::ConversionError
+        );
         job.abort(&mut meter).unwrap();
         assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
     }

@@ -982,6 +982,9 @@ impl Kernel {
     }
 
     pub fn should_collect(&self) -> bool {
+        if self.heap.collection_requested() {
+            return true;
+        }
         let Some(threshold) = self.collection_policy.min_allocation_bytes else {
             return false;
         };
@@ -1009,6 +1012,7 @@ impl Kernel {
             match job.step(self)? {
                 Progress::Continue => {}
                 Progress::Done(report) => {
+                    self.heap.finish_collection_request();
                     self.ledger.process_pending_retirements();
                     return Ok(report);
                 }

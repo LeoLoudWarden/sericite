@@ -25,6 +25,17 @@ jobs:
       - run: uv run --locked python conformance/run_conformance.py
       - run: uv run --locked python -m unittest discover -s conformance -p 'test_*.py'
 
+  cli-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: python scripts/build_wasm.py
+      - run: uv run --locked python -m unittest discover -s tests/python -p 'test_cli.py'
+
   package:
     runs-on: ubuntu-latest
     strategy:
