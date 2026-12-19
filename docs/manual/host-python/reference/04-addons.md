@@ -45,8 +45,9 @@ Arguments and return values are deep-copied in both directions. Only the followi
 - Nested containers are copied item by item; the script and the host do not share mutable containers.
 - records/schemas, modules, VM/VFS handles, functions, and other objects cannot cross the host boundary.
 - To hand a record to the host, first `unwrap()` it to a dict inside the script.
-
-Return values are also subject to the current VM's string-character count, integer bit width, list/tuple size, and dict size. Every SCV1 message is limited to 64 nesting levels and 100,000 nodes; a HostCall's args and kwargs share one node budget. The copying work for arguments and return values is charged to the engine by node, and returned structures are also subject to the memory quota.
+- Host return values enter the VM that initiated the HostCall, so they are subject to that VM's limits on string characters, integer bits, list/tuple size, and dict size.
+- Each SCV1 message is limited to 64 nesting levels and 100,000 nodes. A HostCall's `args` and `kwargs` share this node budget.
+- Argument and return-value copying is charged to the engine per node. Returned structures are also subject to the memory quota.
 
 Violating the data or copy contract uses the catchable `addon_error`.
 

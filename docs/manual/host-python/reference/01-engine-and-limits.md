@@ -191,7 +191,9 @@ Every compilation uses an independent local compilation session. Root compilatio
 | `max_compile_work` | 10,000,000 | Local work of this compilation |
 | `max_compile_heap_bytes` | 67,108,864 | Current temporary heap and retained artifacts during compilation |
 | `max_source_octets` | 4,194,304 | UTF-8 source size of one source unit |
-| `max_syntax_nesting` | 64 | Maximum height of lexical delimiters and the complete syntax tree. Expression leaves count as one level; operators, calls, attribute/index postfix chains, conditional expressions, nested statement blocks, and f-strings share this limit |
+| `max_syntax_nesting` | 64 | Height of lexical delimiters and the complete syntax tree |
 | `max_emitted_instructions` | 100,000 | Total logical instructions emitted by the whole compilation session |
+
+`max_syntax_nesting` expression leaves count as one level. Operators, calls, attribute/index access, conditional expressions, nested statement blocks, and f-strings all contribute to syntax-tree height.
 
 `CompileLimits` is likewise an immutable dataclass; field validation rejects `bool`, negative values, over-width integers, and other types, and invalid values make Python raise `TypeError`.

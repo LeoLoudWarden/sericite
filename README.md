@@ -13,7 +13,7 @@ Its syntax is a Python subset, but source is compiled by Sericite's own Rust com
 
 ## Status
 
-Pre-1.0 prototype; the current version is 0.24.0. The engine core is written in Rust and compiled to WASM, loaded by the Python host through `wasmtime`; Python ≥ 3.12 is required. APIs and semantics may change before 1.0.
+Pre-1.0 prototype. The engine core is written in Rust and compiled to WASM, loaded by the Python host through `wasmtime`; Python ≥ 3.12 is required. APIs and semantics may change before 1.0.
 
 > **Security note.** Sericite is designed for isolation and has undergone multiple rounds of internal security review and regression testing; it has not commissioned a formal external security audit by an independent security team. The engine runs through WASM/Wasmtime in the same process as the Python host; do not rely on it as the *only* boundary when executing adversarial code. See the [security model](https://github.com/LeoLoudWarden/sericite/blob/main/docs/security.md) for exactly what is and is not guaranteed.
 
