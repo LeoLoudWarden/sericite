@@ -54,6 +54,7 @@ pub(crate) struct EmbeddedContext {
     source: String,
     tokens: Vec<Token>,
     position: usize,
+    origin: OriginMap,
 }
 
 pub(crate) struct Parser<'source, 'tokens, 'session, 'meter> {
@@ -106,11 +107,29 @@ impl Parser<'_, '_, '_, '_> {
         token.kind == TokenKind::Name && self.text(token) == keyword
     }
 
+    fn token_origin(&self, token: Token) -> OriginMap {
+        if let Some(context) = self.embedded.last() {
+            context.origin.slice(token.start)
+        } else {
+            OriginMap::new(token.start)
+        }
+    }
+
+    pub(crate) fn origin_line(&self, origin: OriginMap) -> u32 {
+        let start = origin.offset(0);
+        let lines = self.source.as_bytes()[..start]
+            .iter()
+            .filter(|&&byte| byte == b'\n')
+            .count();
+        u32::try_from(lines + 1).unwrap_or(u32::MAX)
+    }
+
     fn advance(&mut self) {
         if let Some(context) = self.embedded.last_mut() {
             context.position += 1;
             let token = context.tokens[context.position];
-            self.session.note_error_position(token.line, token.start);
+            let offset = context.origin.offset(token.start);
+            self.session.note_error_position(token.line, offset);
         } else {
             self.position += 1;
             let token = self.token();

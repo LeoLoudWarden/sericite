@@ -445,13 +445,15 @@ impl Parser<'_, '_, '_, '_> {
         tasks: &mut Vec<ExpressionTask>,
         raw: RawExpression,
     ) -> Result<(), Error> {
-        let tokens = lex_region(&raw.source, self.session, raw.line, false)?;
+        let line = self.origin_line(raw.origin);
+        let tokens = lex_region(&raw.source, self.session, line, false, raw.origin)?;
         self.session.push_temporary(
             &mut self.embedded,
             EmbeddedContext {
                 source: raw.source,
                 tokens,
                 position: 0,
+                origin: raw.origin,
             },
         )?;
         self.task(tasks, ExpressionTask::EmbeddedEnd)?;
@@ -497,10 +499,14 @@ impl Parser<'_, '_, '_, '_> {
                     match token.kind {
                         TokenKind::FString => {
                             let source = self.text(token).to_owned();
+                            let origin = self.token_origin(token);
                             self.advance();
+                            self.session
+                                .note_error_position(token.line, origin.offset(0));
                             self.allocate_node(token.end - token.start)?;
                             self.enter_delimiter()?;
-                            let mut raw_parts = fstring::parse_parts(&source, self.session)?;
+                            let mut raw_parts =
+                                fstring::parse_parts(&source, origin, self.session)?;
                             raw_parts.reverse();
                             self.session.push_temporary(
                                 &mut fstrings,
@@ -1246,7 +1252,9 @@ impl Parser<'_, '_, '_, '_> {
                         }
                         RawPart::Expression(raw) => {
                             self.allocate_node(raw.source.len())?;
-                            let metadata = fstring::parse_metadata(&raw.source, self.session)?;
+                            let line = self.origin_line(raw.origin);
+                            self.session.note_error_position(line, raw.origin.offset(0));
+                            let metadata = fstring::parse_metadata(&raw, self.session)?;
                             let frame = fstrings
                                 .last_mut()
                                 .ok_or_else(|| Error::internal("f-string frame is missing"))?;
@@ -1260,8 +1268,8 @@ impl Parser<'_, '_, '_, '_> {
                             self.push_embedded(
                                 &mut tasks,
                                 RawExpression {
-                                    source: metadata.source,
-                                    line: raw.line,
+                                    source: metadata.source.text,
+                                    origin: metadata.source.origin,
                                 },
                             )?;
                         }

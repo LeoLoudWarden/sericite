@@ -425,7 +425,7 @@ fn push_scanned_token(
 }
 
 pub(super) fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Error> {
-    lex_region(source, session, 1, true)
+    lex_region(source, session, 1, true, OriginMap::root())
 }
 
 pub(super) fn lex_region(
@@ -433,13 +433,28 @@ pub(super) fn lex_region(
     session: &mut CompileSession<'_>,
     initial_line: u32,
     line_start: bool,
+    origin: OriginMap,
 ) -> Result<Vec<Token>, Error> {
-    lex_region_mode(source, session, initial_line, line_start, LexMode::Strict)
-        .map(LexOutput::parser_tokens)
+    lex_region_mode(
+        source,
+        session,
+        initial_line,
+        line_start,
+        LexMode::Strict,
+        origin,
+    )
+    .map(LexOutput::parser_tokens)
 }
 
 pub fn lex_analysis(source: &str, session: &mut CompileSession<'_>) -> Result<LexOutput, Error> {
-    lex_region_mode(source, session, 1, true, LexMode::Analysis)
+    lex_region_mode(
+        source,
+        session,
+        1,
+        true,
+        LexMode::Analysis,
+        OriginMap::root(),
+    )
 }
 
 fn lex_region_mode(
@@ -448,6 +463,7 @@ fn lex_region_mode(
     initial_line: u32,
     mut line_start: bool,
     mode: LexMode,
+    origin: OriginMap,
 ) -> Result<LexOutput, Error> {
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
@@ -457,7 +473,7 @@ fn lex_region_mode(
     let mut indents = vec![0];
     let mut delimiter_depth = 0_usize;
     while position < bytes.len() {
-        session.note_error_position(line, position);
+        session.note_error_position(line, origin.offset(position));
         if line_start {
             let line_offset = position;
             while matches!(bytes.get(position), Some(b' ' | b'\t')) {

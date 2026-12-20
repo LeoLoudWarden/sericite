@@ -18,7 +18,7 @@ use crate::accounting::{
 use crate::decimal::DecimalParseJob;
 use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::float_parse::FloatParseJob;
-use crate::fstring::{self, Conversion, RawExpression, RawPart};
+use crate::fstring::{self, Conversion, OriginMap, RawExpression, RawPart};
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallArgumentKind,
