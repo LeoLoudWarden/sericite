@@ -32,7 +32,7 @@ uv run --locked python benchmarks/debugging.py
 
 - `instruction.py`、`workloads.py` 和 `debugging.py` 在计时前完成 root 创建与编译，只测指定的驱动过程。
 - `compile.py` 测量 `create_root()`，不执行源码；引擎构造、视图读取和销毁在计时之外。
-- `vm_creation.py` 的 `host_create` 测量共享已编译 WASM Module 后的引擎与 `create_root()` 创建，`host_create_run` 还包括 `run()`。当前每个引擎只有一个 root，因此每个 root 使用独立引擎和 Store；视图读取与批量销毁在计时之外。每个进程的首次 Module 编译只发生一次，且被预热排除；测量新进程冷启动时应单独计时。
+- `vm_creation.py` 的 `host_cold_create*` 为每个 root 独立编译且不使用缓存，`host_create*` 使用正常的共享 Module；带 `_run` 的项目还包括 `run()`。视图读取与批量销毁不计时。
 - 脚本侧 VM 基准在计时前编译父脚本，计时包含父循环以及子 VM 的指定操作。`work_total` 等总量包含父级和子级，不与宿主路径的 `_per_vm` 计数混淆。
 - 调试基准的每次单步调用都包含安全快照；它测量一个简单整数局部变量，不代表大型或深层值的快照成本。
 - 所有基准的视图读取和显式销毁均不计入报告的运行或创建时间。

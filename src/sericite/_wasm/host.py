@@ -73,12 +73,15 @@ class WasmModule:
     _shared: ClassVar[WasmModule | None] = None
     _shared_lock = Lock()
 
-    def __init__(self) -> None:
-        try:
-            config = Config()
-            config.cache = True
-            self.engine = Engine(config)
-        except WasmtimeError:
+    def __init__(self, *, cache: bool = True) -> None:
+        if cache:
+            try:
+                config = Config()
+                config.cache = True
+                self.engine = Engine(config)
+            except WasmtimeError:
+                self.engine = Engine()
+        else:
             self.engine = Engine()
         self.module = Module.from_file(self.engine, str(WASM))
 

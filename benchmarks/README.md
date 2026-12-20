@@ -32,7 +32,7 @@ The shared `_support.py` helper handles warmups, repeated samples, and medians. 
 
 - `instruction.py`, `workloads.py`, and `debugging.py` create and compile the root before timing, so only the selected driving operation is measured.
 - `compile.py` measures `create_root()` without executing the source. Engine construction, view reads, and disposal are outside the timed interval.
-- `host_create` in `vm_creation.py` measures engine and `create_root()` creation while sharing the already-compiled WASM Module; `host_create_run` also includes `run()`. Each root currently requires its own SericiteEngine, with a separate Wasmtime Store per root. View reads and batch disposal are outside the timed interval. The first Module compilation in each process happens once and is excluded by warmup; time new-process cold starts separately.
+- In `vm_creation.py`, `host_cold_create*` compiles each root independently without caching, while `host_create*` uses the normal shared Module. Names ending in `_run` also include `run()`. View reads and batch disposal are excluded.
 - Scripted VM benchmarks compile the parent before timing. The timed interval includes the parent loop and the selected child operations. Totals such as `work_total` include both parent and children and are distinct from the host paths' `_per_vm` counters.
 - Every stepping call in the debugging benchmark includes a safe snapshot. The workload has one simple integer local; it does not represent snapshot costs for large or deeply nested values.
 - View reads and explicit disposal are excluded from reported execution and creation times in every benchmark.
