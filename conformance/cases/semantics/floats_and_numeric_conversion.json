@@ -32,6 +32,11 @@
       "expected": {"state": "done", "stdout": "-0.0\n1e-05\n1e+16\n1000000000000000.0\n5e-324\n1.7976931348623157e+308\n0.1\n"}
     },
     {
+      "name": "float_shortest_rendering_handles_first_digit_carry",
+      "source": "print(1e-6)\nprint(1e-7)\nprint(1e-11)\nprint(1e-24)\nprint(-1e-6)\n",
+      "expected": {"state": "done", "stdout": "1e-06\n1e-07\n1e-11\n1e-24\n-1e-06\n"}
+    },
+    {
       "name": "float_zero_negative_power_is_zero_division",
       "source": "print(0.0 ** -1)\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "zero_division"}
