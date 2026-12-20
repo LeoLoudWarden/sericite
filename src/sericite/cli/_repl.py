@@ -23,13 +23,20 @@ def _repl(root: VMHandle, startup_source: _CombinedSource) -> int:
             continue
         buffer.append(line.rstrip("\r\n"))
         source_text = "\n".join(buffer)
-        if not is_complete(source_text):
+        source = _CombinedSource([("<stdin>", source_text)])
+        try:
+            complete = is_complete(source_text)
+            if complete:
+                delivery, line_offset = expression_delivery(source_text)
+        except SericiteError as exc:
+            buffer.clear()
+            _write_stderr(_format_error(exc, source) + "\n")
+            continue
+        if not complete:
             continue
         buffer.clear()
         if not source_text.strip():
             continue
-        delivery, line_offset = expression_delivery(source_text)
-        source = _CombinedSource([("<stdin>", source_text)])
         try:
             root.exec(delivery)
         except SericiteError as exc:

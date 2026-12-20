@@ -1,19 +1,11 @@
 from __future__ import annotations
 
-import io
-import token
-import tokenize
 from collections.abc import Iterator
+from dataclasses import dataclass
 
-_IGNORED = {
-    token.ENCODING,
-    token.ENDMARKER,
-    token.INDENT,
-    token.DEDENT,
-    token.NEWLINE,
-    token.NL,
-    token.COMMENT,
-}
+from .._wasm.analysis import Analysis, AnalysisToken
+from .._wasm.host import WasmHost
+
 _COMPOUND = {
     "if",
     "elif",
@@ -43,32 +35,47 @@ _ASSIGNMENT = {
     ">>=",
     "<<=",
 }
+_LOGICAL_TRIVIA = {"whitespace", "comment", "physical_newline"}
 
 
-def _logical_lines(source: str) -> list[list[tokenize.TokenInfo]]:
-    lines: list[list[tokenize.TokenInfo]] = []
-    current: list[tokenize.TokenInfo] = []
-    try:
-        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-        for item in tokens:
-            if item.type == token.NEWLINE:
-                if current:
-                    lines.append(current)
-                    current = []
-                continue
-            if item.type in _IGNORED:
-                continue
-            current.append(item)
-    except (tokenize.TokenError, IndentationError, SyntaxError):
+@dataclass(frozen=True)
+class SyntaxToken:
+    type: str
+    string: str
+
+
+def _text(encoded: bytes, token: AnalysisToken) -> str:
+    return encoded[token.start : token.end].decode("utf-8")
+
+
+def _logical_lines(source: str) -> list[list[SyntaxToken]]:
+    analysis = WasmHost().analyze(source)
+    if any(
+        item.kind in {"token_error", "indent_error"} for item in analysis.diagnostics
+    ):
         return []
+    encoded = source.encode("utf-8")
+    lines = []
+    current = []
+    for token in analysis.tokens:
+        if token.synthetic:
+            continue
+        if token.kind == "newline":
+            if current:
+                lines.append(current)
+                current = []
+            continue
+        if token.kind in _LOGICAL_TRIVIA:
+            continue
+        current.append(SyntaxToken(token.kind, _text(encoded, token)))
     if current:
         lines.append(current)
     return lines
 
 
-def _dotted(items: list[tokenize.TokenInfo], position: int) -> tuple[str, int]:
+def _dotted(items: list[SyntaxToken], position: int) -> tuple[str, int]:
     parts = []
-    while position < len(items) and items[position].type == token.NAME:
+    while position < len(items) and items[position].type == "name":
         parts.append(items[position].string)
         position += 1
         if position >= len(items) or items[position].string != ".":
@@ -78,7 +85,7 @@ def _dotted(items: list[tokenize.TokenInfo], position: int) -> tuple[str, int]:
 
 
 def _scan_import(
-    items: list[tokenize.TokenInfo], position: int
+    items: list[SyntaxToken], position: int
 ) -> Iterator[tuple[str, int, bool, list[str]]]:
     position += 1
     while position < len(items):
@@ -93,7 +100,7 @@ def _scan_import(
 
 
 def _scan_from(
-    items: list[tokenize.TokenInfo], position: int
+    items: list[SyntaxToken], position: int
 ) -> tuple[str, int, bool, list[str]] | None:
     position += 1
     level = 0
@@ -111,7 +118,7 @@ def _scan_from(
         if items[position].string in {"(", ")"}:
             position += 1
             continue
-        if items[position].type != token.NAME:
+        if items[position].type != "name":
             break
         aliases.append(items[position].string)
         position += 1
@@ -126,7 +133,7 @@ def _scan_from(
 def static_imports(source: str) -> Iterator[tuple[str, int, bool, list[str]]]:
     for items in _logical_lines(source):
         for position, item in enumerate(items):
-            if item.type != token.NAME or item.string not in {"import", "from"}:
+            if item.type != "name" or item.string not in {"import", "from"}:
                 continue
             if position and items[position - 1].string not in {":", ";"}:
                 continue
@@ -168,29 +175,26 @@ def expression_delivery(source: str) -> tuple[str, int]:
     return f"_ = ({source})\nif _ != None:\n    print(repr(_))", 0
 
 
+def _significant(analysis: Analysis, encoded: bytes) -> list[SyntaxToken]:
+    return [
+        SyntaxToken(token.kind, _text(encoded, token))
+        for token in analysis.tokens
+        if not token.synthetic and token.kind not in _LOGICAL_TRIVIA | {"newline"}
+    ]
+
+
 def is_complete(source: str) -> bool:
     stripped = source.rstrip()
     if not stripped:
         return True
     if stripped.endswith("\\"):
         return False
-    try:
-        tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
-    except tokenize.TokenError:
+    analysis = WasmHost().analyze(source)
+    if any(item.kind == "token_error" for item in analysis.diagnostics):
         return False
-    except (IndentationError, SyntaxError):
-        return True
-    depth = 0
-    significant = []
-    for item in tokens:
-        if item.type not in _IGNORED:
-            significant.append(item)
-        if item.string in {"(", "[", "{"}:
-            depth += 1
-        elif item.string in {")", "]", "}"}:
-            depth = max(0, depth - 1)
-    if depth or stripped.endswith(":"):
+    if analysis.delimiter_depth or stripped.endswith(":"):
         return False
+    significant = _significant(analysis, source.encode("utf-8"))
     if significant and significant[0].string in _COMPOUND and "\n" in source:
         return source.endswith("\n")
     return True
