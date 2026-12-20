@@ -440,6 +440,8 @@ impl PrimitiveContext for CompileSession<'_> {
 
 mod lexer;
 use lexer::*;
+#[doc(hidden)]
+pub use lexer::{LexDiagnostic, LexDiagnosticKind, LexOutput, Token, TokenKind, lex_analysis};
 
 mod syntax;
 pub(crate) use syntax::*;
