@@ -277,7 +277,7 @@ fn exception_records_are_snapshots_not_mutable_internal_errors() {
 #[test]
 fn nested_compile_and_dynamic_contract_diagnostics_remain_catchable() {
     let stdout = execute(
-        "try:\n    VM('a = = 1')\nexcept syntax_error as error:\n    print(error.kind)\nclass Payload:\n    value: int\ndef invalid() -> Payload:\n    return 1\ntry:\n    invalid()\nexcept contract_error as error:\n    print(error.message)\n",
+        "try:\n    VM('a = = 1')\nexcept syntax_error as error:\n    print(error.kind)\nschema Payload:\n    value: int\ndef invalid() -> Payload:\n    return 1\ntry:\n    invalid()\nexcept contract_error as error:\n    print(error.message)\n",
     )
     .unwrap();
     assert!(
@@ -341,7 +341,7 @@ fn disposing_during_capture_unwind_record_and_finally_releases_everything() {
 #[test]
 fn child_contract_labels_are_sanitized_but_raise_messages_survive() {
     let stdout = execute(
-        "sub = VM(\"class Secret:\\n    value: int\\nSecret('bad')\")\ntry:\n    sub.run()\nexcept contract_error as error:\n    print(error.message)\nother = VM(\"raise 'public message'\")\ntry:\n    other.run()\nexcept raise_error as error:\n    print(error.message)\n",
+        "sub = VM(\"schema Secret:\\n    value: int\\nSecret('bad')\")\ntry:\n    sub.run()\nexcept contract_error as error:\n    print(error.message)\nother = VM(\"raise 'public message'\")\ntry:\n    other.run()\nexcept raise_error as error:\n    print(error.message)\n",
     )
     .unwrap();
     assert_eq!(stdout, "contract requirement failed\npublic message\n");

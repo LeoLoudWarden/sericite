@@ -319,7 +319,7 @@ impl Parser<'_, '_, '_, '_> {
         self.parse_def(decorators)
     }
 
-    fn parse_class(&mut self) -> Result<StatementKind, Error> {
+    fn parse_schema(&mut self) -> Result<StatementKind, Error> {
         self.advance();
         self.allocate_node(0)?;
         let name = self.token();
@@ -559,7 +559,7 @@ impl Parser<'_, '_, '_, '_> {
         if simple_only
             && (self.token().kind == TokenKind::At
                 || self.keyword("def")
-                || self.keyword("class")
+                || self.keyword("schema")
                 || self.keyword("if")
                 || self.keyword("while")
                 || self.keyword("for")
@@ -806,8 +806,13 @@ impl Parser<'_, '_, '_, '_> {
         if self.keyword("def") {
             return self.parse_def(Vec::new());
         }
+        if self.keyword("schema") {
+            return self.parse_schema();
+        }
         if self.keyword("class") {
-            return self.parse_class();
+            return Err(Error::syntax(
+                "class declarations have been renamed; use 'schema' instead",
+            ));
         }
         if self.keyword("pass") {
             self.advance();

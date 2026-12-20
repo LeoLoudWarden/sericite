@@ -177,6 +177,7 @@ impl Parser<'_, '_, '_, '_> {
                     | "global"
                     | "nonlocal"
                     | "class"
+                    | "schema"
                     | "pass"
                     | "try"
                     | "except"

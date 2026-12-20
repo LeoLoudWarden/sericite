@@ -312,7 +312,7 @@ class DebugApiTests(unittest.TestCase):
             ),
             (
                 (
-                    "class SecretSchema:\n"
+                    "schema SecretSchema:\n"
                     "    value: int\n"
                     "def secret_helper(value) -> SecretSchema:\n"
                     "    return 'bad'\n"
