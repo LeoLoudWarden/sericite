@@ -119,3 +119,26 @@ fn pending_progress_type_stays_distinct_from_done() {
     assert_eq!(session.step().unwrap(), Progress::Continue);
     assert!(!session.view().unwrap().done);
 }
+
+#[test]
+fn host_exec_host_call_can_resume_without_completion_value_leaks() {
+    let mut session = HostSession::new(
+        "",
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.install_host_addon("double", 7).unwrap();
+    let view = session
+        .exec("from __addon__ import double\nprint('before')\nresult = double(21)\nprint(result)\n")
+        .unwrap();
+    assert_eq!(view.stdout, b"before\n");
+    let call = view.host_call.unwrap();
+    session
+        .complete_host_call(call.call_id, &response_bigint(42))
+        .unwrap();
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, b"before\n42\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}

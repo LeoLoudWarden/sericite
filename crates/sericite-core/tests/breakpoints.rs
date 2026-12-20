@@ -92,7 +92,7 @@ fn host_exec_keeps_one_stable_debug_target_across_deliveries() {
     assert!(view.paused);
     assert!(session.exec("invalid = (").is_err());
     assert_eq!(session.breakpoints().unwrap().len(), 1);
-    session.dispose().unwrap();
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
 
 #[test]

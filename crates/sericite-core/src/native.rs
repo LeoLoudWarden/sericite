@@ -782,7 +782,8 @@ pub(crate) fn exec_host_vm(
             }
             match progress {
                 Ok(Progress::Continue) => {}
-                Ok(Progress::Done(_)) => {
+                Ok(Progress::Done(value)) => {
+                    meter.release_value(value)?;
                     let (vm, _) = meter.heap.vm_with_receipt_mut(target)?;
                     let program = vm
                         .program
