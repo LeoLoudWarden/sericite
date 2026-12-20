@@ -10,7 +10,7 @@
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TokenKind {
+pub enum TokenKind {
     Name,
     Integer,
     Float,
@@ -53,14 +53,66 @@ pub(crate) enum TokenKind {
     Indent,
     Dedent,
     End,
+    Whitespace,
+    Comment,
+    PhysicalNewline,
+    Error,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Token {
-    pub(super) kind: TokenKind,
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) line: u32,
+impl TokenKind {
+    pub fn is_parser(self) -> bool {
+        !matches!(
+            self,
+            Self::Whitespace | Self::Comment | Self::PhysicalNewline | Self::Error
+        )
+    }
+
+    pub fn is_synthetic(self) -> bool {
+        matches!(self, Self::Indent | Self::Dedent | Self::End)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub start: usize,
+    pub end: usize,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LexMode {
+    Strict,
+    Analysis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LexDiagnosticKind {
+    TokenError,
+    IndentError,
+    ErrorToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LexDiagnostic {
+    pub kind: LexDiagnosticKind,
+    pub start: usize,
+    pub end: usize,
+    pub line: u32,
+}
+
+#[derive(Debug)]
+pub struct LexOutput {
+    pub tokens: Vec<Token>,
+    pub diagnostics: Vec<LexDiagnostic>,
+    pub delimiter_depth: usize,
+}
+
+impl LexOutput {
+    fn parser_tokens(mut self) -> Vec<Token> {
+        self.tokens.retain(|token| token.kind.is_parser());
+        self.tokens
+    }
 }
 
 pub(super) fn push_token(
@@ -232,6 +284,95 @@ pub(super) fn scan_string(
     Err(Error::syntax("unterminated string literal"))
 }
 
+fn push_trivia(
+    tokens: &mut Vec<Token>,
+    token: Token,
+    mode: LexMode,
+    session: &mut CompileSession<'_>,
+) -> Result<(), Error> {
+    if mode == LexMode::Analysis && token.start < token.end {
+        push_token(tokens, token, session)?;
+    }
+    Ok(())
+}
+
+fn record_diagnostic(
+    diagnostics: &mut Vec<LexDiagnostic>,
+    kind: LexDiagnosticKind,
+    start: usize,
+    end: usize,
+    line: u32,
+    session: &mut CompileSession<'_>,
+) -> Result<(), Error> {
+    session.push_temporary(
+        diagnostics,
+        LexDiagnostic {
+            kind,
+            start,
+            end,
+            line,
+        },
+    )
+}
+
+struct ScannedToken {
+    start: usize,
+    line: u32,
+    kind: TokenKind,
+    result: Result<(), Error>,
+}
+
+fn push_scanned_token(
+    tokens: &mut Vec<Token>,
+    diagnostics: &mut Vec<LexDiagnostic>,
+    bytes: &[u8],
+    position: &mut usize,
+    scanned: ScannedToken,
+    mode: LexMode,
+    session: &mut CompileSession<'_>,
+) -> Result<(), Error> {
+    match scanned.result {
+        Ok(()) => push_token(
+            tokens,
+            Token {
+                line: scanned.line,
+                kind: scanned.kind,
+                start: scanned.start,
+                end: *position,
+            },
+            session,
+        ),
+        Err(error) if mode == LexMode::Strict || error.kind != ErrorKind::SyntaxError => Err(error),
+        Err(_) => {
+            if *position == scanned.start {
+                let width = decode_codepoint(bytes, *position)
+                    .map(|(_, width)| width)
+                    .unwrap_or(1);
+                session.work(width as u64)?;
+                *position += width;
+            }
+            record_diagnostic(
+                diagnostics,
+                LexDiagnosticKind::TokenError,
+                scanned.start,
+                *position,
+                scanned.line,
+                session,
+            )?;
+            push_token(
+                tokens,
+                Token {
+                    line: scanned.line,
+                    kind: TokenKind::Error,
+                    start: scanned.start,
+                    end: *position,
+                },
+                session,
+            )
+        }
+    }
+}
+
 pub(super) fn lex(source: &str, session: &mut CompileSession<'_>) -> Result<Vec<Token>, Error> {
     lex_region(source, session, 1, true)
 }
@@ -240,10 +381,26 @@ pub(super) fn lex_region(
     source: &str,
     session: &mut CompileSession<'_>,
     initial_line: u32,
-    mut line_start: bool,
+    line_start: bool,
 ) -> Result<Vec<Token>, Error> {
+    lex_region_mode(source, session, initial_line, line_start, LexMode::Strict)
+        .map(LexOutput::parser_tokens)
+}
+
+pub fn lex_analysis(source: &str, session: &mut CompileSession<'_>) -> Result<LexOutput, Error> {
+    lex_region_mode(source, session, 1, true, LexMode::Analysis)
+}
+
+fn lex_region_mode(
+    source: &str,
+    session: &mut CompileSession<'_>,
+    initial_line: u32,
+    mut line_start: bool,
+    mode: LexMode,
+) -> Result<LexOutput, Error> {
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
+    let mut diagnostics = Vec::new();
     let mut position = 0;
     let mut line: u32 = initial_line;
     let mut indents = vec![0];
@@ -252,15 +409,36 @@ pub(super) fn lex_region(
         session.note_error_position(line, position);
         if line_start {
             let line_offset = position;
-            while bytes.get(position) == Some(&b' ') {
+            while matches!(bytes.get(position), Some(b' ' | b'\t')) {
+                if bytes[position] == b'\t' && delimiter_depth == 0 {
+                    if mode == LexMode::Strict {
+                        return Err(Error::syntax("tabs cannot indent a block"));
+                    }
+                    record_diagnostic(
+                        &mut diagnostics,
+                        LexDiagnosticKind::IndentError,
+                        position,
+                        position + 1,
+                        line,
+                        session,
+                    )?;
+                }
                 session.work(1)?;
                 position += 1;
             }
             let indentation = position - line_offset;
+            push_trivia(
+                &mut tokens,
+                Token {
+                    line,
+                    kind: TokenKind::Whitespace,
+                    start: line_offset,
+                    end: position,
+                },
+                mode,
+                session,
+            )?;
             match bytes.get(position) {
-                Some(b'\t') if delimiter_depth == 0 => {
-                    return Err(Error::syntax("tabs cannot indent a block"));
-                }
                 Some(b'\n' | b'\r' | b'#') | None => {
                     line_start = false;
                 }
@@ -306,7 +484,19 @@ pub(super) fn lex_region(
                                     .last()
                                     .ok_or_else(|| Error::internal("indentation stack is empty"))?
                             {
-                                return Err(Error::syntax("inconsistent indentation"));
+                                if mode == LexMode::Strict {
+                                    return Err(Error::syntax("inconsistent indentation"));
+                                }
+                                record_diagnostic(
+                                    &mut diagnostics,
+                                    LexDiagnosticKind::IndentError,
+                                    line_offset,
+                                    position,
+                                    line,
+                                    session,
+                                )?;
+                                session.allocate_temporary(4)?;
+                                indents.push(indentation);
                             }
                         }
                     }
@@ -319,14 +509,38 @@ pub(super) fn lex_region(
         let start = position;
         match bytes[position] {
             b' ' | b'\t' | b'\r' => {
-                session.work(1)?;
-                position += 1;
+                while matches!(bytes.get(position), Some(b' ' | b'\t' | b'\r')) {
+                    session.work(1)?;
+                    position += 1;
+                }
+                push_trivia(
+                    &mut tokens,
+                    Token {
+                        line,
+                        kind: TokenKind::Whitespace,
+                        start,
+                        end: position,
+                    },
+                    mode,
+                    session,
+                )?;
             }
             b'#' => {
                 while position < bytes.len() && bytes[position] != b'\n' {
                     session.work(1)?;
                     position += 1;
                 }
+                push_trivia(
+                    &mut tokens,
+                    Token {
+                        line,
+                        kind: TokenKind::Comment,
+                        start,
+                        end: position,
+                    },
+                    mode,
+                    session,
+                )?;
             }
             b'\n' => {
                 session.work(1)?;
@@ -343,6 +557,18 @@ pub(super) fn lex_region(
                         },
                         session,
                     )?;
+                } else {
+                    push_trivia(
+                        &mut tokens,
+                        Token {
+                            line,
+                            kind: TokenKind::PhysicalNewline,
+                            start,
+                            end: position,
+                        },
+                        mode,
+                        session,
+                    )?;
                 }
                 line = line
                     .checked_add(1)
@@ -351,29 +577,37 @@ pub(super) fn lex_region(
             b'f' | b'F' if matches!(bytes.get(position + 1), Some(b'\'' | b'"')) => {
                 let token_line = line;
                 let max_depth = session.max_syntax_nesting();
-                fstring::scan(source, &mut position, &mut line, max_depth, session)?;
-                push_token(
+                let result = fstring::scan(source, &mut position, &mut line, max_depth, session);
+                push_scanned_token(
                     &mut tokens,
-                    Token {
+                    &mut diagnostics,
+                    bytes,
+                    &mut position,
+                    ScannedToken {
+                        start,
                         line: token_line,
                         kind: TokenKind::FString,
-                        start,
-                        end: position,
+                        result,
                     },
+                    mode,
                     session,
                 )?;
             }
             b'\'' | b'"' => {
                 let token_line = line;
-                scan_string(bytes, &mut position, &mut line, session)?;
-                push_token(
+                let result = scan_string(bytes, &mut position, &mut line, session);
+                push_scanned_token(
                     &mut tokens,
-                    Token {
+                    &mut diagnostics,
+                    bytes,
+                    &mut position,
+                    ScannedToken {
+                        start,
                         line: token_line,
                         kind: TokenKind::String,
-                        start,
-                        end: position,
+                        result,
                     },
+                    mode,
                     session,
                 )?;
             }
@@ -393,30 +627,84 @@ pub(super) fn lex_region(
                 )?;
             }
             b'0'..=b'9' => {
-                let kind = scan_number(bytes, &mut position, session, false)?;
-                push_token(
-                    &mut tokens,
-                    Token {
-                        line,
-                        kind,
-                        start,
-                        end: position,
-                    },
-                    session,
-                )?;
+                let result = scan_number(bytes, &mut position, session, false);
+                match result {
+                    Ok(kind) => push_token(
+                        &mut tokens,
+                        Token {
+                            line,
+                            kind,
+                            start,
+                            end: position,
+                        },
+                        session,
+                    )?,
+                    Err(error)
+                        if mode == LexMode::Strict || error.kind != ErrorKind::SyntaxError =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => {
+                        record_diagnostic(
+                            &mut diagnostics,
+                            LexDiagnosticKind::TokenError,
+                            start,
+                            position,
+                            line,
+                            session,
+                        )?;
+                        push_token(
+                            &mut tokens,
+                            Token {
+                                line,
+                                kind: TokenKind::Error,
+                                start,
+                                end: position,
+                            },
+                            session,
+                        )?;
+                    }
+                }
             }
             b'.' if bytes.get(position + 1).is_some_and(u8::is_ascii_digit) => {
-                let kind = scan_number(bytes, &mut position, session, true)?;
-                push_token(
-                    &mut tokens,
-                    Token {
-                        line,
-                        kind,
-                        start,
-                        end: position,
-                    },
-                    session,
-                )?;
+                let result = scan_number(bytes, &mut position, session, true);
+                match result {
+                    Ok(kind) => push_token(
+                        &mut tokens,
+                        Token {
+                            line,
+                            kind,
+                            start,
+                            end: position,
+                        },
+                        session,
+                    )?,
+                    Err(error)
+                        if mode == LexMode::Strict || error.kind != ErrorKind::SyntaxError =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => {
+                        record_diagnostic(
+                            &mut diagnostics,
+                            LexDiagnosticKind::TokenError,
+                            start,
+                            position,
+                            line,
+                            session,
+                        )?;
+                        push_token(
+                            &mut tokens,
+                            Token {
+                                line,
+                                kind: TokenKind::Error,
+                                start,
+                                end: position,
+                            },
+                            session,
+                        )?;
+                    }
+                }
             }
             b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'(' | b')' | b'.'
             | b'@' | b',' | b':' | b';' | b'[' | b']' | b'{' | b'}' => {
@@ -434,7 +722,20 @@ pub(super) fn lex_region(
                         position += 1;
                         TokenKind::NotEqual
                     }
-                    b'!' => return Err(Error::syntax("expected '=' after '!'")),
+                    b'!' if mode == LexMode::Strict => {
+                        return Err(Error::syntax("expected '=' after '!'"));
+                    }
+                    b'!' => {
+                        record_diagnostic(
+                            &mut diagnostics,
+                            LexDiagnosticKind::ErrorToken,
+                            start,
+                            position,
+                            line,
+                            session,
+                        )?;
+                        TokenKind::Error
+                    }
                     b'<' if bytes.get(position) == Some(&b'=') => {
                         session.work(1)?;
                         position += 1;
@@ -536,7 +837,34 @@ pub(super) fn lex_region(
                     session,
                 )?;
             }
-            _ => return Err(Error::syntax("unsupported character in minimal compiler")),
+            _ if mode == LexMode::Strict => {
+                return Err(Error::syntax("unsupported character in minimal compiler"));
+            }
+            _ => {
+                let width = decode_codepoint(bytes, position)
+                    .map(|(_, width)| width)
+                    .unwrap_or(1);
+                session.work(width as u64)?;
+                position += width;
+                record_diagnostic(
+                    &mut diagnostics,
+                    LexDiagnosticKind::ErrorToken,
+                    start,
+                    position,
+                    line,
+                    session,
+                )?;
+                push_token(
+                    &mut tokens,
+                    Token {
+                        line,
+                        kind: TokenKind::Error,
+                        start,
+                        end: position,
+                    },
+                    session,
+                )?;
+            }
         }
     }
     while indents.len() > 1 {
@@ -562,5 +890,133 @@ pub(super) fn lex_region(
         },
         session,
     )?;
-    Ok(tokens)
+    Ok(LexOutput {
+        tokens,
+        diagnostics,
+        delimiter_depth,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn with_session<T>(source: &str, operation: impl FnOnce(&mut CompileSession<'_>) -> T) -> T {
+        with_session_limits(source, CompileLimits::default(), operation)
+    }
+
+    fn with_session_limits<T>(
+        source: &str,
+        limits: CompileLimits,
+        operation: impl FnOnce(&mut CompileSession<'_>) -> T,
+    ) -> T {
+        let mut kernel = Kernel::new(ResourceLimits::default());
+        let root = kernel.root();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let identity = meter.next_code_identity();
+        let mut session = CompileSession::new(meter, root, identity, limits, source.len()).unwrap();
+        let result = operation(&mut session);
+        session.release_temporary();
+        result
+    }
+
+    fn assert_lossless(source: &str, output: &LexOutput) {
+        let mut position = 0;
+        for token in output
+            .tokens
+            .iter()
+            .filter(|token| !token.kind.is_synthetic())
+        {
+            assert_eq!(token.start, position, "token gap in {source:?}");
+            assert!(token.end > token.start, "empty token in {source:?}");
+            assert!(source.is_char_boundary(token.start));
+            assert!(source.is_char_boundary(token.end));
+            position = token.end;
+        }
+        assert_eq!(position, source.len(), "token suffix missing in {source:?}");
+    }
+
+    #[test]
+    fn analysis_is_lossless_across_trivia_and_implicit_newlines() {
+        let source = "if True:\n    # note\n    values = (1,\n        2)  # tail\n";
+        let output = with_session(source, |session| lex_analysis(source, session).unwrap());
+        assert_lossless(source, &output);
+        assert!(
+            output
+                .tokens
+                .iter()
+                .any(|token| token.kind == TokenKind::Comment)
+        );
+        assert!(
+            output
+                .tokens
+                .iter()
+                .any(|token| token.kind == TokenKind::PhysicalNewline)
+        );
+        assert_eq!(output.delimiter_depth, 0);
+    }
+
+    #[test]
+    fn analysis_projects_to_the_strict_token_stream() {
+        let source = "if True:\n    values = (1,\n        2)  # tail\n";
+        let strict = with_session(source, |session| lex(source, session).unwrap());
+        let output = with_session(source, |session| lex_analysis(source, session).unwrap());
+        let projected: Vec<Token> = output
+            .tokens
+            .iter()
+            .copied()
+            .filter(|token| token.kind.is_parser())
+            .collect();
+        assert_eq!(projected, strict);
+        assert_lossless(source, &output);
+    }
+
+    #[test]
+    fn analysis_recovers_from_local_lexical_errors() {
+        let source = "value = 1e+\n! $\n\tbad = 'open\nnext = 2\n";
+        let output = with_session(source, |session| lex_analysis(source, session).unwrap());
+        assert_lossless(source, &output);
+        for kind in [
+            LexDiagnosticKind::TokenError,
+            LexDiagnosticKind::ErrorToken,
+            LexDiagnosticKind::IndentError,
+        ] {
+            assert!(output.diagnostics.iter().any(|item| item.kind == kind));
+        }
+        assert!(output.tokens.iter().any(|token| {
+            token.kind == TokenKind::Name
+                && token.start < token.end
+                && &source[token.start..token.end] == "next"
+        }));
+    }
+
+    #[test]
+    fn analysis_does_not_recover_from_resource_exhaustion() {
+        let source = "value = 1e+\n";
+        let limits = CompileLimits {
+            max_compile_work: 1,
+            ..CompileLimits::default()
+        };
+        let error = with_session_limits(source, limits, |session| {
+            lex_analysis(source, session).err().unwrap()
+        });
+        assert_eq!(error.kind, ErrorKind::CompileResourceExhausted);
+    }
+
+    #[test]
+    fn analysis_reports_open_delimiters_and_atomic_fstrings() {
+        let source = "values = ([f\"hello {name}\"]\n";
+        let output = with_session(source, |session| lex_analysis(source, session).unwrap());
+        assert_lossless(source, &output);
+        assert_eq!(output.delimiter_depth, 1);
+        assert!(
+            output
+                .tokens
+                .iter()
+                .any(|token| token.kind == TokenKind::FString)
+        );
+    }
 }
