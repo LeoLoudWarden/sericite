@@ -45,6 +45,15 @@ Python 宿主（`src/sericite/`）主要职责：
 - `_wasm/host`、`_wasm/codec`、`_wasm/snapshot`、`_wasm/events`：持久 HostSession、SCV1/SCS1/SCE2 编解码和调用响应。
 - `cli`：源码读取、项目快照、可信 addon 配置、root argv、一次性执行、REPL 和宿主诊断。CLI 不改变编译、调度或隔离不变量（命令行契约见 [CLI 参考](manual/cli/reference/01-cli.zh-CN.md)）。
 
+下文使用的内部编码与请求名称：
+
+| 名称 | 含义 |
+|---|---|
+| `SCV1` | Rust 核心与 Python 宿主之间的宿主值、addon 调用请求和响应的版本化编码 |
+| `SCS1` | 宿主安全快照和断点视图的编码 |
+| `SCE2` | 观察事件的编码 |
+| `HostCall` | 跨越 WASM 边界的一次 addon 调用请求，不属于公开 Python API |
+
 ## 3. 设计不变量
 
 本节按实现子系统组织不变量。编号仅用于稳定交叉引用，不表示实现顺序或优先级；子标题用于定位机制，不改变编号语义。
@@ -84,6 +93,8 @@ Python 宿主（`src/sericite/`）主要职责：
   - a. 宿主边界（HostCall/SCV1）必须双向深拷贝并遵守类型白名单：`None`、bool、int、float、str、list、dict、tuple；句柄、函数、record/schema、宿主原生对象一律不得越界。
   - b. 回调异常契约：addon 回调只能抛契约 kind 的 `SericiteError`；`compile_resource_exhausted`、`host_error`、`internal_error` 不作为可抛出的契约 kind。契约之外的任何 `Exception` 都视为治理失败，调用该 addon 的 VM 以不可捕获的 `host_error` 终止，消息包含 addon 名与宿主异常类型名，不包含原异常消息；`BaseException` 交还宿主。完整契约见 [addon 回调失败契约](manual/host-python/reference/04-addons.zh-CN.md#回调失败)。
   - c. VM 之间的函数授予在同一引擎信任域内按引用传递，不拷贝；定义方环境与所有权规则见不变量 13。
+  - d. SCV1 的深度按包裹值的容器数计算，每个用户值最多 64 层容器，最深容器中的标量合法。固定 `args`/`kwargs` 信封不占用户深度，但计入请求共享的 100,000 节点预算；成功返回值独立使用 100,000 节点预算。
+  - e. 所有响应 kind 必须先经过同一 MAGIC、截断与尾随数据校验，再进入 continuation。成功值响应从原 continuation 恢复，不重复参数收集或入口收费。
 13. **授予函数的执行环境。**
   - a. 授予的 Sericite 函数执行在**调用方 VM 的帧栈**上，指令计入调用方及祖先。
   - b. 函数同时保留**定义方环境**：定义方函数的闭包 cell、定义方 Home 的模块变量、已授予函数环境，以及 IO/文件系统/子 VM 创建等内建服务仍解析回定义 Home。
@@ -108,6 +119,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - c. `dispose()` 可在任意状态级联注销目标子树；运行中目标在当前指令安全退出后停止，不执行目标脚本的 `finally`。已消耗的工作量、累计分配和 output 不退。
   - d. 普通被动堆值只要仍可从任一存活执行根或 pending Job 到达，就不得因创建方 VM 销毁而失效。显式销毁只撤销目标控制根，被动值由统一全图回收在根完整的安全点处理；编译期常量也遵守同一规则。VM/Home 的逻辑失效只作用于目标控制子树，不能借授予引用销毁外部定义环境；VFS 排他移交仍走独立协议。
   - e. 运行中销毁先记录停止请求，待当前逻辑指令退休、pending/foreign 帧脱离并回到驱动基准帧深后结算；输出或调试快照完成后再拆除现场，settle 与 disposed 事件恰好一次。
+  - f. 通用 tracing、释放与所有权操作必须通过 `Value::as_handle()` 等统一句柄抽象覆盖所有值形态；禁止在通用清理路径维护部分类型清单。逐类型 match 只承担语义白名单或类型专属行为。
 18. **模块加载与缓存。**
   - a. 模块导入复用调用方 VM 的帧栈与统一调度，不创建子 VM；名称解析、VFS 读取和模块缓存归属定义 Home，加载与缓存建立使用 caller/home 因果计量。
   - b. 只有模块帧成功完成后才能进入成功缓存；异常展开或 `exec()` 丢弃未完成执行时必须清理对应 Loading 状态，不得留下污染后续导入的半成品。
@@ -130,6 +142,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - d. GC 销毁通知只能排队纯数据 tombstone，绝不能从回收路径调用观察 sink。投递延迟到 `poll()` 或安全引擎入口，同时保持序号顺序；待投递 GC 事件最多保留 1024 条，溢出清空队列并故障关闭观察会话。显式销毁不得再额外排队 GC tombstone。
   - e. `SericiteObservation.snapshot()` 按引擎内 ID 暴露存活 VM 的宿主安全快照，回调中也适用。不得返回或缓存 VM 句柄或上下文，不得授予驱动或修改权限，也不得保留引用阻碍 VM 回收。已销毁 VM 不能再快照。
   - f. 核心事件在提交时分配稳定单调序号；Python 使用 inbox 与每个观察会话的游标管理应用和投递。重复传输幂等，协议不一致转为受控 `internal_error`。sink 的 `BaseException` 交还宿主，其它观察者与未完成事件由 inbox 保留到后续安全入口，不重跑旧事实。观察快照使用独立的 shadow 预算，不写目标或祖先账户。
+  - g. SCS1 生产端与 Python 解码端共用容器深度口径：最多展开 64 层，更深的子树生成 `<max depth>`；最深合法标量与占位符必须可解码。每个局部变量独立使用 1000 节点的详细投影预算，这不是整条 SCS1 消息的线上节点上限。核心成功生成的合法快照不得因双端边界漂移变成宿主 `internal_error`。
 
 ### 3.7 宿主实现边界
 

@@ -184,16 +184,16 @@ CompileLimits(
 )
 ```
 
-Every compilation uses an independent local compilation session. Root compilation work does not consume the future root's `max_work`; compilation triggered during script execution by VM creation, `exec()`, or imports is also charged along the caller/home/ancestor route to runtime work. Exhausting local compilation quotas uses `compile_resource_exhausted`, distinct from the runtime account's `resource_exhausted`.
+Every compilation uses an independent local compilation session. Root compilation work does not consume the future root's `max_work`; compilation triggered during script execution by VM creation, `exec()`, or imports also consumes runtime work. Exhausting local compilation quotas uses `compile_resource_exhausted`, distinct from the runtime account's `resource_exhausted`.
 
 | Field | Default | What it limits |
 |---|---:|---|
 | `max_compile_work` | 10,000,000 | Local work of this compilation |
 | `max_compile_heap_bytes` | 67,108,864 | Current temporary heap and retained artifacts during compilation |
 | `max_source_octets` | 4,194,304 | UTF-8 source size of one source unit |
-| `max_syntax_nesting` | 64 | Height of lexical delimiters and the complete syntax tree |
+| `max_syntax_nesting` | 64 | Maximum height of lexical delimiters and the syntax tree |
 | `max_emitted_instructions` | 100,000 | Total logical instructions emitted by the whole compilation session |
 
-`max_syntax_nesting` expression leaves count as one level. Operators, calls, attribute/index access, conditional expressions, nested statement blocks, and f-strings all contribute to syntax-tree height.
+For `max_syntax_nesting`, expression leaves count as one level. Operators, calls, attribute/index access, conditional expressions, nested statement blocks, and f-strings all contribute to the same height limit.
 
 `CompileLimits` is likewise an immutable dataclass; field validation rejects `bool`, negative values, over-width integers, and other types, and invalid values make Python raise `TypeError`.

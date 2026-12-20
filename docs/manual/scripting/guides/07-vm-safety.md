@@ -73,7 +73,7 @@ stopped: resource_exhausted
 state: resource_exhausted
 ```
 
-After reaching the instruction limit, the child program stops executing and enters the `resource_exhausted` state; the program that called it can catch this error and handle it. Although `VM(...)` provides default values for every quota, do not treat the defaults as a safety recommendation. When executing code that is not fully trusted, set limits explicitly for the task.
+After reaching the work limit, the child program stops executing and enters the `resource_exhausted` state; the program that called it can catch this error and handle it. Although `VM(...)` provides default values for every quota, do not treat the defaults as a safety recommendation. When executing code that is not fully trusted, set limits explicitly for the task.
 
 ## Why it is this way
 
