@@ -34,6 +34,7 @@ Read the security model before executing untrusted code.
 ## Implementation
 
 - [Architecture](architecture.md) ([中文](architecture.zh-CN.md)): execution pipeline, module structure, invariants, resource accounting, and current implementation limits. Read this before changing the engine.
+- [Syntax tooling](site/README.md) ([中文](site/README.zh-CN.md)): shared analysis, Pygments and MkDocs usage, IDE integration boundaries, and maintenance workflow.
 
 ## History
 
