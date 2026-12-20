@@ -386,6 +386,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.stdout, b">>> ... ... >>> 1\n>>> ")
         self.assertEqual(result.stderr, b"")
 
+    def test_repl_executes_multiline_schema(self):
+        result = self.run_cli(
+            stdin="schema Point:\n    value: int\n\npoint = Point(7)\npoint.value\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, ">>> ... ... >>> >>> 7\n>>> ")
+        self.assertEqual(result.stderr, "")
+
+    def test_repl_analysis_failure_is_controlled(self):
+        result = self.run_cli(stdin="x" * (64 * 1024 + 1))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("compile_resource_exhausted", result.stderr)
+        self.assertNotIn("Traceback (most recent call last)", result.stderr)
+
     def test_repl_input_shares_stdin(self):
         result = self.run_cli(stdin="name = input()\nworld\nname\n")
         self.assertEqual(result.returncode, 0, result.stderr)

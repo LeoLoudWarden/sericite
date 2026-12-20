@@ -6,6 +6,7 @@ import glob
 import os
 from pathlib import Path, PurePosixPath
 
+from .._errors import SericiteError
 from ._syntax import static_imports
 
 
@@ -183,7 +184,13 @@ class _ProjectLoader:
 
     def scan(self, source: str, path: str) -> None:
         package = _module_package(path)
-        for module, level, from_import, aliases in static_imports(source):
+        try:
+            imports = list(static_imports(source))
+        except SericiteError as exc:
+            raise _ProjectError(
+                f"unable to analyze project module '{path}': {exc.message}"
+            ) from None
+        for module, level, from_import, aliases in imports:
             name = self.resolve_from(module, level, package) if from_import else module
             if not name or name == "__addon__" or name.startswith("__addon__."):
                 continue
