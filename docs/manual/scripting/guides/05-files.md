@@ -8,7 +8,7 @@ File interfaces and behaviors differ across platforms. Sericite uniformly define
 
 ## A file read/write example
 
-```python
+```sericite
 path = "scratch/note.txt"
 write_file(path, "text")      # write a string, auto-creating missing parent directories
 read_file(path)               # 'text': reads a string
@@ -22,7 +22,7 @@ path_exists(path)             # True: checks whether the path exists
 
 File operations:
 
-```python
+```sericite
 read_file(path)
 write_file(path, text)
 delete_file(path)
@@ -32,7 +32,7 @@ copy_file(source_path, destination_path)
 
 Directory operations:
 
-```python
+```sericite
 make_dir(path)
 delete_dir(path)
 rename_dir(old_path, new_path)
@@ -46,7 +46,7 @@ In particular, there is `path_exists(path)`, which checks whether a file or dire
 
 Suppose the initial workspace is empty, and the following code runs:
 
-```python
+```sericite
 notes_path = "/notes"
 ideas_path = notes_path + "/ideas"
 
@@ -76,7 +76,7 @@ The directory structure becomes:
 
 Writing a file auto-creates missing parent directories; `make_dir` explicitly creates directories. The two differ in how they are treated after becoming empty:
 
-```python
+```sericite
 write_file("/scratch/draft.txt", "draft")  # implicitly creates /scratch
 write_file("/archive/old.txt", "old")      # implicitly creates /archive
 make_dir("/keep/empty")                    # explicitly creates /keep and /keep/empty
@@ -110,13 +110,13 @@ Suppose the initial workspace is as follows, where both `__init__.sericite` file
 
 `/lib/sub/util.sericite`:
 
-```python
+```sericite
 prefix = "util: "
 ```
 
 `/lib/sub/mod.sericite`:
 
-```python
+```sericite
 from . import util               # the current package is lib.sub, so this imports lib.sub.util
 
 text = read_file("./input.txt")  # resolved from the root: reads /input.txt
@@ -125,7 +125,7 @@ write_file("./output.txt", util.prefix + text)  # writes /output.txt
 
 `/main.sericite`:
 
-```python
+```sericite
 write_file("/input.txt", "hello")
 import lib.sub.mod
 

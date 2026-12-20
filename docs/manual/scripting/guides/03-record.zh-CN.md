@@ -4,8 +4,8 @@ Sericite 支持自定义数据结构，使用点号进行成员访问。本章�
 
 ## 一个简单记录
 
-```python
-class Point:
+```sericite
+schema Point:
     x: int
     y: int
 
@@ -15,7 +15,7 @@ print(p.x)               # 点号读成员
 p.x = 10                 # 点号写成员
 ```
 
-语法上使用 `class`，只是为了尽量接近 Python 的写法，实际语义差异很大。
+`schema` 直接表明这里声明的是结构契约，而不是 Python 风格的类。
 
 ## 记录
 
@@ -28,7 +28,7 @@ p.x = 10                 # 点号写成员
 
 可以这么理解：`record = schema + dict`。你可以通过 `unwrap` 和 `wrap` 实现 record 和 dict 的互相转换：
 
-```python
+```sericite
 d = unwrap(p)            # 浅拷贝，{'x': 1, 'y': 2}
 p2 = wrap(Point, d)      # 新对象
 ```
@@ -38,12 +38,12 @@ p2 = wrap(Point, d)      # 新对象
 1. 若两个 record 的 schema 相等，所有成员也相等，则其相等。
 2. 两处分别定义的同构 schema 彼此相等，字段顺序不影响判断。
 
-```python
-class A:
+```sericite
+schema A:
     x: int
     y: int
 
-class B:
+schema B:
     y: int
     x: int
 
@@ -53,18 +53,18 @@ print(A(1, 2) == B(2, 1))  # True：按各自声明顺序绑定
 
 ### 类型注解
 
-```python
-class Color:
+```sericite
+schema Color:
     r: int
     g: int
     b: int
 
-class Label:
+schema Label:
     name: str
     color: Color      # 用另一个 schema 作契约：嵌套约束
     tag: any          # any：任意值，等价于不写注解
 
-class Bag:
+schema Bag:
     content           # 不写注解 = any
     items: list
     table: dict
@@ -91,12 +91,12 @@ black: Color = Color(0, 0, 0)       # 带注解的赋值
 
 检查是**宽度**的：实参 record 只要包含期望 schema 的全部字段，且对应字段契约兼容即可通过，多余字段放行。
 
-```python
-class Point:
+```sericite
+schema Point:
     x: int
     y: int
 
-class Point3D:
+schema Point3D:
     x: int
     y: int
     z: int
@@ -121,12 +121,12 @@ print(show(Point3D(1, 2, 3)))   # 1：多出的 z 被放行
 
 `/util.sericite`：
 
-```python
-class Coord:
+```sericite
+schema Coord:
     x: float
     y: float
 
-class Vec2:
+schema Vec2:
     x: float
     y: float
 
@@ -143,10 +143,10 @@ def rot90(v: Vec2):
 
 `/main.sericite`：
 
-```python
+```sericite
 from util import mid, rot90
 
-class Point:
+schema Point:
     x: float
     y: float
 
@@ -164,7 +164,7 @@ print(w)                  # record(x=-4.0, y=3.0)
 
 名字是接收方的本地行为，值身上没有名字：
 
-```python
+```sericite
 p = mid(a, b)             # 不起名
 print(p.z)                # attribute_error: record {x: float, y: float} has no field 'z'
 

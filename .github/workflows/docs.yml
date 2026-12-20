@@ -5,11 +5,25 @@ on:
     branches: [main, develop]
     paths:
       - "docs/**"
+      - "crates/**"
+      - "src/sericite/**"
+      - "conformance/cases/syntax/**"
+      - "scripts/build_wasm.py"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".readthedocs.yaml"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
       - "docs/**"
+      - "crates/**"
+      - "src/sericite/**"
+      - "conformance/cases/syntax/**"
+      - "scripts/build_wasm.py"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".readthedocs.yaml"
       - ".github/workflows/docs.yml"
 
@@ -18,8 +32,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: rustup show
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.13"
       - run: uv sync --project docs/site --locked
+      - run: uv run --project docs/site --locked python -m unittest discover -s docs/site/tests -p 'test_*.py'
       - run: uv run --project docs/site --locked mkdocs build -f docs/site/mkdocs.yml --strict

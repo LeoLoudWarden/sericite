@@ -59,7 +59,7 @@ This program violates a runtime record contract on its last field write:
 
 ```bash
 PROGRAM=$(cat <<'EOF'
-class Account:
+schema Account:
     balance: int
 
 account = Account(100)

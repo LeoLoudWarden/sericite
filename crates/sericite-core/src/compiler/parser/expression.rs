@@ -249,34 +249,7 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn native_name(name: &str) -> bool {
-        matches!(
-            name,
-            "input"
-                | "VFS"
-                | "read_file"
-                | "path_exists"
-                | "write_file"
-                | "delete_file"
-                | "make_dir"
-                | "list_dir"
-                | "rename_file"
-                | "copy_file"
-                | "delete_dir"
-                | "rename_dir"
-                | "copy_dir"
-                | "int"
-                | "float"
-                | "bool"
-                | "str"
-                | "repr"
-                | "range"
-                | "list"
-                | "tuple"
-                | "dict"
-                | "wrap"
-                | "unwrap"
-                | "VM"
-        )
+        is_native_name(name)
     }
 
     fn start_call(

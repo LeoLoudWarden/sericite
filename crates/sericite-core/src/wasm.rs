@@ -61,7 +61,7 @@ pub extern "C" fn sericite_analyze(input_len: u32) -> u32 {
     let root = kernel.root();
     match kernel
         .analyze(root, source, CompileLimits::default())
-        .and_then(|analysis| encode_analysis(&analysis))
+        .and_then(|analysis| encode_analysis(&analysis, source))
     {
         Ok(output) => match set_output_bytes(&output) {
             Ok(()) => 0,

@@ -59,7 +59,7 @@ uv run sericite demos/sericite-debugger/debugger.sericite "$PROGRAM"
 
 ```bash
 PROGRAM=$(cat <<'EOF'
-class Account:
+schema Account:
     balance: int
 
 account = Account(100)

@@ -14,7 +14,7 @@ The workspace contains:
 
 `/util.sericite`:
 
-```python
+```sericite
 value = 21
 
 def double(number):
@@ -23,7 +23,7 @@ def double(number):
 
 `/main.sericite`:
 
-```python
+```sericite
 import util
 from util import double
 
@@ -44,7 +44,7 @@ Unlike Python, Sericite has no built-in modules, and import has no implicit beha
 
 ### Imports
 
-```python
+```sericite
 import a_lib
 import a_lib as a
 import a_lib.b_lib
@@ -54,7 +54,7 @@ from a_lib.b_lib import c_tool
 
 Relative imports are supported, based on the package of the currently defining module: `.` means the current package and `..` means the parent package.
 
-```python
+```sericite
 # /lib/tools.sericite
 from . import util       # loads lib.util
 from .util import useful
@@ -94,7 +94,7 @@ For example, suppose a development board has Bluetooth, an infrared transmitter,
 
 The script imports only the ones it needs:
 
-```python
+```sericite
 from __addon__ import bluetooth_pair, hall_read
 ```
 

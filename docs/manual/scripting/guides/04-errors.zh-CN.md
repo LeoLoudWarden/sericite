@@ -4,7 +4,7 @@
 
 ## 一个错误处理的例子
 
-```python
+```sericite
 def parse_count(text):
     try:
         value = int(text)
@@ -44,7 +44,7 @@ Sericite 中错误的种类是固定的，其中部分错误为可恢复错误�
 
 ### 捕获错误
 
-```python
+```sericite
 except conversion_error:              # 捕获一种错误
 except file_error:                    # 捕获一组相关错误
 except (file_error, input_error):     # 多个错误种类或分组，可以混写
@@ -58,7 +58,7 @@ except:                               # 捕获所有可捕获错误，不绑定�
 
 可使用 `raise` 抛出自定义错误。在 Sericite 中，无法抛出任意错误。只有字符串可以 `raise`，固定作为 `raise_error` 抛出：
 
-```python
+```sericite
 try:
     raise "operation failed"
 except raise_error as e:

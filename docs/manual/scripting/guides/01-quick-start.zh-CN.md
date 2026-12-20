@@ -16,11 +16,9 @@ Sericite 借用 Python 语法，但只实现经过明确选择的语言表面。
 
 这些差异来自 Sericite 自己的语言和运行时契约，后续章节会逐项说明实际可用的功能。
 
-**特别说明**：本文代码块的语法高亮标记为 "python"，这仅是 Markdown 的排版手段，不改变 Sericite 的语言身份。
-
 ## 一行程序
 
-```python
+```sericite
 name = input()
 print("hello", name)
 ```
@@ -37,7 +35,7 @@ hello Sericite
 
 ### 数值
 
-```python
+```sericite
 7 / 2        # 3.5（除法恒为浮点）
 7 // 2       # 3
 7 % 3        # 1
@@ -52,7 +50,7 @@ a += b       # 自动转为 a = a + b
 
 ### 字符串
 
-```python
+```sericite
 "ab" + "cd"
 """line1
 line2"""     # 多行字符串
@@ -64,7 +62,7 @@ f"{1/3:.2f}" # f-string
 
 支持 `list`、`dict`、`tuple`，无 `set`。
 
-```python
+```sericite
 empty = ()
 single = (1,)      # 单元素元组需要尾逗号
 pair = 1, "x"      # 括号可以省略
@@ -87,7 +85,7 @@ for first, second in [(1, 2), (3, 4)]:
 
 ### 布尔值
 
-```python
+```sericite
 1 in [1, 2, 3]
 "a" in {"a": 0}
 "12" in "123"
@@ -112,7 +110,7 @@ x and y or z # 短路求值，优先级 not > and > or
 2. 相同对象始终相等
 3. 容器中的元素逐个、递归地比较
 
-```python
+```sericite
 nan = float("nan")
 nan == nan       # False：NaN 不等于自身
 [nan] == [nan]   # False：两个新容器逐元素比较
@@ -124,7 +122,7 @@ lst == lst       # True：同一个对象
 
 ### 基础定义
 
-```python
+```sericite
 def add(a, b=10):           # 支持默认参数（定义时求值一次）
     return a + b
 add(1, b=20)                # 21，支持关键字实参
@@ -134,7 +132,7 @@ add(1, b=20)                # 21，支持关键字实参
 
 支持 `global`、`nonlocal`：
 
-```python
+```sericite
 count = 0
 
 def increment():
@@ -160,7 +158,7 @@ print(counter())  # 2
 
 ### 可变参数与装饰器
 
-```python
+```sericite
 def f(**kwargs):
     return kwargs
 

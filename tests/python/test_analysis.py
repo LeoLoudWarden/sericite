@@ -33,6 +33,17 @@ class SyntaxAnalysisTests(unittest.TestCase):
         self.assertTrue(any(token.kind == "fstring" for token in result.tokens))
         self.assertEqual(result.delimiter_depth, 0)
 
+    def test_analysis_classifies_names_without_adapter_keyword_tables(self) -> None:
+        result = WasmHost().analyze(
+            "schema Point:\n    value: int\nprint(Point(1), None)\n"
+        )
+        roles = {
+            source_role
+            for token in result.tokens
+            if (source_role := token.role) is not None
+        }
+        self.assertEqual(roles, {"keyword", "builtin", "constant"})
+
     def test_analysis_returns_diagnostics_for_incomplete_source(self) -> None:
         result = WasmHost().analyze("value = (1e+\n")
         self.assertEqual(result.delimiter_depth, 1)

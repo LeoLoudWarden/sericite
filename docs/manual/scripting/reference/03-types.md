@@ -161,7 +161,7 @@ Splits the string into a list.
 
 An empty separator, a wrong `sep` type, or a non-strict-integer `maxsplit` all raise `type_error`.
 
-```python
+```sericite
 print("  a  b ".split())
 print("a,,b".split(","))
 print("a,b,c".split(",", 1))

@@ -16,7 +16,7 @@ Sericite 借用 Python 的一部分语法，但不是 Python，本文没有列�
 | `list` | `[]`、`[1, 2]`、列表推导式 | 可变 |
 | `tuple` | `()`、`(1,)`、`1, 2` | 不可变 |
 | `dict` | `{}`、`{"key": value}`、字典推导式 | 可变 |
-| schema | 执行 `class` 语句 | 结构契约值 |
+| schema | 执行 `schema` 语句 | 结构契约值 |
 | record | 调用 schema | 字段值可变，字段集合固定 |
 | module | `import` | 属性只读 |
 | function | `def`、装饰器、addon、绑定方法 | 可调用值 |
@@ -90,7 +90,7 @@ any bool list dict tuple wrap unwrap
 - `list`、`tuple` 和 `str` 的成员判断检查元素或子串，`dict` 检查键。
 - schema 按字段名和字段契约比较，忽略字段声明顺序；record 还要求 schema 和载荷都相等。record 与字典即使形状相同也不相等。
 
-```python
+```sericite
 nan = float("nan")
 print(nan == nan)
 
@@ -128,7 +128,7 @@ False
 
 ### 赋值与解构
 
-```python
+```sericite
 name = value
 first = second = value
 items[0] = value
@@ -140,14 +140,14 @@ point.x = value
 
 固定长度名字解构支持列表、元组、字符串和字典；字典遍历键。解构可以嵌套，但叶子只能是名字：
 
-```python
+```sericite
 a, b = (1, 2)
 x, (y, z) = [3, (4, 5)]
 ```
 
 长度不匹配报 `value_error`，不可迭代值报 `type_error`。不支持带星号解构、列表目标或下标/属性解构叶子。
 
-带注解赋值写作 `name: Contract = value`，在赋值时检查契约。语句级裸注解 `name: Contract` 不合法；class 体中的字段声明是唯一例外。
+带注解赋值写作 `name: Contract = value`，在赋值时检查契约。语句级裸注解 `name: Contract` 不合法；schema 体中的字段声明是唯一例外。
 
 ### 下标
 
@@ -159,7 +159,7 @@ x, (y, z) = [3, (4, 5)]
 
 字符串、列表和元组支持只读切片：
 
-```python
+```sericite
 value[start:stop]
 value[start:stop:step]
 ```
@@ -170,7 +170,7 @@ value[start:stop:step]
 
 支持：
 
-```python
+```sericite
 if condition:
     pass
 elif other_condition:
@@ -202,7 +202,7 @@ result = yes_value if condition else no_value
 
 支持列表和字典推导式：
 
-```python
+```sericite
 squares = [x * x for x in range(6) if x % 2]
 pairs = [(x, y) for x in [1, 2] for y in [3, 4]]
 reverse = {value: key for key, value in mapping.items()}
@@ -218,7 +218,7 @@ reverse = {value: key for key, value in mapping.items()}
 
 ### 定义与参数
 
-```python
+```sericite
 def function(a, b=default, *args, **kwargs):
     return a
 ```
@@ -233,7 +233,7 @@ def function(a, b=default, *args, **kwargs):
 
 调用支持位置实参、关键字实参、`*iterable` 和 `**mapping`：
 
-```python
+```sericite
 def collect(a, *args, **kwargs):
     return [a, args, kwargs]
 
@@ -261,7 +261,7 @@ print(collect(1, *[2, 3], x=4))
 
 嵌套函数按引用捕获外层函数的局部变量，调用时读取最新绑定。同一次外层调用产生的闭包共享捕获单元，不同次调用的环境独立。`for` 不会为每轮迭代创建新绑定；需要定义时快照可使用默认参数。
 
-```python
+```sericite
 count = 0
 
 def increment():
@@ -287,7 +287,7 @@ def make_counter():
 
 ### 装饰器
 
-```python
+```sericite
 @decorator
 def function():
     pass
@@ -299,18 +299,18 @@ def function():
 
 ### 定义与构造
 
-`class` 定义一个运行期 schema。它只包含字段声明，不支持继承、方法、装饰器或字段默认值：
+`schema` 定义一个运行期 schema。它只包含字段声明，不支持继承、方法、装饰器或字段默认值：
 
-```python
-class Point:
+```sericite
+schema Point:
     x: int
     y: int
 
-class Bag:
+schema Bag:
     content
 ```
 
-`content` 的契约为 `any`。class 体也可只写 `pass`，创建没有字段的空 schema。每次执行到 `class` 语句都会创建一个 schema 值。
+`content` 的契约为 `any`。schema 体也可只写 `pass`，创建没有字段的空 schema。每次执行到 `schema` 语句都会创建一个 schema 值。
 
 调用 schema 构造 record：
 
@@ -357,7 +357,7 @@ schema 相等只看字段名和契约，不看声明顺序；位置构造却仍�
 
 支持普通插值、多片段、多行、嵌套 f-string、转义花括号、调试形式和动态格式说明符：
 
-```python
+```sericite
 name = "world"
 value = 12.345
 print(f"hello {name}")
@@ -413,7 +413,7 @@ print(f"{value:{width}.{precision}f}")
 
 ### 导入形式与绑定
 
-```python
+```sericite
 import util
 import util as u
 import lib.math
@@ -433,7 +433,7 @@ from lib.math import double
 
 相对导入以当前定义模块的包为基准：`.` 表示当前包，`..` 表示上一级包。
 
-```python
+```sericite
 from . import util
 from .util import answer
 from ..util import answer
@@ -453,7 +453,7 @@ from ..util import answer
 
 每台 VM 都有预加载的内建模块 `__addon__`，只能通过以下形式导入：
 
-```python
+```sericite
 from __addon__ import name
 from __addon__ import name as local_name
 from __addon__ import first, second as alias
@@ -474,7 +474,7 @@ from __addon__ import first, second as alias
 - 链式比较、切片赋值、带星号解构；
 - 集合、集合推导式、生成器表达式；
 - `lambda`、`with`、`assert`、`match`、`async`、`await`、`yield`、`del`；
-- class 继承、方法、装饰器、字段默认值；
+- schema 定义中的继承、方法、装饰器和字段默认值；
 - 语句级裸注解赋值；
 - 通配符导入和双下划线名称；
 - 重绑定内建名或在注解位以外使用 `any`。

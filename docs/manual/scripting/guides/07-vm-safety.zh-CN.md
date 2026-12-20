@@ -8,7 +8,7 @@ Sericite 鼓励你通过创建隔离的运行环境来解决问题。尽管如�
 
 前面的示例已经展示，父程序不会自动看到子程序创建的文件。反过来，子程序也不能直接读取父程序的变量和文件。下面的子程序尝试做这两件事，分别产生错误：
 
-```python
+```sericite
 secret = "parent secret"
 write_file("/secret.txt", "parent file")
 
@@ -51,7 +51,7 @@ parent file: parent file
 
 创建 VM 时，可以为工作量、内存和输出等设置上限。例如，下面的子程序包含一个无限循环，但最多只能消耗 1000 工作量：
 
-```python
+```sericite
 program = VM("""
 while True:
     pass
@@ -105,7 +105,7 @@ Sericite 中的 VM 是天然可嵌套的：**外部代码还可能继续运行�
 
 授予函数时，函数定义环境中能够访问的内容也可能随之暴露：
 
-```python
+```sericite
 write_file("/secret.txt", "parent secret")
 
 def read_parent_file(path):
@@ -137,7 +137,7 @@ Sericite 最终会回收彻底不可达的 VM，但不保证回收时机。等�
 
 需要确定释放时，应显式调用 `dispose()`。可以用 `finally` 覆盖正常结束和错误退出的情况：
 
-```python
+```sericite
 program = VM('raise "failed"')
 
 try:
@@ -160,7 +160,7 @@ child: failed
 
 VM 句柄可以经授予函数跨越隔离边界，一台 VM 甚至可以因此取得指向自己的句柄：
 
-```python
+```sericite
 def get_vm():
     return vm_a
 

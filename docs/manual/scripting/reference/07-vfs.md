@@ -69,7 +69,7 @@ A VFS has no handle-style streaming interface and no arbitrary attributes. Unlis
 
 ## Complete handoff example
 
-```python
+```sericite
 workspace = VFS()
 workspace.write_file("/input.txt", "hello")
 workspace.write_file(
@@ -98,7 +98,7 @@ The taken-back `result` is a new valid detached handle; the `workspace` used whe
 
 A VFS is simply a container for files: its contents occupy memory, and operations perform work. `max_workspace_*` is the VM's policy for changes made through file built-ins, not a capacity limit on the VFS; see [VM limits](06-vm.md#limits) for the fields and defaults. In the following example, a detached VFS holds two files before attaching to a VM with `max_workspace_files=1`; the existing files remain readable, while the file built-in that adds another file is refused:
 
-```python
+```sericite
 workspace = VFS()
 workspace.write_file("/one.txt", "1")
 workspace.write_file("/two.txt", "2")

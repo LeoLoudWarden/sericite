@@ -14,7 +14,7 @@ When developing in a source checkout, use `uv run sericite` instead. `python -m 
 
 Create `hello.sericite`:
 
-```python
+```sericite
 print("hello from Sericite")
 ```
 
@@ -58,7 +58,7 @@ This reads all of standard input before executing the source. When the program n
 
 Everything after the entry is passed to the script and no longer interpreted by the command line. Create `args.sericite`:
 
-```python
+```sericite
 print(argv)
 ```
 

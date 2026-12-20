@@ -24,9 +24,9 @@
       "name": "crlf_and_synthetic_indentation",
       "source": "if True:\r\n    value = 1\r\n",
       "tokens": [
-        {"kind": "name", "start": 0, "end": 2, "line": 1, "synthetic": false},
+        {"kind": "name", "start": 0, "end": 2, "line": 1, "synthetic": false, "role": "keyword"},
         {"kind": "whitespace", "start": 2, "end": 3, "line": 1, "synthetic": false},
-        {"kind": "name", "start": 3, "end": 7, "line": 1, "synthetic": false},
+        {"kind": "name", "start": 3, "end": 7, "line": 1, "synthetic": false, "role": "constant"},
         {"kind": "colon", "start": 7, "end": 8, "line": 1, "synthetic": false},
         {"kind": "whitespace", "start": 8, "end": 9, "line": 1, "synthetic": false},
         {"kind": "newline", "start": 9, "end": 10, "line": 1, "synthetic": false},

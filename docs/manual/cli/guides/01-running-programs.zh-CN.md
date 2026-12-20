@@ -14,7 +14,7 @@ pip install sericite
 
 新建 `hello.sericite`：
 
-```python
+```sericite
 print("hello from Sericite")
 ```
 
@@ -58,7 +58,7 @@ printf 'print("hello from stdin")\n' | sericite -
 
 入口之后的内容都传给脚本，不再由命令行解释。新建 `args.sericite`：
 
-```python
+```sericite
 print(argv)
 ```
 

@@ -19,13 +19,16 @@
 
 每个编译会话有自己的工作量、堆、源码大小、语法嵌套和发射指令上限，定义在 `CompileLimits` 中。root 编译不消耗未来 root 的运行 工作量；脚本触发的 VM 创建、`exec()` 和 import 编译还沿 caller/home/祖先路由计入运行工作量。局部编译耗尽使用 `compile_resource_exhausted`，与运行账户耗尽的 `resource_exhausted` 不同。
 
+严格编译器与语法工具共用同一个无损词法分析器。分析模式额外保留 trivia，并能从局部词法错误恢复；严格编译只消费面向 parser 的投影，绝不消费容错分析结果。SCA1 将版本化分析结果传给 Python、文档和编辑器适配层。
+
 ## 2. 模块结构
 
 Rust 核心（`crates/sericite-core/src/`）主要职责：
 
 | 模块 | 职责 |
 |---|---|
-| `compiler`、`isa`、`program` | 词法/语法、作用域与活性分析、寄存器指令、代码身份和程序所有权 |
+| `compiler`、`isa`、`program` | 无损词法/语法、作用域与活性分析、寄存器指令、代码身份和程序所有权 |
+| `analysis_codec` | 语法 token、布局、诊断与分隔符状态的版本化 SCA1 编码 |
 | `vm`、`function`、`exception` | 指令分发、帧与寄存器、函数调用和异常展开 |
 | `accounting`、`metered` | Account/AccountRoute、统一 Meter、多维收费、AllocationReceipt 和计量容器 |
 | `heap`、`gc`、`disposal` | 对象图、增量 GC、Home、VM 状态与增量销毁队列 |
@@ -42,13 +45,14 @@ Python 宿主（`src/sericite/`）主要职责：
 - `_limits`：`SericiteLimits` 与 `CompileLimits` 定义及验证。
 - `_errors`：`SericiteError` 与错误 kind 映射。
 - `_observation`：`SericiteEvent`、`SericiteObservation`、独立事件副本和有界 GC 通知队列。
-- `_wasm/host`、`_wasm/codec`、`_wasm/snapshot`、`_wasm/events`：持久 HostSession、SCV1/SCS1/SCE2 编解码和调用响应。
+- `_wasm/host`、`_wasm/analysis`、`_wasm/codec`、`_wasm/snapshot`、`_wasm/events`：持久 HostSession、SCA1/SCV1/SCS1/SCE2 编解码、语法分析和调用响应。
 - `cli`：源码读取、项目快照、可信 addon 配置、root argv、一次性执行、REPL 和宿主诊断。CLI 不改变编译、调度或隔离不变量（命令行契约见 [CLI 参考](manual/cli/reference/01-cli.zh-CN.md)）。
 
 下文使用的内部编码与请求名称：
 
 | 名称 | 含义 |
 |---|---|
+| `SCA1` | CLI、文档与编辑器适配层共享的无损语法分析版本化编码 |
 | `SCV1` | Rust 核心与 Python 宿主之间的宿主值、addon 调用请求和响应的版本化编码 |
 | `SCS1` | 宿主安全快照和断点视图的编码 |
 | `SCE2` | 观察事件的编码 |
@@ -219,7 +223,7 @@ Python 宿主（`src/sericite/`）主要职责：
 ## 7. 当前实现能力概览
 
 - 内建类型：int、float、str、bool、None、list、dict、tuple；运算符、比较、成员判断、短路逻辑。
-- record 与 schema：`class` 定义运行期结构契约（字段 + 每字段契约），点号成员访问，形状固定，`wrap`/`unwrap` 与 dict 互转；注解作为运行期契约真实执行；类名/注解名是仅用于报错文本的编译期标签。
+- record 与 schema：`schema` 定义运行期结构契约（字段 + 每字段契约），点号成员访问，形状固定，`wrap`/`unwrap` 与 dict 互转；注解作为运行期契约真实执行；类名/注解名是仅用于报错文本的编译期标签。
 - 控制流：`if/elif/else`、`while`、`for`、`break/continue`、`try/except/else/finally`、`raise`、三元表达式，以及具有独立作用域的列表/字典推导式。
 - 函数：定义、递归、位置与关键字参数、默认参数、`*args`/`**kwargs`、`*`/`**` 实参展开、`global`/`nonlocal` 声明、装饰器、独立调用帧、按引用捕获的词法闭包。
 - VM 套 VM：任意层可创建子 VM，子 VM 不感知层深；父 VM 可给子 VM 预置文件、喂输入、设置断点、单步调试（语句级与指令级）、快照、终止。
@@ -245,4 +249,4 @@ Python 宿主（`src/sericite/`）主要职责：
 
 ## 9. 明确暂不支持
 
-文档所列封闭集合之外的字符串、列表、字典与元组方法、仅关键字参数、集合推导式、生成器表达式、字面量中的 `*`/`**` 展开、带星号解构、链式比较、切片赋值、通配符 import、`del`、class 字段默认值/方法/继承。
+文档所列封闭集合之外的字符串、列表、字典与元组方法、仅关键字参数、集合推导式、生成器表达式、字面量中的 `*`/`**` 展开、带星号解构、链式比较、切片赋值、通配符 import、`del`、schema 字段默认值/方法/继承。

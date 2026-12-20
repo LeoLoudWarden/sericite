@@ -7,7 +7,7 @@
 
 **Sericite** 是一门脚本语言及其执行引擎，围绕一个想法构建：**创建一个完全隔离、可以任意嵌套的 VM，应当是语言自身的一种廉价的第一类操作。**
 
-语法借用 Python 的一个子集。源码由 Sericite 自有的 Rust 编译器编译为寄存器指令；引擎核心本身编译为 WASM，由 Python 宿主通过 `wasmtime` 加载并执行这些指令——不经过 Python `exec`/`eval`。
+语法借用 Python 的一部分形式，但 Sericite 是独立语言。源码由 Sericite 自有的 Rust 编译器编译为寄存器指令；引擎核心本身编译为 WASM，由 Python 宿主通过 `wasmtime` 加载并执行这些指令——不经过 Python `exec`/`eval`。
 
 [English documentation](https://github.com/LeoLoudWarden/sericite/blob/main/README.md)
 

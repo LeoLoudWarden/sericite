@@ -7,7 +7,7 @@
 
 **Sericite** is a scripting language and execution engine built around one idea: creating a fully isolated, arbitrarily nestable VM should be a cheap, first-class operation in the language itself.
 
-Its syntax is a Python subset. Source is compiled by Sericite's own Rust compiler into register instructions; the engine core itself is compiled to WASM and loaded by the Python host through `wasmtime` to execute them—never through Python `exec`/`eval`.
+Sericite borrows part of Python's syntax but is an independent language. Source is compiled by Sericite's own Rust compiler into register instructions; the engine core itself is compiled to WASM and loaded by the Python host through `wasmtime` to execute them—never through Python `exec`/`eval`.
 
 [中文文档](https://github.com/LeoLoudWarden/sericite/blob/main/README.zh-CN.md)
 

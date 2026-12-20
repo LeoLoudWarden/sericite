@@ -29,7 +29,7 @@ def configure():
 
 `project/main.sericite`：
 
-```python
+```sericite
 from __addon__ import double
 
 print(double(21))
@@ -91,7 +91,7 @@ def configure():
 
 程序随后可以使用这些文件：
 
-```python
+```sericite
 import util
 
 print(read_file("/message.txt"))

@@ -1,3 +1,7 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "sericite-docs"
 version = "0.0.0"
@@ -6,7 +10,15 @@ requires-python = ">=3.12"
 dependencies = [
     "mkdocs-material>=9.7,<10",
     "mkdocs-static-i18n>=1.0,<2",
+    "pygments>=2.19,<3",
+    "sericite",
 ]
 
-[tool.uv]
-package = false
+[project.entry-points."pygments.lexers"]
+sericite = "sericite_docs.lexer:SericiteLexer"
+
+[tool.uv.sources]
+sericite = { path = "../.." }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sericite_docs"]

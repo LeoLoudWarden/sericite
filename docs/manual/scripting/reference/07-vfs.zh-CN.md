@@ -69,7 +69,7 @@ VFS 没有文件句柄式流接口，也没有任意属性。未列出的方法�
 
 ## 完整交接示例
 
-```python
+```sericite
 workspace = VFS()
 workspace.write_file("/input.txt", "hello")
 workspace.write_file(
@@ -98,7 +98,7 @@ True
 
 VFS 只是容纳文件的普通容器：内容占用内存，操作产生工作量。`max_workspace_*` 是 VM 的文件内建变更策略，不是 VFS 的容量限制；字段与默认值见 [VM 配额](06-vm.zh-CN.md#配额)。下面的分离 VFS 先容纳两个文件，再依附到 `max_workspace_files=1` 的 VM；已有文件仍可读取，新增文件的文件内建则被拒绝：
 
-```python
+```sericite
 workspace = VFS()
 workspace.write_file("/one.txt", "1")
 workspace.write_file("/two.txt", "2")

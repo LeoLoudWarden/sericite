@@ -4,7 +4,7 @@ This chapter explains catching errors, raising errors, inspecting exception info
 
 ## An error-handling example
 
-```python
+```sericite
 def parse_count(text):
     try:
         value = int(text)
@@ -44,7 +44,7 @@ Due to Sericite's design constraints, not every error can provide a complete cal
 
 ### Catching errors
 
-```python
+```sericite
 except conversion_error:              # catch one kind of error
 except file_error:                    # catch a group of related errors
 except (file_error, input_error):     # several kinds or groups, mixable
@@ -58,7 +58,7 @@ The `except` filter condition is static syntax: these names must be written dire
 
 You can use `raise` to throw a custom error. In Sericite you cannot throw an arbitrary error. Only strings can be raised, fixed to be thrown as `raise_error`:
 
-```python
+```sericite
 try:
     raise "operation failed"
 except raise_error as e:

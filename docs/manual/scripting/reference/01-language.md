@@ -16,7 +16,7 @@ Sericite borrows part of Python's syntax but is not Python; language behavior no
 | `list` | `[]`, `[1, 2]`, list comprehensions | Mutable |
 | `tuple` | `()`, `(1,)`, `1, 2` | Immutable |
 | `dict` | `{}`, `{"key": value}`, dict comprehensions | Mutable |
-| schema | executing a `class` statement | structural contract value |
+| schema | executing a `schema` statement | structural contract value |
 | record | calling a schema | field values mutable, field set fixed |
 | module | `import` | read-only attributes |
 | function | `def`, decorators, addons, bound methods | callable value |
@@ -90,7 +90,7 @@ Augmented assignment supports `+=`, `-=`, `*=`, `**=`, `/=`, `//=`, and `%=`. Th
 - Membership on `list`, `tuple`, and `str` checks elements or substrings; membership on `dict` checks keys.
 - Schemas are compared by field names and field contracts, ignoring field declaration order; records additionally require both the schema and the payload to be equal. A record is not equal to a dict even when the shape is the same.
 
-```python
+```sericite
 nan = float("nan")
 print(nan == nan)
 
@@ -128,7 +128,7 @@ Power allows a unary minus in the exponent position, for example `2 ** -2`. Use 
 
 ### Assignment and destructuring
 
-```python
+```sericite
 name = value
 first = second = value
 items[0] = value
@@ -140,14 +140,14 @@ Chained assignment evaluates the right side only once. Multi-target forms do not
 
 Fixed-length name destructuring supports lists, tuples, strings, and dicts; a dict is iterated over its keys. Destructuring can nest, but leaves can only be names:
 
-```python
+```sericite
 a, b = (1, 2)
 x, (y, z) = [3, (4, 5)]
 ```
 
 A length mismatch raises `value_error`, and a non-iterable value raises `type_error`. Starred destructuring, list targets, and subscript/attribute destructuring leaves are not supported.
 
-An annotated assignment is written `name: Contract = value` and checks the contract at assignment time. A bare statement-level annotation `name: Contract` is invalid; the field declaration in a `class` body is the only exception.
+An annotated assignment is written `name: Contract = value` and checks the contract at assignment time. A bare statement-level annotation `name: Contract` is invalid; the field declaration in a `schema` body is the only exception.
 
 ### Subscripting
 
@@ -159,7 +159,7 @@ The subscript position must be strictly `int`; `bool` is not accepted as a subsc
 
 Strings, lists, and tuples support read-only slicing:
 
-```python
+```sericite
 value[start:stop]
 value[start:stop:step]
 ```
@@ -170,7 +170,7 @@ All three positions can be omitted; each position can only be `int` or `None`. T
 
 Supported:
 
-```python
+```sericite
 if condition:
     pass
 elif other_condition:
@@ -202,7 +202,7 @@ result = yes_value if condition else no_value
 
 List and dict comprehensions are supported:
 
-```python
+```sericite
 squares = [x * x for x in range(6) if x % 2]
 pairs = [(x, y) for x in [1, 2] for y in [3, 4]]
 reverse = {value: key for key, value in mapping.items()}
@@ -218,7 +218,7 @@ Set comprehensions and generator expressions are invalid.
 
 ### Definition and parameters
 
-```python
+```sericite
 def function(a, b=default, *args, **kwargs):
     return a
 ```
@@ -233,7 +233,7 @@ Ordinary parameters may have defaults, and the default value is evaluated once a
 
 Calls support positional arguments, keyword arguments, `*iterable`, and `**mapping`:
 
-```python
+```sericite
 def collect(a, *args, **kwargs):
     return [a, args, kwargs]
 
@@ -261,7 +261,7 @@ Module-level bindings belong to the defining module. Without a `global` or `nonl
 
 Nested functions capture the enclosing function's local variables by reference and read the latest binding at call time. Closures produced by the same outer call share a capture cell, and environments of different calls are independent. `for` does not create a new binding per iteration; use default parameters when you need a snapshot at definition time.
 
-```python
+```sericite
 count = 0
 
 def increment():
@@ -287,7 +287,7 @@ Ordinary assignment, augmented assignment, destructuring, loops, imports, functi
 
 ### Decorators
 
-```python
+```sericite
 @decorator
 def function():
     pass
@@ -299,18 +299,18 @@ This is equivalent to defining the function first, then executing `function = de
 
 ### Definition and construction
 
-`class` defines a runtime schema. It contains only field declarations and does not support inheritance, methods, decorators, or field defaults:
+`schema` defines a runtime schema. It contains only field declarations and does not support inheritance, methods, decorators, or field defaults:
 
-```python
-class Point:
+```sericite
+schema Point:
     x: int
     y: int
 
-class Bag:
+schema Bag:
     content
 ```
 
-The contract of `content` is `any`. A class body may also be just `pass`, creating an empty schema with no fields. Every execution reaching a `class` statement creates a schema value.
+The contract of `content` is `any`. A schema body may also be just `pass`, creating an empty schema with no fields. Every execution reaching a `schema` statement creates a schema value.
 
 Calling a schema constructs a record:
 
@@ -357,7 +357,7 @@ Class names and annotation names are only compile-time, scope-local diagnostic l
 
 Ordinary interpolation, multiple fragments, multiple lines, nested f-strings, escaped braces, debug forms, and dynamic format specifiers are supported:
 
-```python
+```sericite
 name = "world"
 value = 12.345
 print(f"hello {name}")
@@ -413,7 +413,7 @@ Every intermediate directory must be a package containing `__init__.sericite`; n
 
 ### Import forms and bindings
 
-```python
+```sericite
 import util
 import util as u
 import lib.math
@@ -433,7 +433,7 @@ from lib.math import double
 
 Relative imports are based on the package of the currently defining module: `.` means the current package and `..` means the parent package.
 
-```python
+```sericite
 from . import util
 from .util import answer
 from ..util import answer
@@ -453,7 +453,7 @@ Direct or indirect circular imports raise `import_error`. A failed import does n
 
 Every VM has the preloaded built-in module `__addon__`, which can only be imported in the following forms:
 
-```python
+```sericite
 from __addon__ import name
 from __addon__ import name as local_name
 from __addon__ import first, second as alias
@@ -474,7 +474,7 @@ Besides the limits already listed, the following forms are also unavailable:
 - chained comparisons, slice assignment, starred destructuring;
 - sets, set comprehensions, generator expressions;
 - `lambda`, `with`, `assert`, `match`, `async`, `await`, `yield`, `del`;
-- class inheritance, methods, decorators, field defaults;
+- inheritance, methods, decorators, and field defaults in schema definitions;
 - bare statement-level annotations;
 - wildcard imports and double-underscore names;
 - rebinding built-in names or using `any` outside annotation positions.

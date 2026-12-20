@@ -161,7 +161,7 @@ str.split(sep=None, maxsplit=-1) -> list
 
 空分隔符、`sep` 类型错误或 `maxsplit` 非严格整数均报 `type_error`。
 
-```python
+```sericite
 print("  a  b ".split())
 print("a,,b".split(","))
 print("a,b,c".split(",", 1))
