@@ -838,8 +838,13 @@ impl FloatRenderJob {
                 }
                 self.digits.as_mut().unwrap().bytes.push(self.digit);
                 if overflow {
-                    self.carry_index = self.digits.as_ref().unwrap().bytes.len() - 2;
-                    self.phase = RenderPhase::CarryExisting;
+                    if self.digits.as_ref().unwrap().bytes.len() == 1 {
+                        self.carry_out = true;
+                        self.begin_format();
+                    } else {
+                        self.carry_index = self.digits.as_ref().unwrap().bytes.len() - 2;
+                        self.phase = RenderPhase::CarryExisting;
+                    }
                 } else {
                     self.begin_format();
                 }

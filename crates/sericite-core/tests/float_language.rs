@@ -45,6 +45,23 @@ fn float_literals_and_special_values_render_with_owned_rules() {
 }
 
 #[test]
+fn small_decimal_powers_render_without_carry_panics() {
+    let source = (1..=24)
+        .map(|exponent| format!("print(1e-{exponent})\n"))
+        .collect::<String>();
+    let expected = (1..=24)
+        .map(|exponent| match exponent {
+            1 => "0.1\n".to_owned(),
+            2 => "0.01\n".to_owned(),
+            3 => "0.001\n".to_owned(),
+            4 => "0.0001\n".to_owned(),
+            _ => format!("1e-{exponent:02}\n"),
+        })
+        .collect::<String>();
+    assert_eq!(execute(&source).unwrap(), expected);
+}
+
+#[test]
 fn mixed_arithmetic_division_and_power_match_reference() {
     let stdout = execute(
         "print(1 + 0.5)\nprint(7 / 2)\nprint(-7.0 // 2)\nprint(-7.0 % 2)\nprint(2 ** -2)\nprint(4 ** 0.5)\nprint(2 ** 0.5)\nprint(2.0 ** 3)\nprint(3 * 0.25)\nprint(5.5 - 2)\n",
