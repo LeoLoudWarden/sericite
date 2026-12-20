@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, TypeVar
+from threading import Lock
+from typing import Any, ClassVar, TypeVar
 
 from wasmtime import Engine, Instance, Module, Store, Trap, WasmtimeError
 
@@ -69,9 +70,20 @@ class Result:
 
 
 class WasmModule:
+    _shared: ClassVar[WasmModule | None] = None
+    _shared_lock = Lock()
+
     def __init__(self) -> None:
         self.engine = Engine()
         self.module = Module.from_file(self.engine, str(WASM))
+
+    @classmethod
+    def shared(cls) -> WasmModule:
+        if cls._shared is None:
+            with cls._shared_lock:
+                if cls._shared is None:
+                    cls._shared = cls()
+        return cls._shared
 
     def create_host(self) -> WasmHost:
         return WasmHost(self)
@@ -98,7 +110,7 @@ class _ExportGuard:
 class WasmHost:
     def __init__(self, module: WasmModule | None = None) -> None:
         if module is None:
-            module = WasmModule()
+            module = WasmModule.shared()
         self._poisoned = False
         self._driving = False
         self._close_pending = False

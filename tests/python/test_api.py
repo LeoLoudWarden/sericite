@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 from sericite import (
     CompileLimits,
@@ -8,6 +10,42 @@ from sericite import (
     SericiteError,
     SericiteLimits,
 )
+from sericite._wasm.host import WasmModule
+
+
+class SharedWasmModuleTests(unittest.TestCase):
+    def test_default_module_is_shared_and_hosts_remain_independent(self) -> None:
+        with WasmModule._shared_lock:
+            previous = WasmModule._shared
+            WasmModule._shared = None
+        original_init = WasmModule.__init__
+        initializations = 0
+
+        def counted_init(module):
+            nonlocal initializations
+            initializations += 1
+            original_init(module)
+
+        try:
+            with (
+                patch.object(WasmModule, "__init__", counted_init),
+                ThreadPoolExecutor(max_workers=4) as pool,
+            ):
+                engines = list(pool.map(lambda _: SericiteEngine(), range(4)))
+                self.assertEqual(initializations, 1)
+                self.assertTrue(
+                    all(engine._module is engines[0]._module for engine in engines)
+                )
+                outputs = list(
+                    pool.map(
+                        lambda engine: engine.create_root("print('alive')").run(),
+                        engines,
+                    )
+                )
+                self.assertEqual(outputs, ["alive\n"] * 4)
+        finally:
+            with WasmModule._shared_lock:
+                WasmModule._shared = previous
 
 
 class PublicSessionTests(unittest.TestCase):
