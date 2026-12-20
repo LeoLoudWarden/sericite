@@ -24,7 +24,7 @@ Reads one line from stdin and returns the string, without the trailing newline.
 print(*values, sep=" ", end="\n") -> None
 ```
 
-Renders each value to text and writes them to the current program's stdout in order.
+Renders each value to text and writes them to the current program's stdout in order. `print(...)` is an expression that returns `None`; it can appear inside other expressions and follows their evaluation and short-circuit order. It remains a closed built-in and cannot be rebound or saved as an ordinary variable for indirect calls.
 
 | Parameter | Type | Meaning |
 |---|---|---|
