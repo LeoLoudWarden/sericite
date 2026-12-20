@@ -53,7 +53,7 @@ def print_host_result(name: str, seconds: float, view: SessionView) -> None:
 
 
 def main() -> None:
-    for name, run in (("host_cold_create", False), ("host_cold_create_run", True)):
+    for name, run in (("host_create", False), ("host_create_run", True)):
         seconds, view = measure_host(run=run)
         print_host_result(name, seconds, view)
 

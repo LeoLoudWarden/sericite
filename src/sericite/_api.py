@@ -540,7 +540,7 @@ class SericiteEngine:
             raise TypeError("compile_limits must be CompileLimits or None")
         self._limits = limits or SericiteLimits()
         self._compile_limits = compile_limits or CompileLimits()
-        self._module = WasmModule()
+        self._module = WasmModule.shared()
         self._root: weakref.ref[VMHandle] | None = None
         self._registry = VmRegistry()
         self._observations: list[SericiteObservation] = []
