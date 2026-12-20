@@ -74,6 +74,28 @@ fn exec_rebinds_main_source_breakpoint_and_compile_failure_preserves_it() {
 }
 
 #[test]
+fn host_exec_keeps_one_stable_debug_target_across_deliveries() {
+    let mut session = HostSession::new(
+        "a = 1\n",
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.add_breakpoint(1, None).unwrap();
+    let view = session.exec("a = 2\nprint(a)\n").unwrap();
+    assert!(view.paused);
+    assert_eq!(session.breakpoints().unwrap().len(), 1);
+    session.resume().unwrap();
+    assert!(session.view().unwrap().done);
+    let view = session.exec("a = 3\nprint(a)\n").unwrap();
+    assert!(view.paused);
+    assert!(session.exec("invalid = (").is_err());
+    assert_eq!(session.breakpoints().unwrap().len(), 1);
+    session.dispose().unwrap();
+}
+
+#[test]
 fn foreign_granted_code_does_not_hit_target_breakpoint() {
     let stdout = run(
         "def outer():\n    value = 1\n    print('grant')\nchild = VM('from __addon__ import outer\\nouter()', addons={'outer': outer})\nchild.add_breakpoint(3)\nprint(child.run(), child.snapshot()['state'])\n",

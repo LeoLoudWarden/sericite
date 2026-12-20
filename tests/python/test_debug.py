@@ -107,6 +107,26 @@ class DebugApiTests(unittest.TestCase):
         self.assertEqual(vm.state, "done")
         vm.dispose()
 
+    def test_host_exec_preserves_breakpoint_identity_and_visibility(self):
+        vm = SericiteEngine().create_root("a = 1\n")
+        vm.add_breakpoint(1)
+        self.assertEqual(vm.run(), "")
+        self.assertEqual(vm.state, "paused")
+        self.assertEqual(vm.run(), "")
+        self.assertEqual(vm.state, "done")
+        self.assertEqual(vm.exec("a = 2\nprint(a)\n"), "")
+        self.assertEqual(vm.state, "paused")
+        self.assertEqual(vm.breakpoints(), [{"line": 1, "path": None}])
+        with self.assertRaises(SericiteError) as caught:
+            vm.exec("invalid = (")
+        self.assertEqual(caught.exception.kind, "syntax_error")
+        self.assertEqual(vm.breakpoints(), [{"line": 1, "path": None}])
+        self.assertEqual(vm.run(), "2\n")
+        self.assertEqual(vm.exec("a = 3\nprint(a)\n"), "")
+        self.assertEqual(vm.state, "paused")
+        self.assertEqual(vm.breakpoints(), [{"line": 1, "path": None}])
+        vm.dispose()
+
     def test_statement_steps_return_safe_snapshots(self):
         vm = SericiteEngine().create_root("x = 10\nx += 5\nprint(x)\n")
         self.assertEqual(vm.step()["locals"]["x"], 10)

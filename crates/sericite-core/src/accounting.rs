@@ -960,6 +960,7 @@ pub(crate) struct VmGrants {
 
 pub(crate) struct VmRunParts {
     pub(crate) program: ProgramId,
+    pub(crate) debug_target: Handle,
     pub(crate) execution: Option<Box<crate::vm::RegisterVm>>,
     pub(crate) input: crate::input::VirtualInput,
     pub(crate) workspace: Handle,
@@ -3085,6 +3086,8 @@ impl<'a> Meter<'a> {
             addons: crate::metered::MeteredVec::default(),
             output_writer: None,
             stop_requested: false,
+            debug_target: None,
+            debug_owner: true,
         };
         if vm.source.bytes.try_reserve_exact(source_capacity).is_err() {
             self.ledger.rollback(&self.route, requested);
@@ -3115,7 +3118,9 @@ impl<'a> Meter<'a> {
             bytes: actual_bytes,
             objects: 1,
         };
-        Ok(self.heap.insert(index, Object::Vm(vm), receipt))
+        let handle = self.heap.insert(index, Object::Vm(vm), receipt);
+        self.heap.vm_with_receipt_mut(handle)?.0.debug_target = Some(handle);
+        Ok(handle)
     }
 
     pub fn vm(&self, handle: Handle) -> Result<&VmObject, Error> {
@@ -3443,6 +3448,9 @@ impl<'a> Meter<'a> {
             ));
         }
         let old_state = vm.state;
+        let debug_target = vm
+            .debug_target
+            .ok_or_else(|| Error::internal("VM debug target is missing"))?;
         let mut initial_state = old_state;
         let state_change = if exec && old_state != VmState::Ready {
             vm.state = VmState::Ready;
@@ -3477,6 +3485,7 @@ impl<'a> Meter<'a> {
         }
         Ok(VmRunParts {
             program,
+            debug_target,
             execution,
             input,
             workspace,
@@ -3638,7 +3647,13 @@ impl<'a> Meter<'a> {
     }
 
     pub(crate) fn detach_vm(&mut self, handle: Handle) -> Result<VmDisposalParts, Error> {
-        self.dispose_debug_target(handle);
+        let vm = self.heap.vm(handle)?;
+        let debug_target = vm
+            .debug_target
+            .ok_or_else(|| Error::internal("VM debug target is missing"))?;
+        if vm.debug_owner {
+            self.dispose_debug_target(debug_target);
+        }
         let (addon_values, addon_receipt) = {
             let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
             std::mem::take(&mut vm.addons).into_parts()
@@ -3965,6 +3980,13 @@ impl PrimitiveContext for Meter<'_> {
 }
 
 impl Meter<'_> {
+    pub fn vm_debug_target(&self, target: Handle) -> Result<Handle, Error> {
+        self.heap
+            .vm(target)?
+            .debug_target
+            .ok_or_else(|| Error::internal("VM debug target is missing"))
+    }
+
     pub fn add_breakpoint(&mut self, target: Handle, position: DebugPosition) -> Result<(), Error> {
         let mut debug = std::mem::take(self.debug);
         let result = debug.add(target, position, self);

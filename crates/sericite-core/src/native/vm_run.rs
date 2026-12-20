@@ -377,6 +377,7 @@ impl VmRunJob {
     ) -> Result<Self, Error> {
         let parts = meter.begin_vm_run(target)?;
         let program = parts.program;
+        let debug_target = parts.debug_target;
         let execution = parts.execution;
         let input = parts.input;
         let workspace = parts.workspace;
@@ -431,7 +432,7 @@ impl VmRunJob {
             }
         };
         if let Some(execution) = execution.as_deref_mut() {
-            execution.set_debug_target(target);
+            execution.set_debug_target(debug_target);
         }
         if addons.has_receipt() || !addons.is_empty() {
             execution
@@ -471,6 +472,7 @@ impl VmRunJob {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_exec(
         target: Handle,
+        debug_target: Handle,
         route: AccountRoute,
         program: ProgramId,
         execution: Box<RegisterVm>,
@@ -481,7 +483,7 @@ impl VmRunJob {
     ) -> Self {
         let mut execution = execution;
         execution.set_buffer_output(buffer_output);
-        execution.set_debug_target(target);
+        execution.set_debug_target(debug_target);
         let driver_frame_depth = execution.frame_depth();
         Self {
             target,
