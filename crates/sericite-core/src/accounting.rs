@@ -18,7 +18,7 @@ use crate::module::{
 };
 use crate::observation::{HostEvent, HostEventData, StateReason};
 use crate::output::VirtualStdout;
-use crate::program::{ProgramId, ProgramStore};
+use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::snapshot::SnapshotInput;
 use crate::value::{SequenceKind, Value};
 #[cfg(test)]
@@ -1209,6 +1209,28 @@ impl<'a> Meter<'a> {
 
     pub(crate) fn restore_program(&mut self, program: Box<crate::compiler::CompiledProgram>) {
         self.programs.restore(program);
+    }
+
+    pub(crate) fn with_program<T>(
+        &mut self,
+        id: ProgramId,
+        operation: impl FnOnce(&crate::compiler::CompiledProgram, &mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let program = self.take_program(id)?;
+        let result = operation(&program, self);
+        self.restore_program(program);
+        result
+    }
+
+    pub(crate) fn with_program_mut<T>(
+        &mut self,
+        id: ProgramId,
+        operation: impl FnOnce(&mut crate::compiler::CompiledProgram, &mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut program = self.take_program(id)?;
+        let result = operation(&mut program, self);
+        self.restore_program(program);
+        result
     }
 
     pub(crate) fn dispose_program(&mut self, mut id: ProgramId) -> Result<(), Error> {
@@ -3412,15 +3434,6 @@ impl<'a> Meter<'a> {
         result
     }
 
-    pub(crate) fn restore_vm_input(
-        &mut self,
-        handle: Handle,
-        input: crate::input::VirtualInput,
-    ) -> Result<(), Error> {
-        self.heap.vm_with_receipt_mut(handle)?.0.input = input;
-        Ok(())
-    }
-
     pub(crate) fn begin_vm_run(&mut self, handle: Handle) -> Result<VmRunParts, Error> {
         self.begin_vm_operation(handle, false)
     }
@@ -3430,59 +3443,66 @@ impl<'a> Meter<'a> {
     }
 
     fn begin_vm_operation(&mut self, handle: Handle, exec: bool) -> Result<VmRunParts, Error> {
-        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
-        let valid = matches!(
-            vm.state,
-            VmState::Ready | VmState::WaitingInput | VmState::Paused | VmState::Done
-        ) || (exec && matches!(vm.state, VmState::Error | VmState::ResourceExhausted));
-        if !valid {
-            return Err(Error::new(
-                crate::error::ErrorKind::RuntimeError,
-                "VM is not runnable",
-            ));
-        }
-        if vm.workspace.is_none() {
-            return Err(Error::new(
-                ErrorKind::RuntimeError,
-                "VM does not have an attached workspace",
-            ));
-        }
-        let old_state = vm.state;
-        let debug_target = vm
-            .debug_target
-            .ok_or_else(|| Error::internal("VM debug target is missing"))?;
-        let mut initial_state = old_state;
-        let state_change = if exec && old_state != VmState::Ready {
-            vm.state = VmState::Ready;
-            initial_state = VmState::Ready;
-            Some((old_state, StateReason::Exec))
-        } else if !exec && old_state == VmState::Paused {
-            vm.state = VmState::Ready;
-            initial_state = VmState::Ready;
-            Some((old_state, StateReason::Resume))
-        } else {
-            None
+        let (old_state, initial_state, state_change, debug_target) = {
+            let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+            let valid = matches!(
+                vm.state,
+                VmState::Ready | VmState::WaitingInput | VmState::Paused | VmState::Done
+            ) || (exec
+                && matches!(vm.state, VmState::Error | VmState::ResourceExhausted));
+            if !valid {
+                return Err(Error::new(
+                    crate::error::ErrorKind::RuntimeError,
+                    "VM is not runnable",
+                ));
+            }
+            if vm.workspace.is_none() {
+                return Err(Error::new(
+                    ErrorKind::RuntimeError,
+                    "VM does not have an attached workspace",
+                ));
+            }
+            if vm.program.is_none() {
+                return Err(Error::internal("VM program is missing"));
+            }
+            let old_state = vm.state;
+            let debug_target = vm
+                .debug_target
+                .ok_or_else(|| Error::internal("VM debug target is missing"))?;
+            let (initial_state, state_change) = if exec && old_state != VmState::Ready {
+                (VmState::Ready, Some((old_state, StateReason::Exec)))
+            } else if !exec && old_state == VmState::Paused {
+                (VmState::Ready, Some((old_state, StateReason::Resume)))
+            } else {
+                (old_state, None)
+            };
+            (old_state, initial_state, state_change, debug_target)
         };
+        let route = self.vm_operation_route(handle)?;
+        if let Some((previous, reason)) = state_change {
+            self.heap.vm_with_receipt_mut(handle)?.0.state = VmState::Ready;
+            if let Err(error) =
+                self.emit_vm_state(handle, previous, VmState::Ready, reason, None, None)
+            {
+                self.heap.vm_with_receipt_mut(handle)?.0.state = old_state;
+                return Err(error);
+            }
+        }
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         let program = vm
             .program
             .take()
-            .ok_or_else(|| Error::internal("VM program is missing"))?;
+            .expect("validated VM program must remain present during run commit");
         let execution = vm.execution.take();
         let input = std::mem::take(&mut vm.input);
-        let workspace = vm.workspace.take().ok_or_else(|| {
-            Error::new(
-                ErrorKind::RuntimeError,
-                "VM does not have an attached workspace",
-            )
-        })?;
+        let workspace = vm
+            .workspace
+            .take()
+            .expect("validated VM workspace must remain present during run commit");
         vm.state = VmState::Running;
         let buffer_output = vm.buffer_output;
         let addons = std::mem::take(&mut vm.addons);
         let output_writer = vm.output_writer;
-        let route = self.vm_operation_route(handle)?;
-        if let Some((old_state, reason)) = state_change {
-            self.emit_vm_state(handle, old_state, VmState::Ready, reason, None, None)?;
-        }
         Ok(VmRunParts {
             program,
             debug_target,
@@ -3543,21 +3563,52 @@ impl<'a> Meter<'a> {
         self.emit_vm_state(handle, initial_state, state, reason, error_kind, breakpoint)
     }
 
-    pub fn snapshot_vm(&mut self, handle: Handle) -> Result<SnapshotInput, Error> {
-        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
-        let program = vm
+    pub fn snapshot_vm(
+        &mut self,
+        handle: Handle,
+        context: Option<&ProgramContext<'_>>,
+    ) -> Result<SnapshotInput, Error> {
+        let id = self
+            .heap
+            .vm(handle)?
             .program
             .ok_or_else(|| Error::internal("VM snapshot program is missing"))?;
-        let execution = vm
-            .execution
-            .take()
-            .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM has no execution state"))?;
-        let program = self.take_program(program)?;
-        let result = execution.snapshot(&program, self);
-        self.restore_program(program);
-        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
-        vm.execution = Some(execution);
-        result
+        let snapshot = |fallback: &crate::compiler::CompiledProgram, meter: &mut Self| {
+            let execution = match meter.heap.vm_with_receipt_mut(handle) {
+                Ok((vm, _)) => vm.execution.take(),
+                Err(error) => return Err(error),
+            };
+            let result = match execution.as_deref() {
+                Some(execution) => execution.snapshot_with_context(fallback, context, meter),
+                None => Err(Error::new(
+                    ErrorKind::RuntimeError,
+                    "VM has no execution state",
+                )),
+            };
+            let restored = match meter.heap.vm_with_receipt_mut(handle) {
+                Ok((vm, _)) => {
+                    vm.execution = execution;
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(input) => {
+                    restored?;
+                    Ok(input)
+                }
+                Err(mut error) => {
+                    if let Err(cleanup) = restored {
+                        error = error.after_cleanup(cleanup);
+                    }
+                    Err(error)
+                }
+            }
+        };
+        match context.and_then(|context| context.get(id)) {
+            Some(program) => snapshot(program, self),
+            None => self.with_program(id, snapshot),
+        }
     }
 
     pub fn take_vm_workspace(&mut self, handle: Handle) -> Result<Handle, Error> {
@@ -3572,12 +3623,20 @@ impl<'a> Meter<'a> {
                     "VM workspace can only be taken from a terminal VM",
                 ));
             }
-            vm.workspace.ok_or_else(|| {
+            let workspace = vm.workspace.ok_or_else(|| {
                 Error::new(
                     ErrorKind::RuntimeError,
                     "VM does not have an attached workspace",
                 )
-            })?
+            })?;
+            if vm
+                .execution
+                .as_deref()
+                .is_some_and(|execution| execution.workspace_handle() != Some(workspace))
+            {
+                return Err(Error::internal("VM execution workspace is inconsistent"));
+            }
+            workspace
         };
         let old_receipt = self.heap.vfs_with_receipt_mut(workspace)?.1.clone();
         let target_route = self.route.clone();
@@ -3590,14 +3649,19 @@ impl<'a> Meter<'a> {
             old_receipt.objects,
             0,
         )?;
-        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
+        let (vm, _) = self
+            .heap
+            .vm_with_receipt_mut(handle)
+            .expect("validated VM must remain present during workspace commit");
         vm.workspace = None;
-        if let Some(execution) = vm.execution.as_mut()
-            && execution.take_workspace() != Some(workspace)
-        {
-            return Err(Error::internal("VM execution workspace is inconsistent"));
+        if let Some(execution) = vm.execution.as_mut() {
+            let taken = execution.take_workspace();
+            debug_assert_eq!(taken, Some(workspace));
         }
-        let (vfs, receipt) = self.heap.vfs_with_receipt_mut(workspace)?;
+        let (vfs, receipt) = self
+            .heap
+            .vfs_with_receipt_mut(workspace)
+            .expect("validated workspace must remain present during workspace commit");
         vfs.detach();
         receipt.route = target_route;
         Ok(workspace)
@@ -4035,6 +4099,29 @@ impl Meter<'_> {
 mod tests {
     use super::*;
     use crate::Kernel;
+
+    #[test]
+    fn nested_program_checkout_restores_the_outer_program_on_inner_failure() {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let outer = kernel
+            .compile_root(root, "pass", CompileLimits::default())
+            .unwrap();
+        let missing = kernel
+            .compile_root(root, "pass", CompileLimits::default())
+            .unwrap();
+        let missing_id = missing.identity();
+        let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+        let outer_id = meter.insert_program(outer);
+        let result = meter.with_program(outer_id, |_, meter| {
+            meter.take_program(missing_id).map(|_| ())
+        });
+        assert_eq!(result.unwrap_err().kind, ErrorKind::InternalError);
+        assert!(meter.programs.contains(outer_id));
+        missing.dispose(&mut meter).unwrap();
+        meter.dispose_program(outer_id).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    }
 
     #[test]
     fn growth_receipts_follow_the_committing_route() {

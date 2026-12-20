@@ -233,8 +233,13 @@ impl VmRunInputsJob {
     ) -> Result<Progress<Value>, Error> {
         if let Some(drive) = &mut self.drive {
             let result = drive.step(context, meter);
-            if result.is_err() {
-                self.drive = None;
+            if let Err(mut error) = result {
+                if let Some(drive) = self.drive.take()
+                    && let Err(cleanup) = drive.abort(meter)
+                {
+                    error = error.after_cleanup(cleanup);
+                }
+                return Err(error);
             }
             return result;
         }
@@ -376,97 +381,101 @@ impl VmRunJob {
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         let parts = meter.begin_vm_run(target)?;
-        let program = parts.program;
-        let debug_target = parts.debug_target;
-        let execution = parts.execution;
-        let input = parts.input;
-        let workspace = parts.workspace;
-        let initial_state = parts.initial_state;
-        let buffer_output = parts.buffer_output;
-        let addons = parts.addons;
-        let output_writer = parts.output_writer;
-        let mut route = parts.route;
-        let mut execution = match execution {
-            Some(mut execution) => {
-                execution.set_buffer_output(buffer_output);
-                if resume && execution.paused() {
-                    execution.resume_from_pause();
-                }
-                execution.restore_input(input);
-                Some(execution)
-            }
-            None => {
-                meter.swap_route(&mut route);
-                let code = meter.take_program(program)?;
-                let created = RegisterVm::with_workspace(&code, workspace, meter);
-                meter.restore_program(code);
-                meter.swap_route(&mut route);
-                match created {
-                    Ok(mut execution) => {
-                        execution.set_buffer_output(buffer_output);
-                        execution.restore_input(input);
-                        Some(Box::new(execution))
-                    }
-                    Err(error) => {
-                        let state = if error.kind == ErrorKind::ResourceExhausted {
-                            VmState::ResourceExhausted
-                        } else {
-                            VmState::Error
-                        };
-                        meter.heap.vm_with_receipt_mut(target)?.0.terminal_error =
-                            Some(error.clone());
-                        meter.restore_vm_input(target, input)?;
-                        meter.finish_vm_run_observed(
-                            target,
-                            program,
-                            None,
-                            workspace,
-                            state,
-                            initial_state,
-                            StateReason::Error,
-                            Some(error.kind),
-                        )?;
-                        return Err(error);
-                    }
-                }
-            }
-        };
-        if let Some(execution) = execution.as_deref_mut() {
-            execution.set_debug_target(debug_target);
-        }
-        if addons.has_receipt() || !addons.is_empty() {
-            execution
-                .as_deref_mut()
-                .ok_or_else(|| Error::internal("VM execution is missing"))?
-                .install_addons(addons, meter)?;
-        }
-        if let Some(writer) = output_writer {
-            execution
-                .as_deref_mut()
-                .ok_or_else(|| Error::internal("VM execution is missing"))?
-                .install_output_writer(Some(writer));
-            meter.set_vm_output_writer(target, None)?;
-        }
-        let driver_frame_depth = execution.as_deref().map_or(0, RegisterVm::frame_depth);
-        Ok(Self {
+        let mut job = Self {
             target,
-            route,
-            program: Some(program),
-            execution,
-            workspace,
+            route: parts.route,
+            program: Some(parts.program),
+            execution: parts.execution,
+            workspace: parts.workspace,
             reader: None,
             output: None,
             output_offset: 0,
             settle_state: VmState::Done,
-            initial_state,
+            initial_state: parts.initial_state,
             host_call: None,
             drive: VmDrive::Run,
             snapshot: None,
             dispose_on_settle: false,
-            driver_frame_depth,
+            driver_frame_depth: 0,
             created: Vec::new(),
             completion: None,
-        })
+        };
+        let program = parts.program;
+        let debug_target = parts.debug_target;
+        let buffer_output = parts.buffer_output;
+        let output_writer = parts.output_writer;
+        let mut input = Some(parts.input);
+        let mut addons = parts.addons;
+        let prepared: Result<(), Error> = (|| {
+            if let Some(execution) = job.execution.as_deref_mut() {
+                execution.set_buffer_output(buffer_output);
+                if resume && execution.paused() {
+                    execution.resume_from_pause();
+                }
+                execution.restore_input(input.take().ok_or_else(|| {
+                    Error::internal("VM run input is missing during preparation")
+                })?);
+            } else {
+                meter.swap_route(&mut job.route);
+                let created = meter.with_program(program, |code, meter| {
+                    RegisterVm::with_workspace(code, job.workspace, meter)
+                });
+                meter.swap_route(&mut job.route);
+                let mut execution = created?;
+                execution.set_buffer_output(buffer_output);
+                execution.restore_input(input.take().ok_or_else(|| {
+                    Error::internal("VM run input is missing during initialization")
+                })?);
+                job.execution = Some(Box::new(execution));
+            }
+            if let Some(execution) = job.execution.as_deref_mut() {
+                execution.set_debug_target(debug_target);
+            }
+            if addons.has_receipt() || !addons.is_empty() {
+                job.execution
+                    .as_deref_mut()
+                    .ok_or_else(|| Error::internal("VM execution is missing"))?
+                    .install_addons(&mut addons, meter)?;
+            }
+            if let Some(writer) = output_writer {
+                job.execution
+                    .as_deref_mut()
+                    .ok_or_else(|| Error::internal("VM execution is missing"))?
+                    .install_output_writer(Some(writer));
+                meter.set_vm_output_writer(target, None)?;
+            }
+            Ok(())
+        })();
+        if let Err(mut error) = prepared {
+            let state = if error.kind == ErrorKind::ResourceExhausted {
+                VmState::ResourceExhausted
+            } else {
+                VmState::Error
+            };
+            if let Some(execution) = job.execution.as_deref_mut() {
+                execution.set_terminal_error(error.clone());
+            }
+            let restored = match meter.heap.vm_with_receipt_mut(target) {
+                Ok((vm, _)) => {
+                    if job.execution.is_none() {
+                        vm.terminal_error = Some(error.clone());
+                    }
+                    if let Some(input) = input.take() {
+                        vm.input = input;
+                    }
+                    vm.addons = addons;
+                    Ok(())
+                }
+                Err(cleanup) => Err(cleanup),
+            };
+            let settled = job.settle_with(meter, state, StateReason::Error, Some(error.kind));
+            if let Err(cleanup) = restored.and(settled) {
+                error = error.after_cleanup(cleanup);
+            }
+            return Err(error);
+        }
+        job.driver_frame_depth = job.execution.as_deref().map_or(0, RegisterVm::frame_depth);
+        Ok(job)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -600,17 +609,20 @@ impl VmRunJob {
         reason: StateReason,
         error_kind: Option<ErrorKind>,
     ) -> Result<(), Error> {
-        if let Some(reader) = self.reader.take() {
-            self.execution
-                .as_mut()
-                .ok_or_else(|| Error::internal("VM execution is missing"))?
-                .restore_stdout(reader.restore());
-        }
-        let program = self
-            .program
-            .take()
-            .ok_or_else(|| Error::internal("VM run program is missing"))?;
-        meter.finish_vm_run_observed(
+        let restored = match self.reader.take() {
+            Some(reader) => match self.execution.as_mut() {
+                Some(execution) => {
+                    execution.restore_stdout(reader.restore());
+                    Ok(())
+                }
+                None => Err(Error::internal("VM execution is missing")),
+            },
+            None => Ok(()),
+        };
+        let Some(program) = self.program.take() else {
+            return restored;
+        };
+        let finished = meter.finish_vm_run_observed(
             self.target,
             program,
             self.execution.take(),
@@ -619,7 +631,8 @@ impl VmRunJob {
             self.initial_state,
             reason,
             error_kind,
-        )
+        );
+        restored.and(finished)
     }
 
     pub(crate) fn begin_output(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -636,18 +649,24 @@ impl VmRunJob {
                 self.output = Some(output);
                 Ok(())
             }
-            Err(error) => {
+            Err(mut error) => {
                 self.execution
                     .as_mut()
                     .ok_or_else(|| Error::internal("VM execution is missing"))?
                     .restore_stdout(reader.restore());
-                self.settle(meter, self.settle_state)?;
+                if let Err(cleanup) = self.settle(meter, self.settle_state) {
+                    error = error.after_cleanup(cleanup);
+                }
                 Err(error)
             }
         }
     }
 
-    pub(crate) fn begin_debug_snapshot(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+    pub(crate) fn begin_debug_snapshot(
+        &mut self,
+        caller: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
         self.settle_state = if self
             .execution
             .as_ref()
@@ -672,14 +691,20 @@ impl VmRunJob {
         let id = self
             .program
             .ok_or_else(|| Error::internal("VM debug program is missing"))?;
-        let program = meter.take_program(id)?;
-        let input = self
-            .execution
-            .as_ref()
-            .ok_or_else(|| Error::internal("VM execution is missing"))?
-            .snapshot(&program, meter);
-        meter.restore_program(program);
-        self.snapshot = Some(SnapshotJob::new(input?));
+        let input = match caller.get(id) {
+            Some(program) => self
+                .execution
+                .as_ref()
+                .ok_or_else(|| Error::internal("VM execution is missing"))?
+                .snapshot_with_context(program, Some(caller), meter)?,
+            None => meter.with_program(id, |program, meter| {
+                self.execution
+                    .as_ref()
+                    .ok_or_else(|| Error::internal("VM execution is missing"))?
+                    .snapshot_with_context(program, Some(caller), meter)
+            })?,
+        };
+        self.snapshot = Some(SnapshotJob::new(input));
         Ok(())
     }
 
@@ -687,7 +712,7 @@ impl VmRunJob {
         &mut self,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<Value>, Error> {
-        let result = (|| {
+        let result: Result<Progress<Value>, Error> = (|| {
             let job = self
                 .snapshot
                 .as_mut()
@@ -704,19 +729,23 @@ impl VmRunJob {
             }
             Ok(Progress::Continue)
         })();
-        if let Err(error) = result {
-            self.release_created(meter)?;
-            if let Some(output) = self.output.take() {
-                meter.release(output)?;
+        if let Err(mut error) = result {
+            let created = self.release_created(meter);
+            let output = match self.output.take() {
+                Some(output) => meter.release(output),
+                None => Ok(()),
+            };
+            let settled = self.settle(meter, VmState::Error);
+            if let Err(cleanup) = created.and(output).and(settled) {
+                error = error.after_cleanup(cleanup);
             }
-            self.settle(meter, VmState::Error)?;
             return Err(error);
         }
         result
     }
 
     pub(crate) fn step_output(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
-        let result = (|| {
+        let result: Result<Progress<Value>, Error> = (|| {
             let output = self
                 .output
                 .ok_or_else(|| Error::internal("VM output string is missing"))?;
@@ -765,23 +794,31 @@ impl VmRunJob {
                 .ok_or_else(|| Error::internal("VM output string is missing"))?;
             Ok(Progress::Done(Value::String(output)))
         })();
-        if let Err(error) = result {
-            if let Some(output) = self.output.take() {
-                meter.release(output)?;
+        if let Err(mut error) = result {
+            let output = match self.output.take() {
+                Some(output) => meter.release(output),
+                None => Ok(()),
+            };
+            let settled = self.settle(meter, self.settle_state);
+            if let Err(cleanup) = output.and(settled) {
+                error = error.after_cleanup(cleanup);
             }
-            self.settle(meter, self.settle_state)?;
             return Err(error);
         }
         result
     }
 
-    pub(crate) fn begin_stop(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+    pub(crate) fn begin_stop(
+        &mut self,
+        caller: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
         self.dispose_on_settle = true;
         if self.drive == VmDrive::Run {
             self.settle_state = VmState::Terminated;
             self.begin_output(meter)
         } else {
-            self.begin_debug_snapshot(meter)?;
+            self.begin_debug_snapshot(caller, meter)?;
             self.settle_state = VmState::Terminated;
             Ok(())
         }
@@ -792,6 +829,10 @@ impl VmRunJob {
     }
 
     pub(crate) fn set_completion(&mut self, result: Result<Value, Error>) {
+        debug_assert!(
+            self.program.is_none(),
+            "VM run must settle before completion"
+        );
         self.completion = Some(result);
     }
 
@@ -809,21 +850,36 @@ impl VmRunJob {
         if self.reader.is_some() {
             return self.step_output(meter);
         }
-        meter.swap_route(&mut self.route);
-        let retired_before = self
-            .execution
-            .as_ref()
-            .map_or(0, |execution| execution.instructions_retired());
-        let progress = {
-            let id = self
-                .program
-                .ok_or_else(|| Error::internal("VM run program is missing"))?;
-            let execution = self
+        let result: Result<Progress<Value>, Error> = (|| {
+            meter.swap_route(&mut self.route);
+            let retired_before = self
                 .execution
-                .as_mut()
-                .ok_or_else(|| Error::internal("VM execution is missing"))?;
-            if let Some(program) = caller.get(id) {
-                match self.drive {
+                .as_ref()
+                .map_or(0, |execution| execution.instructions_retired());
+            let progress = (|| {
+                let id = self
+                    .program
+                    .ok_or_else(|| Error::internal("VM run program is missing"))?;
+                let execution = self
+                    .execution
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("VM execution is missing"))?;
+                if let Some(program) = caller.get(id) {
+                    return match self.drive {
+                        VmDrive::Run => execution.step_with_context(program, Some(caller), meter),
+                        VmDrive::Step => execution.step_statement_debug_with_context(
+                            program,
+                            Some(caller),
+                            meter,
+                        ),
+                        VmDrive::StepInstruction => execution.step_instruction_debug_with_context(
+                            program,
+                            Some(caller),
+                            meter,
+                        ),
+                    };
+                }
+                meter.with_program(id, |program, meter| match self.drive {
                     VmDrive::Run => execution.step_with_context(program, Some(caller), meter),
                     VmDrive::Step => {
                         execution.step_statement_debug_with_context(program, Some(caller), meter)
@@ -831,91 +887,80 @@ impl VmRunJob {
                     VmDrive::StepInstruction => {
                         execution.step_instruction_debug_with_context(program, Some(caller), meter)
                     }
+                })
+            })();
+            let instruction_finished = self.execution.as_ref().is_some_and(|execution| {
+                (execution.is_done() || execution.instructions_retired() > retired_before)
+                    && !execution.has_pending()
+                    && execution.frame_depth() <= self.driver_frame_depth
+            });
+            meter.swap_route(&mut self.route);
+            if !self.dispose_on_settle
+                && instruction_finished
+                && meter.vm_stop_requested(self.target)?
+            {
+                self.begin_stop(caller, meter)?;
+                return Ok(Progress::Continue);
+            }
+            if self.host_call.is_none()
+                && let Some(call) = self
+                    .execution
+                    .as_ref()
+                    .and_then(|execution| execution.host_call())
+            {
+                self.host_call = Some(call);
+            }
+            match progress {
+                Ok(Progress::Continue) => {
+                    if self
+                        .execution
+                        .as_ref()
+                        .is_some_and(|execution| execution.paused())
+                    {
+                        self.settle_state = VmState::Paused;
+                        self.begin_output(meter)?;
+                    } else if self
+                        .execution
+                        .as_ref()
+                        .is_some_and(|execution| execution.waiting_input())
+                    {
+                        self.settle_state = VmState::WaitingInput;
+                        self.begin_output(meter)?;
+                    }
+                    Ok(Progress::Continue)
                 }
+                Ok(Progress::Done(())) => {
+                    if self.drive == VmDrive::Run {
+                        self.begin_output(meter)?;
+                    } else {
+                        self.begin_debug_snapshot(caller, meter)?;
+                    }
+                    Ok(Progress::Continue)
+                }
+                Err(error) => Err(error),
+            }
+        })();
+        if let Err(mut error) = result {
+            let state = if error.kind == ErrorKind::ResourceExhausted {
+                VmState::ResourceExhausted
             } else {
-                let program = meter.take_program(id)?;
-                let progress = match self.drive {
-                    VmDrive::Run => execution.step_with_context(&program, Some(caller), meter),
-                    VmDrive::Step => {
-                        execution.step_statement_debug_with_context(&program, Some(caller), meter)
-                    }
-                    VmDrive::StepInstruction => {
-                        execution.step_instruction_debug_with_context(&program, Some(caller), meter)
-                    }
-                };
-                meter.restore_program(program);
-                progress
+                VmState::Error
+            };
+            if let Err(cleanup) =
+                self.settle_with(meter, state, StateReason::Error, Some(error.kind))
+            {
+                error = error.after_cleanup(cleanup);
             }
-        };
-        let instruction_finished = self.execution.as_ref().is_some_and(|execution| {
-            (execution.is_done() || execution.instructions_retired() > retired_before)
-                && !execution.has_pending()
-                && execution.frame_depth() <= self.driver_frame_depth
-        });
-        meter.swap_route(&mut self.route);
-        if !self.dispose_on_settle
-            && instruction_finished
-            && meter.vm_stop_requested(self.target)?
-        {
-            self.begin_stop(meter)?;
-            return Ok(Progress::Continue);
+            error.reset_trace_for_caller();
+            if matches!(
+                error.kind,
+                ErrorKind::ContractError | ErrorKind::AttributeError
+            ) {
+                error.diagnostic = None;
+            }
+            return Err(error);
         }
-        if self.host_call.is_none()
-            && let Some(call) = self
-                .execution
-                .as_ref()
-                .and_then(|execution| execution.host_call())
-        {
-            self.host_call = Some(call);
-        }
-        match progress {
-            Ok(Progress::Continue) => {
-                if self
-                    .execution
-                    .as_ref()
-                    .is_some_and(|execution| execution.paused())
-                {
-                    self.settle_state = VmState::Paused;
-                    self.begin_output(meter)?;
-                } else if self
-                    .execution
-                    .as_ref()
-                    .is_some_and(|execution| execution.waiting_input())
-                {
-                    self.settle_state = VmState::WaitingInput;
-                    self.begin_output(meter)?;
-                }
-                Ok(Progress::Continue)
-            }
-            Ok(Progress::Done(())) => {
-                if self.drive == VmDrive::Run {
-                    self.begin_output(meter)?;
-                } else {
-                    self.begin_debug_snapshot(meter)?;
-                }
-                Ok(Progress::Continue)
-            }
-            Err(mut error) => {
-                let state = if error.kind == ErrorKind::ResourceExhausted {
-                    VmState::ResourceExhausted
-                } else {
-                    VmState::Error
-                };
-                if let Err(cleanup) =
-                    self.settle_with(meter, state, StateReason::Error, Some(error.kind))
-                {
-                    error = error.after_cleanup(cleanup);
-                }
-                error.reset_trace_for_caller();
-                if matches!(
-                    error.kind,
-                    ErrorKind::ContractError | ErrorKind::AttributeError
-                ) {
-                    error.diagnostic = None;
-                }
-                Err(error)
-            }
-        }
+        result
     }
 
     pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -935,11 +980,13 @@ impl VmRunJob {
         } else {
             VmState::Ready
         };
-        self.release_created(meter)?;
-        if let Some(output) = self.output.take() {
-            meter.release(output)?;
-        }
-        self.settle(meter, state)
+        let created = self.release_created(meter);
+        let output = match self.output.take() {
+            Some(output) => meter.release(output),
+            None => Ok(()),
+        };
+        let settled = self.settle(meter, state);
+        created.and(output).and(settled)
     }
 }
 
@@ -987,7 +1034,75 @@ mod tests {
 
     use super::*;
     use crate::Kernel;
+    use crate::accounting::ResourceLimits;
+    use crate::compiler::CompileLimits;
     use crate::value::SequenceKind;
+
+    #[test]
+    fn failed_first_run_restores_input_addons_and_settles_without_execution() {
+        let mut kernel = Kernel::new(ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        });
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(
+                root,
+                "def grant(value):\n    return value\nchild = VM(\"from __addon__ import grant\\nprint(grant(input()))\", addons={'grant': grant})\nchild.feed_input('queued')\nmarker = True\n",
+                CompileLimits::default(),
+            )
+            .unwrap();
+        let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        while vm.register(&program, "marker").is_none() {
+            vm.step(&program, &mut meter).unwrap();
+        }
+        let target = vm
+            .register(&program, "child")
+            .and_then(Value::as_vm)
+            .unwrap();
+        let child = meter.vm(target).unwrap().child_account().unwrap();
+        let baseline = meter.live_heap_bytes(child).unwrap();
+        meter.ledger.set_limits_for_test(
+            child,
+            ResourceLimits {
+                max_work: None,
+                max_live_heap_bytes: baseline,
+                ..ResourceLimits::default()
+            },
+        );
+        let error = VmRunJob::new(target, &mut meter).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        let target_vm = meter.vm(target).unwrap();
+        assert_eq!(target_vm.state(), VmState::ResourceExhausted);
+        assert!(!target_vm.has_execution());
+        assert!(target_vm.input.has_lines());
+        assert_eq!(target_vm.addons.len(), 1);
+        assert!(target_vm.workspace().is_some());
+        assert!(target_vm.program.is_some());
+        let snapshot = vm_snapshot_input(target, None, &mut meter).unwrap();
+        assert_eq!(
+            snapshot.state,
+            crate::snapshot::SnapshotState::ResourceExhausted
+        );
+        assert_eq!(snapshot.stdout, "");
+        assert_eq!(
+            snapshot.error.map(|error| error.kind),
+            Some(ErrorKind::ResourceExhausted)
+        );
+        meter.ledger.set_limits_for_test(
+            child,
+            ResourceLimits {
+                max_work: None,
+                ..ResourceLimits::default()
+            },
+        );
+        meter.dispose_vm(target).unwrap();
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+        assert_eq!(kernel.account(root).unwrap().live_descendants(), 0);
+    }
 
     #[test]
     fn completed_job_releases_every_completion_value_kind() {

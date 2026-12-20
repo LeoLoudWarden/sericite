@@ -336,6 +336,77 @@ fn allocation_threshold_policy_is_host_driven_and_does_not_change_vm_work() {
 }
 
 #[test]
+fn foreign_terminal_session_homes_survive_full_and_incremental_collection() {
+    for incremental in [false, true] {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(
+                root,
+                "write_file('/parent', 'parent')\ndef spin():\n    while True:\n        pass\nchild = VM(\"write_file('/child', 'child')\\nprint('child output')\\nfrom __addon__ import spin\\nspin()\", addons={'spin': spin}, max_work=80)\ntry:\n    child.run()\nexcept resource_exhausted:\n    pass\ncollected = True\nsnapshot = child.snapshot()\nprint(snapshot['stdout'], end='')\nprint(child.stdout(), end='')\nreturned = child.take_fs()\nprint(returned.read_file('/child'))\nprint(read_file('/parent'))\nchild.dispose()\n",
+                CompileLimits::default(),
+            )
+            .unwrap();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        while vm.register(&program, "collected").is_none() {
+            vm.step(&program, &mut meter).unwrap();
+        }
+        let target = vm
+            .register(&program, "child")
+            .and_then(Value::as_vm)
+            .unwrap();
+        let parent_home = vm.home_handle();
+        let child_home = meter.vm(target).unwrap().home_handle().unwrap();
+        drop(meter);
+        let roots = roots(&program, &vm);
+        if incremental {
+            let mut job = kernel.begin_collection(&roots);
+            kernel.set_engine_work_limit(Some(kernel.engine_work_used() + 3));
+            loop {
+                match job.step(&mut kernel) {
+                    Ok(Progress::Continue) => {}
+                    Ok(Progress::Done(_)) => {
+                        panic!("incremental collection unexpectedly completed within its budget")
+                    }
+                    Err(EngineError::WorkLimitExceeded) => break,
+                    Err(error) => panic!("unexpected collection error: {error:?}"),
+                }
+            }
+            kernel.set_engine_work_limit(None);
+            loop {
+                if let Progress::Done(_) = job.step(&mut kernel).unwrap() {
+                    break;
+                }
+            }
+        } else {
+            kernel.run_collection(&roots).unwrap();
+        }
+        assert!(
+            kernel.object(parent_home).is_ok(),
+            "incremental={incremental}"
+        );
+        assert!(
+            kernel.object(child_home).is_ok(),
+            "incremental={incremental}"
+        );
+        assert!(kernel.object(target).is_ok(), "incremental={incremental}");
+        let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+        vm.run(&program, &mut meter).unwrap();
+        assert_eq!(
+            String::from_utf8(vm.stdout().bytes()).unwrap(),
+            "child output\nchild output\nchild\nparent\n",
+            "incremental={incremental}"
+        );
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+        assert_eq!(kernel.account(root).unwrap().live_descendants(), 0);
+    }
+}
+
+#[test]
 fn bound_native_receiver_survives_collection_between_every_slice() {
     let mut kernel = Kernel::default();
     let root = kernel.root();

@@ -35,6 +35,21 @@ impl<'a> ProgramContext<'a> {
     }
 }
 
+pub(crate) fn resolve_program<'a>(
+    id: ProgramId,
+    fallback: &'a CompiledProgram,
+    context: Option<&ProgramContext<'a>>,
+    programs: &'a ProgramStore,
+) -> Result<&'a CompiledProgram, Error> {
+    if id == fallback.identity() {
+        return Ok(fallback);
+    }
+    if let Some(program) = context.and_then(|context| context.get(id)) {
+        return Ok(program);
+    }
+    programs.get(id)
+}
+
 #[derive(Debug, Default)]
 pub struct ProgramStore {
     programs: HashMap<ProgramId, Box<CompiledProgram>>,

@@ -33,7 +33,7 @@ use crate::metered::{CreatedBatch, CreatedObjects, MeteredVec};
 use crate::module::{ModuleEnvironment, ModuleLoadState};
 use crate::native::{NativeCallJob, VmRunJob};
 use crate::output::{PrintCallJob, VirtualStdout};
-use crate::program::{ProgramContext, ProgramId, ProgramStore};
+use crate::program::{ProgramContext, ProgramId, ProgramStore, resolve_program};
 use crate::record::{AttributeJob, ContractCheckJob, SchemaBuildJob, resolve_contract};
 use crate::sequence::{IndexJob, ListAppendJob, SequenceJob, set_index};
 use crate::snapshot::{ErrorSnapshot, SnapshotInput, SnapshotState};
@@ -432,7 +432,7 @@ struct StatementDriveState {
 #[derive(Debug)]
 pub struct RegisterVm {
     home: Option<HomeReference>,
-    session_home: Handle,
+    session_home: HomeReference,
     preserved_home: Option<Handle>,
     program: Option<ProgramId>,
     route: Option<AccountRoute>,
@@ -581,7 +581,7 @@ impl RegisterVm {
         root.home = Some(home.clone());
         root.program = home.state.borrow().program;
         Ok(Self {
-            session_home: home.handle,
+            session_home: home.clone(),
             preserved_home: None,
             home: Some(home.clone()),
             program: root.program,
@@ -659,27 +659,25 @@ impl RegisterVm {
         self.terminal_error.as_ref()
     }
 
+    pub(crate) fn set_terminal_error(&mut self, error: Error) {
+        self.terminal_error = Some(error);
+    }
+
     pub fn last_line(&self) -> Option<u32> {
         self.last_line
     }
 
-    pub fn next_line(
+    fn next_line(
         &self,
         fallback: &CompiledProgram,
+        context: Option<&ProgramContext<'_>>,
         meter: &Meter<'_>,
     ) -> Result<Option<u32>, Error> {
-        if self.done || self.terminal_error.is_some() {
+        if self.done || self.terminal_error.is_some() || self.foreign() {
             return Ok(None);
         }
-        let program = if self.code.home() == fallback.identity() {
-            fallback
-        } else {
-            meter.programs.get(self.code.home())?
-        };
+        let program = resolve_program(self.code.home(), fallback, context, meter.programs)?;
         let unit = Self::code_for(program, self.code)?;
-        if self.foreign() {
-            return Ok(None);
-        }
         Ok(unit
             .source_lines
             .get(self.pc)
@@ -692,7 +690,16 @@ impl RegisterVm {
         fallback: &CompiledProgram,
         meter: &mut Meter<'_>,
     ) -> Result<SnapshotInput, Error> {
-        let alive = self.home().state.borrow().alive;
+        self.snapshot_with_context(fallback, None, meter)
+    }
+
+    pub(crate) fn snapshot_with_context(
+        &self,
+        fallback: &CompiledProgram,
+        context: Option<&ProgramContext<'_>>,
+        meter: &mut Meter<'_>,
+    ) -> Result<SnapshotInput, Error> {
+        let alive = self.session().state.borrow().alive;
         let state = if !alive || self.terminated {
             SnapshotState::Terminated
         } else if self.done {
@@ -712,45 +719,45 @@ impl RegisterVm {
         } else {
             SnapshotState::Ready
         };
-        let next_line = if matches!(
-            state,
-            SnapshotState::Ready
-                | SnapshotState::WaitingInput
-                | SnapshotState::WaitingHostCall
-                | SnapshotState::Paused
-        ) {
-            self.next_line(fallback, meter)?
+        let foreign = self.foreign();
+        let next_line = if !foreign
+            && matches!(
+                state,
+                SnapshotState::Ready
+                    | SnapshotState::WaitingInput
+                    | SnapshotState::WaitingHostCall
+                    | SnapshotState::Paused
+            ) {
+            self.next_line(fallback, context, meter)?
         } else {
             None
         };
-        let program = if self.code.home() == fallback.identity() {
-            fallback
-        } else {
-            meter.programs.get(self.code.home())?
-        };
-        let unit = Self::code_for(program, self.code)?;
         let mut locals = Vec::new();
-        let variables: Vec<(String, u32)> = unit
-            .variables
-            .iter()
-            .zip(unit.variable_registers.iter())
-            .map(|(name, register)| (name.clone(), *register))
-            .collect();
-        for (name, register) in variables {
-            if name.starts_with('$') {
-                continue;
-            }
-            meter.work(1)?;
-            let register_index = register as usize;
-            let value = if self.done {
-                self.home().state.borrow().module.binding(register)
-            } else if let Some(cell) = self.cells.get(register_index).copied() {
-                meter.cell(cell)?.value
-            } else {
-                self.registers.get(register_index).copied().flatten()
-            };
-            if let Some(value) = value {
-                locals.push((name.clone(), value));
+        if !foreign {
+            let program = resolve_program(self.code.home(), fallback, context, meter.programs)?;
+            let unit = Self::code_for(program, self.code)?;
+            let variables: Vec<(String, u32)> = unit
+                .variables
+                .iter()
+                .zip(unit.variable_registers.iter())
+                .map(|(name, register)| (name.clone(), *register))
+                .collect();
+            for (name, register) in variables {
+                if name.starts_with('$') {
+                    continue;
+                }
+                meter.work(1)?;
+                let register_index = register as usize;
+                let value = if self.done {
+                    self.home().state.borrow().module.binding(register)
+                } else if let Some(cell) = self.cells.get(register_index).copied() {
+                    meter.cell(cell)?.value
+                } else {
+                    self.registers.get(register_index).copied().flatten()
+                };
+                if let Some(value) = value {
+                    locals.push((name.clone(), value));
+                }
             }
         }
         let stdout = self.stdout().bytes();
@@ -764,7 +771,7 @@ impl RegisterVm {
             column: None,
             frames: error.frames.as_ref().clone(),
         });
-        let account = self.home().state.borrow().account;
+        let account = self.session().state.borrow().account;
         Ok(SnapshotInput {
             state,
             last_line: self.last_line,
@@ -875,7 +882,7 @@ impl RegisterVm {
     }
 
     pub fn close_input(&mut self) {
-        self.home().state.borrow_mut().input.close();
+        self.session().state.borrow_mut().input.close();
         self.waiting_input = false;
     }
 
@@ -892,9 +899,9 @@ impl RegisterVm {
     }
 
     pub fn install_argv(&mut self, argv: Handle, meter: &mut Meter<'_>) -> Result<(), Error> {
-        let code = self.home().state.borrow().code;
+        let code = self.session().state.borrow().code;
         let base_names = meter.programs.get(code)?.code.variables.clone();
-        self.home()
+        self.session()
             .state
             .borrow_mut()
             .module
@@ -907,7 +914,7 @@ impl RegisterVm {
     }
 
     pub fn workspace_handle(&self) -> Option<Handle> {
-        self.home().state.borrow().workspace
+        self.session().state.borrow().workspace
     }
 
     pub fn waiting_input(&self) -> bool {
@@ -920,33 +927,52 @@ impl RegisterVm {
             .expect("live register VM always has a home")
     }
 
+    fn session(&self) -> &HomeReference {
+        &self.session_home
+    }
+
+    fn trace_session_home(&self, visitor: &mut dyn FnMut(Handle)) {
+        if self
+            .home
+            .as_ref()
+            .is_some_and(|home| home.handle == self.session_home_handle())
+        {
+            return;
+        }
+        self.session_home.trace_handles(visitor);
+    }
+
     pub fn home_handle(&self) -> Handle {
         self.home().handle
     }
 
+    pub fn session_home_handle(&self) -> Handle {
+        self.session().handle
+    }
+
     pub fn feed_input(&mut self, value: &str) {
-        self.home().state.borrow_mut().input.feed(value);
+        self.session().state.borrow_mut().input.feed(value);
         self.waiting_input = false;
     }
 
     pub(crate) fn restore_input(&mut self, input: VirtualInput) {
-        debug_assert!(!self.home().state.borrow().input.has_storage());
+        debug_assert!(!self.session().state.borrow().input.has_storage());
         if input.has_lines() {
             self.waiting_input = false;
         }
-        self.home().state.borrow_mut().input = input;
+        self.session().state.borrow_mut().input = input;
     }
 
     pub(crate) fn take_input(&mut self) -> VirtualInput {
-        std::mem::take(&mut self.home().state.borrow_mut().input)
+        std::mem::take(&mut self.session().state.borrow_mut().input)
     }
 
     pub fn stdout(&self) -> Ref<'_, VirtualStdout> {
-        Ref::map(self.home().state.borrow(), |home| &home.stdout)
+        Ref::map(self.session().state.borrow(), |home| &home.stdout)
     }
 
     pub fn workspace(&self) -> Handle {
-        self.home()
+        self.session()
             .state
             .borrow()
             .workspace
@@ -954,19 +980,19 @@ impl RegisterVm {
     }
 
     pub(crate) fn take_workspace(&mut self) -> Option<Handle> {
-        self.home.as_ref()?.state.borrow_mut().workspace.take()
+        self.session().state.borrow_mut().workspace.take()
     }
 
     pub(crate) fn take_stdout(&mut self) -> VirtualStdout {
-        std::mem::take(&mut self.home().state.borrow_mut().stdout)
+        std::mem::take(&mut self.session().state.borrow_mut().stdout)
     }
 
     pub(crate) fn restore_stdout(&mut self, stdout: VirtualStdout) {
-        self.home().state.borrow_mut().stdout = stdout;
+        self.session().state.borrow_mut().stdout = stdout;
     }
 
     pub(crate) fn set_buffer_output(&mut self, buffer_output: bool) {
-        self.home()
+        self.session()
             .state
             .borrow_mut()
             .stdout
@@ -974,29 +1000,29 @@ impl RegisterVm {
     }
 
     pub(crate) fn install_output_writer(&mut self, writer: Option<crate::home::OutputWriter>) {
-        self.home().state.borrow_mut().output_writer = writer;
+        self.session().state.borrow_mut().output_writer = writer;
     }
 
     pub(crate) fn install_addons(
         &mut self,
-        addons: MeteredVec<(Handle, Value)>,
+        addons: &mut MeteredVec<(Handle, Value)>,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
         let prepare = {
-            let home = self.home().state.borrow();
+            let home = self.session().state.borrow();
             home.addons.is_empty() && home.module.bindings().is_empty()
         };
         if prepare {
             let id = self
                 .program
                 .ok_or_else(|| Error::internal("VM program is missing"))?;
-            let program = meter.take_program(id)?;
-            let module = ModuleEnvironment::prepare_exec(None, &program, meter);
-            meter.restore_program(program);
-            self.home().state.borrow_mut().module = module?;
+            let module = meter.with_program(id, |program, meter| {
+                ModuleEnvironment::prepare_exec(None, program, meter)
+            })?;
+            self.session().state.borrow_mut().module = module;
         }
-        let mut home = self.home().state.borrow_mut();
-        home.addons = addons;
+        let mut home = self.session().state.borrow_mut();
+        home.addons = std::mem::take(addons);
         home.module_shared = true;
         Ok(())
     }
@@ -1019,7 +1045,7 @@ impl RegisterVm {
         program: &CompiledProgram,
         meter: &mut dyn crate::accounting::ScratchContext,
     ) -> Result<ModuleEnvironment, Error> {
-        let home = self.home().state.borrow();
+        let home = self.session().state.borrow();
         let root = self.root_registers()?;
         ModuleEnvironment::prepare_exec(Some((old_program, &home.module, &root)), program, meter)
     }
@@ -1033,8 +1059,7 @@ impl RegisterVm {
     ) -> Result<(), Error> {
         if let Some(old) = old {
             self.owned = old.owned.take();
-            let old_home = old.home.take();
-            let old_home = old_home.ok_or_else(|| Error::internal("exec home is missing"))?;
+            let old_home = old.session().clone();
             old.preserved_home = Some(old_home.handle);
             let prepared_home = self.home.take();
             let prepared_home =
@@ -1057,7 +1082,7 @@ impl RegisterVm {
                 state.input = input;
                 state.workspace = Some(workspace);
             }
-            self.session_home = old_home.handle;
+            self.session_home = old_home.clone();
             self.home = Some(old_home);
             if meter.is_live(prepared_home.handle) {
                 meter.release(prepared_home.handle)?;
@@ -1075,7 +1100,7 @@ impl RegisterVm {
         program: &CompiledProgram,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        if self.home_handle() != self.session_home {
+        if self.home_handle() != self.session_home_handle() {
             return Ok(());
         }
         if !self.home().state.borrow().module_dirty {
@@ -1167,7 +1192,7 @@ impl RegisterVm {
         let additional =
             (self.trace.capacity() - old_capacity) as u64 * size_of::<TraceFrame>() as u64;
         if additional != 0 {
-            let session_account = meter.heap.home(self.session_home)?.state().borrow().account;
+            let session_account = self.session().state.borrow().account;
             let mut session_route = meter.ledger.route(&[session_account])?;
             meter.swap_route(&mut session_route);
             let allocated = meter.allocate_scratch(additional);
@@ -1202,7 +1227,7 @@ impl RegisterVm {
             caller: self.callers.take(),
         };
         frame.foreign = frame.home.as_ref().is_some_and(|home| {
-            DiagnosticView::new(self.session_home).hides_definition(home.handle)
+            DiagnosticView::new(self.session_home_handle()).hides_definition(home.handle)
         });
         let home_account = frame
             .home
@@ -1430,6 +1455,7 @@ impl RegisterVm {
         programs: &ProgramStore,
         visitor: &mut dyn FnMut(Handle),
     ) {
+        self.trace_session_home(visitor);
         self.home
             .as_ref()
             .map(|home| home.handle)
@@ -1465,6 +1491,7 @@ impl RegisterVm {
         programs: &ProgramStore,
         visitor: &mut dyn FnMut(Handle),
     ) {
+        self.trace_session_home(visitor);
         self.output_writer.trace_handles(visitor);
         self.home
             .as_ref()
@@ -1650,7 +1677,7 @@ impl RegisterVm {
     }
 
     fn foreign(&self) -> bool {
-        DiagnosticView::new(self.session_home).hides_definition(self.home_handle())
+        DiagnosticView::new(self.session_home_handle()).hides_definition(self.home_handle())
     }
 
     fn is_home_module(
@@ -1899,7 +1926,7 @@ impl RegisterVm {
         let writer_home = meter.function(writer.function)?.home_ref.clone();
         let spec = FunctionCallSpec {
             caller_home: self.home_handle(),
-            session_home: self.session_home,
+            session_home: self.session_home_handle(),
             continuation,
             diagnostic_label: None,
             operands_start: 0,
@@ -2023,7 +2050,7 @@ impl RegisterVm {
                 )?;
                 self.push_frame(*prepared.frame, meter)
             }
-            Progress::Done(CallCompletion::Value { created, .. }) => {
+            Progress::Done(CallCompletion::Payload { created, .. }) => {
                 let state = self.output_writer.as_deref_mut().unwrap();
                 state.call = None;
                 adopt_created(
@@ -2515,16 +2542,13 @@ impl RegisterVm {
     fn at_statement_start(
         &self,
         fallback: &CompiledProgram,
+        context: Option<&ProgramContext<'_>>,
         meter: &Meter<'_>,
     ) -> Result<bool, Error> {
         if self.pending.is_some() || self.unwinding.is_some() {
             return Ok(false);
         }
-        let program = if self.code.home() == fallback.identity() {
-            fallback
-        } else {
-            meter.programs.get(self.code.home())?
-        };
+        let program = resolve_program(self.code.home(), fallback, context, meter.programs)?;
         Ok(Self::code_for(program, self.code)?.is_statement_start(self.pc))
     }
 
@@ -2538,6 +2562,7 @@ impl RegisterVm {
             self.statement_drive = None;
             return Ok(Progress::Done(()));
         }
+        let caller = ProgramContext::new(program, parent);
         let mut state = self.statement_drive.unwrap_or(StatementDriveState {
             start_depth: self.frame_depth,
             executed: false,
@@ -2545,7 +2570,7 @@ impl RegisterVm {
         loop {
             if state.executed
                 && self.frame_depth <= state.start_depth
-                && self.at_statement_start(program, meter)?
+                && self.at_statement_start(program, Some(&caller), meter)?
             {
                 self.statement_drive = None;
                 return Ok(Progress::Done(()));
@@ -2689,35 +2714,54 @@ impl RegisterVm {
         let caller = ProgramContext::new(program, parent);
         let current_id = self.program.unwrap_or_else(|| program.identity());
         let active_id = self.code.home();
-        let mut current_owned = None;
         let current = if current_id == program.identity() {
-            program
-        } else if let Some(current) = caller.get(current_id) {
-            current
+            Some(program)
         } else {
-            current_owned = Some(meter.take_program(current_id)?);
-            current_owned.as_deref().unwrap()
+            caller.get(current_id)
         };
-        let mut active_owned = None;
-        let active = if active_id == current_id {
-            current
+        match current {
+            Some(current) => {
+                self.step_slice_with_current(program, &caller, current, active_id, meter)
+            }
+            None => meter.with_program(current_id, |current, meter| {
+                self.step_slice_with_current(program, &caller, current, active_id, meter)
+            }),
+        }
+    }
+
+    fn step_slice_with_current(
+        &mut self,
+        program: &CompiledProgram,
+        caller: &ProgramContext<'_>,
+        current: &CompiledProgram,
+        active_id: ProgramId,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        let active = if active_id == current.identity() {
+            Some(current)
         } else if active_id == program.identity() {
-            program
-        } else if let Some(active) = caller.get(active_id) {
-            active
+            Some(program)
         } else {
-            active_owned = Some(meter.take_program(active_id)?);
-            active_owned.as_deref().unwrap()
+            caller.get(active_id)
         };
-        let current_context = ProgramContext::new(current, Some(&caller));
+        match active {
+            Some(active) => self.step_slice_resolved(current, active, caller, meter),
+            None => meter.with_program(active_id, |active, meter| {
+                self.step_slice_resolved(current, active, caller, meter)
+            }),
+        }
+    }
+
+    fn step_slice_resolved(
+        &mut self,
+        current: &CompiledProgram,
+        active: &CompiledProgram,
+        caller: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<()>, Error> {
+        let current_context = ProgramContext::new(current, Some(caller));
         let context = ProgramContext::new(active, Some(&current_context));
         let result = self.step_resolved(current, active, &context, meter);
-        if let Some(active) = active_owned {
-            meter.restore_program(active);
-        }
-        if let Some(current) = current_owned {
-            meter.restore_program(current);
-        }
         let release_result = self.release_retired_imports(meter);
         let result = with_cleanup(result, release_result);
         if let Err(error) = &result {
@@ -3201,7 +3245,7 @@ impl RegisterVm {
                             self.push_frame(*prepared.frame, meter)?;
                             return Ok(Progress::Continue);
                         }
-                        Progress::Done(CallCompletion::Value { value, created }) => {
+                        Progress::Done(CallCompletion::Payload { payload, created }) => {
                             let continuation = job.continuation();
                             self.pending = None;
                             adopt_created(
@@ -3213,13 +3257,7 @@ impl RegisterVm {
                                 meter,
                             )?;
                             self.instructions_retired += 1;
-                            self.complete_outcome(
-                                code,
-                                ReturnPayload::Value(value),
-                                continuation,
-                                false,
-                                meter,
-                            )?;
+                            self.complete_outcome(code, payload, continuation, false, meter)?;
                             return Ok(Progress::Continue);
                         }
                     }
@@ -4136,7 +4174,7 @@ impl RegisterVm {
                     target,
                     FunctionCallSpec {
                         caller_home: self.home_handle(),
-                        session_home: self.session_home,
+                        session_home: self.session_home_handle(),
                         continuation,
                         diagnostic_label,
                         operands_start: arguments_start,
@@ -4476,7 +4514,8 @@ impl RegisterVm {
     }
 
     pub(crate) fn take_home(&mut self) -> Option<Handle> {
-        self.home.take().map(|home| home.handle)
+        self.home.take()?;
+        Some(self.session_home_handle())
     }
 
     pub fn dispose(self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -4490,9 +4529,11 @@ impl RegisterVm {
     }
 
     fn dispose_inner(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let session_home = self.session_home_handle();
         let mut homes = Vec::new();
         self.trace_handles(&mut |handle| {
-            if matches!(meter.heap.object(handle), Ok(crate::heap::Object::Home(_)))
+            if handle == session_home
+                && matches!(meter.heap.object(handle), Ok(crate::heap::Object::Home(_)))
                 && !homes.contains(&handle)
             {
                 homes.push(handle);
@@ -4555,6 +4596,7 @@ impl RegisterVm {
 
 impl Trace for RegisterVm {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
+        self.trace_session_home(visitor);
         self.home
             .as_ref()
             .map(|home| home.handle)
@@ -4628,6 +4670,7 @@ mod ownership_tests {
     use crate::Kernel;
     use crate::accounting::ResourceLimits;
     use crate::compiler::CompileLimits;
+    use crate::engine::{EngineError, EngineRoots};
     use crate::metered::{CREATED_BATCH_OVERHEAD_BYTES, CreatedObjects};
 
     fn session(source: &str) -> (Kernel, CompiledProgram, RegisterVm) {
@@ -4782,6 +4825,140 @@ mod ownership_tests {
         vm.dispose(&mut meter).unwrap();
         program.dispose(&mut meter).unwrap();
         assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    }
+
+    #[test]
+    fn rejected_workspace_migration_preserves_vm_and_account_ownership() {
+        let (mut kernel, program, mut vm) =
+            session("vm = VM(\"write_file('/child', 'kept')\")\nvm.run()\nmarker = True\n");
+        let root = kernel.root();
+        let mut meter = root_meter(&mut kernel);
+        while vm.register(&program, "marker").is_none() {
+            vm.step(&program, &mut meter).unwrap();
+        }
+        let target = vm.register(&program, "vm").and_then(Value::as_vm).unwrap();
+        let child = meter.vm(target).unwrap().child_account().unwrap();
+        let workspace = meter.vm(target).unwrap().workspace().unwrap();
+        let root_before = meter.live_heap_bytes(root).unwrap();
+        let child_before = meter.live_heap_bytes(child).unwrap();
+        drop(meter);
+        let rejected = kernel
+            .create_child(
+                root,
+                ResourceLimits {
+                    max_work: None,
+                    max_live_heap_bytes: 0,
+                    ..ResourceLimits::default()
+                },
+            )
+            .unwrap();
+        let mut meter = kernel.meter(kernel.route(&[rejected]).unwrap());
+        let error = meter.take_vm_workspace(target).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(
+            error.resource,
+            Some(crate::error::ResourceKind::LiveHeapBytes)
+        );
+        assert_eq!(meter.vm(target).unwrap().workspace(), Some(workspace));
+        assert_eq!(
+            meter
+                .vm(target)
+                .unwrap()
+                .execution
+                .as_deref()
+                .unwrap()
+                .workspace_handle(),
+            Some(workspace)
+        );
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), root_before);
+        assert_eq!(meter.live_heap_bytes(child).unwrap(), child_before);
+        assert_eq!(meter.live_heap_bytes(rejected).unwrap(), 0);
+        drop(meter);
+        let mut meter = root_meter(&mut kernel);
+        let returned = meter.take_vm_workspace(target).unwrap();
+        assert_eq!(returned, workspace);
+        assert_eq!(meter.workspace(returned).unwrap().file_count(), 1);
+        meter.release(returned).unwrap();
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        meter.retire_nested_target(rejected).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    }
+
+    #[test]
+    fn detached_foreign_callers_require_a_direct_session_home_gc_root() {
+        for incremental in [false, true] {
+            let (mut kernel, program, mut vm) = session(
+                "write_file('/parent', 'parent')\ndef spin():\n    while True:\n        pass\nchild = VM(\"write_file('/child', 'child')\\nprint('child output')\\nfrom __addon__ import spin\\nspin()\", addons={'spin': spin}, max_work=80)\ntry:\n    child.run()\nexcept resource_exhausted:\n    pass\ncollected = True\nsnapshot = child.snapshot()\nprint(snapshot['stdout'], end='')\nprint(child.stdout(), end='')\nreturned = child.take_fs()\nprint(returned.read_file('/child'))\nprint(read_file('/parent'))\nchild.dispose()\n",
+            );
+            let root = kernel.root();
+            let mut meter = root_meter(&mut kernel);
+            while vm.register(&program, "collected").is_none() {
+                vm.step(&program, &mut meter).unwrap();
+            }
+            let target = vm
+                .register(&program, "child")
+                .and_then(Value::as_vm)
+                .unwrap();
+            let parent_home = vm.home_handle();
+            let child_home = meter.vm(target).unwrap().home_handle().unwrap();
+            loop {
+                let frame = {
+                    let (target, _) = meter.heap.vm_with_receipt_mut(target).unwrap();
+                    target.execution.as_deref_mut().unwrap().detach_caller()
+                };
+                let Some(frame) = frame else {
+                    break;
+                };
+                frame.abort(&mut meter).unwrap();
+            }
+            drop(meter);
+            let mut roots = EngineRoots::default();
+            roots.add_session(&program, &vm);
+            if incremental {
+                let mut job = kernel.begin_collection(&roots);
+                kernel.set_engine_work_limit(Some(kernel.engine_work_used() + 3));
+                loop {
+                    match job.step(&mut kernel) {
+                        Ok(Progress::Continue) => {}
+                        Ok(Progress::Done(_)) => {
+                            panic!(
+                                "incremental collection unexpectedly completed within its budget"
+                            )
+                        }
+                        Err(EngineError::WorkLimitExceeded) => break,
+                        Err(error) => panic!("unexpected collection error: {error:?}"),
+                    }
+                }
+                kernel.set_engine_work_limit(None);
+                loop {
+                    if let Progress::Done(_) = job.step(&mut kernel).unwrap() {
+                        break;
+                    }
+                }
+            } else {
+                kernel.run_collection(&roots).unwrap();
+            }
+            assert!(
+                kernel.object(parent_home).is_ok(),
+                "incremental={incremental}"
+            );
+            assert!(
+                kernel.object(child_home).is_ok(),
+                "incremental={incremental}"
+            );
+            let mut meter = root_meter(&mut kernel);
+            vm.run(&program, &mut meter).unwrap();
+            assert_eq!(
+                String::from_utf8(vm.stdout().bytes()).unwrap(),
+                "child output\nchild output\nchild\nparent\n",
+                "incremental={incremental}"
+            );
+            vm.dispose(&mut meter).unwrap();
+            program.dispose(&mut meter).unwrap();
+            assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+            assert_eq!(kernel.account(root).unwrap().live_descendants(), 0);
+        }
     }
 
     #[test]
