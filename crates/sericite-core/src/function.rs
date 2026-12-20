@@ -366,7 +366,10 @@ pub(crate) struct PreparedCall {
 #[derive(Debug)]
 pub(crate) enum CallCompletion {
     Frame(PreparedCall),
-    Value { value: Value, created: Vec<Handle> },
+    Payload {
+        payload: ReturnPayload,
+        created: Vec<Handle>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -807,7 +810,7 @@ impl FunctionCallJob {
         let call = self.native_call.as_mut().unwrap();
         match call.step_bound(call_site, context, meter)? {
             Progress::Continue => {}
-            Progress::Done(value) => {
+            Progress::Done(payload) => {
                 if let Some(created) = call.take_created() {
                     self.created.extend(created.handles);
                     if let Some(receipt) = created.receipt {
@@ -822,14 +825,15 @@ impl FunctionCallJob {
                             | crate::isa::NativeMethod::VmStdout
                             | crate::isa::NativeMethod::VmTakeFs
                     )
-                ) && let Some(handle) = value.as_handle()
+                ) && let ReturnPayload::Value(value) = payload
+                    && let Some(handle) = value.as_handle()
                 {
                     self.created.push(handle);
                 }
                 self.phase = CallPhase::Done;
                 meter.release_scratch(self.bindings_receipt.take().unwrap());
-                return Ok(Progress::Done(CallCompletion::Value {
-                    value,
+                return Ok(Progress::Done(CallCompletion::Payload {
+                    payload,
                     created: std::mem::take(&mut self.created),
                 }));
             }
@@ -1382,8 +1386,8 @@ impl FunctionCallJob {
                 if self.positional_index == parameter_count {
                     self.phase = CallPhase::Done;
                     meter.release_scratch(self.bindings_receipt.take().unwrap());
-                    return Ok(Progress::Done(CallCompletion::Value {
-                        value: Value::Record(self.record.unwrap()),
+                    return Ok(Progress::Done(CallCompletion::Payload {
+                        payload: ReturnPayload::Value(Value::Record(self.record.unwrap())),
                         created: std::mem::take(&mut self.created),
                     }));
                 }
@@ -1550,8 +1554,8 @@ impl FunctionCallJob {
                     let (value, created) = decoder.finish(meter)?;
                     self.created.extend(created);
                     self.phase = CallPhase::Done;
-                    return Ok(Progress::Done(CallCompletion::Value {
-                        value,
+                    return Ok(Progress::Done(CallCompletion::Payload {
+                        payload: ReturnPayload::Value(value),
                         created: std::mem::take(&mut self.created),
                     }));
                 }

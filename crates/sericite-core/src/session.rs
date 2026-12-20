@@ -611,7 +611,7 @@ impl HostSession {
             .execution
             .as_mut()
             .ok_or_else(|| Error::internal("host session execution is missing"))?;
-        let home_handle = execution.home_handle();
+        let home_handle = execution.session_home_handle();
         let home_state = meter.heap.home(home_handle)?.state();
         for (existing, _) in home_state.borrow().addons.iter() {
             if meter.string(*existing)?.bytes == name.as_bytes() {
@@ -652,7 +652,7 @@ impl HostSession {
             .execution
             .as_mut()
             .ok_or_else(|| Error::internal("host session execution is missing"))?;
-        let home_handle = execution.home_handle();
+        let home_handle = execution.session_home_handle();
         let home_state = meter.heap.home(home_handle)?.state();
         let home = HomeReference {
             handle: home_handle,
@@ -679,7 +679,7 @@ impl HostSession {
         let Some(execution) = &self.execution else {
             return Ok(());
         };
-        let handle = execution.home_handle();
+        let handle = execution.session_home_handle();
         let Ok(route) = self.kernel.route(&[self.account]) else {
             return Ok(());
         };
@@ -736,7 +736,7 @@ impl HostSession {
             .execution
             .as_ref()
             .ok_or_else(|| Error::internal("host session execution is missing"))?;
-        let handle = execution.home_handle();
+        let handle = execution.session_home_handle();
         let breakpoint = if new_state == crate::heap::VmState::Paused {
             execution.paused_position().cloned()
         } else {
@@ -907,7 +907,7 @@ impl HostSession {
         if observation {
             meter.ledger.begin_observation()?;
         }
-        let result = crate::native::vm_snapshot_input(handle, &mut meter);
+        let result = crate::native::vm_snapshot_input(handle, None, &mut meter);
         if observation {
             meter.ledger.end_observation();
         }
@@ -1281,7 +1281,7 @@ impl HostSession {
             .take()
             .ok_or_else(|| Error::internal("host session execution is missing"))?;
         let (vm, _) = meter.heap.vm_with_receipt_mut(handle)?;
-        let replaced_handle = execution.home_handle();
+        let replaced_handle = execution.session_home_handle();
         vm.state = self.observed_state;
         vm.debug_target = Some(execution.debug_target_handle());
         vm.debug_owner = false;
@@ -1645,7 +1645,7 @@ impl HostSession {
     }
 
     fn dispose_with_reason(&mut self, reason: StateReason) -> Result<SessionView, Error> {
-        let handle = self.execution.as_ref().map(RegisterVm::home_handle);
+        let handle = self.execution.as_ref().map(RegisterVm::session_home_handle);
         if reason == StateReason::Dispose
             && handle.is_some()
             && !matches!(

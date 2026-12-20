@@ -529,8 +529,11 @@ impl DisposalJob {
                     }
                     self.queue.execution(execution)?;
                 } else if let Some(mut frame) = execution.detach_caller() {
+                    let session_home = execution.session_home_handle();
                     self.queue.execution(execution)?;
-                    if let Some(home) = frame.home.take() {
+                    if let Some(home) = frame.home.take()
+                        && home.handle == session_home
+                    {
                         self.queue.object(home.handle)?;
                     }
                     let queue = &mut self.queue;

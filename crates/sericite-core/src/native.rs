@@ -149,6 +149,7 @@ impl Trace for VmStdoutJob {
 
 pub(crate) fn vm_snapshot_input(
     target: Handle,
+    context: Option<&ProgramContext<'_>>,
     meter: &mut Meter<'_>,
 ) -> Result<crate::snapshot::SnapshotInput, Error> {
     let state = meter.vm(target)?.state();
@@ -161,24 +162,24 @@ pub(crate) fn vm_snapshot_input(
             "VM snapshot is unavailable in the current state",
         ));
     }
+    let snapshot_state = match state {
+        VmState::Allocated | VmState::Running | VmState::Ready => SnapshotState::Ready,
+        VmState::WaitingInput => SnapshotState::WaitingInput,
+        VmState::Paused => SnapshotState::Paused,
+        VmState::Done => SnapshotState::Done,
+        VmState::Error => SnapshotState::Error,
+        VmState::ResourceExhausted => SnapshotState::ResourceExhausted,
+        VmState::Terminated | VmState::Disposed => SnapshotState::Terminated,
+    };
+    if meter.vm(target)?.has_execution() {
+        let mut input = meter.snapshot_vm(target, context)?;
+        input.state = snapshot_state;
+        return Ok(input);
+    }
     if matches!(
         state,
         VmState::Paused | VmState::Error | VmState::ResourceExhausted | VmState::Terminated
     ) {
-        let snapshot_state = match state {
-            VmState::Allocated | VmState::Running | VmState::Ready => SnapshotState::Ready,
-            VmState::WaitingInput => SnapshotState::WaitingInput,
-            VmState::Paused => SnapshotState::Paused,
-            VmState::Done => SnapshotState::Done,
-            VmState::Error => SnapshotState::Error,
-            VmState::ResourceExhausted => SnapshotState::ResourceExhausted,
-            VmState::Terminated | VmState::Disposed => SnapshotState::Terminated,
-        };
-        if meter.vm(target)?.has_execution() {
-            let mut input = meter.snapshot_vm(target)?;
-            input.state = snapshot_state;
-            return Ok(input);
-        }
         let (terminal_error, account) = {
             let vm = meter.vm(target)?;
             let account = vm
@@ -204,22 +205,35 @@ pub(crate) fn vm_snapshot_input(
             work: meter.account_work(account)?,
         });
     }
-    let state = meter.vm(target)?.state();
-    let run = VmRunJob::with_resume(target, false, meter)?;
-    let program = run
-        .program
-        .ok_or_else(|| Error::internal("VM snapshot program is missing"))?;
-    let execution = run
-        .execution
-        .ok_or_else(|| Error::internal("VM execution is missing"))?;
-    let id = program;
-    let program = meter.take_program(id)?;
-    let result = execution.snapshot(&program, meter);
-    meter.restore_program(program);
-    let settle = meter.finish_vm_run(target, id, Some(execution), run.workspace, state);
-    let input = result?;
-    settle?;
-    Ok(input)
+    let mut run = VmRunJob::with_resume(target, false, meter)?;
+    let result = (|| {
+        let id = run
+            .program
+            .ok_or_else(|| Error::internal("VM snapshot program is missing"))?;
+        let execution = run
+            .execution
+            .as_deref()
+            .ok_or_else(|| Error::internal("VM execution is missing"))?;
+        match context.and_then(|context| context.get(id)) {
+            Some(program) => execution.snapshot_with_context(program, context, meter),
+            None => meter.with_program(id, |program, meter| {
+                execution.snapshot_with_context(program, context, meter)
+            }),
+        }
+    })();
+    let settle = run.settle(meter, state);
+    match result {
+        Ok(input) => {
+            settle?;
+            Ok(input)
+        }
+        Err(mut error) => {
+            if let Err(cleanup) = settle {
+                error = error.after_cleanup(cleanup);
+            }
+            Err(error)
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -231,18 +245,29 @@ struct VmSnapshotJob {
 }
 
 impl VmSnapshotJob {
-    fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        Ok(Self {
+    fn new(target: Handle) -> Self {
+        Self {
             target,
-            job: Some(SnapshotJob::new(vm_snapshot_input(target, meter)?)),
+            job: None,
             output: None,
             created: Vec::new(),
-        })
+        }
     }
 
-    fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
+    fn step(
+        &mut self,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Progress<Value>, Error> {
         if let Some(output) = self.output {
             return Ok(Progress::Done(output));
+        }
+        if self.job.is_none() {
+            self.job = Some(SnapshotJob::new(vm_snapshot_input(
+                self.target,
+                Some(context),
+                meter,
+            )?));
         }
         let job = self
             .job
@@ -553,9 +578,9 @@ impl VmExecJob {
             let id = self
                 .program
                 .ok_or_else(|| Error::internal("exec program is missing"))?;
-            let program = meter.take_program(id)?;
-            let created = RegisterVm::prepare_exec(&program, meter);
-            meter.restore_program(program);
+            let created = meter.with_program(id, |program, meter| {
+                RegisterVm::prepare_exec(program, meter)
+            });
             let mut execution = match created {
                 Ok(execution) => execution,
                 Err(error) => {
@@ -577,41 +602,24 @@ impl VmExecJob {
         let id = self
             .program
             .ok_or_else(|| Error::internal("exec program is missing"))?;
-        let mut program = meter.take_program(id)?;
-        let reserved = program.reserve_history(meter);
-        meter.restore_program(program);
+        let reserved = meter.with_program_mut(id, |program, meter| program.reserve_history(meter));
         meter.swap_route(&mut route);
         reserved?;
-        let parts = meter.begin_vm_exec(self.target)?;
-        let mut old_execution = parts.execution;
-        let mut execution = self
+        let execution = self
             .execution
             .take()
             .ok_or_else(|| Error::internal("prepared exec execution is missing"))?;
-        execution.inherit_exec(
-            old_execution.as_deref_mut(),
-            parts.input,
-            parts.workspace,
-            meter,
-        )?;
-        if parts.addons.has_receipt() || !parts.addons.is_empty() {
-            execution.install_addons(parts.addons, meter)?;
-        }
-        if let Some(writer) = parts.output_writer {
-            execution.install_output_writer(Some(writer));
-            meter.set_vm_output_writer(self.target, None)?;
-        }
-        if let Some(old_execution) = old_execution {
-            old_execution.dispose(meter)?;
-        }
-        let id = self
-            .program
-            .take()
-            .ok_or_else(|| Error::internal("exec program is missing"))?;
-        let mut program = meter.take_program(id)?;
-        program.push_history_reserved(parts.program);
-        meter.restore_program(program);
-        self.run = Some(VmRunSlot::new(VmRunJob::from_exec(
+        let mut parts = match meter.begin_vm_exec(self.target) {
+            Ok(parts) => parts,
+            Err(error) => {
+                self.execution = Some(execution);
+                return Err(error);
+            }
+        };
+        let old_program = parts.program;
+        let mut old_execution = parts.execution;
+        let mut input = Some(parts.input);
+        let mut run = VmRunJob::from_exec(
             self.target,
             parts.debug_target,
             parts.route,
@@ -621,7 +629,85 @@ impl VmExecJob {
             self.output_offset,
             parts.buffer_output,
             parts.initial_state,
-        )));
+        );
+        self.program = None;
+        let mut history_linked = false;
+        let mut inherit_attempted = false;
+        let committed: Result<(), Error> = (|| {
+            meter.with_program_mut(id, |program, _| {
+                program.push_history_reserved(old_program);
+                history_linked = true;
+                Ok(())
+            })?;
+            let execution = run
+                .execution
+                .as_deref_mut()
+                .ok_or_else(|| Error::internal("exec execution is missing"))?;
+            inherit_attempted = true;
+            execution.inherit_exec(
+                old_execution.as_deref_mut(),
+                input
+                    .take()
+                    .ok_or_else(|| Error::internal("exec input is missing"))?,
+                parts.workspace,
+                meter,
+            )?;
+            if parts.addons.has_receipt() || !parts.addons.is_empty() {
+                run.execution
+                    .as_deref_mut()
+                    .ok_or_else(|| Error::internal("exec execution is missing"))?
+                    .install_addons(&mut parts.addons, meter)?;
+            }
+            if let Some(writer) = parts.output_writer {
+                run.execution
+                    .as_deref_mut()
+                    .ok_or_else(|| Error::internal("exec execution is missing"))?
+                    .install_output_writer(Some(writer));
+                meter.set_vm_output_writer(self.target, None)?;
+            }
+            if let Some(old_execution) = old_execution.take() {
+                old_execution.dispose(meter)?;
+            }
+            Ok(())
+        })();
+        if let Err(mut error) = committed {
+            let state = if error.kind == ErrorKind::ResourceExhausted {
+                VmState::ResourceExhausted
+            } else {
+                VmState::Error
+            };
+            if let Some(execution) = run.execution.as_deref_mut() {
+                execution.set_terminal_error(error.clone());
+                if let Some(input) = input.take() {
+                    execution.restore_input(input);
+                }
+            }
+            if !inherit_attempted && let Some(old_execution) = old_execution.as_deref_mut() {
+                old_execution.take_workspace();
+            }
+            let restored = match meter.heap.vm_with_receipt_mut(self.target) {
+                Ok((vm, _)) => {
+                    vm.addons = parts.addons;
+                    Ok(())
+                }
+                Err(cleanup) => Err(cleanup),
+            };
+            let settled = run.settle_with(meter, state, StateReason::Error, Some(error.kind));
+            let disposed = match old_execution.take() {
+                Some(old_execution) => old_execution.dispose(meter),
+                None => Ok(()),
+            };
+            let released = if history_linked {
+                Ok(())
+            } else {
+                meter.dispose_program(old_program)
+            };
+            if let Err(cleanup) = restored.and(settled).and(disposed).and(released) {
+                error = error.after_cleanup(cleanup);
+            }
+            return Err(error);
+        }
+        self.run = Some(VmRunSlot::new(run));
         Ok(())
     }
 
@@ -684,8 +770,13 @@ impl VmExecJob {
     ) -> Result<Progress<Value>, Error> {
         if let Some(run) = &mut self.run {
             let result = run.step(context, meter);
-            if result.is_err() {
-                self.run = None;
+            if let Err(mut error) = result {
+                if let Some(mut run) = self.run.take()
+                    && let Err(cleanup) = run.abort(meter)
+                {
+                    error = error.after_cleanup(cleanup);
+                }
+                return Err(error);
             }
             return result;
         }
@@ -1075,21 +1166,15 @@ impl NativeCallJob {
         program: &CompiledProgram,
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
-    ) -> Result<Progress<Value>, Error> {
+    ) -> Result<Progress<ReturnPayload>, Error> {
         let mut input = VirtualInput::default();
-        match self.step_with_optional_workspace(
+        self.step_with_optional_workspace(
             program,
             context,
             &mut input,
             self.workspace_override,
             meter,
-        )? {
-            Progress::Continue => Ok(Progress::Continue),
-            Progress::Done(ReturnPayload::Value(value)) => Ok(Progress::Done(value)),
-            Progress::Done(ReturnPayload::Vacuum) => {
-                Err(Error::internal("bound native call returned vacuum"))
-            }
-        }
+        )
     }
 
     fn argument(
@@ -2180,7 +2265,7 @@ impl NativeCallJob {
             .ok_or_else(|| Error::type_error("native method requires a VM handle"))?;
         let phase = match method {
             NativeMethod::VmStdout => NativePhase::ReadVmStdout(VmStdoutJob::new(target, meter)?),
-            NativeMethod::VmSnapshot => NativePhase::SnapshotVm(VmSnapshotJob::new(target, meter)?),
+            NativeMethod::VmSnapshot => NativePhase::SnapshotVm(VmSnapshotJob::new(target)),
             NativeMethod::VmBreakpoints => {
                 NativePhase::BreakpointList(BreakpointListJob::new(target, meter)?)
             }
@@ -2190,7 +2275,7 @@ impl NativeCallJob {
                     VmState::Error | VmState::ResourceExhausted | VmState::Terminated
                 ) =>
             {
-                NativePhase::SnapshotVm(VmSnapshotJob::new(target, meter)?)
+                NativePhase::SnapshotVm(VmSnapshotJob::new(target))
             }
             NativeMethod::VmStep => NativePhase::RunVm(VmRunSlot::new(VmRunJob::new_debug(
                 target,
@@ -2617,7 +2702,7 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
-            NativePhase::SnapshotVm(ref mut job) => match job.step(meter)? {
+            NativePhase::SnapshotVm(ref mut job) => match job.step(context, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;

@@ -196,7 +196,9 @@ impl VmObject {
     }
 
     pub fn home_handle(&self) -> Option<Handle> {
-        self.execution.as_deref().map(RegisterVm::home_handle)
+        self.execution
+            .as_deref()
+            .map(RegisterVm::session_home_handle)
     }
 }
 

@@ -3,6 +3,9 @@ use sericite_core::accounting::ResourceLimits;
 use sericite_core::compiler::CompileLimits;
 use sericite_core::error::{Error, ErrorKind, ResourceKind};
 use sericite_core::heap::VmState;
+use sericite_core::observation::HostEventData;
+use sericite_core::session::HostSession;
+use sericite_core::snapshot::SnapshotState;
 use sericite_core::value::Value;
 use sericite_core::vm::RegisterVm;
 
@@ -201,4 +204,94 @@ fn nested_stdout_reader_spans_chunks_and_restores_utf8_output() {
     );
     let stdout = execute(&source).unwrap();
     assert_eq!(stdout, "True\n81\n");
+}
+
+fn unlimited_host_session(source: &str) -> HostSession {
+    HostSession::new(
+        source,
+        ResourceLimits {
+            max_work: None,
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap()
+}
+
+#[test]
+fn foreign_work_exhaustion_preserves_session_management_and_parent_resources() {
+    let mut session = unlimited_host_session(
+        "write_file('/parent.txt', 'parent')\nprint('parent before')\ndef spin():\n    parent_secret = 'hidden'\n    while True:\n        pass\nchild = VM(\"write_file('/child.txt', 'child')\\nprint('child output')\\nfrom __addon__ import spin\\nspin()\", addons={'spin': spin}, max_work=80)\ntry:\n    child.run()\nexcept resource_exhausted:\n    print('caught')\nfirst = child.snapshot()\nsecond = child.snapshot()\nprint(first == second)\nprint(first['state'], first['error']['kind'], first['locals'] == {}, first['work'] == 80)\nprint(first['stdout'], end='')\nprint(child.stdout(), end='')\nreturned = child.take_fs()\nprint(returned.read_file('/child.txt'))\nprint(read_file('/parent.txt'))\nchild.dispose()\nprint(read_file('/parent.txt'))\nprint('parent after')\n",
+    );
+    session.resume().unwrap();
+    assert_eq!(
+        session.view().unwrap().stdout,
+        b"parent before\ncaught\nTrue\nresource_exhausted resource_exhausted True True\nchild output\nchild output\nchild\nparent\nparent\nparent after\n"
+    );
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn foreign_frame_exhaustion_has_a_safe_repeatable_host_snapshot() {
+    let mut session = unlimited_host_session(
+        "def deepen():\n    parent_secret = 'hidden'\n    return deepen()\nchild = VM(\"print('child output')\\nfrom __addon__ import deepen\\ndeepen()\", addons={'deepen': deepen}, max_frames=4)\ntry:\n    child.run()\nexcept resource_exhausted:\n    pass\n",
+    );
+    session.view().unwrap();
+    session.resume().unwrap();
+    let child = session
+        .view()
+        .unwrap()
+        .events
+        .into_iter()
+        .filter_map(|event| {
+            (event.parent_id.is_some() && matches!(event.data, HostEventData::Created { .. }))
+                .then_some(event.handle)
+        })
+        .next_back()
+        .unwrap();
+    let first = session.snapshot_vm(child).unwrap();
+    let second = session.observation_snapshot_vm(child).unwrap();
+    assert_eq!(first.state, SnapshotState::ResourceExhausted);
+    assert_eq!(first.stdout, "child output\n");
+    assert!(first.locals.is_empty());
+    assert_eq!(first.work, second.work);
+    assert_eq!(first.error, second.error);
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn foreign_work_exhaustion_does_not_steal_parent_input() {
+    let mut session = unlimited_host_session(
+        "def spin():\n    while True:\n        pass\nchild = VM(\"from __addon__ import spin\\nspin()\", addons={'spin': spin}, max_work=40)\ntry:\n    child.run()\nexcept resource_exhausted:\n    pass\nprint(input())\nchild.dispose()\n",
+    );
+    session.feed_input("parent input").unwrap();
+    session.resume().unwrap();
+    let view = session.view().unwrap();
+    assert!(view.done);
+    assert_eq!(view.stdout, b"parent input\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn foreign_frame_exhaustion_can_exec_a_fresh_session_scene() {
+    let mut session = unlimited_host_session(
+        "def deepen():\n    return deepen()\nchild = VM(\"x = 5\\nfrom __addon__ import deepen\\ndeepen()\", addons={'deepen': deepen}, max_frames=4)\ntry:\n    child.run()\nexcept resource_exhausted:\n    pass\nprint(child.exec(\"print('recovered', x)\"), end='')\nprint(child.snapshot()['state'])\nchild.dispose()\n",
+    );
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, b"recovered 5\ndone\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn ordinary_granted_failure_keeps_the_same_vm_manageable() {
+    let mut session = unlimited_host_session(
+        "def fail():\n    parent_secret = 'hidden'\n    raise 'boom'\nchild = VM(\"print('child output')\\nfrom __addon__ import fail\\nfail()\", addons={'fail': fail})\ntry:\n    child.run()\nexcept raise_error:\n    pass\nfirst = child.snapshot()\nprint(first == child.snapshot())\nprint(first['state'], first['error']['kind'])\nprint(child.stdout(), end='')\nreturned = child.take_fs()\nchild.dispose()\nprint(returned.path_exists('/'))\n",
+    );
+    session.resume().unwrap();
+    assert_eq!(
+        session.view().unwrap().stdout,
+        b"True\nerror raise_error\nchild output\nTrue\n"
+    );
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
