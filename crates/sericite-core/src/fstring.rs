@@ -26,16 +26,87 @@ impl OriginMap {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SourceSpan {
+    start: usize,
+    end: usize,
+}
+
+impl SourceSpan {
+    fn new(start: usize, end: usize) -> Self {
+        Self { start, end }
+    }
+
+    fn text(self, source: &str) -> Result<&str, Error> {
+        source
+            .get(self.start..self.end)
+            .ok_or_else(|| Error::internal("invalid f-string source span"))
+    }
+
+    fn trim(self, source: &str) -> Result<Self, Error> {
+        let text = self.text(source)?;
+        let start = text.len() - text.trim_start().len();
+        let remaining = text
+            .get(start..)
+            .ok_or_else(|| Error::internal("invalid trimmed f-string source span"))?;
+        let end = start + remaining.trim_end().len();
+        Ok(Self::new(self.start + start, self.start + end))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SourceRegion {
     pub text: String,
     pub origin: OriginMap,
 }
 
+impl SourceRegion {
+    fn new(source: &str, origin: OriginMap, span: SourceSpan) -> Result<Self, Error> {
+        Ok(Self {
+            text: span.text(source)?.to_owned(),
+            origin: origin.slice(span.start),
+        })
+    }
+
+    fn trim(&self) -> Result<Self, Error> {
+        let span = SourceSpan::new(0, self.text.len()).trim(&self.text)?;
+        Self::new(&self.text, self.origin, span)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MetadataError {
+    MultipleDebugMarkers,
+    ContentAfterDebug,
+}
+
+#[derive(Debug, Default)]
+struct FieldLayout {
+    spec: Option<usize>,
+    debug: Option<usize>,
+    conversion: Option<usize>,
+    error: Option<MetadataError>,
+}
+
+impl FieldLayout {
+    fn relative_to(&mut self, start: usize) -> Result<(), Error> {
+        for position in [&mut self.spec, &mut self.debug, &mut self.conversion]
+            .into_iter()
+            .flatten()
+        {
+            *position = position
+                .checked_sub(start)
+                .ok_or_else(|| Error::internal("invalid f-string field layout"))?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct RawExpression {
     pub source: String,
     pub origin: OriginMap,
+    layout: FieldLayout,
 }
 
 #[derive(Debug)]
@@ -203,11 +274,18 @@ impl Scanner<'_, '_, '_> {
         Ok(())
     }
 
+    fn note_debug_content(layout: &mut FieldLayout, active: bool) {
+        if active && layout.error.is_none() {
+            layout.error = Some(MetadataError::ContentAfterDebug);
+        }
+    }
+
     fn run_frames(
         &mut self,
         position: &mut usize,
         line: &mut u32,
         frames: &mut Vec<ScanFrame>,
+        layout: &mut FieldLayout,
     ) -> Result<(), Error> {
         while !frames.is_empty() {
             if *position >= self.bytes.len() {
@@ -218,6 +296,8 @@ impl Scanner<'_, '_, '_> {
                     _ => Error::syntax("unterminated f-string"),
                 });
             }
+            let root_expression =
+                frames.len() == 1 && matches!(frames.last(), Some(ScanFrame::Expression { .. }));
             match frames.last_mut() {
                 Some(ScanFrame::Formatted {
                     quote,
@@ -281,15 +361,52 @@ impl Scanner<'_, '_, '_> {
                 }) => {
                     let outer_delimiter = *delimiter;
                     let depth = *depth;
+                    let debug_suffix = root_expression
+                        && delimiters.is_empty()
+                        && !*in_spec
+                        && layout.debug.is_some()
+                        && layout.conversion.is_none();
                     match self.bytes[*position] {
-                        b'\'' | b'"' => self.plain_string(position, line)?,
+                        b'\'' | b'"' => {
+                            Self::note_debug_content(layout, debug_suffix);
+                            self.plain_string(position, line)?;
+                        }
                         b'f' | b'F'
                             if matches!(self.bytes.get(*position + 1), Some(b'\'' | b'"')) =>
                         {
+                            Self::note_debug_content(layout, debug_suffix);
                             self.start_formatted(position, frames, depth + 1)?;
                         }
                         b':' if delimiters.is_empty() => {
+                            if root_expression && layout.spec.is_none() {
+                                layout.spec = Some(*position);
+                            }
                             *in_spec = true;
+                            self.consume(position, 1)?;
+                        }
+                        b'=' if root_expression && delimiters.is_empty() && !*in_spec => {
+                            let previous = self.bytes.get((*position).wrapping_sub(1)).copied();
+                            let next = self.bytes.get(*position + 1).copied();
+                            if next != Some(b'=')
+                                && !matches!(previous, Some(b'=' | b'!' | b'<' | b'>'))
+                                && layout.conversion.is_none()
+                            {
+                                if layout.debug.is_some() {
+                                    if layout.error.is_none() {
+                                        layout.error = Some(MetadataError::MultipleDebugMarkers);
+                                    }
+                                } else {
+                                    layout.debug = Some(*position);
+                                }
+                            }
+                            self.consume(position, 1)?;
+                        }
+                        b'!' if root_expression && delimiters.is_empty() && !*in_spec => {
+                            if self.bytes.get(*position + 1) == Some(&b'=') {
+                                Self::note_debug_content(layout, debug_suffix);
+                            } else if layout.conversion.is_none() {
+                                layout.conversion = Some(*position);
+                            }
                             self.consume(position, 1)?;
                         }
                         b'#' if !*in_spec => {
@@ -301,6 +418,7 @@ impl Scanner<'_, '_, '_> {
                         }
                         b'\r' | b'\n' => self.newline(position, line, outer_delimiter)?,
                         b'(' | b'[' | b'{' => {
+                            Self::note_debug_content(layout, debug_suffix);
                             if delimiters.len() >= self.max_depth as usize {
                                 return Err(Error::compile_resource(
                                     ResourceKind::SyntaxNesting,
@@ -328,7 +446,13 @@ impl Scanner<'_, '_, '_> {
                             }
                             self.consume(position, 1)?;
                         }
-                        _ => self.codepoint(position)?,
+                        _ => {
+                            Self::note_debug_content(
+                                layout,
+                                debug_suffix && !self.bytes[*position].is_ascii_whitespace(),
+                            );
+                            self.codepoint(position)?;
+                        }
                     }
                 }
                 None => return Err(Error::internal("f-string scanner frame is missing")),
@@ -343,10 +467,12 @@ impl Scanner<'_, '_, '_> {
         line: &mut u32,
         delimiter: usize,
         depth: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<FieldLayout, Error> {
         let checkpoint = self.session.temporary_checkpoint();
+        let start = *position;
         let result = (|| {
             let mut frames = Vec::new();
+            let mut layout = FieldLayout::default();
             self.push(
                 &mut frames,
                 ScanFrame::Expression {
@@ -356,7 +482,9 @@ impl Scanner<'_, '_, '_> {
                     in_spec: false,
                 },
             )?;
-            self.run_frames(position, line, &mut frames)
+            self.run_frames(position, line, &mut frames, &mut layout)?;
+            layout.relative_to(start)?;
+            Ok(layout)
         })();
         self.session.release_temporary_since(checkpoint);
         result
@@ -366,8 +494,9 @@ impl Scanner<'_, '_, '_> {
         let checkpoint = self.session.temporary_checkpoint();
         let result = (|| {
             let mut frames = Vec::new();
+            let mut layout = FieldLayout::default();
             self.start_formatted(position, &mut frames, depth)?;
-            self.run_frames(position, line, &mut frames)
+            self.run_frames(position, line, &mut frames, &mut layout)
         })();
         self.session.release_temporary_since(checkpoint);
         result
@@ -390,179 +519,106 @@ pub(crate) fn scan(
     .formatted(position, line, 0)
 }
 
-fn trimmed_region(source: &str, origin: OriginMap) -> SourceRegion {
-    let start = source.len() - source.trim_start().len();
-    let end = source.trim_end().len();
-    SourceRegion {
-        text: source[start..end].to_owned(),
-        origin: origin.slice(start),
-    }
-}
-
-fn split_spec(
-    source: &str,
-    origin: OriginMap,
-    session: &mut CompileSession<'_>,
-) -> Result<(SourceRegion, Option<SourceRegion>), Error> {
+fn validate_conversion_suffix(source: &str) -> Result<(), Error> {
     let bytes = source.as_bytes();
     let mut position = 0;
-    let mut line = 1;
-    let mut delimiters = Vec::new();
-    let mut scanner = Scanner {
-        bytes,
-        max_depth: u32::MAX,
-        charge_work: false,
-        session,
-    };
+    let mut has_content = false;
     while position < bytes.len() {
         match bytes[position] {
-            b'\'' | b'"' => scanner.plain_string(&mut position, &mut line)?,
-            b'f' | b'F' if matches!(bytes.get(position + 1), Some(b'\'' | b'"')) => {
-                scanner.formatted(&mut position, &mut line, 0)?;
-            }
-            b'(' | b'[' | b'{' => {
-                scanner.push(
-                    &mut delimiters,
-                    match bytes[position] {
-                        b'(' => b')',
-                        b'[' => b']',
-                        _ => b'}',
-                    },
-                )?;
-                position += 1;
-            }
-            b')' | b']' | b'}' => {
-                if delimiters.pop() != Some(bytes[position]) {
-                    return Err(Error::syntax("mismatched delimiter in f-string"));
+            b'#' => {
+                while position < bytes.len() && !matches!(bytes[position], b'\r' | b'\n') {
+                    position += 1;
                 }
+            }
+            byte if byte.is_ascii_whitespace() => position += 1,
+            byte if !byte.is_ascii() => {
+                return Err(Error::syntax("invalid f-string conversion suffix"));
+            }
+            _ => {
+                has_content = true;
                 position += 1;
             }
-            b':' if delimiters.is_empty() => {
-                return Ok((
-                    SourceRegion {
-                        text: source[..position].to_owned(),
-                        origin,
-                    },
-                    Some(SourceRegion {
-                        text: source[position + 1..].to_owned(),
-                        origin: origin.slice(position + 1),
-                    }),
-                ));
-            }
-            _ => position += 1,
         }
     }
-    Ok((
-        SourceRegion {
-            text: source.to_owned(),
-            origin,
-        },
-        None,
-    ))
+    if has_content {
+        return Err(Error::syntax("content follows f-string conversion"));
+    }
+    Ok(())
 }
 
 pub(crate) fn parse_metadata(
     raw: &RawExpression,
     session: &mut CompileSession<'_>,
 ) -> Result<Metadata, Error> {
-    let (source, spec) = split_spec(&raw.source, raw.origin, session)?;
-    let spec = spec
-        .map(|region| parse_spec_parts(&region.text, region.origin, session))
-        .transpose()?;
-    let bytes = source.text.as_bytes();
-    let mut position = 0;
-    let mut line = 1;
-    let mut delimiters = Vec::new();
-    let mut debug = None;
-    let mut scanner = Scanner {
-        bytes,
-        max_depth: u32::MAX,
-        charge_work: false,
-        session,
-    };
-    while position < bytes.len() {
-        match bytes[position] {
-            b'\'' | b'"' => scanner.plain_string(&mut position, &mut line)?,
-            b'f' | b'F' if matches!(bytes.get(position + 1), Some(b'\'' | b'"')) => {
-                scanner.formatted(&mut position, &mut line, 0)?;
-            }
-            b'(' | b'[' | b'{' => {
-                scanner.push(
-                    &mut delimiters,
-                    match bytes[position] {
-                        b'(' => b')',
-                        b'[' => b']',
-                        _ => b'}',
-                    },
-                )?;
-                position += 1;
-            }
-            b')' | b']' | b'}' => {
-                if delimiters.pop() != Some(bytes[position]) {
-                    return Err(Error::syntax("mismatched delimiter in f-string"));
-                }
-                position += 1;
-            }
-            b'=' if delimiters.is_empty() => {
-                let previous = bytes.get(position.wrapping_sub(1)).copied();
-                let next = bytes.get(position + 1).copied();
-                if next == Some(b'=') || matches!(previous, Some(b'=' | b'!' | b'<' | b'>')) {
-                    position += 1;
-                    continue;
-                }
-                if debug.replace(position).is_some() {
-                    return Err(Error::syntax("multiple debug markers in f-string"));
-                }
-                position += 1;
-            }
-            b'!' if delimiters.is_empty() && bytes.get(position + 1) != Some(&b'=') => {
-                let conversion = match bytes.get(position + 1) {
-                    Some(b's') => Conversion::Str,
-                    Some(b'r') => Conversion::Repr,
-                    Some(b'a') => Conversion::Ascii,
-                    _ => return Err(Error::syntax("unknown f-string conversion")),
-                };
-                if !bytes[position + 2..].is_ascii() {
-                    return Err(Error::syntax("invalid f-string conversion suffix"));
-                }
-                if !bytes[position + 2..]
-                    .iter()
-                    .all(|byte| byte.is_ascii_whitespace())
-                {
-                    return Err(Error::syntax("content follows f-string conversion"));
-                }
-                let expression_end = debug.unwrap_or(position);
-                let expression = trimmed_region(&source.text[..expression_end], source.origin);
-                if expression.text.is_empty() {
-                    return Err(Error::syntax("f-string conversion requires an expression"));
-                }
-                let debug_text = debug.map(|_| source.text[..position].to_owned());
-                return Ok(Metadata {
-                    source: expression,
-                    conversion,
-                    debug: debug_text,
-                    spec,
-                });
-            }
-            _ => {
-                if debug.is_some()
-                    && delimiters.is_empty()
-                    && !bytes[position].is_ascii_whitespace()
-                {
-                    return Err(Error::syntax(
-                        "expected a conversion or the end after debug '='",
-                    ));
-                }
-                position += 1;
-            }
+    let head_end = raw.layout.spec.unwrap_or(raw.source.len());
+    let source = SourceRegion::new(&raw.source, raw.origin, SourceSpan::new(0, head_end))?;
+    let spec = match raw.layout.spec {
+        Some(position) => {
+            let region = SourceRegion::new(
+                &raw.source,
+                raw.origin,
+                SourceSpan::new(position + 1, raw.source.len()),
+            )?;
+            Some(parse_spec_parts(&region.text, region.origin, session)?)
         }
+        None => None,
+    };
+    if let Some(error) = raw.layout.error {
+        return Err(match error {
+            MetadataError::MultipleDebugMarkers => {
+                Error::syntax("multiple debug markers in f-string")
+            }
+            MetadataError::ContentAfterDebug => {
+                Error::syntax("expected a conversion or the end after debug '='")
+            }
+        });
     }
-    let expression_end = debug.unwrap_or(source.text.len());
-    let expression = trimmed_region(&source.text[..expression_end], source.origin);
+    if let Some(position) = raw.layout.conversion {
+        let conversion = match source.text.as_bytes().get(position + 1) {
+            Some(b's') => Conversion::Str,
+            Some(b'r') => Conversion::Repr,
+            Some(b'a') => Conversion::Ascii,
+            _ => return Err(Error::syntax("unknown f-string conversion")),
+        };
+        let suffix = SourceSpan::new(position + 2, source.text.len()).text(&source.text)?;
+        validate_conversion_suffix(suffix)?;
+        let expression_end = raw.layout.debug.unwrap_or(position);
+        let expression = SourceRegion::new(
+            &source.text,
+            source.origin,
+            SourceSpan::new(0, expression_end),
+        )?
+        .trim()?;
+        if expression.text.is_empty() {
+            return Err(Error::syntax("f-string conversion requires an expression"));
+        }
+        let debug_text = match raw.layout.debug {
+            Some(_) => Some(SourceSpan::new(0, position).text(&source.text)?.to_owned()),
+            None => None,
+        };
+        return Ok(Metadata {
+            source: expression,
+            conversion,
+            debug: debug_text,
+            spec,
+        });
+    }
+    let expression_end = raw.layout.debug.unwrap_or(source.text.len());
+    let expression = SourceRegion::new(
+        &source.text,
+        source.origin,
+        SourceSpan::new(0, expression_end),
+    )?
+    .trim()?;
     if expression.text.is_empty() {
-        return Err(Error::syntax("debug f-string requires an expression"));
+        let message = if raw.layout.debug.is_some() {
+            "debug f-string requires an expression"
+        } else {
+            "f-string requires an expression"
+        };
+        return Err(Error::syntax(message));
     }
-    let conversion = if debug.is_some() && spec.is_none() {
+    let conversion = if raw.layout.debug.is_some() && spec.is_none() {
         Conversion::Repr
     } else {
         Conversion::Default
@@ -570,7 +626,7 @@ pub(crate) fn parse_metadata(
     Ok(Metadata {
         source: expression,
         conversion,
-        debug: debug.map(|_| source.text.to_owned()),
+        debug: raw.layout.debug.map(|_| source.text.clone()),
         spec,
     })
 }
@@ -624,7 +680,7 @@ pub(crate) fn parse_parts(
                     session.push_temporary(&mut parts, RawPart::Text(std::mem::take(&mut text)))?;
                 }
                 let expression_start = position;
-                Scanner {
+                let layout = Scanner {
                     bytes: &bytes[..end],
                     max_depth: u32::MAX,
                     charge_work: false,
@@ -639,6 +695,7 @@ pub(crate) fn parse_parts(
                     RawPart::Expression(RawExpression {
                         source: raw.to_owned(),
                         origin: origin.slice(expression_start),
+                        layout,
                     }),
                 )?;
             }
@@ -707,7 +764,7 @@ pub(crate) fn parse_spec_parts(
                     session.push_temporary(&mut parts, RawPart::Text(std::mem::take(&mut text)))?;
                 }
                 let expression_start = position;
-                Scanner {
+                let layout = Scanner {
                     bytes,
                     max_depth: u32::MAX,
                     charge_work: false,
@@ -722,6 +779,7 @@ pub(crate) fn parse_spec_parts(
                     RawPart::Expression(RawExpression {
                         source: raw.to_owned(),
                         origin: origin.slice(expression_start),
+                        layout,
                     }),
                 )?;
             }

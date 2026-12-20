@@ -40,6 +40,16 @@
       "name": "fstring_expression_error_restores_exception_flow",
       "source": "try:\n    text = f\"prefix{1 / 0}\"\nexcept zero_division:\n    text = \"caught\"\nprint(text)\n",
       "expected": {"state": "done", "stdout": "caught\n"}
+    },
+    {
+      "name": "fstring_comment_markers_do_not_supply_field_suffixes",
+      "source": "value = \"ok\"\nwidth = 4\nprint(f\"\"\"{value # : = !r !q\n}\"\"\")\nprint(f\"\"\"{value # :\n!r}\"\"\")\nprint(f\"\"\"{3:{width # = !q\n}}\"\"\")\n",
+      "expected": {"state": "done", "stdout": "ok\n'ok'\n   3\n"}
+    },
+    {
+      "name": "fstring_empty_field_is_not_a_debug_field",
+      "source": "print(f\"{}\")\n",
+      "expected": {"error_kind": "syntax_error", "error_message": "f-string requires an expression", "stdout": ""}
     }
   ]
 }

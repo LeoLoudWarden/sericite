@@ -117,11 +117,26 @@ impl Parser<'_, '_, '_, '_> {
 
     pub(crate) fn origin_line(&self, origin: OriginMap) -> u32 {
         let start = origin.offset(0);
-        let lines = self.source.as_bytes()[..start]
-            .iter()
-            .filter(|&&byte| byte == b'\n')
-            .count();
-        u32::try_from(lines + 1).unwrap_or(u32::MAX)
+        let bytes = self.source.as_bytes();
+        let mut position = 0;
+        let mut line = 1_u32;
+        while position < start {
+            match bytes[position] {
+                b'\r' => {
+                    position += 1;
+                    if bytes.get(position) == Some(&b'\n') {
+                        position += 1;
+                    }
+                    line = line.saturating_add(1);
+                }
+                b'\n' => {
+                    position += 1;
+                    line = line.saturating_add(1);
+                }
+                _ => position += 1,
+            }
+        }
+        line
     }
 
     fn advance(&mut self) {
