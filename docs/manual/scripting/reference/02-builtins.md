@@ -126,7 +126,7 @@ Generates values by Python `range`'s integer-interval rules, but returns a list 
 
 All three parameters must be strictly `int`; booleans are not accepted. A parameter count other than 1 to 3 raises `arity_error`; a type error raises `type_error`; a zero step also raises `type_error`. The result length is subject to `max_sequence_length`.
 
-```python
+```sericite
 print(range(4))
 print(range(3, 0, -1))
 ```
@@ -146,7 +146,7 @@ Constructs a record satisfying the specified schema from a dict.
 
 | Parameter | Requirement |
 |---|---|
-| `schema` | a schema value created by `class` |
+| `schema` | a schema value created by `schema` |
 | `data` | a dict whose key set must exactly match the schema's field set |
 
 A missing field, an extra field, or a field value that violates the contract raises `contract_error`. A wrong parameter type raises `type_error`. Unlike positional construction from a schema, `wrap` does not use width checks: a dict cannot have extra keys.
@@ -163,8 +163,8 @@ Returns a new dict of the record's fields, with field order kept from the record
 
 A non-record parameter raises `type_error`.
 
-```python
-class Point:
+```sericite
+schema Point:
     x: int
     y: int
 

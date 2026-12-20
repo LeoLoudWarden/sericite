@@ -6,7 +6,7 @@ The command line connects the entry program's virtual input and output to the ho
 
 Create `greet.sericite`:
 
-```python
+```sericite
 name = input()
 print("hello", name)
 ```
@@ -25,7 +25,7 @@ hello world
 
 `input()` reads one line at a time and strips the trailing newline. Reading after the input is exhausted raises a catchable `input_error`, so you can process line by line until EOF:
 
-```python
+```sericite
 lines = []
 
 while True:
@@ -71,7 +71,7 @@ sericite -c 'print("first", end=""); input(); print("second")'
 
 Create `error.sericite`:
 
-```python
+```sericite
 def divide():
     return 1 / 0
 

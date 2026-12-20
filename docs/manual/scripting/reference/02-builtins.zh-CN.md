@@ -126,7 +126,7 @@ range(start, stop, step) -> list
 
 三个参数必须严格为 `int`，布尔值不接受。参数数量不是 1 到 3 个报 `arity_error`；类型错误报 `type_error`；步长为零也报 `type_error`。结果长度受 `max_sequence_length` 约束。
 
-```python
+```sericite
 print(range(4))
 print(range(3, 0, -1))
 ```
@@ -146,7 +146,7 @@ wrap(schema, data) -> record
 
 | 参数 | 要求 |
 |---|---|
-| `schema` | 由 `class` 创建的 schema 值 |
+| `schema` | 由 `schema` 创建的 schema 值 |
 | `data` | 字典，键集必须与 schema 字段集严格一致 |
 
 字典缺少字段、包含额外字段或字段值不满足契约时报 `contract_error`。参数类型错误报 `type_error`。与 schema 的位置构造不同，`wrap` 不使用宽度检查：字典不能有多余键。
@@ -163,8 +163,8 @@ unwrap(record) -> dict
 
 参数不是 record 时报 `type_error`。
 
-```python
-class Point:
+```sericite
+schema Point:
     x: int
     y: int
 

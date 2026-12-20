@@ -55,6 +55,7 @@ TOKEN_KINDS = {
     46: "error",
 }
 SYNTHETIC_KINDS = {"indent", "dedent", "end"}
+NAME_ROLES = {2: "keyword", 4: "builtin", 8: "constant"}
 DIAGNOSTIC_KINDS = {1: "token_error", 2: "indent_error", 3: "error_token"}
 
 
@@ -65,15 +66,19 @@ class AnalysisToken:
     end: int
     line: int
     synthetic: bool
+    role: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "kind": self.kind,
             "start": self.start,
             "end": self.end,
             "line": self.line,
             "synthetic": self.synthetic,
         }
+        if self.role is not None:
+            result["role"] = self.role
+        return result
 
 
 @dataclass(frozen=True)
@@ -172,18 +177,24 @@ def decode_analysis(data: bytes, source: str) -> Analysis:
     position = 0
     for _ in range(token_count):
         code, flags, start, end, line = reader.record()
-        if code not in TOKEN_KINDS or flags not in (0, 1):
+        if code not in TOKEN_KINDS or flags & ~0x0F:
             raise ValueError("syntax analysis token kind is invalid")
         kind = TOKEN_KINDS[code]
-        synthetic = bool(flags)
+        synthetic = bool(flags & 1)
         if synthetic != (kind in SYNTHETIC_KINDS):
             raise ValueError("syntax analysis synthetic flag is invalid")
+        role_flags = flags & 0x0E
+        role = NAME_ROLES.get(role_flags)
+        if role_flags not in NAME_ROLES and role_flags != 0:
+            raise ValueError("syntax analysis name role is invalid")
+        if role is not None and (kind != "name" or synthetic):
+            raise ValueError("syntax analysis name role is misplaced")
         _validate_span(start, end, line, len(encoded), boundaries)
         if not synthetic:
             if start != position or end == start:
                 raise ValueError("syntax analysis tokens do not cover the source")
             position = end
-        tokens.append(AnalysisToken(kind, start, end, line, synthetic))
+        tokens.append(AnalysisToken(kind, start, end, line, synthetic, role))
     if position != len(encoded):
         raise ValueError("syntax analysis tokens have a missing suffix")
     diagnostics = []

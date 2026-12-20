@@ -14,14 +14,14 @@ project/
 
 `project/math_utils.sericite`:
 
-```python
+```sericite
 def double(number):
     return number * 2
 ```
 
 `project/main.sericite`:
 
-```python
+```sericite
 from math_utils import double
 
 print(double(21))
@@ -63,7 +63,7 @@ project/
 └── note.txt
 ```
 
-```python
+```sericite
 text = read_file("/note.txt")
 ```
 

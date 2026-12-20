@@ -49,4 +49,4 @@ object.method(argument) -> ReturnType
 
 - Common rules are expanded in full only on their authoritative page. For example, file path rules are on the files page, and the VFS page only lists the same-named methods and links over.
 - Each public interface lists the parameters, returns, and main errors needed to use it; general possibilities such as resource exhaustion are covered centrally on the VM and errors pages.
-- Code blocks in the examples use the `python` marker only for syntax highlighting; the language is still Sericite.
+- Sericite examples use the `sericite` marker and the project's own syntax analyzer for highlighting.

@@ -4,7 +4,7 @@ Sericite 使用固定的错误 kind。kind 是字符串标识，不是可实例�
 
 ## 捕获与清理
 
-```python
+```sericite
 try:
     value = int(text)
 except conversion_error as error:
@@ -25,7 +25,7 @@ finally:
 
 合法形式：
 
-```python
+```sericite
 except conversion_error:
     pass
 except file_error:
@@ -119,7 +119,7 @@ raise
 
 需要优先处理某个具体错误时，把它的分支放在组之前：
 
-```python
+```sericite
 try:
     value = read_file(path)
 except file_not_found:

@@ -4,7 +4,7 @@ Sericite uses fixed error kinds. A kind is a string identifier, not an instantia
 
 ## Catching and cleanup
 
-```python
+```sericite
 try:
     value = int(text)
 except conversion_error as error:
@@ -25,7 +25,7 @@ finally:
 
 Legal forms:
 
-```python
+```sericite
 except conversion_error:
     pass
 except file_error:
@@ -119,7 +119,7 @@ The table below lists the concrete kinds a script can write in `except`. "Catcha
 
 When a specific error needs priority handling, put its branch before the group:
 
-```python
+```sericite
 try:
     value = read_file(path)
 except file_not_found:

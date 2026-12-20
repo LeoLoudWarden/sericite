@@ -8,7 +8,7 @@ Sericite encourages you to solve problems by creating isolated execution environ
 
 Earlier examples showed that a parent program does not automatically see files created by a child program. Conversely, a child program cannot directly read the parent's variables and files. The following child program attempts both and produces an error for each:
 
-```python
+```sericite
 secret = "parent secret"
 write_file("/secret.txt", "parent file")
 
@@ -51,7 +51,7 @@ Therefore, Sericite's security model includes not only environment isolation but
 
 When creating a VM, you can set upper bounds on work, memory, output, and so on. For example, the following child program contains an infinite loop but can consume at most 1000 work:
 
-```python
+```sericite
 program = VM("""
 while True:
     pass
@@ -105,7 +105,7 @@ VMs in Sericite are naturally nestable: **external code may keep running externa
 
 When granting a function, the content accessible in the function's defining environment can be exposed along with it:
 
-```python
+```sericite
 write_file("/secret.txt", "parent secret")
 
 def read_parent_file(path):
@@ -137,7 +137,7 @@ Sericite eventually collects VMs that are completely unreachable, but it does no
 
 Call `dispose()` explicitly when you need a definite release. You can use `finally` to cover both normal completion and error exit:
 
-```python
+```sericite
 program = VM('raise "failed"')
 
 try:
@@ -160,7 +160,7 @@ child: failed
 
 A VM handle can cross the isolation boundary through a granted function, and one VM can even obtain a handle pointing to itself:
 
-```python
+```sericite
 def get_vm():
     return vm_a
 

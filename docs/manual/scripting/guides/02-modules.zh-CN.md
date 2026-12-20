@@ -14,7 +14,7 @@
 
 `/util.sericite`：
 
-```python
+```sericite
 value = 21
 
 def double(number):
@@ -23,7 +23,7 @@ def double(number):
 
 `/main.sericite`：
 
-```python
+```sericite
 import util
 from util import double
 
@@ -44,7 +44,7 @@ print(double(10))
 
 ### 导入
 
-```python
+```sericite
 import a_lib
 import a_lib as a
 import a_lib.b_lib
@@ -54,7 +54,7 @@ from a_lib.b_lib import c_tool
 
 支持相对导入：以当前定义模块的包为基准，`.` 表示当前包，`..` 表示上一级包。
 
-```python
+```sericite
 # /lib/tools.sericite
 from . import util       # 加载 lib.util
 from .util import useful
@@ -94,7 +94,7 @@ from ..util import useful  # 加载 lib.util
 
 脚本按需导入自己用到的那几项：
 
-```python
+```sericite
 from __addon__ import bluetooth_pair, hall_read
 ```
 

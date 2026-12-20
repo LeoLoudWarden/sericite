@@ -8,7 +8,7 @@ Sericite 为脚本提供纯文本文件系统，可以用统一的方式读写�
 
 ## 一个文件读写的例子
 
-```python
+```sericite
 path = "scratch/note.txt"
 write_file(path, "text")      # 写入字符串，自动创建缺失的父目录
 read_file(path)               # 'text'：读出字符串
@@ -22,7 +22,7 @@ path_exists(path)             # True：检查路径是否存在
 
 文件操作：
 
-```python
+```sericite
 read_file(path)
 write_file(path, text)
 delete_file(path)
@@ -32,7 +32,7 @@ copy_file(source_path, destination_path)
 
 目录操作：
 
-```python
+```sericite
 make_dir(path)
 delete_dir(path)
 rename_dir(old_path, new_path)
@@ -46,7 +46,7 @@ list_dir(path)
 
 假设初始工作区为空，运行以下代码：
 
-```python
+```sericite
 notes_path = "/notes"
 ideas_path = notes_path + "/ideas"
 
@@ -76,7 +76,7 @@ write_file(ideas_path + "/../../archive/old.txt", "old report")
 
 写入文件时会自动创建缺失的父目录；`make_dir` 则会显式创建目录。两者变为空目录后的处理不同：
 
-```python
+```sericite
 write_file("/scratch/draft.txt", "draft")  # 隐式创建 /scratch
 write_file("/archive/old.txt", "old")      # 隐式创建 /archive
 make_dir("/keep/empty")                    # 显式创建 /keep 和 /keep/empty
@@ -110,13 +110,13 @@ path_exists("/")             # True：根目录始终保留
 
 `/lib/sub/util.sericite`：
 
-```python
+```sericite
 prefix = "util: "
 ```
 
 `/lib/sub/mod.sericite`：
 
-```python
+```sericite
 from . import util               # 当前包是 lib.sub，因此导入 lib.sub.util
 
 text = read_file("./input.txt")  # 从根目录解析：读取 /input.txt
@@ -125,7 +125,7 @@ write_file("./output.txt", util.prefix + text)  # 写入 /output.txt
 
 `/main.sericite`：
 
-```python
+```sericite
 write_file("/input.txt", "hello")
 import lib.sub.mod
 

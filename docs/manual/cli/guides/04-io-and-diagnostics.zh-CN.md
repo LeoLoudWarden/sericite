@@ -6,7 +6,7 @@
 
 新建 `greet.sericite`：
 
-```python
+```sericite
 name = input()
 print("hello", name)
 ```
@@ -25,7 +25,7 @@ hello world
 
 `input()` 每次读取一行，并去掉行尾换行符。输入耗尽后继续读取会产生可捕获的 `input_error`，因此可以逐行处理直到 EOF：
 
-```python
+```sericite
 lines = []
 
 while True:
@@ -71,7 +71,7 @@ sericite -c 'print("first", end=""); input(); print("second")'
 
 新建 `error.sericite`：
 
-```python
+```sericite
 def divide():
     return 1 / 0
 

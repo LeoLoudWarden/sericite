@@ -15,7 +15,7 @@ CASES = Path(__file__).resolve().parent / "cases" / "syntax"
 DOCUMENT_KEYS = {"format", "cases"}
 CASE_KEYS = {"name", "source", "tokens", "diagnostics", "delimiter_depth"}
 SPAN_KEYS = {"kind", "start", "end", "line"}
-TOKEN_KEYS = SPAN_KEYS | {"synthetic"}
+TOKEN_KEYS = SPAN_KEYS | {"synthetic", "role"}
 
 
 def require_integer(value: Any, where: str) -> int:
@@ -37,6 +37,8 @@ def require_span(raw: Any, where: str, *, token: bool) -> dict[str, Any]:
         raise CaseError(f"{where} has an invalid span")
     if token and type(span.get("synthetic")) is not bool:
         raise CaseError(f"{where}.synthetic must be a boolean")
+    if "role" in span and span["role"] not in {"keyword", "builtin", "constant"}:
+        raise CaseError(f"{where}.role is invalid")
     return span
 
 

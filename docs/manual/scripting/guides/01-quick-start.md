@@ -16,11 +16,9 @@ For example, the following cannot be carried over from Python habits directly:
 
 These differences come from Sericite's own language and runtime contracts; later chapters explain the actually available features one by one.
 
-**Note**: the syntax highlighting marker in this document's code blocks is "python", which is only a Markdown typesetting device and does not change Sericite's language identity.
-
 ## A one-line program
 
-```python
+```sericite
 name = input()
 print("hello", name)
 ```
@@ -37,7 +35,7 @@ Only the program's stdout is listed here; any input echo the runtime environment
 
 ### Numbers
 
-```python
+```sericite
 7 / 2        # 3.5 (division is always float)
 7 // 2       # 3
 7 % 3        # 1
@@ -52,7 +50,7 @@ a += b       # automatically a = a + b
 
 ### Strings
 
-```python
+```sericite
 "ab" + "cd"
 """line1
 line2"""     # multiline string
@@ -64,7 +62,7 @@ f"{1/3:.2f}" # f-string
 
 `list`, `dict`, and `tuple` are supported; there is no `set`.
 
-```python
+```sericite
 empty = ()
 single = (1,)      # a one-element tuple needs a trailing comma
 pair = 1, "x"      # parentheses can be omitted
@@ -87,7 +85,7 @@ for first, second in [(1, 2), (3, 4)]:
 
 ### Booleans
 
-```python
+```sericite
 1 in [1, 2, 3]
 "a" in {"a": 0}
 "12" in "123"
@@ -112,7 +110,7 @@ The rules are applied in order:
 2. the same object is always equal to itself
 3. container elements are compared one by one, recursively
 
-```python
+```sericite
 nan = float("nan")
 nan == nan       # False: NaN is not equal to itself
 [nan] == [nan]   # False: two new containers compared element by element
@@ -124,7 +122,7 @@ lst == lst       # True: the same object
 
 ### Basic definitions
 
-```python
+```sericite
 def add(a, b=10):           # supports default arguments (evaluated once at definition)
     return a + b
 add(1, b=20)                # 21, supports keyword arguments
@@ -134,7 +132,7 @@ add(1, b=20)                # 21, supports keyword arguments
 
 `global` and `nonlocal` are supported:
 
-```python
+```sericite
 count = 0
 
 def increment():
@@ -160,7 +158,7 @@ print(counter())  # 2
 
 ### Variadic arguments and decorators
 
-```python
+```sericite
 def f(**kwargs):
     return kwargs
 

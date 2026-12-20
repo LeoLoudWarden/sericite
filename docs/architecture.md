@@ -19,13 +19,16 @@ Source never passes through CPython AST, `exec`, or `eval`. Compiled artifacts c
 
 Each compilation session has its own work, heap, source-size, syntax-nesting, and emitted-instruction limits, defined by `CompileLimits`. Root compilation does not consume the future root's runtime work; compilation triggered by VM creation, `exec()`, or imports during script execution is also charged along the caller/home/ancestor route to runtime work. Exhausting local compilation quotas uses `compile_resource_exhausted`, distinct from the runtime account's `resource_exhausted`.
 
+The strict compiler and syntax tools share one lossless lexer. Analysis mode additionally retains trivia and recovers from local lexical errors; strict compilation consumes only the parser projection and never consumes tolerant analysis output. SCA1 carries the versioned analysis result to Python, documentation, and editor adapters.
+
 ## 2. Module structure
 
 Rust core (`crates/sericite-core/src/`) responsibilities:
 
 | Module | Responsibility |
 |---|---|
-| `compiler`, `isa`, `program` | Lexing/parsing, scope and liveness analysis, register instructions, code identity, and program ownership |
+| `compiler`, `isa`, `program` | Lossless lexing/parsing, scope and liveness analysis, register instructions, code identity, and program ownership |
+| `analysis_codec` | Versioned SCA1 encoding for syntax tokens, layout, diagnostics, and delimiter state |
 | `vm`, `function`, `exception` | Instruction dispatch, frames and registers, function calls, and exception unwinding |
 | `accounting`, `metered` | Account/AccountRoute, unified Meter, multi-dimensional charging, AllocationReceipt, and metered containers |
 | `heap`, `gc`, `disposal` | Object graph, incremental GC, Home, VM state, and incremental disposal queue |
@@ -42,13 +45,14 @@ Python host (`src/sericite/`) responsibilities:
 - `_limits`: `SericiteLimits` and `CompileLimits` definitions and validation.
 - `_errors`: `SericiteError` and error-kind mapping.
 - `_observation`: `SericiteEvent`, `SericiteObservation`, independent event copies, and the bounded GC notification queue.
-- `_wasm/host`, `_wasm/codec`, `_wasm/snapshot`, `_wasm/events`: persistent HostSession and SCV1/SCS1/SCE2 codec and call responses.
+- `_wasm/host`, `_wasm/analysis`, `_wasm/codec`, `_wasm/snapshot`, `_wasm/events`: persistent HostSession, SCA1/SCV1/SCS1/SCE2 codecs, syntax analysis, and call responses.
 - `cli`: source reading, project snapshot, trusted addon configuration, root argv, one-shot execution, REPL, and host diagnostics. The CLI does not change compilation, scheduling, or isolation invariants (see the [CLI reference](manual/cli/reference/01-cli.md)).
 
 Internal codec and request names used below:
 
 | Name | Meaning |
 |---|---|
+| `SCA1` | Versioned encoding for lossless syntax analysis shared by the CLI, documentation, and editor adapters |
 | `SCV1` | Versioned encoding for host values, addon call requests, and responses between the Rust core and Python host |
 | `SCS1` | Encoding for host-safe snapshots and breakpoint views |
 | `SCE2` | Encoding for observation events |
@@ -77,7 +81,7 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - e. A damaged caller `pc` degrades to an unknown line and must not raise diagnostic-side exceptions.
   - f. Stack capture, snapshots, and script record materialization are metered.
   - g. When quota runs out during diagnostic construction: an ordinary error may become the current VM's `resource_exhausted`; an existing `resource_exhausted`, `internal_error`, or `host_error` is preserved with an empty call stack, never recursively replaced.
-  - h. Internal failures are classified as `CoreError` Language/Internal/Host. Reachable invalid internal states return errors instead of using raw panics; primary and cleanup failures use one precedence rule. A WASM trap is sanitized to `internal_error` at the Python boundary, and the current host is poisoned rather than resuming a potentially damaged session.
+  - h. Internal failures are schemaified as `CoreError` Language/Internal/Host. Reachable invalid internal states return errors instead of using raw panics; primary and cleanup failures use one precedence rule. A WASM trap is sanitized to `internal_error` at the Python boundary, and the current host is poisoned rather than resuming a potentially damaged session.
 8. **Implementation review for new capabilities.** New capabilities must consider isolation, resource accounting, lifecycle, and debug semantics together, not merely runnable syntax. All script-side dynamic consumption goes through the unified Meter and AccountRoute; child VM consumption is charged to relevant ancestors.
 9. **Engine-owned value semantics.** Sericite value semantics are defined by the engine itself and do not directly inherit host-language implicit behavior (for example, bool does not participate in arithmetic).
 10. **Resource-error propagation and catchability.**
@@ -107,7 +111,7 @@ This section organizes invariants by implementation subsystem. Numbers provide s
 14. **Unified resource metering.** Every growing script resource must have a quota. Script-side instructions and dynamic operations must use Meter, AccountRoute, and AllocationReceipt; no retroactive accounting, delta mirroring, or bypassing resource permission is allowed. The same applies to debugging, exceptions, pauses, and cross-VM paths. Internal GC/disposal/graph-traversal costs are carried by a separate EngineLedger and not mixed into script work. See section 5 for the complete contract.
 15. **Scheduler reentry protection.** Scheduler entry points have reentry protection: the same VM cannot be driven by two scheduling loops at once (for example, a host re-entering `run()`, `exec()`, or `step()` on the same VM from an `input_provider`/addon callback); different engines can run independently. Observation callbacks have stricter reentry restrictions (invariant 21).
 16. **Cross-VM structure and name boundary.**
-  - a. Only structure crosses VMs: records/schemas carry no names, and schema equality compares field sets and contracts structurally; class and annotation labels are compile-time, scope-local diagnostic data that expires when leaving scope.
+  - a. Only structure crosses VMs: records/schemas carry no names, and schema equality compares field sets and contracts structurally; schema and annotation labels are compile-time, scope-local diagnostic data that expires when leaving scope.
   - b. Errors involving foreign code (code from a different `origin_vm`/Home) in the current VM (attribute hints, parameter/return contracts, argument counts) fall back to structural descriptions and granted names; defining-side function names, type labels, and parameter names must not appear. Foreign-code `name_error` uses a generic undefined-name message without exposing definer locals, closure variables, or module variable names.
   - c. New value forms or cross-layer channels must likewise ensure names do not cross layers with values. The design argument is in section 6.4 of the [design notes](design.md).
 
@@ -219,7 +223,7 @@ The benchmark entry points are collected in [benchmarks/README](../benchmarks/RE
 ## 7. Current implementation capabilities
 
 - Built-in types: int, float, str, bool, None, list, dict, tuple; operators, comparisons, membership tests, short-circuit logic.
-- Records and schemas: `class` defines a runtime structural contract (fields plus per-field contracts), dot member access, fixed shape, `wrap`/`unwrap` conversion with dicts; annotations execute as runtime contracts; class and annotation names are compile-time labels only for error text.
+- Records and schemas: `schema` defines a runtime structural contract (fields plus per-field contracts), dot member access, fixed shape, `wrap`/`unwrap` conversion with dicts; annotations execute as runtime contracts; schema and annotation names are compile-time labels only for error text.
 - Control flow: `if/elif/else`, `while`, `for`, `break/continue`, `try/except/else/finally`, `raise`, conditional expressions, and list/dict comprehensions with their own scope.
 - Functions: definitions, recursion, positional and keyword arguments, defaults, `*args`/`**kwargs`, `*`/`**` call unpacking, `global`/`nonlocal`, decorators, separate call frames, and lexical closures captured by reference.
 - VMs within VMs: any layer can create child VMs, and children do not perceive their depth; a parent can preset files, feed input, set breakpoints, step at statement and instruction level, snapshot, and terminate a child.
@@ -245,4 +249,4 @@ Explicit trade-off: more container methods, chained comparisons, and similar fea
 
 ## 9. Explicitly unsupported
 
-String, list, dict, and tuple methods outside the documented closed sets, keyword-only parameters, set comprehensions, generator expressions, `*`/`**` unpacking in literals, starred destructuring, chained comparisons, slice assignment, wildcard imports, `del`, class field defaults/methods/inheritance.
+String, list, dict, and tuple methods outside the documented closed sets, keyword-only parameters, set comprehensions, generator expressions, `*`/`**` unpacking in literals, starred destructuring, chained comparisons, slice assignment, wildcard imports, `del`, schema field defaults/methods/inheritance.

@@ -4,8 +4,8 @@ Sericite supports custom data structures with dot member access. This chapter sh
 
 ## A simple record
 
-```python
-class Point:
+```sericite
+schema Point:
     x: int
     y: int
 
@@ -15,7 +15,7 @@ print(p.x)               # read a member via dot
 p.x = 10                 # write a member via dot
 ```
 
-The syntax uses `class` only to stay as close to Python's spelling as possible; the actual semantics differ greatly.
+The `schema` keyword makes the structural contract explicit. These declarations do not define Python-style classes.
 
 ## Records
 
@@ -28,7 +28,7 @@ Every record object consists of two parts:
 
 You can think of it as `record = schema + dict`. You can convert between records and dicts with `unwrap` and `wrap`:
 
-```python
+```sericite
 d = unwrap(p)            # shallow copy, {'x': 1, 'y': 2}
 p2 = wrap(Point, d)      # a new object
 ```
@@ -38,12 +38,12 @@ p2 = wrap(Point, d)      # a new object
 1. Two records are equal if their schemas are equal and all their members are equal.
 2. Two isomorphic schemas defined separately are equal, and field order does not affect the judgment.
 
-```python
-class A:
+```sericite
+schema A:
     x: int
     y: int
 
-class B:
+schema B:
     y: int
     x: int
 
@@ -53,18 +53,18 @@ print(A(1, 2) == B(2, 1))  # True: bound by each declaration order
 
 ### Type annotations
 
-```python
-class Color:
+```sericite
+schema Color:
     r: int
     g: int
     b: int
 
-class Label:
+schema Label:
     name: str
     color: Color      # use another schema as the contract: nested constraint
     tag: any          # any: any value, equivalent to omitting the annotation
 
-class Bag:
+schema Bag:
     content           # no annotation = any
     items: list
     table: dict
@@ -91,12 +91,12 @@ black: Color = Color(0, 0, 0)       # annotated assignment
 
 The check is a **width** check: an actual record passes as long as it contains all fields of the expected schema and the corresponding field contracts are compatible; extra fields are allowed through.
 
-```python
-class Point:
+```sericite
+schema Point:
     x: int
     y: int
 
-class Point3D:
+schema Point3D:
     x: int
     y: int
     z: int
@@ -121,12 +121,12 @@ Workspace:
 
 `/util.sericite`:
 
-```python
-class Coord:
+```sericite
+schema Coord:
     x: float
     y: float
 
-class Vec2:
+schema Vec2:
     x: float
     y: float
 
@@ -143,10 +143,10 @@ def rot90(v: Vec2):
 
 `/main.sericite`:
 
-```python
+```sericite
 from util import mid, rot90
 
-class Point:
+schema Point:
     x: float
     y: float
 
@@ -164,7 +164,7 @@ The author of `main` never imports `Coord`/`Vec2`. `mid` and `rot90` accept argu
 
 Names are a local act of the receiver; the value itself carries no name:
 
-```python
+```sericite
 p = mid(a, b)             # no name given
 print(p.z)                # attribute_error: record {x: float, y: float} has no field 'z'
 
