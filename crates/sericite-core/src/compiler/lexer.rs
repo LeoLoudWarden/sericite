@@ -593,8 +593,8 @@ fn lex_region_mode(
         }
         let start = position;
         match bytes[position] {
-            b' ' | b'\t' | b'\r' => {
-                while matches!(bytes.get(position), Some(b' ' | b'\t' | b'\r')) {
+            b' ' | b'\t' => {
+                while matches!(bytes.get(position), Some(b' ' | b'\t')) {
                     session.work(1)?;
                     position += 1;
                 }
@@ -611,7 +611,7 @@ fn lex_region_mode(
                 )?;
             }
             b'#' => {
-                while position < bytes.len() && bytes[position] != b'\n' {
+                while position < bytes.len() && !matches!(bytes[position], b'\r' | b'\n') {
                     session.work(1)?;
                     position += 1;
                 }
@@ -627,15 +627,15 @@ fn lex_region_mode(
                     session,
                 )?;
             }
-            b'\n' => {
-                session.work(1)?;
-                position += 1;
+            b'\r' | b'\n' => {
+                let token_line = line;
+                scan_newline(bytes, &mut position, &mut line, session)?;
                 line_start = true;
                 if delimiter_depth == 0 {
                     push_token(
                         &mut tokens,
                         Token {
-                            line,
+                            line: token_line,
                             kind: TokenKind::Newline,
                             start,
                             end: position,
@@ -646,7 +646,7 @@ fn lex_region_mode(
                     push_trivia(
                         &mut tokens,
                         Token {
-                            line,
+                            line: token_line,
                             kind: TokenKind::PhysicalNewline,
                             start,
                             end: position,
@@ -655,9 +655,6 @@ fn lex_region_mode(
                         session,
                     )?;
                 }
-                line = line
-                    .checked_add(1)
-                    .ok_or_else(|| Error::syntax("source line count overflow"))?;
             }
             b'f' | b'F' if matches!(bytes.get(position + 1), Some(b'\'' | b'"')) => {
                 let token_line = line;

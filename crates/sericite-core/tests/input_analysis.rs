@@ -1,5 +1,7 @@
 use sericite_core::Kernel;
-use sericite_core::compiler::{CompileLimits, InputAnalysis, InputContinuation, InputStatus};
+use sericite_core::compiler::{
+    CompileLimits, InputAnalysis, InputContinuation, InputStatus, TokenKind,
+};
 
 fn analyze(source: &str) -> InputAnalysis {
     let mut kernel = Kernel::default();
@@ -74,4 +76,35 @@ fn input_analysis_marks_single_and_multiline_expressions() {
 fn whitespace_only_blank_line_finalizes_an_open_block() {
     let result = analyze("if True:\n    value = 1\n   ");
     assert_eq!(result.status, InputStatus::Complete);
+}
+
+#[test]
+fn lossless_analysis_treats_cr_lf_and_crlf_as_single_newlines() {
+    for newline in ["\n", "\r", "\r\n"] {
+        let source = format!("first = 1{newline}second = 2{newline}third = 3");
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let analysis = kernel
+            .analyze(root, &source, CompileLimits::default())
+            .unwrap();
+        for (name, line) in [("first", 1), ("second", 2), ("third", 3)] {
+            let start = source.find(name).unwrap();
+            let token = analysis
+                .tokens
+                .iter()
+                .find(|token| token.kind == TokenKind::Name && token.start == start)
+                .unwrap();
+            assert_eq!(token.line, line, "source {source:?}");
+        }
+        for (index, token) in analysis
+            .tokens
+            .iter()
+            .filter(|token| token.kind == TokenKind::Newline)
+            .enumerate()
+        {
+            assert_eq!(token.line, index as u32 + 1, "source {source:?}");
+        }
+        assert!(analysis.diagnostics.is_empty(), "source {source:?}");
+        assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+    }
 }

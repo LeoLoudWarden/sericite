@@ -51,7 +51,16 @@ fn embedded_expression_errors_use_root_source_locations() {
         ("result = f\"{value:{x.__class__}}\"\n", 1, 22),
         ("result = f\"{x.__class__=}\"\n", 1, 15),
         ("result = f\"{value=:{x.__class__}}\"\n", 1, 23),
+        ("é = 1\nresult = f\"{  x.__class__}\"\n", 2, 17),
+        ("é = 1\rresult = f\"{  x.__class__}\"\r", 2, 17),
+        ("é = 1\r\nresult = f\"{  x.__class__}\"\r\n", 2, 17),
         ("é = 1\r\nresult = f\"{x.__class__}\"\r\n", 2, 15),
+        ("result = f\"{\u{a0}\u{3000}x.__class__}\"\n", 1, 17),
+        ("value = f\"\"\"{\r  x.__class__\r}\"\"\"\r", 2, 5),
+        ("value = f\"\"\"{\r\n  x.__class__\r\n}\"\"\"\r\n", 2, 5),
+        ("value = f\"\"\"{(1 +\n  x.__class__)}\"\"\"\n", 2, 5),
+        ("value = f\"\"\"{(1 +\r  x.__class__)}\"\"\"\r", 2, 5),
+        ("value = f\"\"\"{(1 +\r\n  x.__class__)}\"\"\"\r\n", 2, 5),
         ("result = f\"{1e+}\"\n", 1, 13),
         ("result = f\"{value value}\"\n", 1, 19),
     ];
@@ -60,6 +69,112 @@ fn embedded_expression_errors_use_root_source_locations() {
         assert_eq!(error.line(), Some(line), "source {source:?}");
         assert_eq!(error.column(), Some(column), "source {source:?}");
     }
+}
+
+fn field_source(field: &str, multiline: bool) -> String {
+    let quote = if multiline { "\"\"\"" } else { "\"" };
+    let mut source = String::from("result = f");
+    source.push_str(quote);
+    source.push_str(field);
+    source.push_str(quote);
+    source.push('\n');
+    source
+}
+
+#[test]
+fn empty_and_whitespace_only_fields_are_syntax_errors_without_panicking() {
+    let whitespace = [
+        ("", false),
+        (" ", false),
+        ("\t", false),
+        ("\n", true),
+        ("\r", true),
+        ("\r\n", true),
+        ("\u{a0}", false),
+        ("\u{3000}", false),
+    ];
+    let suffixes = [
+        ("", "f-string requires an expression"),
+        (":", "f-string requires an expression"),
+        ("!r", "f-string conversion requires an expression"),
+        ("=", "debug f-string requires an expression"),
+    ];
+    for (whitespace, multiline) in whitespace {
+        for (suffix, message) in suffixes {
+            let field = format!("{{{whitespace}{suffix}}}");
+            let source = field_source(&field, multiline);
+            let error = syntax_error(&source);
+            assert_eq!(error.message, message, "source {source:?}");
+        }
+    }
+}
+
+#[test]
+fn whitespace_only_nested_dynamic_specs_are_syntax_errors_without_panicking() {
+    let whitespace = [
+        ("", false),
+        (" ", false),
+        ("\t", false),
+        ("\n", true),
+        ("\r", true),
+        ("\r\n", true),
+        ("\u{a0}", false),
+        ("\u{3000}", false),
+    ];
+    for (whitespace, multiline) in whitespace {
+        for (suffix, message) in [
+            ("", "f-string requires an expression"),
+            (":", "f-string requires an expression"),
+            ("!r", "f-string conversion requires an expression"),
+            ("=", "debug f-string requires an expression"),
+        ] {
+            let field = format!("{{0:{{{whitespace}{suffix}}}}}");
+            let source = field_source(&field, multiline);
+            let error = syntax_error(&source);
+            assert_eq!(error.message, message, "source {source:?}");
+        }
+    }
+}
+
+#[test]
+fn expression_comments_do_not_supply_field_suffixes() {
+    for marker in [":", "=", "!r !q", ": = !r !q"] {
+        let source = format!("value = 'ok'\nprint(f\"\"\"{{value # {marker}\n}}\"\"\")\n");
+        assert_eq!(execute(&source), "ok\n", "source {source:?}");
+    }
+
+    let conversion = "value = 'ok'\nprint(f\"\"\"{value # : = !q\n!r}\"\"\")\n";
+    assert_eq!(execute(conversion), "'ok'\n");
+    let debug = "value = 'ok'\nprint(f\"\"\"{value= # :\n!s}\"\"\")\n";
+    assert_eq!(execute(debug), "value= # :\nok\n");
+    let dynamic_spec = "width = 4\nprint(f\"\"\"{3:{width # : = !r !q\n}}\"\"\")\n";
+    assert_eq!(execute(dynamic_spec), "   3\n");
+}
+
+#[test]
+fn field_suffixes_do_not_capture_expression_operators_or_nested_colons() {
+    let source = "def identity(value):\n    return value\nitems = [0, 1, 2, 3]\nvalue = 'ok'\nprint(f\"{value=}|{1 == 1}|{1 != 2}|{1 <= 2}|{2 >= 1}|{identity(value=3)}\")\nprint(f\"{ {'left': value}['left'] }|{items[1:3]}\")\n";
+    assert_eq!(
+        execute(source),
+        "value='ok'|True|True|True|True|3\nok|[1, 2]\n"
+    );
+}
+
+#[test]
+fn debug_and_conversion_suffixes_accept_only_comments_or_the_field_end() {
+    for source in [
+        "value = 1\nprint(f\"{value=(2)}\")\n",
+        "value = 1\nprint(f\"{value='text'}\")\n",
+        "value = 1\nprint(f\"{value=[2]}\")\n",
+    ] {
+        let error = syntax_error(source);
+        assert_eq!(
+            error.message, "expected a conversion or the end after debug '='",
+            "source {source:?}"
+        );
+    }
+    let source = "value = 'ok'\nprint(f\"\"\"{value!r # suffix comment\n}\"\"\")\n";
+    assert_eq!(execute(source), "'ok'\n");
 }
 
 #[test]

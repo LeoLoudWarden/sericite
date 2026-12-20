@@ -18,7 +18,7 @@ use crate::accounting::{
 use crate::decimal::DecimalParseJob;
 use crate::error::{Error, ErrorKind, ResourceKind};
 use crate::float_parse::FloatParseJob;
-use crate::fstring::{self, Conversion, OriginMap, RawExpression, RawPart};
+use crate::fstring::{self, Conversion, OriginMap, RawPart, SourceRegion};
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallArgumentKind,
@@ -211,7 +211,10 @@ impl<'a> CompileSession<'a> {
             return error;
         }
         let column = self.error_offset.map(|offset| {
-            let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
+            let line_start = source.as_bytes()[..offset]
+                .iter()
+                .rposition(|byte| matches!(byte, b'\r' | b'\n'))
+                .map_or(0, |index| index + 1);
             u32::try_from(source[line_start..offset].chars().count() + 1).unwrap_or(u32::MAX)
         });
         error.with_location(

@@ -443,14 +443,14 @@ impl Parser<'_, '_, '_, '_> {
     fn push_embedded(
         &mut self,
         tasks: &mut Vec<ExpressionTask>,
-        raw: RawExpression,
+        raw: SourceRegion,
     ) -> Result<(), Error> {
         let line = self.origin_line(raw.origin);
-        let tokens = lex_region(&raw.source, self.session, line, false, raw.origin)?;
+        let tokens = lex_region(&raw.text, self.session, line, false, raw.origin)?;
         self.session.push_temporary(
             &mut self.embedded,
             EmbeddedContext {
-                source: raw.source,
+                source: raw.text,
                 tokens,
                 position: 0,
                 origin: raw.origin,
@@ -1265,13 +1265,7 @@ impl Parser<'_, '_, '_, '_> {
                                 spec: metadata.spec,
                             });
                             self.task(&mut tasks, ExpressionTask::FStringValue)?;
-                            self.push_embedded(
-                                &mut tasks,
-                                RawExpression {
-                                    source: metadata.source.text,
-                                    origin: metadata.source.origin,
-                                },
-                            )?;
+                            self.push_embedded(&mut tasks, metadata.source)?;
                         }
                     }
                 }
