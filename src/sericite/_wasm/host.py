@@ -9,7 +9,7 @@ from typing import Any, ClassVar, TypeVar
 from wasmtime import Config, Engine, Instance, Module, Store, Trap, WasmtimeError
 
 from .._errors import SericiteError
-from .analysis import Analysis, decode_analysis
+from .analysis import Analysis, InputAnalysis, decode_analysis, decode_input_analysis
 from .codec import HostCall, decode_host_call
 from .events import decode_events
 from .snapshot import decode_error_frames
@@ -147,6 +147,7 @@ class WasmHost:
                     "sericite_abi_version",
                     "sericite_analysis_abi_version",
                     "sericite_analyze",
+                    "sericite_analyze_input",
                     "sericite_input_resize",
                 }
                 and not name.startswith(_RESPONSE_READ_PREFIXES)
@@ -327,6 +328,26 @@ class WasmHost:
             result.raw_output,
             lambda data: decode_analysis(data, source),
             "invalid syntax analysis response",
+        )
+
+    def analyze_input(self, source: str) -> InputAnalysis:
+        if not isinstance(source, str):
+            raise TypeError("input analysis source must be a string")
+        version = self.exports["sericite_analysis_abi_version"](self.store)
+        if version != ANALYSIS_ABI_VERSION:
+            raise RuntimeError(
+                f"unsupported Sericite analysis ABI version {version}; "
+                f"expected {ANALYSIS_ABI_VERSION}"
+            )
+        input_length = self._write_input(source)
+        status = self.exports["sericite_analyze_input"](self.store, input_length)
+        result = self._result(status, binary_output=True)
+        if result.status != 0:
+            raise SericiteError.from_result(result)
+        return self.decode_response(
+            result.raw_output,
+            decode_input_analysis,
+            "invalid input analysis response",
         )
 
     def parse(self, text: str, work: int, bits: int) -> Result:

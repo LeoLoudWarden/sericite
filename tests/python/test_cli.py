@@ -394,6 +394,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.stdout, ">>> ... ... >>> >>> 7\n>>> ")
         self.assertEqual(result.stderr, "")
 
+    def test_repl_block_headers_allow_trailing_comments(self):
+        result = self.run_cli(
+            stdin=(
+                "def f():  # say hi\n    return 42\n\nprint(f())\n"
+                "if True: # comment\n    print('yes')\n\n"
+            )
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            ">>> ... ... >>> 42\n>>> ... ... yes\n>>> ",
+        )
+        self.assertEqual(result.stderr, "")
+
     def test_repl_analysis_failure_is_controlled(self):
         result = self.run_cli(stdin="x" * (64 * 1024 + 1))
         self.assertEqual(result.returncode, 0, result.stderr)

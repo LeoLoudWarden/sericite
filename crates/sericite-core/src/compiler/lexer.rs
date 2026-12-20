@@ -142,6 +142,7 @@ pub enum LexDiagnosticKind {
     TokenError,
     IndentError,
     ErrorToken,
+    IncompleteLiteral,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,6 +374,18 @@ struct ScannedToken {
     result: Result<(), Error>,
 }
 
+fn is_incomplete_literal(error: &Error, source: &[u8]) -> bool {
+    if !error.text().contains("unterminated") {
+        return false;
+    }
+    let prefix = usize::from(matches!(source.first(), Some(b'f' | b'F')));
+    let Some(&quote) = source.get(prefix) else {
+        return false;
+    };
+    let triple = source.get(prefix + 1) == Some(&quote) && source.get(prefix + 2) == Some(&quote);
+    triple || source.ends_with(b"\\")
+}
+
 fn push_scanned_token(
     tokens: &mut Vec<Token>,
     diagnostics: &mut Vec<LexDiagnostic>,
@@ -394,7 +407,12 @@ fn push_scanned_token(
             session,
         ),
         Err(error) if mode == LexMode::Strict || error.kind != ErrorKind::SyntaxError => Err(error),
-        Err(_) => {
+        Err(error) => {
+            let diagnostic = if is_incomplete_literal(&error, &bytes[scanned.start..*position]) {
+                LexDiagnosticKind::IncompleteLiteral
+            } else {
+                LexDiagnosticKind::TokenError
+            };
             if *position == scanned.start {
                 let width = decode_codepoint(bytes, *position)
                     .map(|(_, width)| width)
@@ -404,7 +422,7 @@ fn push_scanned_token(
             }
             record_diagnostic(
                 diagnostics,
-                LexDiagnosticKind::TokenError,
+                diagnostic,
                 scanned.start,
                 *position,
                 scanned.line,

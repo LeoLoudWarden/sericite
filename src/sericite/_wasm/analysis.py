@@ -56,7 +56,12 @@ TOKEN_KINDS = {
 }
 SYNTHETIC_KINDS = {"indent", "dedent", "end"}
 NAME_ROLES = {2: "keyword", 4: "builtin", 8: "constant"}
-DIAGNOSTIC_KINDS = {1: "token_error", 2: "indent_error", 3: "error_token"}
+DIAGNOSTIC_KINDS = {
+    1: "token_error",
+    2: "indent_error",
+    3: "error_token",
+    4: "incomplete_literal",
+}
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,13 @@ class AnalysisDiagnostic:
             "end": self.end,
             "line": self.line,
         }
+
+
+@dataclass(frozen=True)
+class InputAnalysis:
+    status: str
+    continuation: str | None
+    expression: bool
 
 
 @dataclass(frozen=True)
@@ -207,3 +219,29 @@ def decode_analysis(data: bytes, source: str) -> Analysis:
     if reader.position != len(data):
         raise ValueError("trailing syntax analysis data")
     return Analysis(tuple(tokens), tuple(diagnostics), delimiter_depth)
+
+
+def decode_input_analysis(data: bytes) -> InputAnalysis:
+    if len(data) != 8 or data[:4] != b"SCI1" or data[7] != 0:
+        raise ValueError("invalid input analysis response")
+    status = {0: "complete", 1: "continue", 2: "invalid"}.get(data[4])
+    if status is None:
+        raise ValueError("input analysis status is invalid")
+    continuation = {
+        0: None,
+        1: "delimiter",
+        2: "literal",
+        3: "block_header",
+        4: "open_block",
+        5: "decorator",
+    }.get(data[5], "unknown")
+    if continuation == "unknown":
+        raise ValueError("input analysis continuation is invalid")
+    if data[6] not in (0, 1):
+        raise ValueError("input analysis expression flag is invalid")
+    expression = bool(data[6])
+    if (status == "continue") != (continuation is not None):
+        raise ValueError("input analysis continuation is inconsistent")
+    if status != "complete" and expression:
+        raise ValueError("incomplete input cannot be an expression")
+    return InputAnalysis(status, continuation, expression)
