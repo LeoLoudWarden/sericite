@@ -3,7 +3,7 @@ from __future__ import annotations
 import gc
 import unittest
 
-from sericite import SericiteEngine, SericiteError, SericiteLimits
+from sericite import CompileLimits, SericiteEngine, SericiteError, SericiteLimits
 from sericite._api import VFSHandle
 
 
@@ -263,6 +263,29 @@ class HostWorkspaceTests(unittest.TestCase):
         )
         observation.close()
         root.dispose()
+
+    def test_wasm32_rejects_truncated_workspace_handles(self):
+        fs = SericiteEngine().create_vfs()
+        fs.write_file("/data", "payload")
+        host = fs._host
+        invalid = (fs._index + 2**32, fs._generation)
+        operations = (
+            lambda: host.read_file(invalid, "/data"),
+            lambda: host.open_root(
+                "",
+                limits=SericiteLimits().to_abi(),
+                compile_limits=CompileLimits().to_abi(),
+                workspace=invalid,
+            ),
+            lambda: host.dispose_vfs(invalid),
+        )
+        for operation in operations:
+            result = operation()
+            self.assertNotEqual(result.status, 0, result)
+            self.assertEqual(SericiteError.from_result(result).kind, "type_error")
+            self.assertEqual(fs.read_file("/data"), "payload")
+        fs.dispose()
+        self.assertTrue(fs.disposed)
 
     def test_detached_workspace_moves_only_after_success(self):
         engine = SericiteEngine()

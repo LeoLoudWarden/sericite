@@ -520,13 +520,19 @@ pub extern "C" fn sericite_session_take_fs() -> u32 {
     }
 }
 
+fn workspace_handle(index: u64, generation: u32) -> Result<Handle, Error> {
+    let index = usize::try_from(index)
+        .map_err(|_| Error::type_error("workspace handle index is out of range"))?;
+    Ok(Handle::new(index, generation))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_commit_workspace(index: u64, generation: u32) -> u32 {
-    let Ok(index) = usize::try_from(index) else {
-        return fail(Error::type_error("workspace handle index is out of range"));
+    let workspace = match workspace_handle(index, generation) {
+        Ok(workspace) => workspace,
+        Err(error) => return fail(error),
     };
-    match with_session(|session| session.commit_detached_workspace(Handle::new(index, generation)))
-    {
+    match with_session(|session| session.commit_detached_workspace(workspace)) {
         Ok(()) => 0,
         Err(error) => fail(error),
     }
@@ -534,7 +540,11 @@ pub extern "C" fn sericite_session_commit_workspace(index: u64, generation: u32)
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_session_vfs_dispose(index: u64, generation: u32) -> u32 {
-    match with_session(|session| session.dispose_vfs(Handle::new(index as usize, generation))) {
+    let workspace = match workspace_handle(index, generation) {
+        Ok(workspace) => workspace,
+        Err(error) => return fail(error),
+    };
+    match with_session(|session| session.dispose_vfs(workspace)) {
         Ok(()) => {
             let session = unsafe { &mut *std::ptr::addr_of_mut!(HOST_SESSION) };
             if session
@@ -558,7 +568,7 @@ fn with_vfs_handle<R>(
         if index == u64::MAX {
             session.set_vfs_override(None);
         } else {
-            session.set_vfs_override(Some(Handle::new(index as usize, generation)));
+            session.set_vfs_override(Some(workspace_handle(index, generation)?));
         }
         let result = operation(session);
         session.set_vfs_override(None);
@@ -1519,7 +1529,10 @@ pub extern "C" fn sericite_session_open_workspace_handle_v2(
         Ok(request) => request,
         Err(error) => return fail(error),
     };
-    let workspace = Handle::new(workspace_index as usize, workspace_generation);
+    let workspace = match workspace_handle(workspace_index, workspace_generation) {
+        Ok(workspace) => workspace,
+        Err(error) => return fail(error),
+    };
     let options = HostSessionOptions {
         source,
         entry_file,
