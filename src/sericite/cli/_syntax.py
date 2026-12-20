@@ -22,6 +22,7 @@ _COMPOUND = {
     "while",
     "def",
     "class",
+    "schema",
     "try",
     "except",
     "finally",

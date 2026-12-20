@@ -3,47 +3,47 @@
   "cases": [
     {
       "name": "record_construction_and_field_mutation",
-      "source": "class Point:\n    x: int\n    y: int\npoint = Point(1, y=2)\npoint.x = 3\nprint(point.x, point.y, unwrap(point))\n",
+      "source": "schema Point:\n    x: int\n    y: int\npoint = Point(1, y=2)\npoint.x = 3\nprint(point.x, point.y, unwrap(point))\n",
       "expected": {"state": "done", "stdout": "3 2 {'x': 3, 'y': 2}\n"}
     },
     {
       "name": "schema_contract_uses_width_check",
-      "source": "class Point:\n    x: int\n    y: int\nclass Extended:\n    x: int\n    y: int\n    z: int\ndef read(value: Point):\n    print(value.x, value.y)\nread(Extended(1, 2, 3))\n",
+      "source": "schema Point:\n    x: int\n    y: int\nschema Extended:\n    x: int\n    y: int\n    z: int\ndef read(value: Point):\n    print(value.x, value.y)\nread(Extended(1, 2, 3))\n",
       "expected": {"state": "done", "stdout": "1 2\n"}
     },
     {
       "name": "schema_equality_ignores_declaration_order",
-      "source": "class First:\n    x: int\n    y: str\nclass Second:\n    y: str\n    x: int\nprint(First == Second)\nprint(First(x=1, y='a') == Second(y='a', x=1))\n",
+      "source": "schema First:\n    x: int\n    y: str\nschema Second:\n    y: str\n    x: int\nprint(First == Second)\nprint(First(x=1, y='a') == Second(y='a', x=1))\n",
       "expected": {"state": "done", "stdout": "True\nTrue\n"}
     },
     {
       "name": "wrap_requires_exact_field_set",
-      "source": "class Point:\n    x: int\n    y: int\nwrap(Point, {'x': 1})\n",
+      "source": "schema Point:\n    x: int\n    y: int\nwrap(Point, {'x': 1})\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "contract_error"}
     },
     {
       "name": "unwrap_is_a_shallow_copy",
-      "source": "class Bag:\n    content\noriginal = Bag([1])\ncopied = unwrap(original)\ncopied['content'].append(2)\nprint(original.content)\nprint(copied['content'])\n",
+      "source": "schema Bag:\n    content\noriginal = Bag([1])\ncopied = unwrap(original)\ncopied['content'].append(2)\nprint(original.content)\nprint(copied['content'])\n",
       "expected": {"state": "done", "stdout": "[1, 2]\n[1, 2]\n"}
     },
     {
       "name": "record_construction_and_unwrap_single_print",
-      "source": "class Point:\n    x: int\n    y: int\npoint = Point(1, y=2)\npoint.x = 3\nprint((point.x, point.y, unwrap(point)))\n",
+      "source": "schema Point:\n    x: int\n    y: int\npoint = Point(1, y=2)\npoint.x = 3\nprint((point.x, point.y, unwrap(point)))\n",
       "expected": {"state": "done", "stdout": "(3, 2, {'x': 3, 'y': 2})\n"}
     },
     {
       "name": "schema_contract_uses_width_check_single_print",
-      "source": "class Point:\n    x: int\n    y: int\nclass Extended:\n    x: int\n    y: int\n    z: int\ndef read(value: Point):\n    return (value.x, value.y)\nprint(read(Extended(1, 2, 3)))\n",
+      "source": "schema Point:\n    x: int\n    y: int\nschema Extended:\n    x: int\n    y: int\n    z: int\ndef read(value: Point):\n    return (value.x, value.y)\nprint(read(Extended(1, 2, 3)))\n",
       "expected": {"state": "done", "stdout": "(1, 2)\n"}
     },
     {
       "name": "record_constructor_diagnostic_label",
-      "source": "class Point:\n    x: int\nPoint()\n",
+      "source": "schema Point:\n    x: int\nPoint()\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "contract_error", "error_message": "Point() missing field(s): x"}
     },
     {
       "name": "record_attribute_label_merges_to_structure",
-      "source": "class P:\n    x: int\nclass Q:\n    x: int\np = P(1)\nif True:\n    p = Q(2)\nprint(p.z)\n",
+      "source": "schema P:\n    x: int\nschema Q:\n    x: int\np = P(1)\nif True:\n    p = Q(2)\nprint(p.z)\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "attribute_error", "error_message": "record {x: int} has no field 'z'"}
     }
   ]

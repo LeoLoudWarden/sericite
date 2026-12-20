@@ -36,7 +36,7 @@ fn execute_with_limits(source: &str, limits: ResourceLimits) -> Result<(String, 
 #[test]
 fn schema_construction_fields_and_rendering_work() {
     let stdout = execute(
-        "class Point:\n    x: int\n    y: int\npoint = Point(1, y=2)\npoint.x = 3\nprint(point)\nprint(Point)\nprint((point.x, point.y, unwrap(point)))\n",
+        "schema Point:\n    x: int\n    y: int\npoint = Point(1, y=2)\npoint.x = 3\nprint(point)\nprint(Point)\nprint((point.x, point.y, unwrap(point)))\n",
     )
     .unwrap();
     assert_eq!(
@@ -48,7 +48,7 @@ fn schema_construction_fields_and_rendering_work() {
 #[test]
 fn bare_fields_empty_schemas_and_function_fields_work() {
     let stdout = execute(
-        "class Empty:\n    pass\nclass Tool:\n    name\n    call\ndef double(n):\n    return n * 2\ntool = Tool('double', double)\nprint((Empty(), tool.call(21), tool.name))\n",
+        "schema Empty:\n    pass\nschema Tool:\n    name\n    call\ndef double(n):\n    return n * 2\ntool = Tool('double', double)\nprint((Empty(), tool.call(21), tool.name))\n",
     )
     .unwrap();
     assert_eq!(stdout, "(record(), 42, 'double')\n");
@@ -56,9 +56,10 @@ fn bare_fields_empty_schemas_and_function_fields_work() {
 
 #[test]
 fn fields_may_use_builtin_names_without_rebinding_builtins() {
-    let stdout =
-        execute("class C:\n    int\n    print\nvalue = C(1, 2)\nprint((value.int, value.print))\n")
-            .unwrap();
+    let stdout = execute(
+        "schema C:\n    int\n    print\nvalue = C(1, 2)\nprint((value.int, value.print))\n",
+    )
+    .unwrap();
     assert_eq!(stdout, "(1, 2)\n");
 }
 
@@ -66,38 +67,41 @@ fn fields_may_use_builtin_names_without_rebinding_builtins() {
 fn construction_and_attribute_errors_have_owned_kinds() {
     for (source, kind) in [
         (
-            "class P:\n    x: int\n    y: int\nP(1)\n",
+            "schema P:\n    x: int\n    y: int\nP(1)\n",
             ErrorKind::ContractError,
         ),
-        ("class P:\n    x: int\nP(1, 2)\n", ErrorKind::ContractError),
+        ("schema P:\n    x: int\nP(1, 2)\n", ErrorKind::ContractError),
         (
-            "class P:\n    x: int\nP(x=1, z=2)\n",
-            ErrorKind::ContractError,
-        ),
-        (
-            "class P:\n    x: int\nP(1, x=2)\n",
-            ErrorKind::ContractError,
-        ),
-        ("class P:\n    x: int\nP('bad')\n", ErrorKind::ContractError),
-        ("class P:\n    x: int\nP(True)\n", ErrorKind::ContractError),
-        (
-            "class P:\n    x: int\np = P(1)\np.x = 'bad'\n",
+            "schema P:\n    x: int\nP(x=1, z=2)\n",
             ErrorKind::ContractError,
         ),
         (
-            "class P:\n    x: int\np = P(1)\np.y\n",
+            "schema P:\n    x: int\nP(1, x=2)\n",
+            ErrorKind::ContractError,
+        ),
+        (
+            "schema P:\n    x: int\nP('bad')\n",
+            ErrorKind::ContractError,
+        ),
+        ("schema P:\n    x: int\nP(True)\n", ErrorKind::ContractError),
+        (
+            "schema P:\n    x: int\np = P(1)\np.x = 'bad'\n",
+            ErrorKind::ContractError,
+        ),
+        (
+            "schema P:\n    x: int\np = P(1)\np.y\n",
             ErrorKind::AttributeError,
         ),
         (
-            "class P:\n    x: int\np = P(1)\np.y = 2\n",
+            "schema P:\n    x: int\np = P(1)\np.y = 2\n",
             ErrorKind::AttributeError,
         ),
         (
-            "class P:\n    x: int\np = P(1)\np[0]\n",
+            "schema P:\n    x: int\np = P(1)\np[0]\n",
             ErrorKind::TypeError,
         ),
         (
-            "class P:\n    x: int\np = P(1)\nfor item in p:\n    pass\n",
+            "schema P:\n    x: int\np = P(1)\nfor item in p:\n    pass\n",
             ErrorKind::TypeError,
         ),
     ] {
@@ -140,19 +144,19 @@ fn variadic_contracts_check_collected_containers() {
 #[test]
 fn nested_schema_contracts_use_width_not_dict_coercion() {
     let stdout = execute(
-        "class Inner:\n    value: int\nclass Outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\nprint(read(Outer(Inner(9))))\n",
+        "schema Inner:\n    value: int\nschema Outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\nprint(read(Outer(Inner(9))))\n",
     )
     .unwrap();
     assert_eq!(stdout, "9\n");
     for source in [
-        "class Inner:\n    value: int\nclass Outer:\n    inner: Inner\nOuter({'value': 9})\n",
-        "class HasX:\n    x: int\nclass HasY:\n    y: int\ndef read(value: HasX):\n    return value\nread(HasY(1))\n",
+        "schema Inner:\n    value: int\nschema Outer:\n    inner: Inner\nOuter({'value': 9})\n",
+        "schema HasX:\n    x: int\nschema HasY:\n    y: int\ndef read(value: HasX):\n    return value\nread(HasY(1))\n",
     ] {
         let error = execute(source).unwrap_err();
         assert_eq!(error.kind, ErrorKind::ContractError, "{source:?}");
     }
     let stdout = execute(
-        "class HasX:\n    x: int\nclass HasXY:\n    x: int\n    y: int\ndef read(value: HasX):\n    return value.x\nprint(read(HasXY(1, 2)))\n",
+        "schema HasX:\n    x: int\nschema HasXY:\n    x: int\n    y: int\ndef read(value: HasX):\n    return value.x\nprint(read(HasXY(1, 2)))\n",
     )
     .unwrap();
     assert_eq!(stdout, "1\n");
@@ -161,7 +165,7 @@ fn nested_schema_contracts_use_width_not_dict_coercion() {
 #[test]
 fn schema_and_record_equality_are_structural_and_order_independent() {
     let stdout = execute(
-        "class First:\n    x: int\n    y: str\nclass Second:\n    y: str\n    x: int\nprint(First == Second)\nprint(First(x=1, y='a') == Second(y='a', x=1))\nprint(First(1, 'a') == {'x': 1, 'y': 'a'})\n",
+        "schema First:\n    x: int\n    y: str\nschema Second:\n    y: str\n    x: int\nprint(First == Second)\nprint(First(x=1, y='a') == Second(y='a', x=1))\nprint(First(1, 'a') == {'x': 1, 'y': 'a'})\n",
     )
     .unwrap();
     assert_eq!(stdout, "True\nTrue\nFalse\n");
@@ -170,7 +174,7 @@ fn schema_and_record_equality_are_structural_and_order_independent() {
 #[test]
 fn records_have_cycle_safe_rendering_and_equality() {
     let stdout = execute(
-        "class Node:\n    next\nfirst = Node(None)\nsecond = Node(None)\nfirst.next = first\nsecond.next = second\nprint(first)\nprint(first == second)\n",
+        "schema Node:\n    next\nfirst = Node(None)\nsecond = Node(None)\nfirst.next = first\nsecond.next = second\nprint(first)\nprint(first == second)\n",
     )
     .unwrap();
     assert_eq!(stdout, "record(next=record(...))\nTrue\n");
@@ -179,24 +183,27 @@ fn records_have_cycle_safe_rendering_and_equality() {
 #[test]
 fn wrap_is_exact_and_unwrap_is_a_shallow_copy() {
     let stdout = execute(
-        "class Bag:\n    content\noriginal = Bag([1])\ncopied = unwrap(original)\ncopied['content'][0] = 2\nroundtrip = wrap(Bag, copied)\nprint((original.content, copied, roundtrip == original))\n",
+        "schema Bag:\n    content\noriginal = Bag([1])\ncopied = unwrap(original)\ncopied['content'][0] = 2\nroundtrip = wrap(Bag, copied)\nprint((original.content, copied, roundtrip == original))\n",
     )
     .unwrap();
     assert_eq!(stdout, "([2], {'content': [2]}, True)\n");
     for (source, kind) in [
         (
-            "class P:\n    x: int\nwrap(P, {})\n",
+            "schema P:\n    x: int\nwrap(P, {})\n",
             ErrorKind::ContractError,
         ),
         (
-            "class P:\n    x: int\nwrap(P, {'x': 1, 'z': 2})\n",
+            "schema P:\n    x: int\nwrap(P, {'x': 1, 'z': 2})\n",
             ErrorKind::ContractError,
         ),
         (
-            "class P:\n    x: int\nwrap(P, {'x': 'bad'})\n",
+            "schema P:\n    x: int\nwrap(P, {'x': 'bad'})\n",
             ErrorKind::ContractError,
         ),
-        ("class P:\n    x: int\nwrap(P, [1])\n", ErrorKind::TypeError),
+        (
+            "schema P:\n    x: int\nwrap(P, [1])\n",
+            ErrorKind::TypeError,
+        ),
         ("unwrap({'x': 1})\n", ErrorKind::TypeError),
     ] {
         let error = execute(source).unwrap_err();
@@ -207,7 +214,7 @@ fn wrap_is_exact_and_unwrap_is_a_shallow_copy() {
 #[test]
 fn schemas_capture_lexical_cells_and_recreate_structurally_equal_values() {
     let stdout = execute(
-        "def make(n):\n    class Box:\n        value: int\n    def read(box: Box) -> int:\n        return box.value\n    return read(Box(n))\nprint((make(1), make(1)))\n",
+        "def make(n):\n    schema Box:\n        value: int\n    def read(box: Box) -> int:\n        return box.value\n    return read(Box(n))\nprint((make(1), make(1)))\n",
     )
     .unwrap();
     assert_eq!(stdout, "(1, 1)\n");
@@ -216,11 +223,11 @@ fn schemas_capture_lexical_cells_and_recreate_structurally_equal_values() {
 #[test]
 fn invalid_schema_and_annotation_syntax_is_rejected_without_leaks() {
     for source in [
-        "class P(Base):\n    x\n",
-        "class P:\n    x = 1\n",
-        "class P:\n    x: int = 1\n",
-        "class P:\n    def method():\n        pass\n",
-        "class P:\n    x\n    x: int\n",
+        "schema P(Base):\n    x\n",
+        "schema P:\n    x = 1\n",
+        "schema P:\n    x: int = 1\n",
+        "schema P:\n    def method():\n        pass\n",
+        "schema P:\n    x\n    x: int\n",
         "x: int\n",
         "x: None = 1\n",
         "def f(x: None):\n    return x\n",
@@ -228,7 +235,7 @@ fn invalid_schema_and_annotation_syntax_is_rejected_without_leaks() {
         "print(any(1))\n",
         "wrap = 1\n",
         "int = 1\n",
-        "class P:\n    __hidden\n",
+        "schema P:\n    __hidden\n",
     ] {
         let mut kernel = Kernel::default();
         let root = kernel.root();
@@ -242,7 +249,7 @@ fn invalid_schema_and_annotation_syntax_is_rejected_without_leaks() {
 
 #[test]
 fn collection_between_every_slice_preserves_records_schemas_and_contract_jobs() {
-    let source = "class Inner:\n    value: int\nclass Outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\noriginal = Outer(Inner(7))\ncopied = wrap(Outer, unwrap(original))\nprint((read(copied), copied == original))\n";
+    let source = "schema Inner:\n    value: int\nschema Outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\noriginal = Outer(Inner(7))\ncopied = wrap(Outer, unwrap(original))\nprint((read(copied), copied == original))\n";
     let mut kernel = Kernel::new(limits());
     let root = kernel.root();
     let program = kernel
@@ -273,7 +280,7 @@ fn collection_between_every_slice_preserves_records_schemas_and_contract_jobs() 
 
 #[test]
 fn disposal_during_construction_wrap_and_member_write_releases_everything() {
-    let source = "class Inner:\n    value: int\nclass Outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\noriginal = Outer(Inner(7))\ncopied = wrap(Outer, unwrap(original))\ncopied.inner.value = 9\nprint(read(copied))\n";
+    let source = "schema Inner:\n    value: int\nschema Outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\noriginal = Outer(Inner(7))\ncopied = wrap(Outer, unwrap(original))\ncopied.inner.value = 9\nprint(read(copied))\n";
     for steps in [20, 50, 100, 200, 400, 800, 1600] {
         let mut kernel = Kernel::new(limits());
         let root = kernel.root();
@@ -297,9 +304,9 @@ fn disposal_during_construction_wrap_and_member_write_releases_everything() {
 #[test]
 fn every_pending_record_and_contract_slice_charges_at_most_one_work() {
     for source in [
-        "class Inner:\n    value: int\nclass Outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\nprint(read(Outer(Inner(7))))\n",
-        "class Bag:\n    content\noriginal = Bag([1])\ncopied = wrap(Bag, unwrap(original))\nprint(copied == original)\n",
-        "class Node:\n    next\nfirst = Node(None)\nsecond = Node(None)\nfirst.next = first\nsecond.next = second\nprint(first == second)\n",
+        "schema Inner:\n    value: int\nschema Outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\nprint(read(Outer(Inner(7))))\n",
+        "schema Bag:\n    content\noriginal = Bag([1])\ncopied = wrap(Bag, unwrap(original))\nprint(copied == original)\n",
+        "schema Node:\n    next\nfirst = Node(None)\nsecond = Node(None)\nfirst.next = first\nsecond.next = second\nprint(first == second)\n",
     ] {
         let mut kernel = Kernel::new(limits());
         let root = kernel.root();
@@ -330,9 +337,9 @@ fn every_pending_record_and_contract_slice_charges_at_most_one_work() {
 #[test]
 fn record_and_contract_execution_has_exact_work_boundaries() {
     for source in [
-        "class P:\n    x: int\np = P(1)\np.x = 2\nprint(p)\n",
-        "class Inner:\n    value: int\nclass Outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\nprint(read(Outer(Inner(7))))\n",
-        "class Bag:\n    content\noriginal = Bag([1])\ncopied = wrap(Bag, unwrap(original))\nprint(copied == original)\n",
+        "schema P:\n    x: int\np = P(1)\np.x = 2\nprint(p)\n",
+        "schema Inner:\n    value: int\nschema Outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\nprint(read(Outer(Inner(7))))\n",
+        "schema Bag:\n    content\noriginal = Bag([1])\ncopied = wrap(Bag, unwrap(original))\nprint(copied == original)\n",
     ] {
         let (_, required) = execute_with_limits(source, limits()).unwrap();
         let error = execute_with_limits(

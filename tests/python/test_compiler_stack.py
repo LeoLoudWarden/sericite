@@ -111,7 +111,7 @@ class CompilerStackTests(unittest.TestCase):
                 "",
             ),
             "attribute": (
-                "class Box:\n    value\n"
+                "schema Box:\n    value\n"
                 "root = Box(None)\ncursor = root\n"
                 f"for _ in range({DEPTH}):\n"
                 "    cursor.value = Box(None)\n    cursor = cursor.value\n"

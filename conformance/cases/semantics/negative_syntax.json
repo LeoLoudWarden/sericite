@@ -13,14 +13,16 @@
     {"name": "negative_set_literal_is_rejected", "source": "value = {1, 2}\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_dict_double_star_unpack_is_rejected", "source": "value = {**{}}\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_list_star_unpack_is_rejected", "source": "value = *[1]\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
-    {"name": "negative_schema_method_is_rejected", "source": "class Value:\n    def method(self):\n        pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
-    {"name": "negative_schema_inheritance_is_rejected", "source": "class Child(dict):\n    pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
-    {"name": "negative_schema_field_default_is_rejected", "source": "class Value:\n    field = 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_schema_method_is_rejected", "source": "schema Value:\n    def method(self):\n        pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_schema_inheritance_is_rejected", "source": "schema Child(dict):\n    pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_schema_field_default_is_rejected", "source": "schema Value:\n    field = 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_wildcard_import_is_rejected", "source": "from util import *\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_any_outside_annotation_is_rejected", "source": "value = any\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_builtin_rebinding_is_rejected", "source": "print = 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_positional_after_keyword_is_rejected", "source": "def value(a, b):\n    pass\nvalue(a=1, 2)\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_conflicting_global_declaration_is_rejected", "source": "def value(x):\n    global x\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
-    {"name": "negative_newline_without_open_delimiter_is_rejected", "source": "value = 1 +\n    2\n", "expected": {"error_kind": "syntax_error", "stdout": ""}}
+    {"name": "negative_newline_without_open_delimiter_is_rejected", "source": "value = 1 +\n    2\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_legacy_class_has_schema_migration_diagnostic", "source": "class Value:\n    field: int\n", "expected": {"error_kind": "syntax_error", "error_message_contains": ["use 'schema'"], "stdout": ""}},
+    {"name": "negative_schema_name_is_reserved", "source": "schema = 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}}
   ]
 }

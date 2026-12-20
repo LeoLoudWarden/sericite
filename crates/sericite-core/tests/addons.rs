@@ -173,7 +173,7 @@ fn foreign_frames_use_grant_name_and_hide_definition_lines() {
 #[test]
 fn foreign_contract_diagnostics_use_grant_name_and_structure_only() {
     let view = execute(
-        "class SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param\ndef SecretResult() -> SecretSchema:\n    return {}\ndef SecretAttribute(secret_param: SecretSchema):\n    return secret_param.missing\ndef SecretAssignment():\n    value: SecretSchema = {}\n    return value\nchild = VM(\"from __addon__ import PubFn, PubResult, PubAttribute, PubAssignment\\nclass OtherSchema:\\n    other_field: int\\nclass PublicSchema:\\n    secret_field: int\\ntry:\\n    PubFn(OtherSchema(1))\\nexcept contract_error as error:\\n    print(error.message)\\ntry:\\n    PubResult()\\nexcept contract_error as error:\\n    print(error.message)\\ntry:\\n    PubAttribute(PublicSchema(1))\\nexcept attribute_error as error:\\n    print(error.message)\\ntry:\\n    PubAssignment()\\nexcept contract_error as error:\\n    print(error.message)\", addons={'PubFn': SecretFn, 'PubResult': SecretResult, 'PubAttribute': SecretAttribute, 'PubAssignment': SecretAssignment})\nprint(child.run(), end='')\n",
+        "schema SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param\ndef SecretResult() -> SecretSchema:\n    return {}\ndef SecretAttribute(secret_param: SecretSchema):\n    return secret_param.missing\ndef SecretAssignment():\n    value: SecretSchema = {}\n    return value\nchild = VM(\"from __addon__ import PubFn, PubResult, PubAttribute, PubAssignment\\nschema OtherSchema:\\n    other_field: int\\nschema PublicSchema:\\n    secret_field: int\\ntry:\\n    PubFn(OtherSchema(1))\\nexcept contract_error as error:\\n    print(error.message)\\ntry:\\n    PubResult()\\nexcept contract_error as error:\\n    print(error.message)\\ntry:\\n    PubAttribute(PublicSchema(1))\\nexcept attribute_error as error:\\n    print(error.message)\\ntry:\\n    PubAssignment()\\nexcept contract_error as error:\\n    print(error.message)\", addons={'PubFn': SecretFn, 'PubResult': SecretResult, 'PubAttribute': SecretAttribute, 'PubAssignment': SecretAssignment})\nprint(child.run(), end='')\n",
     )
     .unwrap();
     assert_eq!(
@@ -185,7 +185,7 @@ fn foreign_contract_diagnostics_use_grant_name_and_structure_only() {
 #[test]
 fn local_contract_diagnostics_keep_scoped_labels() {
     let view = execute(
-        "class SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param\ndef SecretResult() -> SecretSchema:\n    return {}\ntry:\n    SecretFn({})\nexcept contract_error as error:\n    print(error.message)\ntry:\n    SecretResult()\nexcept contract_error as error:\n    print(error.message)\n",
+        "schema SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param\ndef SecretResult() -> SecretSchema:\n    return {}\ntry:\n    SecretFn({})\nexcept contract_error as error:\n    print(error.message)\ntry:\n    SecretResult()\nexcept contract_error as error:\n    print(error.message)\n",
     )
     .unwrap();
     assert_eq!(
