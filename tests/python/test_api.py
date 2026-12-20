@@ -74,6 +74,16 @@ class SharedWasmModuleTests(unittest.TestCase):
             WasmModule()
         engine_type.assert_called_once_with()
 
+    def test_uncached_module_uses_a_plain_engine(self) -> None:
+        with (
+            patch("sericite._wasm.host.Config") as config_type,
+            patch("sericite._wasm.host.Engine") as engine_type,
+            patch("sericite._wasm.host.Module.from_file"),
+        ):
+            WasmModule(cache=False)
+        config_type.assert_not_called()
+        engine_type.assert_called_once_with()
+
 
 class PublicSessionTests(unittest.TestCase):
     def test_run_view_and_idempotent_dispose(self) -> None:
