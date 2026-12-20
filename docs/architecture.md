@@ -69,7 +69,9 @@ This section organizes invariants by implementation subsystem. Numbers provide s
 3. **Parent-state invisibility.** A child VM cannot obtain parent locals, parent handles, host objects, or Python reflection entry points by default.
 4. **Controlled capability exposure.** Script capabilities are provided through controlled native functions, addons, and VM/VFS handle methods; arbitrary host attributes or objects must not be exposed.
 5. **Unified execution path.** Execution must go through the internal register instruction stream and unified scheduler; `run()`, `exec()`, `step()`, and `step_instruction()` share the same execution path with no semantic bypass. Long operations advance through bounded Jobs/continuations; `instructions_retired` counts only fully retired logical instructions and is distinct from work. `run()` does not take per-statement snapshots; snapshots are produced only on explicit `step()/snapshot()`.
-6. **Owned compiler entry.** New syntax must pass the owned compiler first and compile to instructions; never introduce host `exec`/`eval` or bypass the owned execution path to save work.
+6. **Owned compiler entry and source regions.** New syntax must pass the owned compiler first and compile to instructions; never introduce host `exec`/`eval` or bypass the owned execution path to save work.
+  - a. Embedded source uses checked regions. Derived regions must preserve ordering, UTF-8 boundaries, and root-source mapping; empty regions are valid. User source must never depend on raw host slicing or panics for syntax validation.
+  - b. F-string field boundaries, top-level `:`, debug `=`, and conversion `!` share one structural layout. Comments, strings, and nested fields must not be reinterpreted by a later scanner. Embedded expressions continue to use the main lexer/parser, and diagnostics retain root-source positions.
 
 ### 3.2 Error diagnostics and runtime governance
 
@@ -105,6 +107,8 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - c. Reverse or cross combinations are not allowed; re-granting must fully preserve these defining-side environments.
   - d. A script output writer is called synchronously after output metering; its frame has an exception-unwinding boundary at the triggering `print()`, and a writer attempting to pause is rejected so a native call cannot hang halfway.
   - e. A foreign frame commits global-name writes directly to the defining Home's module environment. Only the execution whose `session_home` is that Home may synchronize dirty root registers and clear the flag; a borrowing execution must never write definer variables into its own root frame.
+  - f. VM management operations use the main program, workspace, input, stdout, and account associated with `session_home`; the current defining Home determines only the environment of active instructions. Retaining a foreign frame after resource termination is a valid state. Snapshots must not expose definer locals or mix parent and child session resources because of it.
+  - g. Function and native completion paths preserve `ReturnPayload` through the common continuation, which selects ordinary value delivery, `Vacuum` materialization as `None`, or a control-flow branch. Errors and suspension use their own independent channels.
 
 ### 3.4 Resource metering, reentry, and cross-VM values
 
@@ -124,6 +128,7 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - d. A passive heap value remains valid while reachable from any live execution root or pending Job, including after its creating VM is disposed. Explicit disposal removes the target's control roots, and passive values are reclaimed only by unified whole-graph collection at a safe point with complete roots; compile-time constants follow the same rule. VM/Home invalidation applies only to the target control subtree and never destroys a foreign defining environment merely referenced through a grant. VFS exclusive transfer remains a separate protocol.
   - e. Disposal of a running target first records a stop request. Settlement waits until the current logical instruction retires, pending/foreign frames detach, and execution returns to the driver's base frame depth. Output or a debug snapshot is completed before dismantling; settlement and the disposed event each occur exactly once.
   - f. Generic tracing, release, and ownership operations must cover every value form through the shared handle abstraction, such as `Value::as_handle()`; generic cleanup paths must not maintain partial type lists. Per-type matches belong to semantic whitelists and type-specific behavior.
+  - g. When the active Home differs from `session_home` or has been detached, `session_home` must be a direct GC root rather than depending on incidental retention by caller frames. Disposal releases only the Home owned by the target session and must not release a borrowed foreign defining Home.
 18. **Module loading and caching.**
   - a. Module imports reuse the caller VM frame stack and unified scheduling without creating a child VM; name resolution, VFS reads, and module cache belong to the defining Home, and loading/cache establishment use caller/home causal metering.
   - b. Only after a module frame succeeds may it enter the success cache; exception unwinding or `exec()` discarding unfinished execution must clean up Loading state and leave no half-built state that pollutes later imports.
@@ -152,9 +157,11 @@ This section organizes invariants by implementation subsystem. Numbers provide s
 
 22. **Explicit task stacks, decoupled from host stacks.**
   - a. `run()`, `exec()`, `step()`, and `step_instruction()` share the root `RegisterVm` trampoline. Descendant `VmRunJob`s live in the root execution's metered task stack, and switching the current task is constant-time. VM nesting must not increase Rust/WASM call depth.
-  - b. `VmRunSlot` is the sole ownership boundary between native calls and the task stack. Capacity reservation precedes task migration; a vacant slot still traces its target; a completion is traced and cleanable before the parent adopts its value, and its continuation commits exactly once.
+  - b. `VmRunSlot` is the sole ownership boundary between native calls and the task stack. Capacity reservation precedes task migration; a vacant slot still traces its target; a completion is traced and cleanable before the parent adopts its value, and its continuation commits exactly once. The target must settle before its run completion is delivered.
   - c. Host calls, debug yields, GC, and incremental disposal all recognize the same task stack. Statement stepping preserves its starting frame depth and executed state across delegation; `exec()` extracting an execution must preserve the complete task stack with it.
   - d. Program-context lookup, call-frame tracing, and circular-import diagnostics are iterative. Automatic destruction of call frames, stdout chunks, and output-writer chains must not recurse. Normal language-limit enforcement must not depend on a WASM Trap or host stack overflow.
+  - e. Read-only program resolution uniformly tries the fallback, current `ProgramContext`, then `ProgramStore`; being checked out does not mean the identity is lost. Scoped helpers own temporary checkouts and restore them on both success and error. An inner failure during two-program resolution must not lose the outer program.
+  - f. `run()`, `exec()`, and VFS transfer use prepare–commit–settle: validation, accounting, and capacity reservation that can complete before moving state must finish first. Once ownership moves, a job/lease must immediately hold it; later fallible preparation, commit, and cleanup all feed into common settlement rather than discarding the scene through `?`. `take_fs()` must verify session workspace consistency and preflight account migration before commit, leaving both sides' states and accounts unchanged on failure.
 
 ## 4. Script interface
 
