@@ -1456,7 +1456,6 @@ impl RegisterVm {
         programs: &ProgramStore,
         visitor: &mut dyn FnMut(Handle),
     ) {
-        self.trace_session_home(visitor);
         self.home
             .as_ref()
             .map(|home| home.handle)
@@ -5018,6 +5017,17 @@ mod ownership_tests {
                 };
                 frame.abort(&mut meter).unwrap();
             }
+            let mut session_edges = 0;
+            {
+                let programs = &meter.programs;
+                let execution = meter.vm(target).unwrap().execution.as_deref().unwrap();
+                execution.trace_for_program(&program, programs, &mut |handle| {
+                    if handle == child_home {
+                        session_edges += 1;
+                    }
+                });
+            }
+            assert_eq!(session_edges, 1, "incremental={incremental}");
             drop(meter);
             let mut roots = EngineRoots::default();
             roots.add_session(&program, &vm);

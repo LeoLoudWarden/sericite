@@ -96,15 +96,41 @@ fn lossless_analysis_treats_cr_lf_and_crlf_as_single_newlines() {
                 .unwrap();
             assert_eq!(token.line, line, "source {source:?}");
         }
-        for (index, token) in analysis
-            .tokens
-            .iter()
-            .filter(|token| token.kind == TokenKind::Newline)
-            .enumerate()
-        {
+        let newline_starts = [
+            "first = 1".len(),
+            "first = 1".len() + newline.len() + "second = 2".len(),
+        ];
+        for (index, start) in newline_starts.into_iter().enumerate() {
+            let token = analysis
+                .tokens
+                .iter()
+                .find(|token| token.kind == TokenKind::Newline && token.start == start)
+                .unwrap();
+            assert_eq!(token.end, start + newline.len(), "source {source:?}");
             assert_eq!(token.line, index as u32 + 1, "source {source:?}");
+            assert_eq!(source.get(token.start..token.end), Some(newline));
+        }
+        for token in &analysis.tokens {
+            assert!(
+                source.get(token.start..token.end).is_some(),
+                "invalid token span in {source:?}: {token:?}"
+            );
         }
         assert!(analysis.diagnostics.is_empty(), "source {source:?}");
+        let nested = format!("values = (1,{newline}2){newline}");
+        let nested_analysis = kernel
+            .analyze(root, &nested, CompileLimits::default())
+            .unwrap();
+        let start = "values = (1,".len();
+        let token = nested_analysis
+            .tokens
+            .iter()
+            .find(|token| token.kind == TokenKind::PhysicalNewline && token.start == start)
+            .unwrap();
+        assert_eq!(token.end, start + newline.len(), "source {nested:?}");
+        assert_eq!(token.line, 1, "source {nested:?}");
+        assert_eq!(nested.get(token.start..token.end), Some(newline));
+        assert!(nested_analysis.diagnostics.is_empty(), "source {nested:?}");
         assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
     }
 }

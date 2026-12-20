@@ -69,7 +69,9 @@ Python 宿主（`src/sericite/`）主要职责：
 3. **父级状态不可见。** 子 VM 默认不能取得父级局部变量、父级句柄、宿主对象或 Python 反射入口。
 4. **受控能力暴露。** 脚本能力通过受控原生函数、addon 和 VM/VFS 句柄方法提供，不能暴露任意宿主属性或对象。
 5. **统一执行路径。** 执行必须经由内部寄存器指令流与统一调度循环；`run()`、`exec()`、`step()`、`step_instruction()` 共享同一条执行路径，不允许旁路执行语义。长操作由有界 Job/continuation 推进；`instructions_retired` 只统计完整退休的逻辑指令，与工作量不是同一个指标。`run()` 不做逐语句快照，快照只在显式 `step()/snapshot()` 时生成。
-6. **自有编译器入口。** 新语法必须先过自有编译器校验，再编译为指令；禁止为了省事引入宿主 `exec`/`eval` 或绕过自有执行路径。
+6. **自有编译器入口与源码区间。** 新语法必须先过自有编译器校验，再编译为指令；禁止为了省事引入宿主 `exec`/`eval` 或绕过自有执行路径。
+  - a. 嵌入源码使用受检区间，派生区间必须保持顺序、UTF-8 边界与根源码映射；空区间也是合法值。用户源码不得依赖宿主裸切片或 panic 来完成语法校验。
+  - b. f-string 的字段边界、顶层 `:`、debug `=` 与 conversion `!` 共用同一份结构布局；注释、字符串与嵌套字段不得被后续扫描重新解释。内嵌表达式继续复用主 lexer/parser，诊断保留根源码位置。
 
 ### 3.2 错误诊断与运行时治理
 
@@ -105,6 +107,8 @@ Python 宿主（`src/sericite/`）主要职责：
   - c. 反向或交叉的组合都不允许；再次授予时必须完整保留这些定义方环境。
   - d. 脚本 output writer 在输出计量后同步调用；其帧在触发它的 `print()` 处有异常展开边界，writer 试图暂停会被拒绝，不让原生调用半途挂起。
   - e. foreign 帧对全局名字的写入直接提交到定义方 Home 的模块环境；只有 `session_home` 与该 Home 相同的执行现场可以同步 dirty root registers 并清除标记。借用方 execution 不得把宿主变量写入自己的 root frame。
+  - f. VM 管理操作以 `session_home` 对应的主程序、workspace、input、stdout 和账户为准；当前 defining Home 只决定活跃指令的定义环境。资源终止后保留 foreign 帧是合法现场，快照不得因此暴露定义方 locals 或把父子会话资源混用。
+  - g. 函数与 native 的完成路径统一保留 `ReturnPayload`，由公共 continuation 决定普通值交付、`Vacuum` 物化为 `None` 或控制流分支；错误与暂停走各自独立通道。
 
 ### 3.4 资源计量、重入与跨 VM 值
 
@@ -124,6 +128,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - d. 普通被动堆值只要仍可从任一存活执行根或 pending Job 到达，就不得因创建方 VM 销毁而失效。显式销毁只撤销目标控制根，被动值由统一全图回收在根完整的安全点处理；编译期常量也遵守同一规则。VM/Home 的逻辑失效只作用于目标控制子树，不能借授予引用销毁外部定义环境；VFS 排他移交仍走独立协议。
   - e. 运行中销毁先记录停止请求，待当前逻辑指令退休、pending/foreign 帧脱离并回到驱动基准帧深后结算；输出或调试快照完成后再拆除现场，settle 与 disposed 事件恰好一次。
   - f. 通用 tracing、释放与所有权操作必须通过 `Value::as_handle()` 等统一句柄抽象覆盖所有值形态；禁止在通用清理路径维护部分类型清单。逐类型 match 只承担语义白名单或类型专属行为。
+  - g. 当前 active Home 与 `session_home` 不同或 active Home 已脱离时，`session_home` 必须直接进入 GC 根集，不能依赖 caller 帧偶然保留。销毁只释放目标 session 拥有的 Home，不得释放借用的 foreign defining Home。
 18. **模块加载与缓存。**
   - a. 模块导入复用调用方 VM 的帧栈与统一调度，不创建子 VM；名称解析、VFS 读取和模块缓存归属定义 Home，加载与缓存建立使用 caller/home 因果计量。
   - b. 只有模块帧成功完成后才能进入成功缓存；异常展开或 `exec()` 丢弃未完成执行时必须清理对应 Loading 状态，不得留下污染后续导入的半成品。
@@ -152,9 +157,11 @@ Python 宿主（`src/sericite/`）主要职责：
 
 22. **显式任务栈与宿主栈解耦。**
   - a. `run()`、`exec()`、`step()` 和 `step_instruction()` 共用根 `RegisterVm` 的 trampoline。后代 `VmRunJob` 保存在根 execution 的计量任务栈中，当前任务切换为常数时间；VM 嵌套深度不得增加 Rust/WASM 调用深度。
-  - b. `VmRunSlot` 是 native 与任务栈之间的唯一所有权边界。扩容预留先于任务迁移；空槽仍追踪 target；完成值在被父级收养前由 completion 追踪并提供清理路径，continuation 只提交一次。
+  - b. `VmRunSlot` 是 native 与任务栈之间的唯一所有权边界。扩容预留先于任务迁移；空槽仍追踪 target；完成值在被父级收养前由 completion 追踪并提供清理路径，continuation 只提交一次。目标必须先完成 settle，才能交付 run completion。
   - c. host-call、调试让出、GC 与增量销毁都识别同一任务栈。statement 单步跨让出保存起点帧深与已执行状态；`exec()` 抽出 execution 时必须连同完整任务栈一起保留。
   - d. 程序上下文查找、调用帧追踪和循环导入诊断使用迭代遍历；调用帧、stdout 分块与 output-writer 链的自动析构不得递归。语言配额正常生效不得依赖 WASM Trap 或宿主栈溢出。
+  - e. 程序只读解析统一经过 fallback、当前 `ProgramContext`、`ProgramStore` 的顺序，已 checkout 不等于身份丢失。临时 checkout 由闭包式助手持有，正常与错误返回都必须恢复；双程序解析中内层失败不得遗失外层程序。
+  - f. `run()`、`exec()` 与 VFS 移交采用 prepare–commit–settle：能在移动前完成的校验、计费与容量预留必须先完成；所有权一旦移动就必须立即由 job/lease 持有，后续可失败的准备、提交与清理统一汇入结算，不得由 `?` 直接丢弃现场。`take_fs()` 必须先验证 session workspace 一致性并完成账目迁移预检，失败时双方状态与账目保持不变。
 
 ## 4. 脚本接口
 
