@@ -7,13 +7,14 @@ from unittest.mock import Mock, patch
 
 from wasmtime import Trap
 
-from sericite import CompileLimits, SericiteError, SericiteLimits
+from sericite import CompileLimits, SericiteEngine, SericiteError, SericiteLimits
 from sericite._wasm.codec import (
     ContractFailure,
     HostCall,
     HostFailure,
     decode_host_call,
     decode_response,
+    decode_text_list,
     decode_value,
     encode_contract_failure,
     encode_host_call,
@@ -110,6 +111,11 @@ class ValueCodecTests(unittest.TestCase):
                     )
                 )
 
+    def test_malformed_text_lists_are_rejected(self) -> None:
+        for payload in (b"\x01", b"\x02\x00\x00\x00x", b"\x01\x00\x00\x00\xff"):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                decode_text_list(payload)
+
     def test_host_call_and_failure_shapes(self) -> None:
         call = HostCall(3, 7, "double", [21], {"scale": 2})
         self.assertEqual(decode_host_call(encode_host_call(call)), call)
@@ -129,6 +135,45 @@ class ValueCodecTests(unittest.TestCase):
             decode_host_call(encode_host_call(HostCall(0, 0, "x", [], {})) + b"x")
         with self.assertRaises(ValueError):
             encode_value(object())
+
+
+class MalformedCoreResponseTests(unittest.TestCase):
+    def test_host_call_decode_failure_is_internal_and_poisons_host(self) -> None:
+        vm = SericiteEngine().create_root(
+            "from __addon__ import identity\nidentity(1)\n",
+            addons={"identity": lambda value: value},
+        )
+        with (
+            patch(
+                "sericite._wasm.host.decode_host_call",
+                side_effect=ValueError("secret"),
+            ),
+            self.assertRaises(SericiteError) as caught,
+        ):
+            vm.run()
+        self.assertEqual(caught.exception.kind, "internal_error")
+        self.assertNotIn("secret", caught.exception.message)
+        self.assertTrue(vm._host._poisoned)
+
+        other = SericiteEngine().create_root("print('alive')")
+        self.assertEqual(other.run(), "alive\n")
+
+    def test_text_list_decode_failures_are_internal_and_poison_host(self) -> None:
+        for kind in ("vm", "vfs"):
+            with self.subTest(kind=kind):
+                engine = SericiteEngine()
+                target = engine.create_root("") if kind == "vm" else engine.create_vfs()
+                with (
+                    patch(
+                        "sericite._api.decode_text_list",
+                        side_effect=ValueError("secret"),
+                    ),
+                    self.assertRaises(SericiteError) as caught,
+                ):
+                    target.list_dir("/")
+                self.assertEqual(caught.exception.kind, "internal_error")
+                self.assertNotIn("secret", caught.exception.message)
+                self.assertTrue(target._host._poisoned)
 
 
 class HostCallDriverTests(unittest.TestCase):
@@ -156,7 +201,7 @@ class HostCallDriverTests(unittest.TestCase):
         )
         waiting = host.resume_session()
         self.assertEqual(waiting.status, 26, waiting)
-        call = decode_host_call(waiting.host_call)
+        call = waiting.host_call
         self.assertEqual(call.args, [21])
         self.assertEqual(call.kwargs, {})
         wrong = host.complete_host_call(call.call_id + 1, encode_response(42))
@@ -185,7 +230,7 @@ class HostCallDriverTests(unittest.TestCase):
                 result = host.resume_session()
                 if accepted:
                     self.assertEqual(result.status, 26, result)
-                    call = decode_host_call(result.host_call)
+                    call = result.host_call
                     self.assertEqual(len(call.args), count)
                     completed = host.complete_host_call(
                         call.call_id, encode_response(None)
@@ -217,7 +262,7 @@ class HostCallDriverTests(unittest.TestCase):
                 result = host.resume_session()
                 if accepted:
                     self.assertEqual(result.status, 26, result)
-                    call = decode_host_call(result.host_call)
+                    call = result.host_call
                     self.assertEqual(call.args, [nested_host_value(depth)])
                     completed = host.complete_host_call(
                         call.call_id, encode_response(call.args[0])
@@ -241,7 +286,7 @@ class HostCallDriverTests(unittest.TestCase):
                     "    print('caught')\n",
                     {"identity": 1},
                 )
-                call = decode_host_call(host.resume_session().host_call)
+                call = host.resume_session().host_call
                 payload = b"\x00"
                 for _ in range(depth):
                     payload = b"\x06\x01\x00\x00\x00" + payload
@@ -258,7 +303,7 @@ class HostCallDriverTests(unittest.TestCase):
             "from __addon__ import transform\nprint(transform({'items': [1, 2]}, scale=3))\n",
             {"transform": 7},
         )
-        call = decode_host_call(host.resume_session().host_call)
+        call = host.resume_session().host_call
         self.assertEqual(call.args, [{"items": [1, 2]}])
         self.assertEqual(call.kwargs, {"scale": 3})
         response = {"answer": [42, "绢"]}
@@ -275,7 +320,7 @@ class HostCallDriverTests(unittest.TestCase):
             "from __addon__ import identity\nprint(identity('x' * 70000))\n",
             {"identity": 1},
         )
-        call = decode_host_call(host.resume_session().host_call)
+        call = host.resume_session().host_call
         self.assertEqual(call.args, ["x" * 70000])
         response = "y" * 70000
         self.assertEqual(
@@ -297,7 +342,7 @@ class HostCallDriverTests(unittest.TestCase):
         host = self.open_host(
             "from __addon__ import identity\nidentity(1)\n", {"identity": 1}
         )
-        call = decode_host_call(host.resume_session().host_call)
+        call = host.resume_session().host_call
         self.assertEqual(host.complete_host_call(call.call_id, b"invalid").status, 24)
         self.assertEqual(host.close_session().status, 0)
 
@@ -312,7 +357,7 @@ class HostCallDriverTests(unittest.TestCase):
                 host = self.open_host(
                     "from __addon__ import identity\nidentity(1)\n", {"identity": 1}
                 )
-                call = decode_host_call(host.resume_session().host_call)
+                call = host.resume_session().host_call
                 invalid = b"BAD!" + response[len(b"SCV1") :]
                 completed = host.complete_host_call(call.call_id, invalid)
                 self.assertEqual(completed.status, 24, completed)
@@ -339,7 +384,7 @@ class HostCallDriverTests(unittest.TestCase):
                 host = self.open_host(
                     "from __addon__ import identity\nidentity(1)\n", {"identity": 1}
                 )
-                call = decode_host_call(host.resume_session().host_call)
+                call = host.resume_session().host_call
                 completed = host.complete_host_call(call.call_id, response)
                 failed = completed if completed.status != 0 else host.resume_session()
                 self.assertEqual(failed.status, 24, failed)
@@ -373,7 +418,7 @@ class HostCallDriverTests(unittest.TestCase):
                     "from __addon__ import identity\nidentity(1)\n",
                     {"identity": 1},
                 )
-                call = decode_host_call(host.resume_session().host_call)
+                call = host.resume_session().host_call
                 completed = host.complete_host_call(call.call_id, response[:end])
                 failed = completed if completed.status != 0 else host.resume_session()
                 self.assertEqual(failed.status, 24, failed)

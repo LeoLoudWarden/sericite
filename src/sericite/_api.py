@@ -11,7 +11,7 @@ from ._wasm.codec import (
     ContractFailure,
     HostCall,
     HostFailure,
-    decode_host_call,
+    decode_text_list,
     encode_contract_failure,
     encode_host_failure,
     encode_response,
@@ -28,13 +28,8 @@ CONTRACT_ERROR_KINDS = set(ERROR_KINDS.values()) - {
 }
 
 
-def _read_snapshot(data: bytes) -> dict[str, object]:
-    try:
-        return decode_snapshot(data)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise SericiteError(
-            "invalid VM snapshot response", kind="internal_error"
-        ) from error
+def _read_snapshot(host: WasmHost, data: bytes) -> dict[str, object]:
+    return host.decode_response(data, decode_snapshot, "invalid VM snapshot response")
 
 
 @dataclass(frozen=True)
@@ -115,7 +110,9 @@ class VFSHandle:
     def list_dir(self, path: str) -> list[str]:
         self._require_live()
         result = self._update(self._host.list_dir(self._raw, path))
-        return _decode_text_list(result.raw_output)
+        return self._host.decode_response(
+            result.raw_output, decode_text_list, "invalid text list response"
+        )
 
     def path_exists(self, path: str) -> bool:
         self._require_live()
@@ -140,22 +137,6 @@ class VFSHandle:
 
     def __exit__(self, *exc_info: object) -> None:
         self.dispose()
-
-
-def _decode_text_list(data: bytes) -> list[str]:
-    values = []
-    position = 0
-    while position < len(data):
-        if position + 4 > len(data):
-            raise ValueError("truncated text list header")
-        length = int.from_bytes(data[position : position + 4], "little")
-        position += 4
-        end = position + length
-        if end > len(data):
-            raise ValueError("truncated text list item")
-        values.append(data[position:end].decode("utf-8"))
-        position = end
-    return values
 
 
 class VMHandle:
@@ -287,7 +268,7 @@ class VMHandle:
             if result.status == 26:
                 self._result = result
                 self._engine._dispatch_result(result)
-                call = decode_host_call(result.host_call)
+                call = result.host_call
                 try:
                     response = self._invoke(call)
                 except (TypeError, ValueError) as error:
@@ -419,7 +400,9 @@ class VMHandle:
     def list_dir(self, path: str) -> list[str]:
         self._require_live()
         result = self._update(self._host.list_dir(ATTACHED_VFS, path))
-        return _decode_text_list(result.raw_output)
+        return self._host.decode_response(
+            result.raw_output, decode_text_list, "invalid text list response"
+        )
 
     def path_exists(self, path: str) -> bool:
         self._require_live()
@@ -438,14 +421,14 @@ class VMHandle:
     def snapshot(self) -> dict[str, object]:
         self._require_live()
         result = self._read_result(self._host.snapshot())
-        return _read_snapshot(result.raw_output)
+        return _read_snapshot(self._host, result.raw_output)
 
     def step(self) -> dict[str, object]:
         self._require_live()
         self._begin_drive()
         try:
             result = self._update(self._host.step_statement())
-            return _read_snapshot(result.raw_output)
+            return _read_snapshot(self._host, result.raw_output)
         finally:
             self._end_drive()
 
@@ -454,7 +437,7 @@ class VMHandle:
         self._begin_drive()
         try:
             result = self._update(self._host.step_instruction())
-            return _read_snapshot(result.raw_output)
+            return _read_snapshot(self._host, result.raw_output)
         finally:
             self._end_drive()
 
@@ -471,7 +454,9 @@ class VMHandle:
     def breakpoints(self) -> list[dict[str, object]]:
         self._require_live()
         result = self._update(self._host.breakpoints())
-        return decode_breakpoints(result.raw_output)
+        return self._host.decode_response(
+            result.raw_output, decode_breakpoints, "invalid breakpoint response"
+        )
 
     @staticmethod
     def _validate_breakpoint(line: int, path: str | None) -> None:
@@ -797,7 +782,7 @@ class SericiteEngine:
         self._dispatch_result(result)
         if result.status != 0:
             raise SericiteError.from_result(result)
-        snapshot = _read_snapshot(result.raw_output)
+        snapshot = _read_snapshot(host, result.raw_output)
         snapshot.update(
             vm_id=record.vm_id,
             parent_id=record.parent_id,

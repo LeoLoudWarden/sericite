@@ -192,6 +192,22 @@ def decode_value(data: bytes) -> Any:
     return _single_value(data)
 
 
+def decode_text_list(data: bytes) -> list[str]:
+    values = []
+    position = 0
+    while position < len(data):
+        if position + 4 > len(data):
+            raise ValueError("truncated text list header")
+        length = int.from_bytes(data[position : position + 4], "little")
+        position += 4
+        end = position + length
+        if end > len(data):
+            raise ValueError("truncated text list item")
+        values.append(data[position:end].decode("utf-8"))
+        position = end
+    return values
+
+
 def encode_host_call(call: HostCall) -> bytes:
     request = bytearray(MAGIC)
     request.append(1)

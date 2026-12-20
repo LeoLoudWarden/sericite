@@ -39,7 +39,10 @@ class DebugApiTests(unittest.TestCase):
             vm.snapshot()
         self.assertEqual(caught.exception.kind, "internal_error")
         self.assertNotIn("secret", caught.exception.message)
-        vm.dispose()
+        self.assertTrue(vm._host._poisoned)
+        with self.assertRaises(SericiteError) as poisoned:
+            vm.snapshot()
+        self.assertEqual(poisoned.exception.kind, "internal_error")
 
     def test_snapshot_decoder_rejects_malformed_values(self):
         with self.assertRaises(ValueError):

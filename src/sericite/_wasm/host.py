@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from wasmtime import Engine, Instance, Module, Store, Trap, WasmtimeError
 
 from .._errors import SericiteError
+from .codec import HostCall, decode_host_call
 from .events import decode_events
 from .snapshot import decode_error_frames
+
+T = TypeVar("T")
 
 WASM = Path(__file__).resolve().with_name("artifacts") / "sericite_core.wasm"
 ABI_VERSION = 3
@@ -54,7 +58,7 @@ class Result:
     terminated: bool
     frame_depth: int
     events: list[dict[str, Any]]
-    host_call: bytes | None
+    host_call: HostCall | None
     error_filename: str | None
     error_line: int | None
     error_column: int | None
@@ -127,6 +131,15 @@ class WasmHost:
         except (Trap, WasmtimeError):
             self._poisoned = True
             raise SericiteError("WASM engine trapped", kind="internal_error") from None
+
+    def decode_response(
+        self, data: bytes, decoder: Callable[[bytes], T], message: str
+    ) -> T:
+        try:
+            return decoder(data)
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+            self._poisoned = True
+            raise SericiteError(message, kind="internal_error") from None
 
     def _write_input(
         self,
@@ -205,7 +218,9 @@ class WasmHost:
         if status == 26:
             pointer = self.exports["sericite_host_call_ptr"](self.store)
             length = self.exports["sericite_host_call_len"](self.store)
-            host_call = bytes(self.memory.read(self.store, pointer, pointer + length))
+            host_call = decode_host_call(
+                bytes(self.memory.read(self.store, pointer, pointer + length))
+            )
         events_pointer = self.exports["sericite_events_ptr"](self.store)
         events_length = self.exports["sericite_events_len"](self.store)
         events = decode_events(
