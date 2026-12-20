@@ -7,6 +7,23 @@
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-21
+
+### Added
+- 新增同源语法分析设施：无损词法 token、局部错误恢复、版本化 SCA1 协议及共享语法一致性用例，供编译器、CLI、文档和编辑器适配器共同使用。
+- 文档站改用 Sericite 自有 Pygments 高亮，新增 `pygmentize` 用法和语法设施使用维护指南。
+- 新增同源语法分析设施与版本化 SCA1 协议，为 CLI、文档高亮和后续编辑器适配器提供统一的词法分析数据；
+- Wasmtime 复用进程内已编译 Module，并启用跨进程磁盘编译缓存，显著降低重复创建引擎和冷启动的耗时。
+
+### Changed
+- **破坏性变更**：record 结构契约改用 `schema Name:` 声明，`class` 不再作为别名；`schema` 成为保留名，旧 `class` 声明会收到明确的迁移诊断。
+- CLI 的静态 import 扫描、REPL 完整性判断和表达式投递改用 Sericite 自有语法分析，不再依赖 Python `tokenize`。
+- 手册与项目说明明确 Sericite 是借用部分 Python 语法形式的独立语言，不再将其描述为 Python 子集。
+
+### Fixed
+- 核心 host-call 与文本列表响应解码失败时，统一转换为受控 `internal_error` 并毒化对应宿主，不再泄漏原始解码异常。
+- 修复 wasm32 下 VFS 句柄索引从 `u64` 转为 `usize` 时可能发生的截断，拒绝高位别名句柄。
+
 ## [0.24.3] - 2026-12-20
 
 ### Fixed
