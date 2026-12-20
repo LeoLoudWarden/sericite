@@ -3,38 +3,9 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .._wasm.analysis import Analysis, AnalysisToken
+from .._wasm.analysis import AnalysisToken
 from .._wasm.host import WasmHost
 
-_COMPOUND = {
-    "if",
-    "elif",
-    "else",
-    "for",
-    "while",
-    "def",
-    "class",
-    "schema",
-    "try",
-    "except",
-    "finally",
-    "with",
-}
-_ASSIGNMENT = {
-    "=",
-    "+=",
-    "-=",
-    "*=",
-    "/=",
-    "//=",
-    "%=",
-    "**=",
-    "&=",
-    "|=",
-    "^=",
-    ">>=",
-    "<<=",
-}
 _LOGICAL_TRIVIA = {"whitespace", "comment", "physical_newline"}
 
 
@@ -51,7 +22,8 @@ def _text(encoded: bytes, token: AnalysisToken) -> str:
 def _logical_lines(source: str) -> list[list[SyntaxToken]]:
     analysis = WasmHost().analyze(source)
     if any(
-        item.kind in {"token_error", "indent_error"} for item in analysis.diagnostics
+        item.kind in {"token_error", "indent_error", "incomplete_literal"}
+        for item in analysis.diagnostics
     ):
         return []
     encoded = source.encode("utf-8")
@@ -144,57 +116,11 @@ def static_imports(source: str) -> Iterator[tuple[str, int, bool, list[str]]]:
 
 
 def expression_delivery(source: str) -> tuple[str, int]:
-    if "\n" in source:
-        return source, 0
-    lines = _logical_lines(source)
-    if len(lines) != 1:
-        return source, 0
-    items = lines[0]
-    if not items or items[0].string in _COMPOUND | {
-        "import",
-        "from",
-        "return",
-        "raise",
-        "pass",
-        "break",
-        "continue",
-        "global",
-        "nonlocal",
-        "del",
-        "assert",
-    }:
-        return source, 0
-    depth = 0
-    for item in items:
-        if item.string in {"(", "[", "{"}:
-            depth += 1
-        elif item.string in {")", "]", "}"}:
-            depth -= 1
-        elif depth == 0 and item.string in _ASSIGNMENT | {";"}:
-            return source, 0
-    return f"_ = ({source})\nif _ != None:\n    print(repr(_))", 0
-
-
-def _significant(analysis: Analysis, encoded: bytes) -> list[SyntaxToken]:
-    return [
-        SyntaxToken(token.kind, _text(encoded, token))
-        for token in analysis.tokens
-        if not token.synthetic and token.kind not in _LOGICAL_TRIVIA | {"newline"}
-    ]
+    analysis = WasmHost().analyze_input(source)
+    if analysis.status == "complete" and analysis.expression:
+        return f"_ = ({source})\nif _ != None:\n    print(repr(_))", 0
+    return source, 0
 
 
 def is_complete(source: str) -> bool:
-    stripped = source.rstrip()
-    if not stripped:
-        return True
-    if stripped.endswith("\\"):
-        return False
-    analysis = WasmHost().analyze(source)
-    if any(item.kind == "token_error" for item in analysis.diagnostics):
-        return False
-    if analysis.delimiter_depth or stripped.endswith(":"):
-        return False
-    significant = _significant(analysis, source.encode("utf-8"))
-    if significant and significant[0].string in _COMPOUND and "\n" in source:
-        return source.endswith("\n")
-    return True
+    return WasmHost().analyze_input(source).status != "continue"

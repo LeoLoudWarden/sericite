@@ -46,10 +46,28 @@ class ReplSyntaxTests(unittest.TestCase):
         )
 
     def test_incomplete_constructs_are_distinguished_from_syntax_errors(self) -> None:
-        for source in ("(1,\n", "name = 'open\n", "value = 1e+\n"):
+        for source in ("(1,", "value = '''open", "name = 'open\\"):
             with self.subTest(source=source):
                 self.assertFalse(is_complete(source))
+        for source in ("name = 'open", "value = 1e+", "values = )("):
+            with self.subTest(source=source):
+                self.assertTrue(is_complete(source))
         self.assertTrue(is_complete("\tvalue = 1\n"))
+
+    def test_comments_do_not_hide_block_headers_or_create_continuations(self) -> None:
+        self.assertFalse(is_complete("def f():  # say hi"))
+        self.assertFalse(is_complete("if True: # comment"))
+        self.assertTrue(is_complete("x = 1  # :"))
+        self.assertTrue(is_complete("x = 1  # \\"))
+
+    def test_decorator_and_multiline_expression_use_core_facts(self) -> None:
+        self.assertFalse(is_complete("@decorator"))
+        delivery, offset = expression_delivery("(1,\n 2)")
+        self.assertEqual(
+            delivery,
+            "_ = ((1,\n 2))\nif _ != None:\n    print(repr(_))",
+        )
+        self.assertEqual(offset, 0)
 
     def test_compound_source_requires_a_final_newline(self) -> None:
         self.assertFalse(is_complete("schema Point:\n    value: int"))

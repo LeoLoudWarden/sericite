@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from sericite import SericiteEngine, SericiteError
-from sericite._wasm.analysis import decode_analysis
+from sericite._wasm.analysis import decode_analysis, decode_input_analysis
 from sericite._wasm.host import WasmHost
 
 
@@ -75,6 +75,36 @@ class AnalysisProtocolTests(unittest.TestCase):
         for payload in invalid:
             with self.subTest(payload=payload[:24]), self.assertRaises(ValueError):
                 decode_analysis(payload, source)
+
+    def test_input_analysis_decoder_rejects_inconsistent_payloads(self) -> None:
+        valid = bytearray(b"SCI1\x00\x00\x01\x00")
+        self.assertTrue(decode_input_analysis(bytes(valid)).expression)
+        invalid = [
+            b"BAD!\x00\x00\x01\x00",
+            b"SCI1\x00\x00\x01",
+            b"SCI1\x03\x00\x00\x00",
+            b"SCI1\x00\x01\x00\x00",
+            b"SCI1\x01\x00\x00\x00",
+            b"SCI1\x02\x00\x01\x00",
+            b"SCI1\x00\x00\x01\x01",
+        ]
+        for payload in invalid:
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                decode_input_analysis(payload)
+
+    def test_input_analysis_decode_failure_is_internal_and_poisons_host(self) -> None:
+        host = WasmHost()
+        with (
+            patch(
+                "sericite._wasm.host.decode_input_analysis",
+                side_effect=ValueError("secret"),
+            ),
+            self.assertRaises(SericiteError) as caught,
+        ):
+            host.analyze_input("x = 1\n")
+        self.assertEqual(caught.exception.kind, "internal_error")
+        self.assertNotIn("secret", caught.exception.message)
+        self.assertTrue(host._poisoned)
 
     def test_public_decode_failure_is_internal_and_poisons_host(self) -> None:
         host = WasmHost()

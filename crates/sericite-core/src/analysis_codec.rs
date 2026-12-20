@@ -1,5 +1,7 @@
 use crate::compiler::names::name_flag;
-use crate::compiler::{LexDiagnosticKind, LexOutput, TokenKind};
+use crate::compiler::{
+    InputAnalysis, InputContinuation, InputStatus, LexDiagnosticKind, LexOutput, TokenKind,
+};
 use crate::error::Error;
 
 const MAGIC: &[u8; 4] = b"SCA1";
@@ -51,6 +53,7 @@ pub(crate) fn encode_analysis(analysis: &LexOutput, source: &str) -> Result<Vec<
             LexDiagnosticKind::TokenError => 1,
             LexDiagnosticKind::IndentError => 2,
             LexDiagnosticKind::ErrorToken => 3,
+            LexDiagnosticKind::IncompleteLiteral => 4,
         });
         output.push(0);
         output.extend_from_slice(&0_u16.to_le_bytes());
@@ -59,4 +62,25 @@ pub(crate) fn encode_analysis(analysis: &LexOutput, source: &str) -> Result<Vec<
         write_u32(&mut output, diagnostic.line as usize)?;
     }
     Ok(output)
+}
+
+pub(crate) fn encode_input_analysis(analysis: InputAnalysis) -> Vec<u8> {
+    let mut output = Vec::with_capacity(8);
+    output.extend_from_slice(b"SCI1");
+    output.push(match analysis.status {
+        InputStatus::Complete => 0,
+        InputStatus::Continue => 1,
+        InputStatus::Invalid => 2,
+    });
+    output.push(match analysis.continuation {
+        None => 0,
+        Some(InputContinuation::Delimiter) => 1,
+        Some(InputContinuation::Literal) => 2,
+        Some(InputContinuation::BlockHeader) => 3,
+        Some(InputContinuation::OpenBlock) => 4,
+        Some(InputContinuation::Decorator) => 5,
+    });
+    output.push(u8::from(analysis.expression));
+    output.push(0);
+    output
 }

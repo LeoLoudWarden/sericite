@@ -39,6 +39,55 @@ const TOKEN_BYTES: u64 = 32;
 const AST_NODE_BYTES: u64 = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputStatus {
+    Complete,
+    Continue,
+    Invalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputContinuation {
+    Delimiter,
+    Literal,
+    BlockHeader,
+    OpenBlock,
+    Decorator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputAnalysis {
+    pub status: InputStatus,
+    pub continuation: Option<InputContinuation>,
+    pub expression: bool,
+}
+
+impl InputAnalysis {
+    fn complete(expression: bool) -> Self {
+        Self {
+            status: InputStatus::Complete,
+            continuation: None,
+            expression,
+        }
+    }
+
+    fn invalid() -> Self {
+        Self {
+            status: InputStatus::Invalid,
+            continuation: None,
+            expression: false,
+        }
+    }
+
+    fn continuing(continuation: InputContinuation) -> Self {
+        Self {
+            status: InputStatus::Continue,
+            continuation: Some(continuation),
+            expression: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompileLimits {
     pub max_compile_work: u64,
     pub max_compile_heap_bytes: u64,
@@ -1521,6 +1570,152 @@ impl Kernel {
         let result = lex_analysis(source, &mut session);
         session.release_temporary();
         result
+    }
+
+    pub fn analyze_input(
+        &mut self,
+        account: AccountId,
+        source: &str,
+        limits: CompileLimits,
+    ) -> Result<InputAnalysis, Error> {
+        let analysis = self.analyze(account, source, limits)?;
+        if analysis.diagnostics.iter().any(|item| {
+            matches!(
+                item.kind,
+                LexDiagnosticKind::TokenError | LexDiagnosticKind::IndentError
+            )
+        }) {
+            return Ok(InputAnalysis::invalid());
+        }
+        if analysis
+            .diagnostics
+            .iter()
+            .any(|item| item.kind == LexDiagnosticKind::IncompleteLiteral)
+        {
+            return Ok(InputAnalysis::continuing(InputContinuation::Literal));
+        }
+        let significant = |token: &&Token| {
+            token.kind.is_parser()
+                && !matches!(
+                    token.kind,
+                    TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::End
+                )
+        };
+        let first = analysis.tokens.iter().find(significant).copied();
+        let Some(first) = first else {
+            return Ok(InputAnalysis::complete(false));
+        };
+        let first_text = &source[first.start..first.end];
+        let compound = first.kind == TokenKind::At
+            || matches!(
+                first_text,
+                "def" | "schema" | "class" | "if" | "while" | "for" | "try"
+            );
+        let decorator = first.kind == TokenKind::At;
+        let has_def =
+            analysis.tokens.iter().filter(significant).any(|token| {
+                token.kind == TokenKind::Name && &source[token.start..token.end] == "def"
+            });
+        let last = analysis
+            .tokens
+            .iter()
+            .rev()
+            .find(|token| significant(token))
+            .copied();
+        let block_header = compound && last.is_some_and(|token| token.kind == TokenKind::Colon);
+        let terminal_blank = source.contains('\n')
+            && source
+                .rsplit('\n')
+                .next()
+                .is_some_and(|line| line.trim().is_empty());
+        let mut delimiters = Vec::new();
+        let mut expression = !matches!(
+            first_text,
+            "import"
+                | "from"
+                | "return"
+                | "raise"
+                | "pass"
+                | "break"
+                | "continue"
+                | "global"
+                | "nonlocal"
+                | "def"
+                | "schema"
+                | "class"
+                | "if"
+                | "elif"
+                | "else"
+                | "while"
+                | "for"
+                | "try"
+                | "except"
+                | "finally"
+        ) && first.kind != TokenKind::At;
+        for token in analysis.tokens.iter().filter(significant) {
+            let expected = match token.kind {
+                TokenKind::LeftParen => Some(TokenKind::RightParen),
+                TokenKind::LeftBracket => Some(TokenKind::RightBracket),
+                TokenKind::LeftBrace => Some(TokenKind::RightBrace),
+                _ => None,
+            };
+            if let Some(expected) = expected {
+                delimiters.push(expected);
+                continue;
+            }
+            if matches!(
+                token.kind,
+                TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace
+            ) && delimiters.pop() != Some(token.kind)
+            {
+                return Ok(InputAnalysis::invalid());
+            }
+            if delimiters.is_empty()
+                && matches!(
+                    token.kind,
+                    TokenKind::Equal
+                        | TokenKind::PlusEqual
+                        | TokenKind::MinusEqual
+                        | TokenKind::StarEqual
+                        | TokenKind::DoubleStarEqual
+                        | TokenKind::DoubleSlashEqual
+                        | TokenKind::SlashEqual
+                        | TokenKind::PercentEqual
+                        | TokenKind::Semicolon
+                )
+            {
+                expression = false;
+            }
+        }
+        if !delimiters.is_empty() {
+            return Ok(InputAnalysis::continuing(InputContinuation::Delimiter));
+        }
+        match self.compile_root(account, source, limits) {
+            Err(error) if error.kind == ErrorKind::SyntaxError => {
+                if !terminal_blank
+                    && block_header
+                    && matches!(
+                        error.text(),
+                        "an indented block is required" | "an indented schema body is required"
+                    )
+                {
+                    return Ok(InputAnalysis::continuing(InputContinuation::BlockHeader));
+                }
+                if !terminal_blank && decorator && !has_def {
+                    return Ok(InputAnalysis::continuing(InputContinuation::Decorator));
+                }
+                Ok(InputAnalysis::invalid())
+            }
+            Err(error) => Err(error),
+            Ok(program) => {
+                let route = self.route(&[account])?;
+                program.dispose(&mut self.meter(route))?;
+                if compound && !terminal_blank {
+                    return Ok(InputAnalysis::continuing(InputContinuation::OpenBlock));
+                }
+                Ok(InputAnalysis::complete(expression))
+            }
+        }
     }
 
     pub fn compile_root(
