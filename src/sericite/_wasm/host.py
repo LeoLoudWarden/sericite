@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, ClassVar, TypeVar
 
-from wasmtime import Engine, Instance, Module, Store, Trap, WasmtimeError
+from wasmtime import Config, Engine, Instance, Module, Store, Trap, WasmtimeError
 
 from .._errors import SericiteError
 from .codec import HostCall, decode_host_call
@@ -74,7 +74,12 @@ class WasmModule:
     _shared_lock = Lock()
 
     def __init__(self) -> None:
-        self.engine = Engine()
+        try:
+            config = Config()
+            config.cache = True
+            self.engine = Engine(config)
+        except WasmtimeError:
+            self.engine = Engine()
         self.module = Module.from_file(self.engine, str(WASM))
 
     @classmethod
