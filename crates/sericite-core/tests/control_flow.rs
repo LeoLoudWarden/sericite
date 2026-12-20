@@ -329,7 +329,7 @@ fn deeply_nested_conditional_expressions_obey_syntax_nesting_limit() {
             root,
             &source,
             CompileLimits {
-                max_syntax_nesting: 4,
+                max_syntax_nesting: 5,
                 ..CompileLimits::default()
             },
         )
@@ -342,7 +342,7 @@ fn deeply_nested_conditional_expressions_obey_syntax_nesting_limit() {
             root,
             &source,
             CompileLimits {
-                max_syntax_nesting: 3,
+                max_syntax_nesting: 4,
                 ..CompileLimits::default()
             },
         )

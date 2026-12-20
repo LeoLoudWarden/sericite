@@ -19,6 +19,15 @@ struct OutputChunk {
     previous: Option<Box<OutputChunk>>,
 }
 
+impl Drop for OutputChunk {
+    fn drop(&mut self) {
+        let mut previous = self.previous.take();
+        while let Some(mut chunk) = previous {
+            previous = chunk.previous.take();
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct VirtualStdout {
     newest: Option<Box<OutputChunk>>,
@@ -85,11 +94,11 @@ impl VirtualStdout {
     }
 
     pub(crate) fn drop_newest_chunk(&mut self) -> bool {
-        let Some(chunk) = self.newest.take() else {
+        let Some(mut chunk) = self.newest.take() else {
             return false;
         };
         self.len -= chunk.len;
-        self.newest = chunk.previous;
+        self.newest = chunk.previous.take();
         true
     }
 

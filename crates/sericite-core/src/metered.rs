@@ -1,8 +1,18 @@
-use crate::accounting::{AllocationReceipt, PrimitiveContext};
+use crate::accounting::{AccountRoute, AllocationReceipt, PrimitiveContext};
 use crate::error::{Error, ResourceKind};
 use crate::heap::Handle;
 
 pub const CREATED_BATCH_OVERHEAD_BYTES: u64 = 64;
+
+fn empty_receipt() -> AllocationReceipt {
+    AllocationReceipt {
+        route: AccountRoute {
+            accounts: Vec::new(),
+        },
+        bytes: 0,
+        objects: 0,
+    }
+}
 
 #[derive(Debug)]
 pub struct MeteredVec<T> {
@@ -177,6 +187,15 @@ pub struct CreatedBatch {
     pub(crate) next: Option<Box<CreatedBatch>>,
 }
 
+impl Drop for CreatedBatch {
+    fn drop(&mut self) {
+        let mut next = self.next.take();
+        while let Some(mut batch) = next {
+            next = batch.next.take();
+        }
+    }
+}
+
 impl CreatedBatch {
     pub fn with_capacity(
         capacity: usize,
@@ -256,17 +275,21 @@ impl CreatedBatch {
     }
 
     pub fn disown(&mut self, handle: Handle) -> bool {
-        if let Some(index) = self
-            .handles
-            .iter()
-            .position(|candidate| *candidate == handle)
-        {
-            self.handles.remove(index);
-            return true;
+        let mut current = self;
+        loop {
+            if let Some(index) = current
+                .handles
+                .iter()
+                .position(|candidate| *candidate == handle)
+            {
+                current.handles.remove(index);
+                return true;
+            }
+            let Some(next) = current.next.as_deref_mut() else {
+                return false;
+            };
+            current = next;
         }
-        self.next
-            .as_deref_mut()
-            .is_some_and(|next| next.disown(handle))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -288,8 +311,11 @@ impl CreatedBatch {
         self.receipt.bytes
     }
 
-    pub fn into_parts(self) -> (Vec<Handle>, AllocationReceipt, Option<Box<CreatedBatch>>) {
-        (self.handles, self.receipt, self.next)
+    pub fn into_parts(mut self) -> (Vec<Handle>, AllocationReceipt, Option<Box<CreatedBatch>>) {
+        let handles = std::mem::take(&mut self.handles);
+        let next = self.next.take();
+        let receipt = std::mem::replace(&mut self.receipt, empty_receipt());
+        (handles, receipt, next)
     }
 }
 
@@ -304,4 +330,27 @@ fn release_created(
     }
     meter.release_scratch(receipt);
     error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn created_batch_automatic_drop_does_not_recurse() {
+        let mut chain = None;
+        for _ in 0..100_000 {
+            chain = Some(Box::new(CreatedBatch {
+                handles: Vec::new(),
+                receipt: empty_receipt(),
+                next: chain,
+            }));
+        }
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || drop(chain))
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }

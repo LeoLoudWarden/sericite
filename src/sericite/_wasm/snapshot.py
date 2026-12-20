@@ -4,6 +4,7 @@ import struct
 from typing import Any
 
 MAGIC = b"SCS1"
+MAX_DEPTH = 64
 
 
 class Reader:
@@ -31,18 +32,26 @@ class Reader:
     def text(self) -> str:
         return self.read(self.u32()).decode("utf-8")
 
+    def flag(self) -> bool:
+        value = self.u8()
+        if value not in (0, 1):
+            raise ValueError("snapshot boolean flag is invalid")
+        return value == 1
+
     def optional_text(self) -> str | None:
-        return self.text() if self.u8() else None
+        return self.text() if self.flag() else None
 
     def optional_line(self) -> int | None:
-        return self.u32() if self.u8() else None
+        return self.u32() if self.flag() else None
 
     def finish(self) -> None:
         if self.position != len(self.data):
             raise ValueError("trailing snapshot data")
 
-    def value(self) -> Any:
+    def value(self, depth: int = 0) -> Any:
         tag = self.u8()
+        if depth > MAX_DEPTH or (depth == MAX_DEPTH and tag in (6, 7, 8, 9)):
+            raise ValueError("snapshot value nesting is too deep")
         if tag == 0:
             return None
         if tag == 1:
@@ -50,7 +59,7 @@ class Reader:
         if tag == 2:
             return True
         if tag == 3:
-            negative = bool(self.u8())
+            negative = self.flag()
             count = self.u32()
             value = 0
             for index in range(count):
@@ -61,13 +70,19 @@ class Reader:
         if tag == 5:
             return self.text()
         if tag == 6:
-            return [self.value() for _ in range(self.u32())]
+            return [self.value(depth + 1) for _ in range(self.u32())]
         if tag == 7:
-            return tuple(self.value() for _ in range(self.u32()))
+            return tuple(self.value(depth + 1) for _ in range(self.u32()))
         if tag == 8:
-            return {self.value(): self.value() for _ in range(self.u32())}
+            return {
+                self.value(depth + 1): self.value(depth + 1) for _ in range(self.u32())
+            }
         if tag == 9:
-            return {"<record>": {self.text(): self.value() for _ in range(self.u32())}}
+            return {
+                "<record>": {
+                    self.text(): self.value(depth + 1) for _ in range(self.u32())
+                }
+            }
         if tag == 10:
             return self.text()
         raise ValueError(f"unknown snapshot value tag {tag}")
@@ -113,8 +128,8 @@ def decode_snapshot(data: bytes) -> dict[str, Any]:
         "next_line": reader.optional_line(),
         "locals": {reader.text(): reader.value() for _ in range(reader.u32())},
         "stdout": reader.text(),
-        "error": reader.error() if reader.u8() else None,
-        "breakpoint": reader.position_value() if reader.u8() else None,
+        "error": reader.error() if reader.flag() else None,
+        "breakpoint": reader.position_value() if reader.flag() else None,
         "work": reader.u64(),
     }
     reader.finish()

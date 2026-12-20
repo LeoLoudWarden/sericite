@@ -10,6 +10,7 @@ use crate::input::VirtualInput;
 use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::module::ModuleEnvironment;
+use crate::native::VmRunJob;
 use crate::observation::StateReason;
 use crate::output::VirtualStdout;
 use crate::vm::{PendingOperation, RegisterVm};
@@ -27,6 +28,7 @@ enum DisposalPart {
     Object(Handle),
     Program(Box<CompiledProgram>),
     Execution(Box<RegisterVm>),
+    VmRun(Box<VmRunJob>),
     Module(ModuleEnvironment),
     Input(VirtualInput),
     Stdout(VirtualStdout),
@@ -122,6 +124,10 @@ impl DisposalQueue {
 
     fn execution(&mut self, execution: Box<RegisterVm>) -> Result<(), EngineError> {
         self.push_part(DisposalPart::Execution(execution))
+    }
+
+    fn vm_run(&mut self, job: Box<VmRunJob>) -> Result<(), EngineError> {
+        self.push_part(DisposalPart::VmRun(job))
     }
 
     fn input(&mut self, input: VirtualInput) -> Result<(), EngineError> {
@@ -483,8 +489,16 @@ impl DisposalJob {
                     self.queue.program(meter.take_program(history)?)?;
                 }
             }
+            DisposalPart::VmRun(job) => {
+                let queue = &mut self.queue;
+                job.abort(&mut meter.reborrow_deferred(queue))?;
+                self.queue.take_failure()?;
+            }
             DisposalPart::Execution(mut execution) => {
-                if let Some(writer) = execution.take_output_writer() {
+                if let Some(task) = execution.pop_drive_task() {
+                    self.queue.execution(execution)?;
+                    self.queue.vm_run(task)?;
+                } else if let Some(writer) = execution.take_output_writer() {
                     self.queue.execution(execution)?;
                     let queue = &mut self.queue;
                     writer.abort(&mut meter.reborrow_deferred(queue))?;
@@ -587,6 +601,7 @@ impl DisposalJob {
                 _ => 4,
             },
             Some(DisposalPart::Program(_)) => 2,
+            Some(DisposalPart::VmRun(job)) => 4 + job.created_len(),
             Some(DisposalPart::Execution(execution)) => 64 + execution.disposal_created_hint(),
             Some(
                 DisposalPart::Module(_)

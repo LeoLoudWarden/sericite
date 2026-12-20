@@ -41,12 +41,14 @@ Arguments and return values are deep-copied in both directions. Only the followi
 | Containers | `list`, `dict`, `tuple` |
 
 - list/tuple types are preserved in both directions.
-- dict keys and values are both subject to the boundary; keys of a dict returned by the host can only be `str`, `int`, `float`, `bool`, or `None`.
+- dict keys and values are both subject to the boundary; keys in either direction can only be `str`, `int`, non-NaN `float`, `bool`, or `None`.
 - Nested containers are copied item by item; the script and the host do not share mutable containers.
 - records/schemas, modules, VM/VFS handles, functions, and other objects cannot cross the host boundary.
 - To hand a record to the host, first `unwrap()` it to a dict inside the script.
-
-Return values are also subject to the current VM's string-character count, integer bit width, list/tuple size, dict size, total node count, and nesting depth. The copying work for arguments and return values is charged to the engine by node, and returned structures are also subject to the memory quota.
+- Host return values enter the VM that initiated the call and are subject to that VM's limits on string characters, integer bits, list/tuple size, and dict size.
+- Each individual argument or return value may contain at most 64 container levels, counted from the outermost container. Scalar values directly inside the 64th-level container are valid, but further containers are not.
+- All positional and keyword arguments in one call share a 100,000-node budget. Containers, scalars, and dict keys and values each count as one node; the two outer structures organizing the arguments also count. A successful return value has its own 100,000-node budget.
+- Argument and return-value copying is charged to the engine per node. Returned structures are also subject to the memory quota.
 
 Violating the data or copy contract uses the catchable `addon_error`.
 
@@ -70,7 +72,7 @@ A host exception outside the contract does not pass the original exception text 
 
 ### Suspension and resumption
 
-Before a host callback runs, the VM is in `waiting_host_call`. After the Python host completes the callback and returns a response, the VM resumes from the original continuation without repeating argument collection or entry charges. A `BaseException` raised by the callback passes through the driving call back to the host; the VM may remain in `waiting_host_call`, and the host can explicitly `dispose()` the session. The callback's own CPU, memory, blocking, and external side effects belong to the host and are not governed by VM quotas.
+While a host callback is running, the VM is in `waiting_host_call`. After the callback returns, the VM resumes execution. A `BaseException` raised by the callback passes through the driving call back to the host; the VM may remain in `waiting_host_call`, and the host can explicitly `dispose()` the session.
 
 ### Reentrancy
 

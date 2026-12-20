@@ -99,6 +99,8 @@ Sericite preserves the recursion of the creative relationship without duplicatin
 
 Creating a next level is therefore primarily a matter of establishing its independent state, not of implementing or starting another interpreter. Operations such as running, pausing, inspecting, and terminating are likewise applied by the same mechanism at every level. Adding a level increases the execution contexts to be managed, not the number of execution systems.
 
+The same distinction applies to the implementation itself: logical descent through levels should be represented by state that can be saved, inspected, and resumed, rather than by an ever-growing chain of calls in the implementation language. How many levels a program can construct should follow consistent language rules; the capacity or failures of the implementation platform must not silently become a separate set of rules. Processing code, advancing computation, observing state, and cleaning up should all preserve this separation.
+
 How the control plane schedules internally and how it records resource consumption are implementation matters; see the [architecture notes](architecture.md).
 
 ### 6.3 Making constraints and observation cover all descendants

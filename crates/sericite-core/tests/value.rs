@@ -1,7 +1,7 @@
 use sericite_core::Kernel;
 use sericite_core::compiler::CompileLimits;
 use sericite_core::error::ErrorKind;
-use sericite_core::heap::Object;
+use sericite_core::heap::{Handle, Object};
 use sericite_core::isa::CONSTANT_SLOT_BYTES;
 use sericite_core::value::Value;
 
@@ -21,6 +21,30 @@ fn immediate_values_do_not_touch_heap_accounts() {
     assert_eq!(kernel.account(root).unwrap().work_used(), 0);
     assert_eq!(Value::None.as_handle(), None);
     assert_eq!(Value::Bool(true).as_bigint(), None);
+}
+
+#[test]
+fn every_value_variant_has_one_generic_handle_mapping() {
+    let handle = Handle::new(7, 11);
+    let handles = [
+        Value::BigInt(handle),
+        Value::String(handle),
+        Value::List(handle),
+        Value::Tuple(handle),
+        Value::Dict(handle),
+        Value::Function(handle),
+        Value::Schema(handle),
+        Value::Record(handle),
+        Value::Module(handle),
+        Value::Vm(handle),
+        Value::Vfs(handle),
+    ];
+    for value in handles {
+        assert_eq!(value.as_handle(), Some(handle));
+    }
+    for value in [Value::None, Value::Bool(false), Value::Float(0)] {
+        assert_eq!(value.as_handle(), None);
+    }
 }
 
 #[test]

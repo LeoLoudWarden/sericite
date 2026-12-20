@@ -5,11 +5,12 @@ use crate::dict::DictAccessJob;
 use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::home::HomeReference;
-use crate::host_value::{ValueDecoder, ValueEncoder, write_text};
+use crate::host_value::{HostResponse, ValueDecoder, ValueEncoder, parse_host_response};
 use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit, ContractOperand};
 use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::module::CodeIdentity;
+use crate::native::VmRunJob;
 use crate::program::{ProgramContext, ProgramId};
 use crate::record::{ContractCheckJob, resolve_contract};
 use crate::sequence::ListAppendJob;
@@ -169,26 +170,36 @@ impl Frame {
     }
 }
 
+impl Drop for Frame {
+    fn drop(&mut self) {
+        let mut caller = self.caller.take();
+        while let Some(mut frame) = caller {
+            caller = frame.caller.take();
+        }
+    }
+}
+
 impl Trace for Frame {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        self.home.trace_handles(visitor);
-        self.display_name.trace_handles(visitor);
-        for value in self.registers.iter().flatten() {
-            value.trace_handles(visitor);
-        }
-        for job in self.iterators.iter().flatten() {
-            job.trace_handles(visitor);
-        }
-        for handle in &self.cells {
-            handle.trace_handles(visitor);
-        }
-        if let Some(contract) = self.return_contract {
-            contract.trace_handles(visitor);
-        }
-        self.module_import.trace_handles(visitor);
-        self.finally_exit.trace_handles(visitor);
-        if let Some(caller) = &self.caller {
-            caller.trace_handles(visitor);
+        let mut current = Some(self);
+        while let Some(frame) = current {
+            frame.home.trace_handles(visitor);
+            frame.display_name.trace_handles(visitor);
+            for value in frame.registers.iter().flatten() {
+                value.trace_handles(visitor);
+            }
+            for job in frame.iterators.iter().flatten() {
+                job.trace_handles(visitor);
+            }
+            for handle in &frame.cells {
+                handle.trace_handles(visitor);
+            }
+            if let Some(contract) = frame.return_contract {
+                contract.trace_handles(visitor);
+            }
+            frame.module_import.trace_handles(visitor);
+            frame.finally_exit.trace_handles(visitor);
+            current = frame.caller.as_deref();
         }
     }
 }
@@ -367,27 +378,6 @@ pub(crate) struct FunctionCallSpec {
     pub(crate) operands_start: u32,
     pub(crate) operands_len: usize,
     pub(crate) depth: u32,
-}
-
-fn response_text(response: &[u8], position: &mut usize) -> Result<String, Error> {
-    let end = position
-        .checked_add(4)
-        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error length overflow"))?;
-    let length = response
-        .get(*position..end)
-        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error is truncated"))?;
-    let length = u32::from_le_bytes(length.try_into().unwrap()) as usize;
-    *position = end;
-    let end = end
-        .checked_add(length)
-        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error length overflow"))?;
-    let text = response
-        .get(*position..end)
-        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error is truncated"))?;
-    *position = end;
-    std::str::from_utf8(text)
-        .map(str::to_owned)
-        .map_err(|_| Error::new(ErrorKind::AddonError, "host error text is not valid UTF-8"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -672,6 +662,23 @@ impl FunctionCallJob {
         self.continuation
     }
 
+    pub(crate) fn take_delegated_vm(&mut self, target: Handle) -> Result<Box<VmRunJob>, Error> {
+        self.native_call
+            .as_deref_mut()
+            .ok_or_else(|| Error::internal("bound native VM call is missing"))?
+            .take_delegated_vm(target)
+    }
+
+    pub(crate) fn restore_delegated_vm(
+        &mut self,
+        child: &mut Option<Box<VmRunJob>>,
+    ) -> Result<(), Error> {
+        self.native_call
+            .as_deref_mut()
+            .ok_or_else(|| Error::internal("bound native VM call is missing"))?
+            .restore_delegated_vm(child)
+    }
+
     pub(crate) fn takes_workspace(&self) -> bool {
         self.native_call
             .as_ref()
@@ -728,22 +735,9 @@ impl FunctionCallJob {
                 "host call already has a response",
             ));
         }
-        match response.get(4) {
-            Some(0) => {
-                let mut value = response[..4].to_vec();
-                value.extend_from_slice(&response[5..]);
-                self.host_decoder = Some(ValueDecoder::new(&value)?);
-            }
-            Some(1) => {
-                let mut position = 5;
-                let kind = response_text(response, &mut position)?;
-                let message = response_text(response, &mut position)?;
-                if position != response.len() {
-                    return Err(Error::new(
-                        ErrorKind::AddonError,
-                        "host error response has trailing data",
-                    ));
-                }
+        match parse_host_response(response)? {
+            HostResponse::Value(decoder) => self.host_decoder = Some(decoder),
+            HostResponse::ContractFailure { kind, message } => {
                 let kind = if self.host_io {
                     ErrorKind::from_host(&kind)
                 } else {
@@ -769,15 +763,7 @@ impl FunctionCallJob {
                 };
                 self.host_error = Some(Error::new(kind, message_kind).with_diagnostic(message));
             }
-            Some(2) => {
-                let mut position = 5;
-                let exception_type = response_text(response, &mut position)?;
-                if position != response.len() {
-                    return Err(Error::new(
-                        ErrorKind::AddonError,
-                        "host error response has trailing data",
-                    ));
-                }
+            HostResponse::HostFailure { exception_type } => {
                 if self.host_io {
                     self.host_error = Some(Error::internal("internal runtime error"));
                 } else {
@@ -788,12 +774,6 @@ impl FunctionCallJob {
                         ),
                     );
                 }
-            }
-            _ => {
-                return Err(Error::new(
-                    ErrorKind::AddonError,
-                    "host call response kind is invalid",
-                ));
             }
         }
         Ok(())
@@ -1543,14 +1523,13 @@ impl FunctionCallJob {
                         None => "addon".to_owned(),
                     };
                     self.host_name = Some(name.clone());
-                    let mut encoder = ValueEncoder::new(&[
-                        Value::List(self.positionals),
-                        Value::Dict(self.keywords),
-                    ]);
-                    encoder.output.push(1);
-                    encoder.output.extend_from_slice(&call_id.to_le_bytes());
-                    encoder.output.extend_from_slice(&callback_id.to_le_bytes());
-                    write_text(&mut encoder.output, &name);
+                    let encoder = ValueEncoder::new_host_call(
+                        call_id,
+                        callback_id,
+                        &name,
+                        self.positionals,
+                        self.keywords,
+                    );
                     self.host_encoder = Some(encoder);
                 }
                 if self.host_encoder.as_mut().unwrap().step(meter)? {

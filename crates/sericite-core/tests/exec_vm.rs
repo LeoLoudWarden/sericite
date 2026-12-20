@@ -400,34 +400,18 @@ fn disposal_during_complex_exec_releases_prepared_and_committed_histories() {
 
 #[test]
 fn exec_precommit_heap_failures_preserve_waiting_scene() {
-    let source = "vm = VM(\"x = 5\\nvalue = input()\")\nvm.run()\nmarker = True\nvm.exec('replacement = 1')\n";
-    let mut baseline_kernel = Kernel::default();
-    let baseline_root = baseline_kernel.root();
-    let baseline_program = baseline_kernel
-        .compile_root(baseline_root, source, CompileLimits::default())
-        .unwrap();
-    let route = baseline_kernel.route(&[baseline_root]).unwrap();
-    let mut baseline_meter = baseline_kernel.meter(route);
-    let mut baseline_vm = RegisterVm::new(&baseline_program, &mut baseline_meter).unwrap();
-    while baseline_vm.register(&baseline_program, "marker").is_none() {
-        baseline_vm
-            .step(&baseline_program, &mut baseline_meter)
-            .unwrap();
-    }
-    let baseline = baseline_meter.live_heap_bytes(baseline_root).unwrap();
-    baseline_vm.dispose(&mut baseline_meter).unwrap();
-    baseline_program.dispose(&mut baseline_meter).unwrap();
-
     let mut saw_failure = false;
-    for additional in [0, 64, 256, 1024, 4096, 16384] {
+    for child_limit in [1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072] {
+        let source = format!(
+            "vm = VM(\"x = 5\\nvalue = input()\", max_live_heap_bytes={child_limit})\nvm.run()\nmarker = True\nvm.exec('replacement = 1')\n"
+        );
         let mut kernel = Kernel::new(ResourceLimits {
             max_work: None,
-            max_live_heap_bytes: baseline + additional,
             ..ResourceLimits::default()
         });
         let root = kernel.root();
         let program = kernel
-            .compile_root(root, source, CompileLimits::default())
+            .compile_root(root, &source, CompileLimits::default())
             .unwrap();
         let route = kernel.route(&[root]).unwrap();
         let mut meter = kernel.meter(route);
@@ -461,7 +445,7 @@ fn exec_precommit_heap_failures_preserve_waiting_scene() {
         assert_eq!(
             meter.live_heap_bytes(root).unwrap(),
             0,
-            "additional {additional}"
+            "child limit {child_limit}"
         );
     }
     assert!(saw_failure);

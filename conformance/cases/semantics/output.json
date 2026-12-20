@@ -50,6 +50,31 @@
       "name": "general_print_positional_after_keyword_is_syntax_error",
       "source": "print(1, end='', 2)\n",
       "expected": {"stdout": "", "error_kind": "syntax_error"}
+    },
+    {
+      "name": "general_print_expression_arithmetic_returns_none",
+      "source": "print(1) + 2\n",
+      "expected": {"state": "error", "stdout": "1\n", "error_kind": "type_error"}
+    },
+    {
+      "name": "general_print_expression_short_circuits_and_returns_none",
+      "source": "result = print(1) and print(2)\nprint(result)\n",
+      "expected": {"state": "done", "stdout": "1\nNone\n"}
+    },
+    {
+      "name": "general_print_expression_short_circuit_skips_output",
+      "source": "False and print('bad')\nTrue or print('bad')\nprint('done')\n",
+      "expected": {"state": "done", "stdout": "done\n"}
+    },
+    {
+      "name": "general_print_expression_nests_as_an_argument",
+      "source": "print(print('inner'))\n",
+      "expected": {"state": "done", "stdout": "inner\nNone\n"}
+    },
+    {
+      "name": "general_print_expression_preserves_call_and_conditional_order",
+      "source": "def identity(value):\n    return value\nprint(identity(print('argument')))\nprint('yes' if print('condition') else 'no')\n",
+      "expected": {"state": "done", "stdout": "argument\nNone\ncondition\nno\n"}
     }
   ]
 }

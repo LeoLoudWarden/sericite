@@ -51,6 +51,21 @@ fn invalid_fstring_delimiters_are_compile_errors() {
 }
 
 #[test]
+fn invalid_format_spec_is_reported_before_invalid_conversion() {
+    let error = match HostSession::new(
+        "value = f\"{0!q:'}'}\"\n",
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    ) {
+        Ok(_) => panic!("invalid f-string was accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind, ErrorKind::SyntaxError);
+    assert_eq!(error.message, "unmatched '}' in format spec");
+}
+
+#[test]
 fn nested_fstrings_obey_the_compile_nesting_limit() {
     let mut expression = "0".to_owned();
     for _ in 0..4 {

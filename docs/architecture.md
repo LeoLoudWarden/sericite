@@ -45,6 +45,15 @@ Python host (`src/sericite/`) responsibilities:
 - `_wasm/host`, `_wasm/codec`, `_wasm/snapshot`, `_wasm/events`: persistent HostSession and SCV1/SCS1/SCE2 codec and call responses.
 - `cli`: source reading, project snapshot, trusted addon configuration, root argv, one-shot execution, REPL, and host diagnostics. The CLI does not change compilation, scheduling, or isolation invariants (see the [CLI reference](manual/cli/reference/01-cli.md)).
 
+Internal codec and request names used below:
+
+| Name | Meaning |
+|---|---|
+| `SCV1` | Versioned encoding for host values, addon call requests, and responses between the Rust core and Python host |
+| `SCS1` | Encoding for host-safe snapshots and breakpoint views |
+| `SCE2` | Encoding for observation events |
+| `HostCall` | An addon call request crossing the WASM boundary; it is not part of the public Python API |
+
 ## 3. Design invariants
 
 This section organizes invariants by implementation subsystem. Numbers provide stable cross-references, not implementation order or priority; subsection headings locate mechanisms without changing their meaning.
@@ -84,11 +93,14 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - a. The host boundary (HostCall/SCV1) must deep-copy in both directions and obey the type whitelist: `None`, bool, int, float, str, list, dict, tuple; handles, functions, records/schemas, and host native objects must never cross.
   - b. Callback exception contract: addon callbacks may raise only contract-kind `SericiteError`; `compile_resource_exhausted`, `host_error`, and `internal_error` are not accepted contract kinds. Any `Exception` outside the contract is a governance failure; the VM that invoked the addon terminates with uncatchable `host_error` whose message contains the addon name and host exception type name, not the original exception message. `BaseException` is returned to the host. For the complete contract see [addon callback failure contract](manual/host-python/reference/04-addons.md#callback-failure).
   - c. Sericite functions granted across VMs pass by reference within the same engine trust domain without copying; defining-side environment and ownership follow invariant 13.
+  - d. SCV1 depth counts the containers enclosing a value. Each user value may contain at most 64 container levels, and scalar leaves in the deepest container are valid. Fixed `args`/`kwargs` envelopes do not consume user depth but count toward the request's shared 100,000-node budget; a successful return value has an independent 100,000-node budget.
+  - e. Every response kind must pass the same MAGIC, truncation, and trailing-data validation before reaching its continuation. A successful value response resumes that continuation without repeating argument collection or entry charges.
 13. **Granted-function execution environment.**
   - a. A granted Sericite function executes on the **caller VM's frame stack**, and its instructions are charged to the caller and its ancestors.
   - b. The function also retains the **definer's environment**: closure cells, module variables in the defining Home, previously granted function environments, and built-in services such as IO/file system/child VM creation still resolve to the defining Home.
   - c. Reverse or cross combinations are not allowed; re-granting must fully preserve these defining-side environments.
   - d. A script output writer is called synchronously after output metering; its frame has an exception-unwinding boundary at the triggering `print()`, and a writer attempting to pause is rejected so a native call cannot hang halfway.
+  - e. A foreign frame commits global-name writes directly to the defining Home's module environment. Only the execution whose `session_home` is that Home may synchronize dirty root registers and clear the flag; a borrowing execution must never write definer variables into its own root frame.
 
 ### 3.4 Resource metering, reentry, and cross-VM values
 
@@ -107,6 +119,7 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - c. `dispose()` can cascade-deregister a target subtree from any state; a running target stops after the current instruction exits safely without running its `finally`. Consumed work, cumulative allocation, and output are not refunded.
   - d. A passive heap value remains valid while reachable from any live execution root or pending Job, including after its creating VM is disposed. Explicit disposal removes the target's control roots, and passive values are reclaimed only by unified whole-graph collection at a safe point with complete roots; compile-time constants follow the same rule. VM/Home invalidation applies only to the target control subtree and never destroys a foreign defining environment merely referenced through a grant. VFS exclusive transfer remains a separate protocol.
   - e. Disposal of a running target first records a stop request. Settlement waits until the current logical instruction retires, pending/foreign frames detach, and execution returns to the driver's base frame depth. Output or a debug snapshot is completed before dismantling; settlement and the disposed event each occur exactly once.
+  - f. Generic tracing, release, and ownership operations must cover every value form through the shared handle abstraction, such as `Value::as_handle()`; generic cleanup paths must not maintain partial type lists. Per-type matches belong to semantic whitelists and type-specific behavior.
 18. **Module loading and caching.**
   - a. Module imports reuse the caller VM frame stack and unified scheduling without creating a child VM; name resolution, VFS reads, and module cache belong to the defining Home, and loading/cache establishment use caller/home causal metering.
   - b. Only after a module frame succeeds may it enter the success cache; exception unwinding or `exec()` discarding unfinished execution must clean up Loading state and leave no half-built state that pollutes later imports.
@@ -129,6 +142,15 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - d. GC disposal notifications may only queue plain-data tombstones; collection paths must never call observation sinks. Delivery is delayed to `poll()` or a safe engine entry while preserving sequence order. At most 1024 pending GC events are retained; overflow clears the queue and fails observation sessions. Explicit disposal must not queue an extra GC tombstone.
   - e. `SericiteObservation.snapshot()` exposes host-safe snapshots of live VMs by in-engine ID, including inside callbacks. It must not return or cache VM handles or context, grant driving or modification permission, or retain references that block VM collection. Disposed VMs cannot be snapshotted.
   - f. Core events receive stable monotonic sequence numbers on commit. Python uses an inbox and per-observation cursors for application and delivery. Duplicate transmission is idempotent, and protocol inconsistency becomes a controlled `internal_error`. A sink `BaseException` is returned to the host; other observers and unfinished events remain in the inbox for a later safe entry without replaying old facts. Observation snapshots use an independent shadow budget and never write target or ancestor accounts.
+  - g. The SCS1 producer and Python decoder share one container-depth rule: expand at most 64 levels and replace deeper subtrees with `<max depth>`; scalar leaves and placeholders at the deepest valid level must decode. The 1,000-node budget applies independently to each local and limits detailed projection; it is not a wire-node cap for the whole SCS1 message. A valid core-produced snapshot must not become a host `internal_error` through cross-end boundary drift.
+
+### 3.7 Host implementation boundaries
+
+22. **Explicit task stacks, decoupled from host stacks.**
+  - a. `run()`, `exec()`, `step()`, and `step_instruction()` share the root `RegisterVm` trampoline. Descendant `VmRunJob`s live in the root execution's metered task stack, and switching the current task is constant-time. VM nesting must not increase Rust/WASM call depth.
+  - b. `VmRunSlot` is the sole ownership boundary between native calls and the task stack. Capacity reservation precedes task migration; a vacant slot still traces its target; a completion is traced and cleanable before the parent adopts its value, and its continuation commits exactly once.
+  - c. Host calls, debug yields, GC, and incremental disposal all recognize the same task stack. Statement stepping preserves its starting frame depth and executed state across delegation; `exec()` extracting an execution must preserve the complete task stack with it.
+  - d. Program-context lookup, call-frame tracing, and circular-import diagnostics are iterative. Automatic destruction of call frames, stdout chunks, and output-writer chains must not recurse. Normal language-limit enforcement must not depend on a WASM Trap or host stack overflow.
 
 ## 4. Script interface
 
@@ -192,7 +214,7 @@ When adding an opcode, native, VM method, or cross-boundary channel, answer in o
 
 ## 6. Measured performance
 
-The current benchmark entry point is [benchmarks/instruction.py](../benchmarks/instruction.py). It measures root execution of a 1000-iteration loop and reports retired instructions, work, and median time side by side. Results describe only the current machine, workload, and WASM artifact and are not a cross-platform performance promise. When comparing implementation changes, repeat runs on the same machine, Python/Wasmtime version, and quotas, and check semantics and budget tests as well.
+The benchmark entry points are collected in [benchmarks/README](../benchmarks/README.md), covering compilation, root and nested VM creation, several execution workloads, and run/step debugging. Wall-clock time is reported separately from retired instruction counts, runtime work, and compilation work. Results describe only the current machine, workload, and WASM artifact and are not a cross-platform performance promise. When comparing implementation changes, repeat runs on the same machine, Python/Wasmtime version, and quotas, and check semantics and budget tests as well.
 
 ## 7. Current implementation capabilities
 
