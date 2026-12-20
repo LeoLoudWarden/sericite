@@ -519,7 +519,7 @@ impl HostSession {
             let route = self.kernel.route(&[self.account])?;
             let mut meter = self.kernel.meter(route);
             if let Some(execution) = previous_execution {
-                meter.dispose_debug_target(execution.home_handle());
+                meter.dispose_debug_target(execution.debug_target_handle());
                 execution.dispose(&mut meter)?;
             }
             if let Some(program) = previous_program {
@@ -1283,6 +1283,8 @@ impl HostSession {
         let (vm, _) = meter.heap.vm_with_receipt_mut(handle)?;
         let replaced_handle = execution.home_handle();
         vm.state = self.observed_state;
+        vm.debug_target = Some(execution.debug_target_handle());
+        vm.debug_owner = false;
         vm.child_account = Some(self.account);
         vm.program = self.program;
         vm.workspace = execution.workspace_handle();
@@ -1660,7 +1662,7 @@ impl HostSession {
         let mut meter = self.kernel.meter(route);
         meter.set_disposal_reason(reason);
         if let Some(execution) = self.execution.take() {
-            meter.dispose_debug_target(execution.home_handle());
+            meter.dispose_debug_target(execution.debug_target_handle());
             execution.dispose(&mut meter)?;
         }
         if let Some(program) = self.program.take() {

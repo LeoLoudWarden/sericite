@@ -352,11 +352,10 @@ impl BreakpointEditJob {
                     .ok_or_else(|| Error::internal("breakpoint path is missing"))?;
                 meter.release(path)?;
                 let position = DebugPosition::new(self.line, Some(normalized.into_string(meter)));
+                let target = meter.vm_debug_target(self.target)?;
                 match self.kind {
-                    BreakpointEditKind::Add => meter.add_breakpoint(self.target, position)?,
-                    BreakpointEditKind::Remove => {
-                        meter.remove_breakpoint(self.target, &position)?
-                    }
+                    BreakpointEditKind::Add => meter.add_breakpoint(target, position)?,
+                    BreakpointEditKind::Remove => meter.remove_breakpoint(target, &position)?,
                 }
                 self.normalize = None;
                 self.output = Some(Value::None);
@@ -365,9 +364,10 @@ impl BreakpointEditJob {
         }
         if self.output.is_none() {
             let position = DebugPosition::new(self.line, None);
+            let target = meter.vm_debug_target(self.target)?;
             match self.kind {
-                BreakpointEditKind::Add => meter.add_breakpoint(self.target, position)?,
-                BreakpointEditKind::Remove => meter.remove_breakpoint(self.target, &position)?,
+                BreakpointEditKind::Add => meter.add_breakpoint(target, position)?,
+                BreakpointEditKind::Remove => meter.remove_breakpoint(target, &position)?,
             }
             self.output = Some(Value::None);
         }
@@ -405,7 +405,8 @@ struct BreakpointListJob {
 
 impl BreakpointListJob {
     fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        let positions = meter.breakpoints(target)?;
+        let debug_target = meter.vm_debug_target(target)?;
+        let positions = meter.breakpoints(debug_target)?;
         let output = meter.allocate_sequence(SequenceKind::List, positions.len())?;
         Ok(Self {
             target,
@@ -612,6 +613,7 @@ impl VmExecJob {
         meter.restore_program(program);
         self.run = Some(VmRunSlot::new(VmRunJob::from_exec(
             self.target,
+            parts.debug_target,
             parts.route,
             id,
             execution,

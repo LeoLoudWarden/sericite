@@ -166,6 +166,8 @@ pub struct VmObject {
     pub(crate) addons: MeteredVec<(Handle, Value)>,
     pub(crate) output_writer: Option<crate::home::OutputWriter>,
     pub(crate) stop_requested: bool,
+    pub(crate) debug_target: Option<Handle>,
+    pub(crate) debug_owner: bool,
 }
 
 impl VmObject {
