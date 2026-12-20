@@ -4,13 +4,15 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
+from wasmtime import WasmtimeError
+
 from sericite import (
     CompileLimits,
     SericiteEngine,
     SericiteError,
     SericiteLimits,
 )
-from sericite._wasm.host import WasmModule
+from sericite._wasm.host import WASM, WasmModule
 
 
 class SharedWasmModuleTests(unittest.TestCase):
@@ -46,6 +48,31 @@ class SharedWasmModuleTests(unittest.TestCase):
         finally:
             with WasmModule._shared_lock:
                 WasmModule._shared = previous
+
+    def test_disk_cache_is_enabled_for_module_compilation(self) -> None:
+        with (
+            patch("sericite._wasm.host.Config") as config_type,
+            patch("sericite._wasm.host.Engine") as engine_type,
+            patch("sericite._wasm.host.Module.from_file") as load_module,
+        ):
+            module = WasmModule()
+        config = config_type.return_value
+        self.assertIs(config.cache, True)
+        engine_type.assert_called_once_with(config)
+        load_module.assert_called_once_with(engine_type.return_value, str(WASM))
+        self.assertIs(module.module, load_module.return_value)
+
+    def test_disk_cache_configuration_failure_falls_back_to_plain_engine(self) -> None:
+        with (
+            patch(
+                "sericite._wasm.host.Config",
+                side_effect=WasmtimeError("cache unavailable"),
+            ),
+            patch("sericite._wasm.host.Engine") as engine_type,
+            patch("sericite._wasm.host.Module.from_file"),
+        ):
+            WasmModule()
+        engine_type.assert_called_once_with()
 
 
 class PublicSessionTests(unittest.TestCase):
