@@ -115,6 +115,50 @@ fn top_level_expression_statements_evaluate_and_discard_results() {
 }
 
 #[test]
+fn open_delimiters_suppress_newline_and_indentation_tokens() {
+    let source = concat!(
+        "def add(a,\n",
+        "        b):\n",
+        "    return (a +\n",
+        "            b)\n",
+        "values = [\n",
+        "    1,\n",
+        "    # an interior comment\n",
+        "\n",
+        "    2,\n",
+        "]\n",
+        "mapping = {\n",
+        "    'a': 1,\n",
+        "    'b': 2,\n",
+        "}\n",
+        "print(add(values[0],\n",
+        "          values[1]))\n",
+        "print(mapping['a'] +\n",
+        "      mapping['b'])\n",
+        "print(values[0:\n",
+        "             2])\n",
+    );
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+    assert_eq!(vm.stdout().bytes(), b"3\n3\n[1, 2]\n");
+    drop(meter);
+    dispose(&mut kernel, vm, program);
+    assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+
+    let error = kernel
+        .compile_root(root, "value = 1 +\n    2\n", CompileLimits::default())
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SyntaxError);
+}
+
+#[test]
 fn semicolon_separated_simple_statements_execute_in_order() {
     let mut kernel = Kernel::default();
     let root = kernel.root();

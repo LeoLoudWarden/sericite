@@ -20,6 +20,7 @@
     {"name": "negative_any_outside_annotation_is_rejected", "source": "value = any\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_builtin_rebinding_is_rejected", "source": "print = 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_positional_after_keyword_is_rejected", "source": "def value(a, b):\n    pass\nvalue(a=1, 2)\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
-    {"name": "negative_conflicting_global_declaration_is_rejected", "source": "def value(x):\n    global x\n", "expected": {"error_kind": "syntax_error", "stdout": ""}}
+    {"name": "negative_conflicting_global_declaration_is_rejected", "source": "def value(x):\n    global x\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_newline_without_open_delimiter_is_rejected", "source": "value = 1 +\n    2\n", "expected": {"error_kind": "syntax_error", "stdout": ""}}
   ]
 }

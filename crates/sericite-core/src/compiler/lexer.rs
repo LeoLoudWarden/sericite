@@ -247,6 +247,7 @@ pub(super) fn lex_region(
     let mut position = 0;
     let mut line: u32 = initial_line;
     let mut indents = vec![0];
+    let mut delimiter_depth = 0_usize;
     while position < bytes.len() {
         session.note_error_position(line, position);
         if line_start {
@@ -257,52 +258,56 @@ pub(super) fn lex_region(
             }
             let indentation = position - line_offset;
             match bytes.get(position) {
-                Some(b'\t') => return Err(Error::syntax("tabs cannot indent a block")),
+                Some(b'\t') if delimiter_depth == 0 => {
+                    return Err(Error::syntax("tabs cannot indent a block"));
+                }
                 Some(b'\n' | b'\r' | b'#') | None => {
                     line_start = false;
                 }
                 Some(_) => {
                     line_start = false;
-                    let current = *indents
-                        .last()
-                        .ok_or_else(|| Error::internal("indentation stack is empty"))?;
-                    if indentation > current {
-                        session.allocate_temporary(4)?;
-                        indents.push(indentation);
-                        push_token(
-                            &mut tokens,
-                            Token {
-                                line,
-                                kind: TokenKind::Indent,
-                                start: line_offset,
-                                end: position,
-                            },
-                            session,
-                        )?;
-                    } else if indentation < current {
-                        while indentation
-                            < *indents
-                                .last()
-                                .ok_or_else(|| Error::internal("indentation stack is empty"))?
-                        {
-                            indents.pop();
+                    if delimiter_depth == 0 {
+                        let current = *indents
+                            .last()
+                            .ok_or_else(|| Error::internal("indentation stack is empty"))?;
+                        if indentation > current {
+                            session.allocate_temporary(4)?;
+                            indents.push(indentation);
                             push_token(
                                 &mut tokens,
                                 Token {
                                     line,
-                                    kind: TokenKind::Dedent,
+                                    kind: TokenKind::Indent,
                                     start: line_offset,
                                     end: position,
                                 },
                                 session,
                             )?;
-                        }
-                        if indentation
-                            != *indents
-                                .last()
-                                .ok_or_else(|| Error::internal("indentation stack is empty"))?
-                        {
-                            return Err(Error::syntax("inconsistent indentation"));
+                        } else if indentation < current {
+                            while indentation
+                                < *indents
+                                    .last()
+                                    .ok_or_else(|| Error::internal("indentation stack is empty"))?
+                            {
+                                indents.pop();
+                                push_token(
+                                    &mut tokens,
+                                    Token {
+                                        line,
+                                        kind: TokenKind::Dedent,
+                                        start: line_offset,
+                                        end: position,
+                                    },
+                                    session,
+                                )?;
+                            }
+                            if indentation
+                                != *indents
+                                    .last()
+                                    .ok_or_else(|| Error::internal("indentation stack is empty"))?
+                            {
+                                return Err(Error::syntax("inconsistent indentation"));
+                            }
                         }
                     }
                 }
@@ -327,16 +332,18 @@ pub(super) fn lex_region(
                 session.work(1)?;
                 position += 1;
                 line_start = true;
-                push_token(
-                    &mut tokens,
-                    Token {
-                        line,
-                        kind: TokenKind::Newline,
-                        start,
-                        end: position,
-                    },
-                    session,
-                )?;
+                if delimiter_depth == 0 {
+                    push_token(
+                        &mut tokens,
+                        Token {
+                            line,
+                            kind: TokenKind::Newline,
+                            start,
+                            end: position,
+                        },
+                        session,
+                    )?;
+                }
                 line = line
                     .checked_add(1)
                     .ok_or_else(|| Error::syntax("source line count overflow"))?;
@@ -509,6 +516,15 @@ pub(super) fn lex_region(
                     b':' => TokenKind::Colon,
                     _ => TokenKind::Semicolon,
                 };
+                match kind {
+                    TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::LeftBrace => {
+                        delimiter_depth += 1;
+                    }
+                    TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
+                        delimiter_depth = delimiter_depth.saturating_sub(1);
+                    }
+                    _ => {}
+                }
                 push_token(
                     &mut tokens,
                     Token {

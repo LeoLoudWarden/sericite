@@ -37,6 +37,11 @@
       "expected": {"state": "done", "stdout": "fallback\n4\nTrue\n"}
     },
     {
+      "name": "open_delimiters_allow_implicit_line_continuation",
+      "source": "values = [\n    1,\n    # comment\n\n    2,\n]\nprint(values)\nprint((values[0] +\n       values[1]))\n",
+      "expected": {"state": "done", "stdout": "[1, 2]\n3\n"}
+    },
+    {
       "name": "unicode_codepoint_length_and_indexing",
       "source": "text = 'A绢🙂'\nprint(len(text), text[1], text[-1])\n",
       "expected": {"state": "done", "stdout": "3 绢 🙂\n"}
