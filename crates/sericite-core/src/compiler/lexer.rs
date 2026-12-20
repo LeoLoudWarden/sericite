@@ -60,6 +60,57 @@ pub enum TokenKind {
 }
 
 impl TokenKind {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Name => 1,
+            Self::Integer => 2,
+            Self::Float => 3,
+            Self::String => 4,
+            Self::FString => 5,
+            Self::Equal => 6,
+            Self::EqualEqual => 7,
+            Self::NotEqual => 8,
+            Self::Less => 9,
+            Self::LessEqual => 10,
+            Self::Greater => 11,
+            Self::GreaterEqual => 12,
+            Self::Plus => 13,
+            Self::PlusEqual => 14,
+            Self::Minus => 15,
+            Self::MinusEqual => 16,
+            Self::Arrow => 17,
+            Self::Star => 18,
+            Self::StarEqual => 19,
+            Self::DoubleStar => 20,
+            Self::DoubleStarEqual => 21,
+            Self::DoubleSlash => 22,
+            Self::DoubleSlashEqual => 23,
+            Self::Slash => 24,
+            Self::SlashEqual => 25,
+            Self::Percent => 26,
+            Self::PercentEqual => 27,
+            Self::LeftParen => 28,
+            Self::RightParen => 29,
+            Self::LeftBracket => 30,
+            Self::RightBracket => 31,
+            Self::LeftBrace => 32,
+            Self::RightBrace => 33,
+            Self::Dot => 34,
+            Self::At => 35,
+            Self::Comma => 36,
+            Self::Colon => 37,
+            Self::Semicolon => 38,
+            Self::Newline => 39,
+            Self::Indent => 40,
+            Self::Dedent => 41,
+            Self::End => 42,
+            Self::Whitespace => 43,
+            Self::Comment => 44,
+            Self::PhysicalNewline => 45,
+            Self::Error => 46,
+        }
+    }
+
     pub fn is_parser(self) -> bool {
         !matches!(
             self,

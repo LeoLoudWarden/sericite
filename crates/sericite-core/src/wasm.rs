@@ -1,5 +1,6 @@
 use crate::Kernel;
 use crate::accounting::ResourceLimits;
+use crate::analysis_codec::encode_analysis;
 use crate::compiler::CompileLimits;
 use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
@@ -40,6 +41,34 @@ static mut RESPONSE_VIEW_VALID: bool = false;
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_abi_version() -> u32 {
     3
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_analysis_abi_version() -> u32 {
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_analyze(input_len: u32) -> u32 {
+    let input = match input_bytes(input_len) {
+        Ok(input) => input,
+        Err(error) => return fail(error),
+    };
+    let Ok(source) = std::str::from_utf8(input) else {
+        return fail(Error::conversion("analysis source is not valid UTF-8"));
+    };
+    let mut kernel = Kernel::new(ResourceLimits::default());
+    let root = kernel.root();
+    match kernel
+        .analyze(root, source, CompileLimits::default())
+        .and_then(|analysis| encode_analysis(&analysis))
+    {
+        Ok(output) => match set_output_bytes(&output) {
+            Ok(()) => 0,
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
 }
 
 #[unsafe(no_mangle)]

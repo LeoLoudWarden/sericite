@@ -9,6 +9,7 @@ from typing import Any, ClassVar, TypeVar
 from wasmtime import Config, Engine, Instance, Module, Store, Trap, WasmtimeError
 
 from .._errors import SericiteError
+from .analysis import Analysis, decode_analysis
 from .codec import HostCall, decode_host_call
 from .events import decode_events
 from .snapshot import decode_error_frames
@@ -17,6 +18,7 @@ T = TypeVar("T")
 
 WASM = Path(__file__).resolve().with_name("artifacts") / "sericite_core.wasm"
 ABI_VERSION = 3
+ANALYSIS_ABI_VERSION = 1
 _RESPONSE_CONTROLS = {"sericite_response_begin", "sericite_response_finish"}
 _RESPONSE_READ_PREFIXES = (
     "sericite_output_",
@@ -140,7 +142,13 @@ class WasmHost:
             transactional = (
                 name.startswith("sericite_")
                 and name not in _RESPONSE_CONTROLS
-                and name not in {"sericite_abi_version", "sericite_input_resize"}
+                and name
+                not in {
+                    "sericite_abi_version",
+                    "sericite_analysis_abi_version",
+                    "sericite_analyze",
+                    "sericite_input_resize",
+                }
                 and not name.startswith(_RESPONSE_READ_PREFIXES)
             )
             if not transactional:
@@ -299,6 +307,26 @@ class WasmHost:
             error_line=error_line,
             error_column=error_column,
             error_frames=error_frames,
+        )
+
+    def analyze(self, source: str) -> Analysis:
+        if not isinstance(source, str):
+            raise TypeError("analysis source must be a string")
+        version = self.exports["sericite_analysis_abi_version"](self.store)
+        if version != ANALYSIS_ABI_VERSION:
+            raise RuntimeError(
+                f"unsupported Sericite analysis ABI version {version}; "
+                f"expected {ANALYSIS_ABI_VERSION}"
+            )
+        input_length = self._write_input(source)
+        status = self.exports["sericite_analyze"](self.store, input_length)
+        result = self._result(status, binary_output=True)
+        if result.status != 0:
+            raise SericiteError.from_result(result)
+        return self.decode_response(
+            result.raw_output,
+            lambda data: decode_analysis(data, source),
+            "invalid syntax analysis response",
         )
 
     def parse(self, text: str, work: int, bits: int) -> Result:
