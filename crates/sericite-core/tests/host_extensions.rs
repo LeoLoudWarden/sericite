@@ -28,6 +28,7 @@ fn host_exec_preserves_environment_and_recovers_from_errors() {
     let view = session.exec("print(value)\n").unwrap();
     assert!(!view.failed);
     assert_eq!(String::from_utf8(view.stdout).unwrap(), "42\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
 
 #[test]
@@ -53,7 +54,7 @@ fn host_exec_replaces_paused_execution() {
     assert_eq!(view.stdout, b"new\n");
     assert!(view.done);
     assert!(!view.paused);
-    session.dispose().unwrap();
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
 
 #[test]
@@ -77,5 +78,84 @@ fn host_failed_exec_compilation_preserves_waiting_execution() {
     session.resume().unwrap();
     let view = session.exec("print(x)\n").unwrap();
     assert_eq!(view.stdout, b"6\n");
-    session.dispose().unwrap();
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn repeated_host_exec_releases_every_discarded_completion_value() {
+    for count in 0..=3 {
+        let mut session = HostSession::new(
+            "a = 0\n",
+            ResourceLimits::default(),
+            CompileLimits::default(),
+            false,
+        )
+        .unwrap();
+        for index in 0..count {
+            let view = session.exec(&format!("a = {index}\n")).unwrap();
+            assert!(view.stdout.is_empty());
+        }
+        let view = session.dispose().unwrap();
+        assert_eq!(view.live_heap_bytes, 0, "exec count: {count}");
+    }
+}
+
+#[test]
+fn host_exec_releases_ascii_multiline_unicode_and_unbuffered_output_values() {
+    for (source, expected) in [
+        ("print('ascii')\n", "ascii\n"),
+        ("print('first')\nprint('second')\n", "first\nsecond\n"),
+        ("print('绢🙂')\n", "绢🙂\n"),
+    ] {
+        let mut session = HostSession::new(
+            "",
+            ResourceLimits::default(),
+            CompileLimits::default(),
+            false,
+        )
+        .unwrap();
+        let view = session.exec(source).unwrap();
+        assert_eq!(view.stdout, expected.as_bytes());
+        assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+    }
+
+    let mut session = HostSession::new(
+        "",
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.set_buffer_output(false);
+    let view = session.exec("print('unbuffered')\n").unwrap();
+    assert!(view.stdout.is_empty());
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn host_exec_releases_output_when_execution_waits_for_input() {
+    for resume in [false, true] {
+        let mut session = HostSession::new(
+            "",
+            ResourceLimits::default(),
+            CompileLimits::default(),
+            false,
+        )
+        .unwrap();
+        let view = session
+            .exec("print('before')\nvalue = input()\nprint(value)\n")
+            .unwrap();
+        assert!(view.waiting_input);
+        assert_eq!(view.stdout, b"before\n");
+        if resume {
+            session.feed_input("绢🙂").unwrap();
+            session.resume().unwrap();
+            assert_eq!(session.view().unwrap().stdout, "before\n绢🙂\n".as_bytes());
+        }
+        assert_eq!(
+            session.dispose().unwrap().live_heap_bytes,
+            0,
+            "resume: {resume}"
+        );
+    }
 }
