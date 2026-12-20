@@ -319,7 +319,7 @@ impl SafeValueJob {
                     Value::Dict(_) => ContainerKind::Dict,
                     _ => ContainerKind::Record,
                 };
-                if depth > MAX_DEPTH {
+                if depth >= MAX_DEPTH {
                     self.values.push(SafeValue::placeholder("<max depth>"));
                 } else if self.seen.contains(&handle) {
                     self.values.push(SafeValue::placeholder(kind.placeholder()));

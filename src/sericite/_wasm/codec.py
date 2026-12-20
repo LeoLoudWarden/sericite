@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass
 from typing import Any
@@ -42,11 +43,25 @@ def _text(value: str) -> bytes:
     return _u32(len(encoded)) + encoded
 
 
+def _consume_node(nodes: list[int]) -> None:
+    nodes[0] += 1
+    if nodes[0] > MAX_NODES:
+        raise ValueError("host value exceeds its structural budget")
+
+
+def _validate_key(key: Any) -> None:
+    if key is None or type(key) in (bool, int, str):
+        return
+    if type(key) is float and not math.isnan(key):
+        return
+    raise ValueError("host dict key type is invalid")
+
+
 def encode_value(value: Any, depth: int = 0, nodes: list[int] | None = None) -> bytes:
     if nodes is None:
         nodes = [0]
-    nodes[0] += 1
-    if nodes[0] > MAX_NODES or depth > MAX_DEPTH:
+    _consume_node(nodes)
+    if depth > MAX_DEPTH:
         raise ValueError("host value exceeds its structural budget")
     if value is None:
         return b"\x00"
@@ -64,6 +79,8 @@ def encode_value(value: Any, depth: int = 0, nodes: list[int] | None = None) -> 
     if type(value) is str:
         return b"\x05" + _text(value)
     if type(value) in (list, tuple):
+        if depth == MAX_DEPTH:
+            raise ValueError("host value exceeds its structural budget")
         tag = b"\x06" if type(value) is list else b"\x07"
         return (
             tag
@@ -71,8 +88,11 @@ def encode_value(value: Any, depth: int = 0, nodes: list[int] | None = None) -> 
             + b"".join(encode_value(item, depth + 1, nodes) for item in value)
         )
     if type(value) is dict:
+        if depth == MAX_DEPTH:
+            raise ValueError("host value exceeds its structural budget")
         result = bytearray(b"\x08" + _u32(len(value)))
         for key, item in value.items():
+            _validate_key(key)
             result.extend(encode_value(key, depth + 1, nodes))
             result.extend(encode_value(item, depth + 1, nodes))
         return bytes(result)
@@ -107,9 +127,11 @@ class _Reader:
 
     def value(self, depth: int = 0) -> Any:
         self.nodes += 1
-        if self.nodes > MAX_NODES or depth > MAX_DEPTH:
+        if self.nodes > MAX_NODES:
             raise ValueError("host value exceeds its structural budget")
         tag = self.read(1)[0]
+        if depth > MAX_DEPTH or (depth == MAX_DEPTH and tag in (6, 7, 8)):
+            raise ValueError("host value exceeds its structural budget")
         if tag == 0:
             return None
         if tag == 1:
@@ -136,9 +158,26 @@ class _Reader:
             result = {}
             for _ in range(self.u32()):
                 key = self.value(depth + 1)
+                _validate_key(key)
                 result[key] = self.value(depth + 1)
             return result
         raise ValueError(f"unknown host value tag: {tag}")
+
+    def envelope(self, expected_tag: int) -> Any:
+        self.nodes += 1
+        if self.nodes > MAX_NODES:
+            raise ValueError("host value exceeds its structural budget")
+        if self.read(1)[0] != expected_tag:
+            raise ValueError("host call arguments have invalid shapes")
+        count = self.u32()
+        if expected_tag == 6:
+            return [self.value() for _ in range(count)]
+        result = {}
+        for _ in range(count):
+            key = self.value()
+            _validate_key(key)
+            result[key] = self.value()
+        return result
 
 
 def _single_value(data: bytes) -> Any:
@@ -160,8 +199,17 @@ def encode_host_call(call: HostCall) -> bytes:
     request.extend(_u64(call.callback_id))
     request.extend(_text(call.name))
     nodes = [0]
-    request.extend(encode_value(call.args, nodes=nodes))
-    request.extend(encode_value(call.kwargs, nodes=nodes))
+    _consume_node(nodes)
+    request.extend(b"\x06" + _u32(len(call.args)))
+    for value in call.args:
+        request.extend(encode_value(value, nodes=nodes))
+    _consume_node(nodes)
+    request.extend(b"\x08" + _u32(len(call.kwargs)))
+    for key, value in call.kwargs.items():
+        if type(key) is not str:
+            raise ValueError("host call keyword names must be strings")
+        request.extend(encode_value(key, nodes=nodes))
+        request.extend(encode_value(value, nodes=nodes))
     return bytes(request)
 
 
@@ -172,8 +220,8 @@ def decode_host_call(data: bytes) -> HostCall:
     call_id = reader.u64()
     callback_id = reader.u64()
     name = reader.text()
-    args = reader.value()
-    kwargs = reader.value()
+    args = reader.envelope(6)
+    kwargs = reader.envelope(8)
     if reader.position != len(reader.data):
         raise ValueError("host call has trailing data")
     if type(args) is not list or type(kwargs) is not dict:

@@ -5,7 +5,7 @@ use crate::dict::DictAccessJob;
 use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::home::HomeReference;
-use crate::host_value::{ValueDecoder, ValueEncoder, write_text};
+use crate::host_value::{HostResponse, ValueDecoder, ValueEncoder, parse_host_response};
 use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit, ContractOperand};
 use crate::iteration::NextJob;
 use crate::job::Progress;
@@ -380,27 +380,6 @@ pub(crate) struct FunctionCallSpec {
     pub(crate) depth: u32,
 }
 
-fn response_text(response: &[u8], position: &mut usize) -> Result<String, Error> {
-    let end = position
-        .checked_add(4)
-        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error length overflow"))?;
-    let length = response
-        .get(*position..end)
-        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error is truncated"))?;
-    let length = u32::from_le_bytes(length.try_into().unwrap()) as usize;
-    *position = end;
-    let end = end
-        .checked_add(length)
-        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error length overflow"))?;
-    let text = response
-        .get(*position..end)
-        .ok_or_else(|| Error::new(ErrorKind::AddonError, "host error is truncated"))?;
-    *position = end;
-    std::str::from_utf8(text)
-        .map(str::to_owned)
-        .map_err(|_| Error::new(ErrorKind::AddonError, "host error text is not valid UTF-8"))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostCallView {
     pub call_id: u64,
@@ -756,22 +735,9 @@ impl FunctionCallJob {
                 "host call already has a response",
             ));
         }
-        match response.get(4) {
-            Some(0) => {
-                let mut value = response[..4].to_vec();
-                value.extend_from_slice(&response[5..]);
-                self.host_decoder = Some(ValueDecoder::new(&value)?);
-            }
-            Some(1) => {
-                let mut position = 5;
-                let kind = response_text(response, &mut position)?;
-                let message = response_text(response, &mut position)?;
-                if position != response.len() {
-                    return Err(Error::new(
-                        ErrorKind::AddonError,
-                        "host error response has trailing data",
-                    ));
-                }
+        match parse_host_response(response)? {
+            HostResponse::Value(decoder) => self.host_decoder = Some(decoder),
+            HostResponse::ContractFailure { kind, message } => {
                 let kind = if self.host_io {
                     ErrorKind::from_host(&kind)
                 } else {
@@ -797,15 +763,7 @@ impl FunctionCallJob {
                 };
                 self.host_error = Some(Error::new(kind, message_kind).with_diagnostic(message));
             }
-            Some(2) => {
-                let mut position = 5;
-                let exception_type = response_text(response, &mut position)?;
-                if position != response.len() {
-                    return Err(Error::new(
-                        ErrorKind::AddonError,
-                        "host error response has trailing data",
-                    ));
-                }
+            HostResponse::HostFailure { exception_type } => {
                 if self.host_io {
                     self.host_error = Some(Error::internal("internal runtime error"));
                 } else {
@@ -816,12 +774,6 @@ impl FunctionCallJob {
                         ),
                     );
                 }
-            }
-            _ => {
-                return Err(Error::new(
-                    ErrorKind::AddonError,
-                    "host call response kind is invalid",
-                ));
             }
         }
         Ok(())
@@ -1571,14 +1523,13 @@ impl FunctionCallJob {
                         None => "addon".to_owned(),
                     };
                     self.host_name = Some(name.clone());
-                    let mut encoder = ValueEncoder::new(&[
-                        Value::List(self.positionals),
-                        Value::Dict(self.keywords),
-                    ]);
-                    encoder.output.push(1);
-                    encoder.output.extend_from_slice(&call_id.to_le_bytes());
-                    encoder.output.extend_from_slice(&callback_id.to_le_bytes());
-                    write_text(&mut encoder.output, &name);
+                    let encoder = ValueEncoder::new_host_call(
+                        call_id,
+                        callback_id,
+                        &name,
+                        self.positionals,
+                        self.keywords,
+                    );
                     self.host_encoder = Some(encoder);
                 }
                 if self.host_encoder.as_mut().unwrap().step(meter)? {

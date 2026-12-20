@@ -39,6 +39,7 @@ pub fn write_text(output: &mut Vec<u8>, value: &str) {
 #[derive(Debug)]
 enum EncodeTask {
     Value(Value, u32),
+    Envelope(Value),
     String(Handle, usize),
     BigInt(Handle, usize),
     Sequence(Handle, usize, u32),
@@ -65,6 +66,28 @@ impl ValueEncoder {
         }
     }
 
+    pub fn new_host_call(
+        call_id: u64,
+        callback_id: u64,
+        name: &str,
+        positionals: Handle,
+        keywords: Handle,
+    ) -> Self {
+        let mut output = MAGIC.to_vec();
+        output.push(1);
+        output.extend_from_slice(&call_id.to_le_bytes());
+        output.extend_from_slice(&callback_id.to_le_bytes());
+        write_text(&mut output, name);
+        Self {
+            tasks: vec![
+                EncodeTask::Envelope(Value::Dict(keywords)),
+                EncodeTask::Envelope(Value::List(positionals)),
+            ],
+            output,
+            nodes: 0,
+        }
+    }
+
     fn check_nodes(&mut self) -> Result<(), Error> {
         self.nodes += 1;
         if self.nodes > MAX_NODES {
@@ -81,6 +104,12 @@ impl ValueEncoder {
             EncodeTask::Value(value, depth) => {
                 meter.work(1)?;
                 self.check_nodes()?;
+                if depth > MAX_DEPTH
+                    || (depth == MAX_DEPTH
+                        && matches!(value, Value::List(_) | Value::Tuple(_) | Value::Dict(_)))
+                {
+                    return Err(addon_error("host value nesting is too deep"));
+                }
                 match value {
                     Value::None => self.output.push(0),
                     Value::Bool(value) => self.output.push(if value { 2 } else { 1 }),
@@ -123,10 +152,26 @@ impl ValueEncoder {
                     }
                     _ => return Err(addon_error("host value type is not transferable")),
                 }
-                if depth >= MAX_DEPTH
-                    && matches!(value, Value::List(_) | Value::Tuple(_) | Value::Dict(_))
-                {
-                    return Err(addon_error("host value nesting is too deep"));
+            }
+            EncodeTask::Envelope(value) => {
+                meter.work(1)?;
+                self.check_nodes()?;
+                match value {
+                    Value::List(handle) => {
+                        let length = meter.sequence(handle)?.elements.len();
+                        self.output.push(6);
+                        write_u32(&mut self.output, length as u32);
+                        self.tasks.push(EncodeTask::Sequence(handle, 0, 0));
+                    }
+                    Value::Dict(handle) => {
+                        let length = meter.dict(handle)?.entries.len();
+                        self.output.push(8);
+                        write_u32(&mut self.output, length as u32);
+                        self.tasks.push(EncodeTask::Dict(handle, 0, 0));
+                    }
+                    _ => {
+                        return Err(Error::internal("host call envelope has an invalid shape"));
+                    }
                 }
             }
             EncodeTask::String(handle, position) => {
@@ -186,13 +231,78 @@ impl Trace for ValueEncoder {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         for task in &self.tasks {
             match task {
-                EncodeTask::Value(value, _) => value.trace_handles(visitor),
+                EncodeTask::Value(value, _) | EncodeTask::Envelope(value) => {
+                    value.trace_handles(visitor);
+                }
                 EncodeTask::String(handle, _)
                 | EncodeTask::BigInt(handle, _)
                 | EncodeTask::Sequence(handle, _, _)
                 | EncodeTask::Dict(handle, _, _) => handle.trace_handles(visitor),
             }
         }
+    }
+}
+
+#[derive(Debug)]
+pub enum HostResponse {
+    Value(ValueDecoder),
+    ContractFailure { kind: String, message: String },
+    HostFailure { exception_type: String },
+}
+
+fn response_text(response: &[u8], position: &mut usize) -> Result<String, Error> {
+    let end = position
+        .checked_add(4)
+        .ok_or_else(|| addon_error("host error length overflow"))?;
+    let length = response
+        .get(*position..end)
+        .ok_or_else(|| addon_error("host error is truncated"))?;
+    let length = u32::from_le_bytes(
+        length
+            .try_into()
+            .map_err(|_| Error::internal("host response length has an invalid width"))?,
+    ) as usize;
+    *position = end;
+    let end = end
+        .checked_add(length)
+        .ok_or_else(|| addon_error("host error length overflow"))?;
+    let text = response
+        .get(*position..end)
+        .ok_or_else(|| addon_error("host error is truncated"))?;
+    *position = end;
+    std::str::from_utf8(text)
+        .map(str::to_owned)
+        .map_err(|_| addon_error("host error text is not valid UTF-8"))
+}
+
+pub fn parse_host_response(response: &[u8]) -> Result<HostResponse, Error> {
+    if !response.starts_with(MAGIC) {
+        return Err(addon_error("host response has an invalid header"));
+    }
+    let kind = *response
+        .get(MAGIC.len())
+        .ok_or_else(|| addon_error("host response kind is invalid"))?;
+    let mut position = MAGIC.len() + 1;
+    match kind {
+        0 => Ok(HostResponse::Value(ValueDecoder::new_payload(
+            &response[position..],
+        ))),
+        1 => {
+            let kind = response_text(response, &mut position)?;
+            let message = response_text(response, &mut position)?;
+            if position != response.len() {
+                return Err(addon_error("host error response has trailing data"));
+            }
+            Ok(HostResponse::ContractFailure { kind, message })
+        }
+        2 => {
+            let exception_type = response_text(response, &mut position)?;
+            if position != response.len() {
+                return Err(addon_error("host error response has trailing data"));
+            }
+            Ok(HostResponse::HostFailure { exception_type })
+        }
+        _ => Err(addon_error("host call response kind is invalid")),
     }
 }
 
@@ -243,14 +353,18 @@ impl ValueDecoder {
         if !input.starts_with(MAGIC) {
             return Err(addon_error("host value has an invalid header"));
         }
-        Ok(Self {
+        Ok(Self::new_payload(&input[MAGIC.len()..]))
+    }
+
+    fn new_payload(input: &[u8]) -> Self {
+        Self {
             input: input.to_vec(),
-            position: MAGIC.len(),
+            position: 0,
             tasks: vec![DecodeTask::Value(0)],
             values: Vec::new(),
             created: Vec::new(),
             nodes: 0,
-        })
+        }
     }
 
     fn checked_end(&self, length: usize) -> Result<usize, Error> {
@@ -302,12 +416,12 @@ impl ValueDecoder {
         };
         match task {
             DecodeTask::Value(depth) => {
-                if depth > MAX_DEPTH {
-                    return Err(addon_error("host value nesting is too deep"));
-                }
                 meter.work(1)?;
                 self.check_nodes()?;
                 let tag = self.read(1)?[0];
+                if depth > MAX_DEPTH || (depth == MAX_DEPTH && matches!(tag, 6..=8)) {
+                    return Err(addon_error("host value nesting is too deep"));
+                }
                 match tag {
                     0 => self.values.push(Value::None),
                     1 => self.values.push(Value::Bool(false)),

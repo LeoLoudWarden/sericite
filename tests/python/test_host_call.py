@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import struct
 import unittest
 from unittest.mock import Mock, patch
@@ -21,6 +22,13 @@ from sericite._wasm.codec import (
     encode_value,
 )
 from sericite._wasm.host import WasmHost
+
+
+def nested_host_value(depth):
+    value = None
+    for _ in range(depth):
+        value = [value]
+    return value
 
 
 class ValueCodecTests(unittest.TestCase):
@@ -46,6 +54,38 @@ class ValueCodecTests(unittest.TestCase):
         encoded = encode_value(value)
         decoded = decode_value(encoded)
         self.assertEqual(struct.pack("<d", decoded), struct.pack("<d", value))
+
+    def test_depth_limit_counts_user_containers(self) -> None:
+        for leaf, depth in ((None, 64), ([], 63)):
+            with self.subTest(leaf=leaf):
+                value = leaf
+                for _ in range(depth):
+                    value = [value]
+                self.assertEqual(decode_value(encode_value(value)), value)
+                with self.assertRaises(ValueError):
+                    encode_value([value])
+
+    def test_host_call_envelopes_do_not_consume_user_depth(self) -> None:
+        value = None
+        for _ in range(64):
+            value = [value]
+        call = HostCall(1, 2, "identity", [value], {"value": value})
+        self.assertEqual(decode_host_call(encode_host_call(call)), call)
+        with self.assertRaises(ValueError):
+            encode_host_call(HostCall(1, 2, "identity", [[value]], {}))
+        with self.assertRaises(ValueError):
+            encode_host_call(HostCall(1, 2, "identity", [], {"value": [value]}))
+
+    def test_dict_keys_follow_the_transfer_whitelist(self) -> None:
+        for key in ((), math.nan):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                encode_value({key: 1})
+        tuple_key = b"\x08\x01\x00\x00\x00\x07\x00\x00\x00\x00\x00"
+        list_key = b"\x08\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00"
+        nan_key = b"\x08\x01\x00\x00\x00\x04\x01\x00\x00\x00\x00\xf8\x7f\x00"
+        for payload in (tuple_key, list_key, nan_key):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                decode_value(payload)
 
     def test_host_call_encoder_shares_one_node_budget(self) -> None:
         with patch("sericite._wasm.codec.MAX_NODES", 100):
@@ -157,6 +197,62 @@ class HostCallDriverTests(unittest.TestCase):
                 self.assertTrue(result.done)
                 self.assertEqual(host.close_session().status, 0)
 
+    def test_rust_argument_encoder_uses_the_user_depth_boundary(self) -> None:
+        for depth, accepted in ((64, True), (65, False)):
+            with self.subTest(depth=depth):
+                host = self.open_host(
+                    "from __addon__ import identity\n"
+                    "def nest(value, depth):\n"
+                    "    i = 0\n"
+                    "    while i < depth:\n"
+                    "        value = [value]\n"
+                    "        i += 1\n"
+                    "    return value\n"
+                    "try:\n"
+                    f"    print(identity(nest(None, {depth})) == nest(None, {depth}))\n"
+                    "except addon_error:\n"
+                    "    print('caught')\n",
+                    {"identity": 1},
+                )
+                result = host.resume_session()
+                if accepted:
+                    self.assertEqual(result.status, 26, result)
+                    call = decode_host_call(result.host_call)
+                    self.assertEqual(call.args, [nested_host_value(depth)])
+                    completed = host.complete_host_call(
+                        call.call_id, encode_response(call.args[0])
+                    )
+                    self.assertEqual(completed.status, 0, completed)
+                    result = host.resume_session()
+                self.assertEqual(result.status, 0, result)
+                self.assertEqual(result.stdout, "True\n" if accepted else "caught\n")
+                self.assertTrue(result.done)
+                self.assertEqual(host.close_session().status, 0)
+
+    def test_rust_response_decoder_uses_the_user_depth_boundary(self) -> None:
+        for depth, accepted in ((64, True), (65, False)):
+            with self.subTest(depth=depth):
+                host = self.open_host(
+                    "from __addon__ import identity\n"
+                    "try:\n"
+                    "    result = identity(0)\n"
+                    "    print(len(result))\n"
+                    "except addon_error:\n"
+                    "    print('caught')\n",
+                    {"identity": 1},
+                )
+                call = decode_host_call(host.resume_session().host_call)
+                payload = b"\x00"
+                for _ in range(depth):
+                    payload = b"\x06\x01\x00\x00\x00" + payload
+                completed = host.complete_host_call(call.call_id, b"SCV1\x00" + payload)
+                self.assertEqual(completed.status, 0, completed)
+                result = host.resume_session()
+                self.assertEqual(result.status, 0, result)
+                self.assertEqual(result.stdout, "1\n" if accepted else "caught\n")
+                self.assertTrue(result.done)
+                self.assertEqual(host.close_session().status, 0)
+
     def test_nested_arguments_keywords_and_unicode_response(self) -> None:
         host = self.open_host(
             "from __addon__ import transform\nprint(transform({'items': [1, 2]}, scale=3))\n",
@@ -204,6 +300,23 @@ class HostCallDriverTests(unittest.TestCase):
         call = decode_host_call(host.resume_session().host_call)
         self.assertEqual(host.complete_host_call(call.call_id, b"invalid").status, 24)
         self.assertEqual(host.close_session().status, 0)
+
+    def test_every_response_kind_requires_the_protocol_magic(self) -> None:
+        responses = (
+            encode_response(1),
+            encode_contract_failure(ContractFailure("runtime_error", "failed")),
+            encode_host_failure(HostFailure("ValueError")),
+        )
+        for response in responses:
+            with self.subTest(response=response):
+                host = self.open_host(
+                    "from __addon__ import identity\nidentity(1)\n", {"identity": 1}
+                )
+                call = decode_host_call(host.resume_session().host_call)
+                invalid = b"BAD!" + response[len(b"SCV1") :]
+                completed = host.complete_host_call(call.call_id, invalid)
+                self.assertEqual(completed.status, 24, completed)
+                self.assertEqual(host.close_session().status, 0)
 
     def test_pending_call_closes_without_completing(self) -> None:
         host = self.open_host(

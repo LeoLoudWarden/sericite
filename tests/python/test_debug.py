@@ -5,7 +5,17 @@ from dataclasses import FrozenInstanceError
 from unittest.mock import patch
 
 from sericite import SericiteEngine, SericiteError, SericiteFrame, SericiteLimits
-from sericite._wasm.snapshot import Reader
+from sericite._wasm.snapshot import Reader, decode_snapshot
+
+
+def nested_value(value, depth):
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def deep_local_source(depth):
+    return f"x = [0]\ni = 0\nwhile i < {depth - 1}:\n    x = [x]\n    i += 1\n"
 
 
 class DebugApiTests(unittest.TestCase):
@@ -14,8 +24,12 @@ class DebugApiTests(unittest.TestCase):
         for _ in range(64):
             nested = b"\x06" + (1).to_bytes(4, "little") + nested
         Reader(nested).value()
+        empty_at_limit = b"\x06" + (0).to_bytes(4, "little")
+        for _ in range(63):
+            empty_at_limit = b"\x06" + (1).to_bytes(4, "little") + empty_at_limit
+        Reader(empty_at_limit).value()
         with self.assertRaises(ValueError):
-            Reader(b"\x06" + (1).to_bytes(4, "little") + nested).value()
+            Reader(b"\x06" + (1).to_bytes(4, "little") + empty_at_limit).value()
 
         vm = SericiteEngine().create_root("")
         with (
@@ -26,6 +40,55 @@ class DebugApiTests(unittest.TestCase):
         self.assertEqual(caught.exception.kind, "internal_error")
         self.assertNotIn("secret", caught.exception.message)
         vm.dispose()
+
+    def test_snapshot_decoder_rejects_malformed_values(self):
+        with self.assertRaises(ValueError):
+            decode_snapshot(b"BAD!")
+        with self.assertRaises(ValueError):
+            Reader(b"\x03\x02\x00\x00\x00\x00").value()
+        with self.assertRaises(ValueError):
+            Reader(b"\x02").optional_line()
+        with self.assertRaises(ValueError):
+            Reader(b"\xff").value()
+        reader = Reader(b"\x00\x00")
+        reader.value()
+        with self.assertRaises(ValueError):
+            reader.finish()
+
+        text = b"\x05\x02\x00\x00\x00\xe4\xb8"
+        for end in range(len(text)):
+            with self.subTest(end=end), self.assertRaises(ValueError):
+                Reader(text[:end]).value()
+        with self.assertRaises(ValueError):
+            Reader(text + b"\xff").value()
+
+    def test_rust_snapshot_depth_matches_python_decoder(self):
+        for depth in (64, 65):
+            with self.subTest(depth=depth):
+                vm = SericiteEngine().create_root(deep_local_source(depth))
+                vm.run()
+                expected = nested_value(0 if depth == 64 else "<max depth>", 64)
+                self.assertEqual(vm.snapshot()["locals"]["x"], expected)
+                self.assertEqual(vm.step()["locals"]["x"], expected)
+                self.assertEqual(vm.step_instruction()["locals"]["x"], expected)
+                vm.dispose()
+
+    def test_observation_snapshot_accepts_the_rust_depth_boundary(self):
+        engine = SericiteEngine()
+        scenes = []
+        observation = None
+
+        def sink(event):
+            if event.data.get("new_state") == "done":
+                scenes.append(observation.snapshot(event.vm_id))
+
+        observation = engine.observe(sink)
+        root = engine.create_root(deep_local_source(65))
+        root.run()
+        self.assertFalse(observation.failed)
+        self.assertEqual(scenes[0]["locals"]["x"], nested_value("<max depth>", 64))
+        observation.close()
+        root.dispose()
 
     def test_breakpoint_pause_resume_and_snapshot(self):
         vm = SericiteEngine().create_root("x = 1\nx += 1\nprint(x)\n")
