@@ -34,6 +34,7 @@ Sericite 的文档按读者任务和变化频率分层：用户手册跟随公�
 ## 实现
 
 - [架构说明](architecture.zh-CN.md)（[English](architecture.md)）：执行管线、模块结构、设计不变量、资源记账和当前实现边界。修改引擎前阅读。
+- [语法设施使用与维护](site/README.zh-CN.md)（[English](site/README.md)）：同源分析、Pygments 与 MkDocs 用法、IDE 接入边界和维护工作流。
 
 ## 历史
 
