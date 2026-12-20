@@ -1,4 +1,6 @@
 pub mod accounting;
+#[cfg(target_arch = "wasm32")]
+mod analysis_codec;
 pub mod arithmetic;
 pub mod compare;
 pub mod compiler;

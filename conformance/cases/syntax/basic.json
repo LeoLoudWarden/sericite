@@ -1,0 +1,133 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "unicode_and_trivia",
+      "source": "# 注释\n变量 = \"值\"  # tail\n",
+      "tokens": [
+        {"kind": "comment", "start": 0, "end": 8, "line": 1, "synthetic": false},
+        {"kind": "newline", "start": 8, "end": 9, "line": 1, "synthetic": false},
+        {"kind": "name", "start": 9, "end": 15, "line": 2, "synthetic": false},
+        {"kind": "whitespace", "start": 15, "end": 16, "line": 2, "synthetic": false},
+        {"kind": "equal", "start": 16, "end": 17, "line": 2, "synthetic": false},
+        {"kind": "whitespace", "start": 17, "end": 18, "line": 2, "synthetic": false},
+        {"kind": "string", "start": 18, "end": 23, "line": 2, "synthetic": false},
+        {"kind": "whitespace", "start": 23, "end": 25, "line": 2, "synthetic": false},
+        {"kind": "comment", "start": 25, "end": 31, "line": 2, "synthetic": false},
+        {"kind": "newline", "start": 31, "end": 32, "line": 2, "synthetic": false},
+        {"kind": "end", "start": 32, "end": 32, "line": 3, "synthetic": true}
+      ],
+      "diagnostics": [],
+      "delimiter_depth": 0
+    },
+    {
+      "name": "crlf_and_synthetic_indentation",
+      "source": "if True:\r\n    value = 1\r\n",
+      "tokens": [
+        {"kind": "name", "start": 0, "end": 2, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 2, "end": 3, "line": 1, "synthetic": false},
+        {"kind": "name", "start": 3, "end": 7, "line": 1, "synthetic": false},
+        {"kind": "colon", "start": 7, "end": 8, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 8, "end": 9, "line": 1, "synthetic": false},
+        {"kind": "newline", "start": 9, "end": 10, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 10, "end": 14, "line": 2, "synthetic": false},
+        {"kind": "indent", "start": 10, "end": 14, "line": 2, "synthetic": true},
+        {"kind": "name", "start": 14, "end": 19, "line": 2, "synthetic": false},
+        {"kind": "whitespace", "start": 19, "end": 20, "line": 2, "synthetic": false},
+        {"kind": "equal", "start": 20, "end": 21, "line": 2, "synthetic": false},
+        {"kind": "whitespace", "start": 21, "end": 22, "line": 2, "synthetic": false},
+        {"kind": "integer", "start": 22, "end": 23, "line": 2, "synthetic": false},
+        {"kind": "whitespace", "start": 23, "end": 24, "line": 2, "synthetic": false},
+        {"kind": "newline", "start": 24, "end": 25, "line": 2, "synthetic": false},
+        {"kind": "dedent", "start": 25, "end": 25, "line": 3, "synthetic": true},
+        {"kind": "end", "start": 25, "end": 25, "line": 3, "synthetic": true}
+      ],
+      "diagnostics": [],
+      "delimiter_depth": 0
+    },
+    {
+      "name": "implicit_newline_and_atomic_fstring",
+      "source": "values = (1,\n    f\"{values[0]}\")\n",
+      "tokens": [
+        {"kind": "name", "start": 0, "end": 6, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 6, "end": 7, "line": 1, "synthetic": false},
+        {"kind": "equal", "start": 7, "end": 8, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 8, "end": 9, "line": 1, "synthetic": false},
+        {"kind": "left_paren", "start": 9, "end": 10, "line": 1, "synthetic": false},
+        {"kind": "integer", "start": 10, "end": 11, "line": 1, "synthetic": false},
+        {"kind": "comma", "start": 11, "end": 12, "line": 1, "synthetic": false},
+        {"kind": "physical_newline", "start": 12, "end": 13, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 13, "end": 17, "line": 2, "synthetic": false},
+        {"kind": "fstring", "start": 17, "end": 31, "line": 2, "synthetic": false},
+        {"kind": "right_paren", "start": 31, "end": 32, "line": 2, "synthetic": false},
+        {"kind": "newline", "start": 32, "end": 33, "line": 2, "synthetic": false},
+        {"kind": "end", "start": 33, "end": 33, "line": 3, "synthetic": true}
+      ],
+      "diagnostics": [],
+      "delimiter_depth": 0
+    },
+    {
+      "name": "incomplete_delimiter",
+      "source": "values = (1,\n",
+      "tokens": [
+        {"kind": "name", "start": 0, "end": 6, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 6, "end": 7, "line": 1, "synthetic": false},
+        {"kind": "equal", "start": 7, "end": 8, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 8, "end": 9, "line": 1, "synthetic": false},
+        {"kind": "left_paren", "start": 9, "end": 10, "line": 1, "synthetic": false},
+        {"kind": "integer", "start": 10, "end": 11, "line": 1, "synthetic": false},
+        {"kind": "comma", "start": 11, "end": 12, "line": 1, "synthetic": false},
+        {"kind": "physical_newline", "start": 12, "end": 13, "line": 1, "synthetic": false},
+        {"kind": "end", "start": 13, "end": 13, "line": 2, "synthetic": true}
+      ],
+      "diagnostics": [],
+      "delimiter_depth": 1
+    },
+    {
+      "name": "lexical_errors",
+      "source": "value = 1e+\n! $\n",
+      "tokens": [
+        {"kind": "name", "start": 0, "end": 5, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 5, "end": 6, "line": 1, "synthetic": false},
+        {"kind": "equal", "start": 6, "end": 7, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 7, "end": 8, "line": 1, "synthetic": false},
+        {"kind": "error", "start": 8, "end": 11, "line": 1, "synthetic": false},
+        {"kind": "newline", "start": 11, "end": 12, "line": 1, "synthetic": false},
+        {"kind": "error", "start": 12, "end": 13, "line": 2, "synthetic": false},
+        {"kind": "whitespace", "start": 13, "end": 14, "line": 2, "synthetic": false},
+        {"kind": "error", "start": 14, "end": 15, "line": 2, "synthetic": false},
+        {"kind": "newline", "start": 15, "end": 16, "line": 2, "synthetic": false},
+        {"kind": "end", "start": 16, "end": 16, "line": 3, "synthetic": true}
+      ],
+      "diagnostics": [
+        {"kind": "token_error", "start": 8, "end": 11, "line": 1},
+        {"kind": "error_token", "start": 12, "end": 13, "line": 2},
+        {"kind": "error_token", "start": 14, "end": 15, "line": 2}
+      ],
+      "delimiter_depth": 0
+    },
+    {
+      "name": "unterminated_string_recovers_at_newline",
+      "source": "name = 'open\nnext = 2\n",
+      "tokens": [
+        {"kind": "name", "start": 0, "end": 4, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 4, "end": 5, "line": 1, "synthetic": false},
+        {"kind": "equal", "start": 5, "end": 6, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 6, "end": 7, "line": 1, "synthetic": false},
+        {"kind": "error", "start": 7, "end": 12, "line": 1, "synthetic": false},
+        {"kind": "newline", "start": 12, "end": 13, "line": 1, "synthetic": false},
+        {"kind": "name", "start": 13, "end": 17, "line": 2, "synthetic": false},
+        {"kind": "whitespace", "start": 17, "end": 18, "line": 2, "synthetic": false},
+        {"kind": "equal", "start": 18, "end": 19, "line": 2, "synthetic": false},
+        {"kind": "whitespace", "start": 19, "end": 20, "line": 2, "synthetic": false},
+        {"kind": "integer", "start": 20, "end": 21, "line": 2, "synthetic": false},
+        {"kind": "newline", "start": 21, "end": 22, "line": 2, "synthetic": false},
+        {"kind": "end", "start": 22, "end": 22, "line": 3, "synthetic": true}
+      ],
+      "diagnostics": [
+        {"kind": "token_error", "start": 7, "end": 12, "line": 1}
+      ],
+      "delimiter_depth": 0
+    }
+  ]
+}

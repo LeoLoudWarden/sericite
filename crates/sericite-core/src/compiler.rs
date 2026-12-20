@@ -1506,6 +1506,21 @@ impl Meter<'_> {
 }
 
 impl Kernel {
+    pub fn analyze(
+        &mut self,
+        account: AccountId,
+        source: &str,
+        limits: CompileLimits,
+    ) -> Result<LexOutput, Error> {
+        let route: AccountRoute = self.route(&[account])?;
+        let mut meter = self.meter(route);
+        let identity = meter.next_code_identity();
+        let mut session = CompileSession::new(meter, account, identity, limits, source.len())?;
+        let result = lex_analysis(source, &mut session);
+        session.release_temporary();
+        result
+    }
+
     pub fn compile_root(
         &mut self,
         account: AccountId,
