@@ -920,17 +920,11 @@ impl VmRunJob {
         if let Some(completion) = self.completion.take() {
             let created = self.release_created(meter);
             let value = match completion {
-                Ok(Value::Vm(handle))
-                | Ok(Value::Vfs(handle))
-                | Ok(Value::Dict(handle))
-                | Ok(Value::Record(handle))
-                | Ok(Value::String(handle))
-                | Ok(Value::BigInt(handle))
-                    if meter.is_live(handle) =>
-                {
-                    meter.release(handle)
-                }
-                _ => Ok(()),
+                Ok(value) => match value.as_handle() {
+                    Some(handle) if meter.is_live(handle) => meter.release(handle),
+                    _ => Ok(()),
+                },
+                Err(_) => Ok(()),
             };
             return created.and(value);
         }
@@ -982,5 +976,47 @@ impl VmRunJob {
 impl Trace for VmRunJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.trace_with(None, visitor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::Kernel;
+    use crate::value::SequenceKind;
+
+    #[test]
+    fn completed_job_releases_every_completion_value_kind() {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route.clone());
+        let list = meter.allocate_sequence(SequenceKind::List, 0).unwrap();
+        let unused = Handle::new(usize::MAX, u32::MAX);
+        let job = VmRunJob {
+            target: unused,
+            route,
+            program: None,
+            execution: None,
+            workspace: unused,
+            reader: None,
+            output: None,
+            output_offset: 0,
+            settle_state: VmState::Ready,
+            initial_state: VmState::Ready,
+            host_call: None,
+            drive: VmDrive::Run,
+            snapshot: None,
+            dispose_on_settle: false,
+            driver_frame_depth: 0,
+            created: Vec::new(),
+            completion: Some(Ok(Value::List(list))),
+        };
+        job.abort(&mut meter).unwrap();
+        assert!(!meter.is_live(list));
+        drop(meter);
+        assert_eq!(kernel.account(root).unwrap().heap_objects(), 0);
     }
 }

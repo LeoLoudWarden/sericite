@@ -2391,16 +2391,10 @@ impl NativeCallJob {
             NativePhase::Conversion(job) => job.abort(meter),
             NativePhase::Wrap(job) => job.abort(meter),
             NativePhase::Unwrap(job) => job.abort(meter),
-            NativePhase::Ready(Value::Vm(handle))
-            | NativePhase::Ready(Value::Vfs(handle))
-            | NativePhase::Ready(Value::Dict(handle))
-            | NativePhase::Ready(Value::Record(handle))
-            | NativePhase::Ready(Value::String(handle))
-            | NativePhase::Ready(Value::BigInt(handle)) => meter.release(handle),
+            NativePhase::Ready(value) => meter.release_value(value),
             NativePhase::DisposeVm { .. }
             | NativePhase::TakeVm { .. }
-            | NativePhase::TerminateVm { .. }
-            | NativePhase::Ready(_) => Ok(()),
+            | NativePhase::TerminateVm { .. } => Ok(()),
         }
     }
 
