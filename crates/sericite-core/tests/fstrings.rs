@@ -2,7 +2,7 @@ use sericite_core::Kernel;
 use sericite_core::accounting::ResourceLimits;
 use sericite_core::compiler::CompileLimits;
 use sericite_core::engine::EngineRoots;
-use sericite_core::error::{ErrorKind, ResourceKind};
+use sericite_core::error::{Error, ErrorKind, ResourceKind};
 use sericite_core::job::Progress;
 use sericite_core::session::HostSession;
 use sericite_core::vm::RegisterVm;
@@ -21,6 +21,45 @@ fn execute(source: &str) -> String {
     let output = String::from_utf8(view.stdout).unwrap();
     assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
     output
+}
+
+fn syntax_error(source: &str) -> Error {
+    let error = match HostSession::new(
+        source,
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    ) {
+        Ok(_) => panic!("invalid f-string was accepted: {source:?}"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind, ErrorKind::SyntaxError, "source {source:?}");
+    error
+}
+
+#[test]
+fn embedded_expression_errors_use_root_source_locations() {
+    let cases = [
+        (
+            "x = 1\n\ny = 2\n\ndef f():\n    return f\"{x.__class__}\"\n",
+            6,
+            17,
+        ),
+        ("result = f'{x.__class__}'\n", 1, 15),
+        ("value = f\"\"\"{\n  x.__class__\n}\"\"\"\n", 2, 5),
+        ("result = f\"outer {f'inner {x.__class__}'}\"\n", 1, 30),
+        ("result = f\"{value:{x.__class__}}\"\n", 1, 22),
+        ("result = f\"{x.__class__=}\"\n", 1, 15),
+        ("result = f\"{value=:{x.__class__}}\"\n", 1, 23),
+        ("é = 1\r\nresult = f\"{x.__class__}\"\r\n", 2, 15),
+        ("result = f\"{1e+}\"\n", 1, 13),
+        ("result = f\"{value value}\"\n", 1, 19),
+    ];
+    for (source, line, column) in cases {
+        let error = syntax_error(source);
+        assert_eq!(error.line(), Some(line), "source {source:?}");
+        assert_eq!(error.column(), Some(column), "source {source:?}");
+    }
 }
 
 #[test]

@@ -3,10 +3,39 @@ use crate::compiler::CompileSession;
 use crate::error::{Error, ResourceKind};
 use crate::heap::decode_codepoint;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OriginMap {
+    root_start: usize,
+}
+
+impl OriginMap {
+    pub(crate) fn root() -> Self {
+        Self { root_start: 0 }
+    }
+
+    pub(crate) fn new(root_start: usize) -> Self {
+        Self { root_start }
+    }
+
+    pub(crate) fn offset(self, local: usize) -> usize {
+        self.root_start + local
+    }
+
+    pub(crate) fn slice(self, start: usize) -> Self {
+        Self::new(self.offset(start))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct SourceRegion {
+    pub text: String,
+    pub origin: OriginMap,
+}
+
 #[derive(Debug)]
 pub(crate) struct RawExpression {
     pub source: String,
-    pub line: u32,
+    pub origin: OriginMap,
 }
 
 #[derive(Debug)]
@@ -25,7 +54,7 @@ pub(crate) enum Conversion {
 
 #[derive(Debug)]
 pub(crate) struct Metadata {
-    pub source: String,
+    pub source: SourceRegion,
     pub conversion: Conversion,
     pub debug: Option<String>,
     pub spec: Option<Vec<RawPart>>,
@@ -361,10 +390,20 @@ pub(crate) fn scan(
     .formatted(position, line, 0)
 }
 
+fn trimmed_region(source: &str, origin: OriginMap) -> SourceRegion {
+    let start = source.len() - source.trim_start().len();
+    let end = source.trim_end().len();
+    SourceRegion {
+        text: source[start..end].to_owned(),
+        origin: origin.slice(start),
+    }
+}
+
 fn split_spec(
     source: &str,
+    origin: OriginMap,
     session: &mut CompileSession<'_>,
-) -> Result<(String, Option<String>), Error> {
+) -> Result<(SourceRegion, Option<SourceRegion>), Error> {
     let bytes = source.as_bytes();
     let mut position = 0;
     let mut line = 1;
@@ -400,25 +439,37 @@ fn split_spec(
             }
             b':' if delimiters.is_empty() => {
                 return Ok((
-                    source[..position].to_owned(),
-                    Some(source[position + 1..].to_owned()),
+                    SourceRegion {
+                        text: source[..position].to_owned(),
+                        origin,
+                    },
+                    Some(SourceRegion {
+                        text: source[position + 1..].to_owned(),
+                        origin: origin.slice(position + 1),
+                    }),
                 ));
             }
             _ => position += 1,
         }
     }
-    Ok((source.to_owned(), None))
+    Ok((
+        SourceRegion {
+            text: source.to_owned(),
+            origin,
+        },
+        None,
+    ))
 }
 
 pub(crate) fn parse_metadata(
-    source: &str,
+    raw: &RawExpression,
     session: &mut CompileSession<'_>,
 ) -> Result<Metadata, Error> {
-    let (source, spec) = split_spec(source, session)?;
+    let (source, spec) = split_spec(&raw.source, raw.origin, session)?;
     let spec = spec
-        .map(|text| parse_spec_parts(&text, session))
+        .map(|region| parse_spec_parts(&region.text, region.origin, session))
         .transpose()?;
-    let bytes = source.as_bytes();
+    let bytes = source.text.as_bytes();
     let mut position = 0;
     let mut line = 1;
     let mut delimiters = Vec::new();
@@ -481,11 +532,11 @@ pub(crate) fn parse_metadata(
                     return Err(Error::syntax("content follows f-string conversion"));
                 }
                 let expression_end = debug.unwrap_or(position);
-                let expression = source[..expression_end].trim().to_owned();
-                if expression.is_empty() {
+                let expression = trimmed_region(&source.text[..expression_end], source.origin);
+                if expression.text.is_empty() {
                     return Err(Error::syntax("f-string conversion requires an expression"));
                 }
-                let debug_text = debug.map(|_| source[..position].to_owned());
+                let debug_text = debug.map(|_| source.text[..position].to_owned());
                 return Ok(Metadata {
                     source: expression,
                     conversion,
@@ -506,9 +557,9 @@ pub(crate) fn parse_metadata(
             }
         }
     }
-    let expression_end = debug.unwrap_or(source.len());
-    let expression = source[..expression_end].trim().to_owned();
-    if expression.is_empty() {
+    let expression_end = debug.unwrap_or(source.text.len());
+    let expression = trimmed_region(&source.text[..expression_end], source.origin);
+    if expression.text.is_empty() {
         return Err(Error::syntax("debug f-string requires an expression"));
     }
     let conversion = if debug.is_some() && spec.is_none() {
@@ -519,13 +570,14 @@ pub(crate) fn parse_metadata(
     Ok(Metadata {
         source: expression,
         conversion,
-        debug: debug.map(|_| source.to_owned()),
+        debug: debug.map(|_| source.text.to_owned()),
         spec,
     })
 }
 
 pub(crate) fn parse_parts(
     source: &str,
+    origin: OriginMap,
     session: &mut CompileSession<'_>,
 ) -> Result<Vec<RawPart>, Error> {
     let bytes = source.as_bytes();
@@ -572,7 +624,6 @@ pub(crate) fn parse_parts(
                     session.push_temporary(&mut parts, RawPart::Text(std::mem::take(&mut text)))?;
                 }
                 let expression_start = position;
-                let expression_line = line;
                 Scanner {
                     bytes: &bytes[..end],
                     max_depth: u32::MAX,
@@ -587,7 +638,7 @@ pub(crate) fn parse_parts(
                     &mut parts,
                     RawPart::Expression(RawExpression {
                         source: raw.to_owned(),
-                        line: expression_line,
+                        origin: origin.slice(expression_start),
                     }),
                 )?;
             }
@@ -631,6 +682,7 @@ pub(crate) fn parse_parts(
 
 pub(crate) fn parse_spec_parts(
     source: &str,
+    origin: OriginMap,
     session: &mut CompileSession<'_>,
 ) -> Result<Vec<RawPart>, Error> {
     let bytes = source.as_bytes();
@@ -655,7 +707,6 @@ pub(crate) fn parse_spec_parts(
                     session.push_temporary(&mut parts, RawPart::Text(std::mem::take(&mut text)))?;
                 }
                 let expression_start = position;
-                let expression_line = line;
                 Scanner {
                     bytes,
                     max_depth: u32::MAX,
@@ -670,7 +721,7 @@ pub(crate) fn parse_spec_parts(
                     &mut parts,
                     RawPart::Expression(RawExpression {
                         source: raw.to_owned(),
-                        line: expression_line,
+                        origin: origin.slice(expression_start),
                     }),
                 )?;
             }
