@@ -86,6 +86,50 @@ fn numeric_constructors_cover_defaults_scalars_and_text() {
 }
 
 #[test]
+fn numeric_text_uses_string_whitespace_at_both_ends() {
+    let stdout = execute(
+        "print(int('\\u00a0+42\\u0085'))\nprint(int('\\u2000-7\\u3000'))\nprint(float('\\u00a0+1.25e+2\\u0085'))\nprint(float('\\u2000-2.5e-2\\u3000'))\nprint(float('\\u00a0+Infinity\\u2000'))\nprint(float('\\u0085-inf\\u3000'))\nprint(float('\\u2000NaN\\u00a0'))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "42\n-7\n125.0\n-0.025\ninf\n-inf\nnan\n");
+}
+
+#[test]
+fn numeric_text_rejects_missing_digits_internal_whitespace_and_non_ascii_digits() {
+    for source in [
+        "print(int('\\u00a0\\u0085'))\n",
+        "print(float('\\u2000\\u3000'))\n",
+        "print(float('\\u00a0.\\u3000'))\n",
+        "print(int('1\\u00a02'))\n",
+        "print(float('1\\u00852'))\n",
+        "print(float('1.\\u20002'))\n",
+        "print(int('\\u0661'))\n",
+        "print(float('\\uff11'))\n",
+        "print(int('1_0'))\n",
+        "print(float('1_0'))\n",
+    ] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ConversionError, "{source:?}");
+    }
+}
+
+#[test]
+fn float_exponent_requires_a_digit_before_any_trailing_whitespace() {
+    for (sign, whitespace) in [
+        ("+", " "),
+        ("-", " "),
+        ("+", "\\u00a0"),
+        ("-", "\\u0085"),
+        ("+", "\\u2000"),
+        ("-", "\\u3000"),
+    ] {
+        let source = format!("print(float('1e{sign}{whitespace}'))\n");
+        let error = execute(&source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ConversionError, "{source:?}");
+    }
+}
+
+#[test]
 fn float_binary_decomposition_preserves_raw_binary64_fields() {
     let stdout = execute(
         "print(tuple.from_float(0.0))\nprint(tuple.from_float(-0.0))\nprint(tuple.from_float(1.0))\nprint(tuple.from_float(-2.5))\nprint(tuple.from_float(5e-324))\nprint(tuple.from_float(float('inf')))\nprint(tuple.from_float(float('-inf')))\nprint(tuple.from_float(float('nan')))\nprint(tuple.from_float(value=1.0))\n",

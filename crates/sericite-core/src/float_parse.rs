@@ -5,9 +5,10 @@ use crate::arithmetic::{
 use crate::compare::CompareJob;
 use crate::error::Error;
 use crate::float::{CANONICAL_NAN, make};
-use crate::heap::Handle;
+use crate::heap::{Handle, decode_codepoint};
 use crate::isa::CompareOp;
 use crate::job::{Job, Progress};
+use crate::text::is_whitespace;
 use crate::value::Value;
 
 #[derive(Debug, Clone, Copy)]
@@ -29,6 +30,28 @@ impl FloatInput<'_> {
             Self::Borrowed(bytes) => Ok(bytes.get(position).copied()),
             Self::String(handle) => Ok(context.string(*handle)?.bytes.get(position).copied()),
         }
+    }
+
+    fn codepoint<C: PrimitiveContext>(
+        &self,
+        context: &C,
+        position: usize,
+    ) -> Result<Option<(u32, usize)>, Error> {
+        match self {
+            Self::Borrowed(bytes) => Ok(decode_codepoint(bytes, position)),
+            Self::String(handle) => Ok(context.string(*handle)?.next_codepoint(position)),
+        }
+    }
+
+    fn whitespace<C: PrimitiveContext>(
+        &self,
+        context: &C,
+        position: usize,
+    ) -> Result<Option<usize>, Error> {
+        Ok(match self.codepoint(context, position)? {
+            Some((codepoint, width)) if is_whitespace(codepoint) => Some(width),
+            _ => None,
+        })
     }
 }
 
@@ -152,6 +175,10 @@ impl<'a> FloatParseJob<'a> {
         self.input.byte(context, self.position)
     }
 
+    fn whitespace<C: PrimitiveContext>(&self, context: &C) -> Result<Option<usize>, Error> {
+        self.input.whitespace(context, self.position)
+    }
+
     fn consume<C: PrimitiveContext>(&mut self, context: &mut C) -> Result<u8, Error> {
         context.work(1)?;
         let byte = self
@@ -159,6 +186,16 @@ impl<'a> FloatParseJob<'a> {
             .ok_or_else(|| Error::internal("float input position is out of bounds"))?;
         self.position += 1;
         Ok(byte)
+    }
+
+    fn consume_whitespace<C: PrimitiveContext>(
+        &mut self,
+        width: usize,
+        context: &mut C,
+    ) -> Result<(), Error> {
+        context.work(1)?;
+        self.position += width;
+        Ok(())
     }
 
     fn consume_digit<C: PrimitiveContext>(
@@ -353,16 +390,15 @@ impl<'a> FloatParseJob<'a> {
             return Err(Error::internal("float parse job has already finished"));
         }
         match &mut self.phase {
-            ParsePhase::Leading => match self.byte(context)? {
-                Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) => {
-                    self.consume(context)?;
+            ParsePhase::Leading => {
+                if let Some(width) = self.whitespace(context)? {
+                    self.consume_whitespace(width, context)?;
                     Ok(Progress::Continue)
-                }
-                _ => {
+                } else {
                     self.phase = ParsePhase::Start;
                     Ok(Progress::Continue)
                 }
-            },
+            }
             ParsePhase::Start => match self.byte(context)? {
                 Some(b'+' | b'-') if !self.saw_sign => {
                     self.saw_sign = true;
@@ -394,7 +430,7 @@ impl<'a> FloatParseJob<'a> {
                         self.phase = ParsePhase::Special { length: length + 1 };
                         Ok(Progress::Continue)
                     }
-                    Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) => {
+                    Some(_) if self.whitespace(context)?.is_some() => {
                         let special = &self.special[..length];
                         self.special_value = Some(match special {
                             b"nan" => CANONICAL_NAN,
@@ -431,7 +467,7 @@ impl<'a> FloatParseJob<'a> {
                     self.phase = ParsePhase::ExponentStart;
                     Ok(Progress::Continue)
                 }
-                Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) if self.saw_digit => {
+                Some(_) if self.saw_digit && self.whitespace(context)?.is_some() => {
                     self.phase = ParsePhase::Trailing;
                     Ok(Progress::Continue)
                 }
@@ -464,7 +500,7 @@ impl<'a> FloatParseJob<'a> {
                         .min(1_000_000);
                     Ok(Progress::Continue)
                 }
-                Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) => {
+                Some(_) if self.saw_exponent_digit && self.whitespace(context)?.is_some() => {
                     if self.exponent_negative {
                         self.explicit_exponent = -self.explicit_exponent;
                         self.exponent_negative = false;
@@ -484,21 +520,24 @@ impl<'a> FloatParseJob<'a> {
                 }
                 _ => Err(self.invalid()),
             },
-            ParsePhase::Trailing => match self.byte(context)? {
-                Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) => {
-                    self.consume(context)?;
+            ParsePhase::Trailing => {
+                if let Some(width) = self.whitespace(context)? {
+                    self.consume_whitespace(width, context)?;
                     Ok(Progress::Continue)
-                }
-                None => {
-                    if let Some(result) = self.special_value {
-                        self.complete_fast(result, context)
-                    } else {
-                        self.phase = ParsePhase::Finalize;
-                        Ok(Progress::Continue)
+                } else {
+                    match self.byte(context)? {
+                        None => {
+                            if let Some(result) = self.special_value {
+                                self.complete_fast(result, context)
+                            } else {
+                                self.phase = ParsePhase::Finalize;
+                                Ok(Progress::Continue)
+                            }
+                        }
+                        _ => Err(self.invalid()),
                     }
                 }
-                _ => Err(self.invalid()),
-            },
+            }
             ParsePhase::MultiplyDigit { carry, limb } => {
                 context.work(1)?;
                 let number = self.number.unwrap();

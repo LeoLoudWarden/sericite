@@ -60,7 +60,7 @@ Converts an `int`, `float`, `bool`, or `str` to an integer. `int()` returns `0`.
 - Integers pass through unchanged, still subject to the integer bit-width quota.
 - Booleans become `1` or `0`.
 - Floats truncate toward zero; NaN and infinities cannot be converted and raise `conversion_error`.
-- Strings ignore surrounding whitespace and parse as signed decimal integers. Underscores and other extra forms are rejected with `conversion_error`, like other invalid text.
+- Strings parse as signed decimal integers, ignoring surrounding whitespace under the same Unicode whitespace rules as `str.strip`/`str.split`. Underscores and other extra forms are rejected with `conversion_error`, like other invalid text.
 - Other types raise `type_error`.
 
 Decimal parsing and rendering use Sericite's own implementation and do not read host integer-conversion thresholds; the result is bounded by the current `max_integer_bits`.
@@ -76,7 +76,7 @@ float(value) -> float
 
 Converts an `int`, `float`, `bool`, or `str` to a float. `float()` returns `0.0`.
 
-Strings ignore surrounding whitespace and accept ordinary decimal float spellings as well as the special float texts defined by the language, including `nan` and `inf`. Invalid text raises `conversion_error`; other types raise `type_error`.
+Strings ignore surrounding whitespace, following the same Unicode whitespace rules as `str.strip`/`str.split`, and accept ordinary decimal float spellings as well as the special float texts defined by the language, including `nan` and `inf`. Invalid text raises `conversion_error`; other types raise `type_error`.
 
 An input that is already a float is returned unchanged, including its NaN sign and payload. Textual NaNs, including signed forms, consistently produce the canonical NaN.
 
