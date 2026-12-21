@@ -2066,16 +2066,6 @@ impl RegisterVm {
                 )?;
                 self.finish_output_writer(code, meter)
             }
-            Progress::Done(CallCompletion::Native(completion)) => {
-                let state = self.output_writer.as_deref_mut().unwrap();
-                state.call = None;
-                for handle in completion.created {
-                    meter.release(handle)?;
-                }
-                Err(Error::internal(
-                    "expanded native call reached output writer",
-                ))
-            }
         }
     }
 
@@ -2529,6 +2519,31 @@ impl RegisterVm {
         Ok(())
     }
 
+    fn settle_call(
+        &mut self,
+        code: &crate::isa::CodeUnit,
+        outcome: ReturnPayload,
+        continuation: CallContinuation,
+        created: CreatedObjects,
+        additional: Option<CreatedObjects>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        let result_handle = match outcome {
+            ReturnPayload::Value(value) => value.as_handle(),
+            ReturnPayload::Vacuum => None,
+        };
+        let owns_value = result_handle.is_some();
+        if !created.handles.is_empty() || created.receipt.is_some() {
+            adopt_created(&mut self.owned, created, meter)?;
+        }
+        if let Some(additional) = additional
+            && (!additional.handles.is_empty() || additional.receipt.is_some())
+        {
+            adopt_created(&mut self.owned, additional, meter)?;
+        }
+        self.complete_outcome(code, outcome, continuation, owns_value, meter)
+    }
+
     pub fn step(
         &mut self,
         program: &CompiledProgram,
@@ -2915,6 +2930,36 @@ impl RegisterVm {
             self.step_output_writer(code, current, active_program, context, meter)?;
             return Ok(Progress::Continue);
         }
+        let prepare_native = matches!(
+            self.pending.as_ref(),
+            Some(PendingOperation::Call(job)) if job.needs_native_home()
+        );
+        if prepare_native {
+            let Some(PendingOperation::Call(mut job)) = self.pending.take() else {
+                return Err(Error::internal(
+                    "expanded native pending state is corrupted",
+                ));
+            };
+            let continuation = job.continuation();
+            let prepared = (|| {
+                let calling_home = self.home().clone();
+                let root = self.root_registers()?;
+                job.prepare_expanded_native(&calling_home, current, &root, meter)?;
+                drop(root);
+                job.take_expanded_native()
+            })();
+            match prepared {
+                Ok((native, created)) => {
+                    self.pending = Some(PendingOperation::Native(PendingNative {
+                        job: native,
+                        continuation,
+                        created,
+                    }));
+                    return Ok(Progress::Continue);
+                }
+                Err(error) => return with_cleanup(Err(error), job.abort(meter)),
+            }
+        }
         if let Some(pending) = &mut self.pending {
             match pending {
                 PendingOperation::Arithmetic(pending) => match pending.job.step(meter)? {
@@ -3006,21 +3051,20 @@ impl RegisterVm {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(outcome) => {
                             let continuation = pending.continuation;
-                            if !pending.created.is_empty() {
-                                adopt_created(
-                                    &mut self.owned,
-                                    CreatedObjects {
-                                        handles: std::mem::take(&mut pending.created),
-                                        receipt: None,
-                                    },
-                                    meter,
-                                )?;
-                            }
-                            if let Some(created) = pending.job.take_created() {
-                                adopt_created(&mut self.owned, created, meter)?;
-                            }
+                            let created = CreatedObjects {
+                                handles: std::mem::take(&mut pending.created),
+                                receipt: None,
+                            };
+                            let additional = pending.job.take_created();
                             self.pending = None;
-                            self.complete_outcome(code, outcome, continuation, true, meter)?;
+                            self.settle_call(
+                                code,
+                                outcome,
+                                continuation,
+                                created,
+                                additional,
+                                meter,
+                            )?;
                             return Ok(Progress::Continue);
                         }
                     }
@@ -3280,51 +3324,17 @@ impl RegisterVm {
                         Progress::Done(CallCompletion::Payload { payload, created }) => {
                             let continuation = job.continuation();
                             self.pending = None;
-                            adopt_created(
-                                &mut self.owned,
+                            self.settle_call(
+                                code,
+                                payload,
+                                continuation,
                                 CreatedObjects {
                                     handles: created,
                                     receipt: None,
                                 },
+                                None,
                                 meter,
                             )?;
-                            self.instructions_retired += 1;
-                            self.complete_outcome(code, payload, continuation, false, meter)?;
-                            return Ok(Progress::Continue);
-                        }
-                        Progress::Done(CallCompletion::Native(completion)) => {
-                            let continuation = job.continuation();
-                            self.pending = None;
-                            let native = (|| {
-                                let calling_home = self.home().clone();
-                                let root = self.root_registers()?;
-                                NativeCallJob::call_expanded_with_home(
-                                    completion.function,
-                                    completion.diagnostic_label,
-                                    completion.positionals,
-                                    completion.keywords,
-                                    Some((&calling_home, current, &root)),
-                                    meter,
-                                )
-                            })();
-                            match native {
-                                Ok(native) => {
-                                    self.pending = Some(PendingOperation::Native(PendingNative {
-                                        job: Box::new(native),
-                                        continuation,
-                                        created: completion.created,
-                                    }));
-                                }
-                                Err(error) => {
-                                    let cleanup = (|| {
-                                        for handle in completion.created {
-                                            meter.release(handle)?;
-                                        }
-                                        Ok(())
-                                    })();
-                                    return with_cleanup(Err(error), cleanup);
-                                }
-                            }
                             return Ok(Progress::Continue);
                         }
                     }

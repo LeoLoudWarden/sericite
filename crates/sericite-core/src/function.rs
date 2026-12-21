@@ -365,22 +365,12 @@ pub(crate) struct PreparedCall {
 }
 
 #[derive(Debug)]
-pub(crate) struct NativeCallCompletion {
-    pub(crate) function: NativeFunction,
-    pub(crate) positionals: Handle,
-    pub(crate) keywords: Handle,
-    pub(crate) diagnostic_label: Option<u32>,
-    pub(crate) created: Vec<Handle>,
-}
-
-#[derive(Debug)]
 pub(crate) enum CallCompletion {
     Frame(PreparedCall),
     Payload {
         payload: ReturnPayload,
         created: Vec<Handle>,
     },
-    Native(NativeCallCompletion),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -786,6 +776,55 @@ impl FunctionCallJob {
         created
     }
 
+    pub(crate) fn needs_native_home(&self) -> bool {
+        self.phase == CallPhase::NativeRequest
+            && self.native_call.is_none()
+            && self.callable.native().is_some()
+    }
+
+    pub(crate) fn prepare_expanded_native(
+        &mut self,
+        home: &HomeReference,
+        program: &CompiledProgram,
+        registers: &[Option<Value>],
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Error> {
+        if !self.needs_native_home() {
+            return Err(Error::internal(
+                "expanded native call does not need caller preparation",
+            ));
+        }
+        let function = self
+            .callable
+            .native()
+            .ok_or_else(|| Error::internal("expanded native function is missing"))?;
+        self.native_call = Some(Box::new(
+            crate::native::NativeCallJob::call_expanded_with_home(
+                function,
+                self.diagnostic_label,
+                self.arguments.positionals,
+                self.keywords,
+                Some((home, program, registers)),
+                meter,
+            )?,
+        ));
+        Ok(())
+    }
+
+    pub(crate) fn take_expanded_native(
+        &mut self,
+    ) -> Result<(Box<crate::native::NativeCallJob>, Vec<Handle>), Error> {
+        if self.phase != CallPhase::NativeRequest || self.callable.native().is_none() {
+            return Err(Error::internal("expanded native job is not ready"));
+        }
+        let job = self
+            .native_call
+            .take()
+            .ok_or_else(|| Error::internal("expanded native job is missing"))?;
+        self.phase = CallPhase::Done;
+        Ok((job, self.take_created()))
+    }
+
     pub(crate) fn take_delegated_vm(&mut self, target: Handle) -> Result<Box<VmRunJob>, Error> {
         self.native_call
             .as_deref_mut()
@@ -910,22 +949,32 @@ impl FunctionCallJob {
         meter: &mut Meter<'_>,
     ) -> Result<Progress<CallCompletion>, Error> {
         if self.native_call.is_none() {
-            let function = meter.function(self.callable.target().unwrap())?;
-            let capture = *function
-                .captures
-                .first()
-                .ok_or_else(|| Error::internal("native receiver capture is missing"))?;
-            let receiver = meter
-                .cell(capture)?
-                .value
-                .ok_or_else(|| Error::internal("native receiver is uninitialized"))?;
-            self.native_call = Some(Box::new(crate::native::NativeCallJob::method_bound(
-                self.callable.native_method().unwrap(),
-                receiver,
-                self.arguments.positionals,
-                self.keywords,
-                meter,
-            )?));
+            match self.callable {
+                Callable::NativeMethod { target, method } => {
+                    let function = meter.function(target)?;
+                    let capture = *function
+                        .captures
+                        .first()
+                        .ok_or_else(|| Error::internal("native receiver capture is missing"))?;
+                    let receiver = meter
+                        .cell(capture)?
+                        .value
+                        .ok_or_else(|| Error::internal("native receiver is uninitialized"))?;
+                    self.native_call = Some(Box::new(crate::native::NativeCallJob::method_bound(
+                        method,
+                        receiver,
+                        self.arguments.positionals,
+                        self.keywords,
+                        meter,
+                    )?));
+                }
+                Callable::Native(_) => {
+                    return Err(Error::internal(
+                        "expanded native caller preparation is missing",
+                    ));
+                }
+                _ => return Err(Error::internal("native call target is invalid")),
+            }
             return Ok(Progress::Continue);
         }
         let call = self.native_call.as_mut().unwrap();
@@ -1262,20 +1311,12 @@ impl FunctionCallJob {
                         self.start_write(self.keywords, key, value, true, meter)?;
                     }
                     Progress::Done(None) => {
-                        if let Some(function) = self.callable.native() {
-                            self.phase = CallPhase::Done;
+                        if self.callable.native().is_some() {
                             meter.release_scratch(self.bindings_receipt.take().unwrap());
-                            return Ok(Progress::Done(CallCompletion::Native(
-                                NativeCallCompletion {
-                                    function,
-                                    positionals: self.arguments.positionals,
-                                    keywords: self.keywords,
-                                    diagnostic_label: self.diagnostic_label,
-                                    created: self.take_created(),
-                                },
-                            )));
                         }
-                        self.phase = if self.callable.native_method().is_some() {
+                        self.phase = if self.callable.native().is_some()
+                            || self.callable.native_method().is_some()
+                        {
                             CallPhase::NativeRequest
                         } else if self.callable.host_callback().is_some() {
                             CallPhase::HostRequest
