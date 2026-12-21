@@ -12,6 +12,11 @@
       "expected": {"state": "done", "stdout": "-0000255|-0x000ff\n25500000|00000255|00255000|*****255\n0x0000ff\n"}
     },
     {
+      "name": "fstring_integer_numeric_zeroes_join_grouping",
+      "source": "print(f\"{1234:08,}|{1234:08_}\")\nprint(f\"{0:05,}|{0:05_}\")\nprint(f\"{-1234:09,}|{1234:+09,}\")\nprint(f\"{1234:<08,}|{1234:>08,}|{1234:^08,}|{1234:*=9,}\")\nprint(f\"{255:#010_x}|{255:#010x}\")\n",
+      "expected": {"state": "done", "stdout": "0,001,234|0_001_234\n0,000|0_000\n-0,001,234|+0,001,234\n1,234000|0001,234|01,23400|****1,234\n0x000_00ff|0x000000ff\n"}
+    },
+    {
       "name": "fstring_integer_base_grouping_and_large_values",
       "source": "print(f\"{305419896:_x}\")\nprint(f\"{342391:_o}\")\nprint(f\"{179:_b}\")\nprint(f\"{2 ** 80:d}|{2 ** 80:x}\")\nprint(f\"{- (2 ** 80):x}\")\n",
       "expected": {"state": "done", "stdout": "1234_5678\n123_4567\n1011_0011\n1208925819614629174706176|100000000000000000000\n-100000000000000000000\n"}

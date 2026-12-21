@@ -1,9 +1,10 @@
 use crate::accounting::Meter;
 use crate::decimal::{DecimalRenderJob, DecimalText};
 use crate::error::{Error, ResourceKind};
-use crate::float::{from_bits, is_infinite, is_nan, is_negative, is_zero};
+use crate::float::{is_infinite, is_nan, is_negative, is_zero};
 use crate::float_exponent::FloatExponentJob;
 use crate::float_render::{FloatRenderJob, FloatText};
+use crate::format_layout::{GroupingState, NumericLayout};
 use crate::format_spec::FormatSpec;
 use crate::heap::Handle;
 use crate::job::Progress;
@@ -75,7 +76,11 @@ pub struct FloatFormatJob {
     exponent: i32,
     build_position: usize,
     exponent_position: usize,
-    separator_done: bool,
+    integer_count: usize,
+    default_has_point: bool,
+    default_integer_done: bool,
+    grouping: GroupingState,
+    numeric_zero: bool,
     special: Option<&'static [u8]>,
     sign: Option<u8>,
     sign_done: bool,
@@ -100,17 +105,6 @@ impl FloatFormatJob {
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         meter.work(1)?;
-        if spec.grouping == Some(b'_') {
-            return Err(Error::conversion("invalid format spec"));
-        }
-        let value = if spec.presentation == b'%' {
-            match value {
-                Value::Float(bits) => Value::Float((from_bits(bits) * 100.0).to_bits()),
-                _ => value,
-            }
-        } else {
-            value
-        };
         let negative = match value {
             Value::Float(bits) => is_negative(bits) && !(spec.negative_zero && is_zero(bits)),
             Value::BigInt(handle) => meter.bigint(handle)?.negative,
@@ -175,7 +169,11 @@ impl FloatFormatJob {
             exponent: 0,
             build_position: 0,
             exponent_position: 0,
-            separator_done: false,
+            integer_count: 0,
+            default_has_point: false,
+            default_integer_done: false,
+            grouping: GroupingState::default(),
+            numeric_zero: false,
             special,
             sign,
             sign_done: false,
@@ -188,13 +186,13 @@ impl FloatFormatJob {
         };
         if special.is_none() && !needs_source {
             let precision = result.precision();
-            let scale =
-                if result.spec.presentation == b'%' && matches!(result.value, Value::BigInt(_)) {
-                    precision + 2
+            let scale = i128::from(precision)
+                + if result.spec.presentation == b'%' {
+                    2
                 } else {
-                    precision
+                    0
                 };
-            if let Err(error) = result.start_scale(scale.into(), meter) {
+            if let Err(error) = result.start_scale(scale, meter) {
                 result.abort(meter)?;
                 return Err(error);
             }
@@ -364,25 +362,6 @@ impl FloatFormatJob {
         self.start_digits(meter)
     }
 
-    fn grouping(
-        &mut self,
-        position: usize,
-        integer_count: usize,
-        meter: &mut Meter<'_>,
-    ) -> Result<bool, Error> {
-        if self.spec.grouping == Some(b',')
-            && position != 0
-            && (integer_count - position).is_multiple_of(3)
-            && !self.separator_done
-        {
-            self.push(b',', meter)?;
-            self.separator_done = true;
-            return Ok(true);
-        }
-        self.separator_done = false;
-        Ok(false)
-    }
-
     fn build_special(&mut self, meter: &mut Meter<'_>) -> Result<bool, Error> {
         let bytes = self.special.unwrap();
         if self.build_position < bytes.len() {
@@ -400,23 +379,29 @@ impl FloatFormatJob {
 
     fn build_default(&mut self, meter: &mut Meter<'_>) -> Result<bool, Error> {
         let text = self.source_text.as_ref().unwrap().bytes();
-        let start = usize::from(text.first() == Some(&b'-'));
-        let integer_end = text[start..]
-            .iter()
-            .position(|byte| matches!(byte, b'.' | b'e' | b'E'))
-            .map_or(text.len(), |index| start + index);
-        if self.build_position < integer_end {
-            let position = self.build_position - start;
-            let byte = text[self.build_position];
-            if self.grouping(position, integer_end - start, meter)? {
-                return Ok(false);
-            }
-            self.push_build(byte, meter)?;
-            return Ok(false);
-        }
         if self.build_position < text.len() {
             let byte = text[self.build_position];
+            if matches!(byte, b'e' | b'E') && self.spec.alternate && !self.default_has_point {
+                self.push(b'.', meter)?;
+                self.default_has_point = true;
+                return Ok(false);
+            }
+            let integer = !self.default_integer_done && !matches!(byte, b'.' | b'e' | b'E');
             self.push_build(byte, meter)?;
+            if matches!(byte, b'.' | b'e' | b'E') {
+                self.default_integer_done = true;
+            }
+            if byte == b'.' {
+                self.default_has_point = true;
+            }
+            if integer {
+                self.integer_count += 1;
+            }
+            return Ok(false);
+        }
+        if self.spec.alternate && !self.default_has_point {
+            self.push(b'.', meter)?;
+            self.default_has_point = true;
             return Ok(false);
         }
         Ok(true)
@@ -427,12 +412,10 @@ impl FloatFormatJob {
         let digits = self.decimal_digits();
         let scale = precision;
         let integer_count = digits.saturating_sub(scale).max(1);
+        self.integer_count = integer_count;
         let point = precision > 0 || self.spec.alternate;
         let fraction_end = integer_count + usize::from(point) + precision;
         if self.build_position < integer_count {
-            if self.grouping(self.build_position, integer_count, meter)? {
-                return Ok(false);
-            }
             let digit = if digits > scale {
                 self.decimal_digit(self.build_position)
             } else {
@@ -467,14 +450,12 @@ impl FloatFormatJob {
     fn build_general_fixed(&mut self, meter: &mut Meter<'_>) -> Result<bool, Error> {
         let point = self.exponent + 1;
         let integer_count = point.max(1) as usize;
+        self.integer_count = integer_count;
         let leading = if point < 0 { -point as usize } else { 0 };
         let fraction_count = leading + self.significant.saturating_sub(point.max(0) as usize);
         let has_point = fraction_count > 0 || self.spec.alternate;
         let fraction_end = integer_count + usize::from(has_point) + fraction_count;
         if self.build_position < integer_count {
-            if self.grouping(self.build_position, integer_count, meter)? {
-                return Ok(false);
-            }
             let digit = if point > 0 && self.build_position < self.significant {
                 self.decimal_digit(self.build_position)
             } else {
@@ -502,24 +483,27 @@ impl FloatFormatJob {
             self.push_build(b'0' + digit, meter)?;
             return Ok(false);
         }
-        self.trim_general()?;
+        self.trim_general(has_point, meter)?;
         Ok(true)
     }
 
-    fn trim_general(&mut self) -> Result<(), Error> {
-        if self.spec.alternate || !self.content.as_slice().contains(&b'.') {
+    fn trim_general(&mut self, has_point: bool, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if self.spec.alternate || !has_point {
             return Ok(());
         }
         while self.content.as_slice().last() == Some(&b'0') {
+            meter.work(1)?;
             self.content.pop();
         }
         if self.content.as_slice().last() == Some(&b'.') {
+            meter.work(1)?;
             self.content.pop();
         }
         Ok(())
     }
 
     fn build_scientific(&mut self, meter: &mut Meter<'_>) -> Result<bool, Error> {
+        self.integer_count = 1;
         let count = if self.spec.presentation == b'e' || self.spec.presentation == b'E' {
             self.precision() as usize + 1
         } else {
@@ -543,10 +527,13 @@ impl FloatFormatJob {
         if self.exponent_position == 0
             && (matches!(self.spec.presentation, b'g' | b'G') || self.spec.presentation == 0)
         {
-            self.trim_general()?;
+            self.trim_general(count > 1 || self.spec.alternate, meter)?;
         }
         let absolute = self.exponent.unsigned_abs();
-        let exponent_digits = if absolute >= 100 { 3 } else { 2 };
+        let exponent_digits = absolute
+            .checked_ilog10()
+            .map_or(2, |digits| digits + 1)
+            .max(2) as usize;
         let exponent_len = 2 + exponent_digits;
         if self.exponent_position == 0 {
             let marker = if self.spec.presentation.is_ascii_uppercase() {
@@ -573,28 +560,29 @@ impl FloatFormatJob {
         Ok(true)
     }
 
-    fn finish_build(&mut self) {
-        let zero = self.spec.zero && !self.spec.fill_explicit;
-        self.fill = if zero { b'0' as u32 } else { self.spec.fill };
-        let align = if zero && self.spec.align.is_none() {
-            b'='
+    fn finish_build(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let grouping_size = if self.special.is_none() && self.spec.grouping.is_some() {
+            3
         } else {
-            self.spec.align.unwrap_or(b'>')
+            0
         };
-        let padding = self
-            .spec
-            .width
-            .saturating_sub(self.content.len() as u64 + u64::from(self.sign.is_some()));
-        let (first, numeric, last) = match align {
-            b'>' => (padding, 0, 0),
-            b'^' => (padding / 2, 0, padding - padding / 2),
-            b'=' => (0, padding, 0),
-            _ => (0, 0, padding),
-        };
-        self.padding_remaining = first;
-        self.numeric_padding = numeric;
-        self.right_padding = last;
+        let layout = NumericLayout::new(
+            &self.spec,
+            self.content.len() as u64,
+            self.integer_count as u64,
+            0,
+            self.sign.is_some(),
+            grouping_size,
+            meter,
+        )?;
+        self.grouping = layout.grouping_state();
+        self.numeric_zero = layout.numeric_zero;
+        self.fill = layout.fill;
+        self.padding_remaining = layout.first_padding;
+        self.numeric_padding = layout.numeric_padding;
+        self.right_padding = layout.right_padding;
         self.phase = Phase::FirstPad;
+        Ok(())
     }
 
     fn write_fill(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -604,6 +592,16 @@ impl FloatFormatJob {
         for &byte in character.encode_utf8(&mut encoded).as_bytes() {
             self.sink.write(meter, byte)?;
         }
+        self.padding_remaining -= 1;
+        Ok(())
+    }
+
+    fn write_numeric_zero(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if self.grouping.write_separator(&mut self.sink, meter)? {
+            return Ok(());
+        }
+        self.sink.write(meter, b'0')?;
+        self.grouping.digit_done();
         self.padding_remaining -= 1;
         Ok(())
     }
@@ -740,20 +738,32 @@ impl FloatFormatJob {
                     self.build_scientific(meter)?
                 };
                 if complete {
-                    self.finish_build();
+                    self.finish_build(meter)?;
                 }
                 Ok(Progress::Continue)
             }
-            Phase::FirstPad | Phase::NumericPad | Phase::LastPad => {
+            Phase::FirstPad | Phase::LastPad => {
                 if self.padding_remaining == 0 {
-                    self.phase = match self.phase {
-                        Phase::FirstPad => Phase::Sign,
-                        Phase::NumericPad => Phase::Content,
-                        _ => Phase::Done,
+                    self.phase = if self.phase == Phase::FirstPad {
+                        Phase::Sign
+                    } else {
+                        Phase::Done
                     };
                     return Ok(Progress::Continue);
                 }
                 self.write_fill(meter)?;
+                Ok(Progress::Continue)
+            }
+            Phase::NumericPad => {
+                if self.padding_remaining == 0 {
+                    self.phase = Phase::Content;
+                    return Ok(Progress::Continue);
+                }
+                if self.numeric_zero {
+                    self.write_numeric_zero(meter)?;
+                } else {
+                    self.write_fill(meter)?;
+                }
                 Ok(Progress::Continue)
             }
             Phase::Sign => {
@@ -768,8 +778,16 @@ impl FloatFormatJob {
             }
             Phase::Content => {
                 if self.content_position < self.content.len() {
+                    if self.content_position < self.integer_count
+                        && self.grouping.write_separator(&mut self.sink, meter)?
+                    {
+                        return Ok(Progress::Continue);
+                    }
                     let byte = self.content.as_slice()[self.content_position];
                     self.sink.write(meter, byte)?;
+                    if self.content_position < self.integer_count {
+                        self.grouping.digit_done();
+                    }
                     self.content_position += 1;
                     return Ok(Progress::Continue);
                 }

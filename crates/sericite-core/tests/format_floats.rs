@@ -50,6 +50,14 @@ fn session(source: &str, work: Option<u64>) -> HostSession {
     .unwrap()
 }
 
+fn execute(source: &str) -> String {
+    let mut session = session(source, None);
+    session.resume().unwrap();
+    let output = String::from_utf8(session.view().unwrap().stdout).unwrap();
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+    output
+}
+
 #[test]
 fn float_format_has_an_exact_runtime_work_boundary() {
     let source = "value = 3.14159\nwidth = 10\nresult = f\"{value:{width}.2f}\"\nprint(result)\n";
@@ -77,6 +85,10 @@ fn common_float_formats_fit_exact_result_limits() {
         ("result = f\"{1.0:e}\"\nprint(result)\n", "1.000000e+00\n"),
         ("result = f\"{1.25:.2}\"\nprint(result)\n", "1.2\n"),
         ("result = f\"{0.00123:.0g}\"\nprint(result)\n", "0.001\n"),
+        (
+            "result = f\"{1234.5:011,.2f}\"\nprint(result)\n",
+            "0,001,234.50\n",
+        ),
     ];
     for (source, expected) in cases {
         let text_limit = expected.len() as u64 - 1;
@@ -180,6 +192,67 @@ fn disposing_any_float_format_prefix_releases_live_state() {
         }
         assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
     }
+}
+
+#[test]
+fn float_grouping_accepts_underscore_and_groups_numeric_zeroes() {
+    let source = concat!(
+        "print(f\"{1234.5:012,.2f}|{1234.5:012_.2f}\")\n",
+        "print(f\"{1234.5:011,.2f}|{1234.5:08,}\")\n",
+        "print(f\"{-1234.5:013,.2f}|{1234.5:+013_.2f}\")\n",
+        "print(f\"{1234.5:*=12,.2f}|{1234.5:012_.2e}\")\n",
+        "print(f\"{float('inf'):#_}|{float('nan'):#_}\")\n",
+    );
+    assert_eq!(
+        execute(source),
+        concat!(
+            "0,001,234.50|0_001_234.50\n",
+            "0,001,234.50|01,234.5\n",
+            "-0,001,234.50|+0_001_234.50\n",
+            "****1,234.50|0_001.23e+03\n",
+            "inf|nan\n",
+        )
+    );
+}
+
+#[test]
+fn empty_float_presentation_matches_general_and_alternate_shortest_has_a_point() {
+    let source = concat!(
+        "print(f\"{1.5:.0}|{1.5:.0g}|{1.5:.0G}\")\n",
+        "print(f\"{0.00123:.0}|{0.00123:.0g}|{1234.5:.0}|{1234.5:.0g}\")\n",
+        "print(f\"{1e100:#}|{1e-7:#}\")\n",
+        "print(f\"{1.0:#}|{1.5:#}|{0.0:#}\")\n",
+        "print(f\"{1.0:#.3}|{1.0:#.3g}|{1.25:#.3}|{1.25:#.3g}\")\n",
+    );
+    assert_eq!(
+        execute(source),
+        concat!(
+            "2|2|2\n",
+            "0.001|0.001|1e+03|1e+03\n",
+            "1.e+100|1.e-07\n",
+            "1.0|1.5|0.0\n",
+            "1.00|1.00|1.25|1.25\n",
+        )
+    );
+}
+
+#[test]
+fn percent_scales_the_exact_value_once_before_rounding_and_then_applies_z() {
+    let source = concat!(
+        "print(f\"{0.005:.0%}|{0.015:.0%}|{0.125:.1%}\")\n",
+        "print(f\"{-0.00001:.2%}|{-0.00001:z.2%}\")\n",
+        "print(f\"{10 ** 30:.0%}\")\n",
+        "print(f\"{10 ** 1000:.2e}\")\n",
+    );
+    assert_eq!(
+        execute(source),
+        concat!(
+            "1%|1%|12.5%\n",
+            "-0.00%|0.00%\n",
+            "100000000000000000000000000000000%\n",
+            "1.00e+1000\n",
+        )
+    );
 }
 
 #[test]

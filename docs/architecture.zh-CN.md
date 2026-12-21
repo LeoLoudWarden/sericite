@@ -169,6 +169,13 @@ Python 宿主（`src/sericite/`）主要职责：
   - e. 程序只读解析统一经过 fallback、当前 `ProgramContext`、`ProgramStore` 的顺序，已 checkout 不等于身份丢失。临时 checkout 由闭包式助手持有，正常与错误返回都必须恢复；双程序解析中内层失败不得遗失外层程序。
   - f. `run()`、`exec()` 与 VFS 移交采用 prepare–commit–settle：能在移动前完成的校验、计费与容量预留必须先完成；所有权一旦移动就必须立即由 job/lease 持有，后续可失败的准备、提交与清理统一汇入结算，不得由 `?` 直接丢弃现场。`take_fs()` 必须先验证 session workspace 一致性并完成账目迁移预检，失败时双方状态与账目保持不变。
 
+### 3.8 数值与格式化
+
+23. **原始数值与展示布局分离。**
+  - a. 格式说明的语法解析只有一个实现来源，数值转换与展示布局分阶段处理。需要定点或有效数字舍入时，从原始精确数值构造规范十进制表示，最终只舍入一次；最短往返文本不得反向用于推定原值的十进制数量级。任意精度整数使用浮点呈现时不得收窄为 binary64。
+  - b. 整数与浮点共享数值补零、分组和对齐的布局规则。数值补零进入分组数字序列，普通填充不参与；宽度、分组和指数长度使用受检计算，科学计数指数不得按固定位数截断。
+  - c. 格式化各阶段遵守统一资源计量与可恢复 Job 规则，按规模的处理和临时存储必须计量。公开格式语法与输出契约由[脚本手册](manual/scripting/reference/01-language.zh-CN.md#f-string-与格式化)权威定义。
+
 ## 4. 脚本接口
 
 脚本可见的内建函数与容器方法以[通用内建](manual/scripting/reference/02-builtins.zh-CN.md)、[值类型接口](manual/scripting/reference/03-types.zh-CN.md)和[文件与目录](manual/scripting/reference/04-files.zh-CN.md)参考为准；VM/VFS 句柄方法与 VM 状态以 [VM](manual/scripting/reference/06-vm.zh-CN.md) 和 [VFS](manual/scripting/reference/07-vfs.zh-CN.md) 参考为准。引擎侧对这份接口只承担两条内部职责：这些名字的编译器/原生分发白名单有唯一来源（不变量 11）；容器与字符串方法走封闭的原生分发，不暴露任意宿主属性。

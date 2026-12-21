@@ -395,10 +395,26 @@ The format specifier is, in order:
 
 - Alignment: `<`, `>`, `^`, `=`; `=` applies only to numbers.
 - Sign: `+`, `-`, space; `z` controls floating-point negative zero; `#` is the alternate form.
-- Grouping: `,` or `_`.
+- Grouping: decimal integers and the integer parts of floats accept both `,` and `_`, grouped in threes from the right; `b`, `o`, `x`, and `X` integers accept `_`, grouped in fours.
 - String types: empty or `s`, which can use width and precision truncation but not number-only options.
 - Integer types: empty, `b`, `c`, `d`, `o`, `x`, `X`; integers using these integer forms cannot have a precision. Integers can also use float types.
 - Float types: empty, `e`, `E`, `f`, `F`, `g`, `G`, `%`.
+
+`width` is a minimum. Numeric zeroes produced by the `0` format flag belong to the integer digit sequence and are grouped from the right together with the original digits. Ordinary fill does not participate in grouping, including nonzero `=` fill. Required separators can make the result slightly longer than `width`:
+
+```text
+{1234:08,}          -> 0,001,234
+{0:05,}             -> 0,000
+{1234.5:012,.2f}    -> 0,001,234.50
+{1234.5:012_.2f}    -> 0_001_234.50
+```
+
+Float presentation types follow these rules:
+
+- An empty type without a precision uses the shortest round-trip representation. With a precision, its significant digits, fixed/scientific switching, trailing-zero removal, and `#` rules are the same as `g` (`G` only uppercases letters). Thus `{1.5:.0}` and `{1.5:.0g}` both produce `2`.
+- `#` forces a decimal point and preserves the zeroes required by the selected style, including for shortest representations without a precision. An existing decimal point is not duplicated; `nan` and `inf` do not gain one. For example, `{1e100:#}` produces `1.e+100`, and `{1e-7:#}` produces `1.e-07`.
+- `%` applies decimal `scale + 2` to the exact original `int` or `float` value, rounds once at the requested precision, and appends `%`. It does not multiply binary64 by 100 first, so a finite float cannot become `inf` through an intermediate formatting multiplication. For example, `{0.005:.0%}` produces `1%`; `z` handles negative zero after rounding.
+- Scientific exponents have at least two digits, with no three-digit maximum. Arbitrary-precision integers are rounded directly in decimal without passing through binary64; for example, `{10 ** 1000:.2e}` produces `1.00e+1000`.
 
 Error kinds follow these boundaries:
 
