@@ -155,6 +155,8 @@ fn decimal_float_parsing_matches_binary64_oracle_on_boundaries() {
         "1e3",
         "1e-3",
         "1e-3 \t",
+        "\u{a0}+1e3\u{2000}",
+        "\u{85}-1e-3\u{3000}",
         "0.1",
         "0.2",
         "0.3",
@@ -181,11 +183,31 @@ fn decimal_float_parsing_matches_binary64_oracle_on_boundaries() {
 #[test]
 fn special_float_text_is_owned_and_normalized() {
     assert_eq!(parse("  NaN  "), CANONICAL_NAN);
+    assert_eq!(parse("\u{2000}NaN\u{a0}"), CANONICAL_NAN);
     assert_eq!(parse("-Infinity"), f64::NEG_INFINITY.to_bits());
+    assert_eq!(parse("\u{a0}-Infinity\u{85}"), f64::NEG_INFINITY.to_bits());
     assert_eq!(parse("+inf"), f64::INFINITY.to_bits());
+    assert_eq!(parse("\u{2000}+inf\u{3000}"), f64::INFINITY.to_bits());
     assert_eq!(parse("1e999999999999999999999"), f64::INFINITY.to_bits());
     assert_eq!(parse("-1e-999999999999999999999"), (-0.0_f64).to_bits());
-    for text in ["", "--1", "1e", "1e+", ".", "nonsense", "1 2"] {
+    for text in [
+        "",
+        "\u{a0}\u{3000}",
+        "--1",
+        "1e",
+        "1e+",
+        "1e+ ",
+        "1e- ",
+        "1e+\u{a0}",
+        "1e-\u{85}",
+        "1e+\u{2000}",
+        "1e-\u{3000}",
+        ".",
+        "nonsense",
+        "1 2",
+        "1\u{a0}2",
+        "\u{661}",
+    ] {
         let mut kernel = kernel();
         let root = kernel.root();
         let route = kernel.route(&[root]).unwrap();

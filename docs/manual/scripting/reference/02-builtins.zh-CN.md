@@ -60,7 +60,7 @@ int(value) -> int
 - 整数保持不变，仍检查整数位宽配额。
 - 布尔值变为 `1` 或 `0`。
 - 浮点数向零截断；NaN 和无穷值不能转换，报 `conversion_error`。
-- 字符串忽略两端空白，按十进制整数解析，可带符号；下划线等额外形式与其他无效文本一样报 `conversion_error`。
+- 字符串按十进制整数解析，可带符号，两端忽略的空白与 `str.strip`/`str.split` 的 Unicode 空白规则一致；下划线等额外形式与其他无效文本一样报 `conversion_error`。
 - 其他类型报 `type_error`。
 
 十进制解析与渲染采用 Sericite 自有实现，不读取宿主整数转换阈值；结果受当前 `max_integer_bits` 约束。
@@ -76,7 +76,7 @@ float(value) -> float
 
 把 `int`、`float`、`bool` 或 `str` 转成浮点数。`float()` 返回 `0.0`。
 
-字符串忽略两端空白，接受常规十进制浮点写法以及规范定义的 `nan`、`inf` 等特殊浮点文本。无效文本报 `conversion_error`，其他类型报 `type_error`。
+字符串忽略与 `str.strip`/`str.split` 规则一致的两端 Unicode 空白，接受常规十进制浮点写法以及规范定义的 `nan`、`inf` 等特殊浮点文本。无效文本报 `conversion_error`，其他类型报 `type_error`。
 
 输入已是 float 时原样返回，包括 NaN 的符号和 payload。文本形式的 NaN（包括带符号形式）统一生成为规范 NaN。
 

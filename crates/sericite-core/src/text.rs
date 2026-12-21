@@ -3,6 +3,23 @@ use crate::error::Error;
 use crate::heap::Handle;
 use crate::job::{Job, Progress};
 
+pub(crate) fn is_whitespace(codepoint: u32) -> bool {
+    matches!(
+        codepoint,
+        0x0009..=0x000d
+            | 0x001c..=0x0020
+            | 0x0085
+            | 0x00a0
+            | 0x1680
+            | 0x2000..=0x200a
+            | 0x2028
+            | 0x2029
+            | 0x202f
+            | 0x205f
+            | 0x3000
+    )
+}
+
 #[derive(Debug, Clone, Copy)]
 enum ConcatPhase {
     Left { position: usize },

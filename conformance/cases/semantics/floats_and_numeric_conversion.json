@@ -52,6 +52,81 @@
       "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
     },
     {
+      "name": "numeric_text_unicode_whitespace",
+      "source": "print(int('\\u00a0+42\\u0085'))\nprint(int('\\u2000-7\\u3000'))\nprint(float('\\u00a0+1.25e+2\\u0085'))\nprint(float('\\u2000-2.5e-2\\u3000'))\nprint(float('\\u00a0+Infinity\\u2000'))\nprint(float('\\u0085-inf\\u3000'))\nprint(float('\\u2000NaN\\u00a0'))\n",
+      "expected": {"state": "done", "stdout": "42\n-7\n125.0\n-0.025\ninf\n-inf\nnan\n"}
+    },
+    {
+      "name": "int_unicode_whitespace_without_digits_is_conversion_error",
+      "source": "print(int('\\u00a0\\u0085'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_unicode_whitespace_without_digits_is_conversion_error",
+      "source": "print(float('\\u2000\\u3000'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "int_internal_unicode_whitespace_is_conversion_error",
+      "source": "print(int('1\\u00a02'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_internal_unicode_whitespace_is_conversion_error",
+      "source": "print(float('1\\u00852'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "int_non_ascii_digits_are_conversion_error",
+      "source": "print(int('\\u0661'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_non_ascii_digits_are_conversion_error",
+      "source": "print(float('\\uff11'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "int_underscores_are_conversion_error",
+      "source": "print(int('1_0'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_underscores_are_conversion_error",
+      "source": "print(float('1_0'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_positive_exponent_ascii_space_without_digits_is_conversion_error",
+      "source": "print(float('1e+ '))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_negative_exponent_ascii_space_without_digits_is_conversion_error",
+      "source": "print(float('1e- '))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_positive_exponent_nbsp_without_digits_is_conversion_error",
+      "source": "print(float('1e+\\u00a0'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_negative_exponent_next_line_without_digits_is_conversion_error",
+      "source": "print(float('1e-\\u0085'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_positive_exponent_en_quad_without_digits_is_conversion_error",
+      "source": "print(float('1e+\\u2000'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
+      "name": "float_negative_exponent_ideographic_space_without_digits_is_conversion_error",
+      "source": "print(float('1e-\\u3000'))\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+    },
+    {
       "name": "float_nan_to_integer_is_conversion_error",
       "source": "print(int(float('nan')))\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}

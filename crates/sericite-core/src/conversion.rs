@@ -7,6 +7,7 @@ use crate::heap::Handle;
 use crate::job::{Job, Progress};
 use crate::metered::CreatedObjects;
 use crate::sequence::SequenceJob;
+use crate::text::is_whitespace;
 use crate::value::{SequenceKind, Value};
 
 #[derive(Debug, Clone, Copy)]
@@ -47,13 +48,17 @@ impl IntegerFromStringJob {
         })
     }
 
-    fn byte(&self, meter: &Meter<'_>) -> Option<u8> {
-        meter
-            .string(self.source)
-            .ok()?
-            .bytes
-            .get(self.position)
-            .copied()
+    fn byte(&self, meter: &Meter<'_>) -> Result<Option<u8>, Error> {
+        Ok(meter.string(self.source)?.bytes.get(self.position).copied())
+    }
+
+    fn whitespace(&self, meter: &Meter<'_>) -> Result<Option<usize>, Error> {
+        Ok(
+            match meter.string(self.source)?.next_codepoint(self.position) {
+                Some((codepoint, width)) if is_whitespace(codepoint) => Some(width),
+                _ => None,
+            },
+        )
     }
 
     fn invalid(&self) -> Error {
@@ -71,27 +76,30 @@ impl IntegerFromStringJob {
             ));
         }
         match self.phase {
-            IntegerTextPhase::Leading => match self.byte(meter) {
-                Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) => {
+            IntegerTextPhase::Leading => {
+                if let Some(width) = self.whitespace(meter)? {
                     meter.work(1)?;
-                    self.position += 1;
+                    self.position += width;
                     Ok(Progress::Continue)
+                } else {
+                    match self.byte(meter)? {
+                        Some(sign @ (b'+' | b'-')) if !self.saw_sign => {
+                            meter.work(1)?;
+                            self.saw_sign = true;
+                            self.negative = sign == b'-';
+                            self.position += 1;
+                            self.phase = IntegerTextPhase::Digits;
+                            Ok(Progress::Continue)
+                        }
+                        Some(b'0'..=b'9') => {
+                            self.phase = IntegerTextPhase::Digits;
+                            Ok(Progress::Continue)
+                        }
+                        _ => Err(self.invalid()),
+                    }
                 }
-                Some(b'+' | b'-') if !self.saw_sign => {
-                    meter.work(1)?;
-                    self.saw_sign = true;
-                    self.negative = self.byte(meter) == Some(b'-');
-                    self.position += 1;
-                    self.phase = IntegerTextPhase::Digits;
-                    Ok(Progress::Continue)
-                }
-                Some(b'0'..=b'9') => {
-                    self.phase = IntegerTextPhase::Digits;
-                    Ok(Progress::Continue)
-                }
-                _ => Err(self.invalid()),
-            },
-            IntegerTextPhase::Digits => match self.byte(meter) {
+            }
+            IntegerTextPhase::Digits => match self.byte(meter)? {
                 Some(digit @ b'0'..=b'9') => {
                     meter.work(1)?;
                     self.position += 1;
@@ -113,7 +121,7 @@ impl IntegerFromStringJob {
                     }
                     Ok(Progress::Continue)
                 }
-                Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) if self.saw_digit => {
+                Some(_) if self.saw_digit && self.whitespace(meter)?.is_some() => {
                     self.phase = IntegerTextPhase::Trailing;
                     Ok(Progress::Continue)
                 }
@@ -123,18 +131,21 @@ impl IntegerFromStringJob {
                 }
                 _ => Err(self.invalid()),
             },
-            IntegerTextPhase::Trailing => match self.byte(meter) {
-                Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) => {
+            IntegerTextPhase::Trailing => {
+                if let Some(width) = self.whitespace(meter)? {
                     meter.work(1)?;
-                    self.position += 1;
+                    self.position += width;
                     Ok(Progress::Continue)
+                } else {
+                    match self.byte(meter)? {
+                        None => {
+                            self.phase = IntegerTextPhase::Done;
+                            Ok(Progress::Continue)
+                        }
+                        _ => Err(self.invalid()),
+                    }
                 }
-                None => {
-                    self.phase = IntegerTextPhase::Done;
-                    Ok(Progress::Continue)
-                }
-                _ => Err(self.invalid()),
-            },
+            }
             IntegerTextPhase::Multiply { limb, carry } => {
                 meter.work(1)?;
                 let bits = {

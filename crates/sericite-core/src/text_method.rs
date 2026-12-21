@@ -4,25 +4,9 @@ use crate::heap::Handle;
 use crate::job::Progress;
 use crate::metered::{CreatedObjects, MeteredVec};
 use crate::sequence::{ListAppendJob, append_sequence_element, integer_or_none};
+use crate::text::is_whitespace;
 use crate::trace::Trace;
 use crate::value::{SequenceKind, Value};
-
-fn is_whitespace(codepoint: u32) -> bool {
-    matches!(
-        codepoint,
-        0x0009..=0x000d
-            | 0x001c..=0x0020
-            | 0x0085
-            | 0x00a0
-            | 0x1680
-            | 0x2000..=0x200a
-            | 0x2028
-            | 0x2029
-            | 0x202f
-            | 0x205f
-            | 0x3000
-    )
-}
 
 fn is_line_break(codepoint: u32) -> bool {
     matches!(
