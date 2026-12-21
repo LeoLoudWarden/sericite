@@ -129,6 +129,7 @@ dict(value, **entries) -> dict
 ```
 
 `value` 需为以下之一：
+
 - 另一个 dict；
 - 由二元 list/tuple 组成的 list/tuple。键值对长度不是 2 报 `value_error`。
 

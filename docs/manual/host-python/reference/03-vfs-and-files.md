@@ -65,6 +65,6 @@ Host calls do not execute scripts and provide no streaming file handles, byte mo
 
 ## Limits and metering
 
-Host file management is a trusted channel. It does not execute scripts or check `max_workspace_files`, `max_workspace_file_octets`, or `max_workspace_octets`. Path normalization, data copying, and result construction are still charged to the general work and memory accounts of the handle's own session. Changes through either `VFSHandle` or host `VMHandle` are governed by path, type, and conflict rules and remain atomic; neither handle raises `file_limit_error` for file count, per-file size, or total storage.
+Managing files through Python handles does not execute scripts or check `max_workspace_files`, `max_workspace_file_octets`, or `max_workspace_octets`. Path processing, data copying, and result construction still consume the applicable work and memory quotas. Changes through either `VFSHandle` or host `VMHandle` are governed by path, type, and conflict rules and remain atomic; neither handle raises `file_limit_error` for file count, per-file size, or total storage.
 
 For the distinction between script file built-ins and the VFS container, including an example, see the [script VFS reference](../../scripting/reference/07-vfs.md#file-limits-and-the-vfs-container).

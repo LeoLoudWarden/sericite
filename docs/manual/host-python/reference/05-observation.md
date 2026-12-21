@@ -108,7 +108,7 @@ Read the [host-safe snapshot](02-vm.md#snapshot) of any live VM by in-engine ID;
 
 The returned value contains only safe values, no operable VM handles or internal context, grants no driving or modification permission, and does not keep the VM alive through cached references. Modifying the returned dictionary does not modify the VM. It returns the same base fields as `VMHandle.snapshot()` and additionally appends `vm_id`, `parent_id`, `depth`, and `child_count`.
 
-Snapshot construction uses an independent observation budget. An observation session can therefore read a VM whose own work account is exhausted, unlike the metered `VMHandle.snapshot()` path.
+Snapshot construction uses the independent observation budget. You can therefore read the state through an observation session even when the target's own work quota is exhausted; `VMHandle.snapshot()`, in contrast, consumes root work.
 
 `vm_id` must be a non-negative strict integer, and `bool` is also rejected; an illegal type raises `type_error`. An unknown or disposed ID, and reading snapshots from a closed observation session, all raise `runtime_error`. A `vm.disposed` notification arrives after deregistration, so the target can no longer be snapshotted at that point.
 
