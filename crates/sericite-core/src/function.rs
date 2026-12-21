@@ -13,7 +13,7 @@ use crate::module::CodeIdentity;
 use crate::native::VmRunJob;
 use crate::program::{ProgramContext, ProgramId};
 use crate::record::{ContractCheckJob, resolve_contract};
-use crate::sequence::ListAppendJob;
+use crate::sequence::{ListAppendJob, append_sequence_element};
 use crate::trace::Trace;
 use crate::value::{Contract, ReturnPayload, SequenceKind, Value};
 use crate::vm::FinallyExit;
@@ -1478,7 +1478,7 @@ impl FunctionCallJob {
                 let value = meter.sequence(self.positionals)?.elements
                     [parameter_count + self.varargs_index];
                 meter.work(1)?;
-                meter.sequence_mut(output)?.elements.push(value);
+                append_sequence_element(meter, output, value)?;
                 self.varargs_index += 1;
             }
             CallPhase::AllocateFrame => {

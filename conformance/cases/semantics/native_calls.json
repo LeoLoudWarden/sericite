@@ -53,6 +53,11 @@
       "expected": {"state": "done", "stdout": "{'a': 2, 'b': 1, 'c': 3, 'd': 4}\n{'not-an-identifier': 7}\n"}
     },
     {
+      "name": "associated_native_float_decomposition_expansion",
+      "source": "print(tuple.from_float(*[1.0], **{}))\nprint(tuple.from_float(**{'value': -0.0}))\n",
+      "expected": {"state": "done", "stdout": "(0, 1023, 0)\n(1, 0, 0)\n"}
+    },
+    {
       "name": "native_explicit_and_expanded_duplicate_keyword_is_arity_error",
       "source": "int(value=1, **{'value': 2})\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}

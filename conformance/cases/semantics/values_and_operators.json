@@ -28,8 +28,8 @@
     },
     {
       "name": "nan_and_container_identity_equality",
-      "source": "nan = float('nan')\nitems = [nan]\nprint(nan == nan)\nprint(items == items)\nprint([nan] == [nan])\n",
-      "expected": {"state": "done", "stdout": "False\nTrue\nFalse\n"}
+      "source": "nan = float('nan')\nitems = [nan]\nprint(nan == nan)\nprint(items == items)\nprint([nan] == [nan])\nprint(items.count(nan))\nprint(nan in items)\n",
+      "expected": {"state": "done", "stdout": "False\nTrue\nFalse\n0\nFalse\n"}
     },
     {
       "name": "short_circuit_returns_deciding_value",

@@ -151,10 +151,10 @@ class SemanticDifferenceTests(unittest.TestCase):
         self.assertIn("字段", error.message)
         self.assertNotIn("å", error.message)
 
-    def test_nan_dict_keys_are_rejected(self) -> None:
+    def test_float_dict_keys_are_rejected(self) -> None:
         error = self.script_error("values = {}\nvalues[float('nan')] = 1\n")
         self.assertEqual(error.kind, "type_error")
-        self.assertEqual(error.message, "NaN dict keys are not allowed")
+        self.assertEqual(error.message, "dict key is not hashable")
 
     def test_shared_values_expand_and_only_cycles_use_placeholders(self) -> None:
         source = (

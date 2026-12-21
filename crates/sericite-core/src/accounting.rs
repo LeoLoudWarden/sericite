@@ -1552,6 +1552,7 @@ impl<'a> Meter<'a> {
         let mut sequence = SequenceValue {
             kind,
             elements: Vec::new(),
+            hashable: kind == SequenceKind::Tuple,
         };
         if sequence.elements.try_reserve_exact(capacity).is_err() {
             self.ledger.rollback(&self.route, requested);

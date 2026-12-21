@@ -1,195 +1,13 @@
 use crate::accounting::{AllocationReceipt, Meter};
-use crate::compare::CompareJob;
+use crate::deep::DeepCompareJob;
 use crate::error::{Error, ResourceKind};
 use crate::heap::{DICT_ENTRY_BYTES, DICT_SLOT_BYTES, DictEntry, Handle};
-use crate::isa::CompareOp;
 use crate::job::{Job, Progress};
+use crate::key::KeyHashJob;
 use crate::metered::{CreatedObjects, MeteredVec};
+use crate::sequence::append_sequence_element;
 use crate::trace::Trace;
 use crate::value::{SequenceKind, Value};
-
-const NUMERIC_MODULUS: u64 = (1_u64 << 61) - 1;
-const TWO_TO_32: u64 = 1_u64 << 32;
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-fn signed_numeric_hash(magnitude: u64, negative: bool) -> u64 {
-    if magnitude == 0 {
-        return 0;
-    }
-    if negative {
-        NUMERIC_MODULUS - magnitude
-    } else {
-        magnitude
-    }
-}
-
-fn float_hash(bits: u64) -> u64 {
-    let negative = bits >> 63 != 0;
-    let exponent = ((bits >> 52) & 0x7ff) as i32;
-    let fraction = bits & 0x000f_ffff_ffff_ffff;
-    if exponent == 0x7ff {
-        return if fraction != 0 {
-            0x5eed_c0de
-        } else if negative {
-            271_828
-        } else {
-            314_159
-        };
-    }
-    let (mantissa, binary_exponent) = if exponent == 0 {
-        (fraction, -1074)
-    } else {
-        (fraction | 0x0010_0000_0000_0000, exponent - 1023 - 52)
-    };
-    if mantissa == 0 {
-        return 0;
-    }
-    let rotation = binary_exponent.rem_euclid(61) as u32;
-    let factor = 1_u64 << rotation;
-    let magnitude = ((mantissa as u128 * factor as u128) % NUMERIC_MODULUS as u128) as u64;
-    signed_numeric_hash(magnitude, negative)
-}
-
-#[derive(Debug)]
-enum KeyHashKind {
-    Scalar(u64),
-    BigInt {
-        handle: Handle,
-        index: usize,
-        accumulator: u64,
-        factor: u64,
-    },
-    String {
-        handle: Handle,
-        position: usize,
-        accumulator: u64,
-    },
-}
-
-#[derive(Debug)]
-pub struct KeyHashJob {
-    key: Value,
-    kind: KeyHashKind,
-    started: bool,
-    finished: bool,
-}
-
-impl KeyHashJob {
-    pub fn new(key: Value) -> Result<Self, Error> {
-        let kind = match key {
-            Value::None => KeyHashKind::Scalar(0x4e6f_6e65),
-            Value::Bool(false) => KeyHashKind::Scalar(0x0066_616c_7365),
-            Value::Bool(true) => KeyHashKind::Scalar(0x7472_7565),
-            Value::Float(bits) if f64::from_bits(bits).is_nan() => {
-                return Err(Error::type_error("NaN dict keys are not allowed"));
-            }
-            Value::Float(bits) => KeyHashKind::Scalar(float_hash(bits)),
-            Value::BigInt(handle) => KeyHashKind::BigInt {
-                handle,
-                index: 0,
-                accumulator: 0,
-                factor: 1,
-            },
-            Value::String(handle) => KeyHashKind::String {
-                handle,
-                position: 0,
-                accumulator: FNV_OFFSET ^ 0x5354_5249_4e47,
-            },
-            Value::List(_)
-            | Value::Tuple(_)
-            | Value::Dict(_)
-            | Value::Function(_)
-            | Value::Schema(_)
-            | Value::Record(_)
-            | Value::Module(_)
-            | Value::Vm(_)
-            | Value::Vfs(_) => {
-                return Err(Error::type_error("dict key is not hashable"));
-            }
-        };
-        Ok(Self {
-            key,
-            kind,
-            started: false,
-            finished: false,
-        })
-    }
-
-    pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<u64>, Error> {
-        if self.finished {
-            return Err(Error::internal("key hash job has already finished"));
-        }
-        if !self.started {
-            meter.work(1)?;
-            self.started = true;
-            if !matches!(self.kind, KeyHashKind::Scalar(_)) {
-                return Ok(Progress::Continue);
-            }
-        }
-        let result = match &mut self.kind {
-            KeyHashKind::Scalar(hash) => *hash,
-            KeyHashKind::BigInt {
-                handle,
-                index,
-                accumulator,
-                factor,
-            } => {
-                let (length, negative, limb) = {
-                    let value = meter.bigint(*handle)?;
-                    (
-                        value.limbs.len(),
-                        value.negative,
-                        value.limbs.get(*index).copied(),
-                    )
-                };
-                if *index == length {
-                    self.finished = true;
-                    return Ok(Progress::Done(signed_numeric_hash(*accumulator, negative)));
-                }
-                meter.work(1)?;
-                *accumulator = ((*accumulator as u128 + limb.unwrap() as u128 * *factor as u128)
-                    % NUMERIC_MODULUS as u128) as u64;
-                *factor = ((*factor as u128 * TWO_TO_32 as u128) % NUMERIC_MODULUS as u128) as u64;
-                *index += 1;
-                if *index != length {
-                    return Ok(Progress::Continue);
-                }
-                signed_numeric_hash(*accumulator, negative)
-            }
-            KeyHashKind::String {
-                handle,
-                position,
-                accumulator,
-            } => {
-                let (length, byte) = {
-                    let value = meter.string(*handle)?;
-                    (value.bytes.len(), value.bytes.get(*position).copied())
-                };
-                if *position == length {
-                    self.finished = true;
-                    return Ok(Progress::Done(*accumulator));
-                }
-                meter.work(1)?;
-                *accumulator ^= u64::from(byte.unwrap());
-                *accumulator = accumulator.wrapping_mul(FNV_PRIME);
-                *position += 1;
-                if *position != length {
-                    return Ok(Progress::Continue);
-                }
-                *accumulator
-            }
-        };
-        self.finished = true;
-        Ok(Progress::Done(result))
-    }
-}
-
-impl Trace for KeyHashJob {
-    fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        self.key.trace_handles(visitor);
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AccessKind {
@@ -203,18 +21,33 @@ enum AccessKind {
 
 #[derive(Debug)]
 enum AccessPhase {
-    Hash(KeyHashJob),
-    Probe { slot: usize },
-    Found { entry: usize },
-    BeginCompare { slot: usize },
-    Compare { slot: usize, job: Box<CompareJob> },
+    Hash(Box<KeyHashJob>),
+    Probe {
+        slot: usize,
+    },
+    Found {
+        entry: usize,
+    },
+    BeginCompare {
+        slot: usize,
+    },
+    Compare {
+        slot: usize,
+        job: Box<DeepCompareJob>,
+    },
     InitializeMigration,
     MigrateEntry,
-    MigrateProbe { slot: usize },
-    Insert { slot: usize },
+    MigrateProbe {
+        slot: usize,
+    },
+    Insert {
+        slot: usize,
+    },
     RemoveInitializeTable,
     RemoveCopyEntry,
-    RemoveProbe { slot: usize },
+    RemoveProbe {
+        slot: usize,
+    },
     RemoveCommit,
     Done,
 }
@@ -335,7 +168,7 @@ impl DictAccessJob {
             kind,
             matched: None,
             hash: 0,
-            phase: AccessPhase::Hash(KeyHashJob::new(key)?),
+            phase: AccessPhase::Hash(Box::new(KeyHashJob::new(key, meter)?)),
             removal: None,
         })
     }
@@ -497,16 +330,9 @@ impl DictAccessJob {
                 let entry = meter.dict(self.target)?.table[slot]
                     .ok_or_else(|| Error::internal("dict comparison slot is empty"))?;
                 let stored_key = meter.dict(self.target)?.entries[entry].key;
-                let compare = match CompareJob::new(stored_key, self.key, CompareOp::Equal, meter) {
-                    Ok(job) => job,
-                    Err(error) => {
-                        self.phase = AccessPhase::BeginCompare { slot };
-                        return Err(error);
-                    }
-                };
                 self.phase = AccessPhase::Compare {
                     slot,
-                    job: Box::new(compare),
+                    job: Box::new(DeepCompareJob::new(stored_key, self.key)),
                 };
             }
             AccessPhase::Compare { slot, mut job } => match job.step(meter) {
@@ -524,7 +350,7 @@ impl DictAccessJob {
                 }
                 Err(error) => {
                     self.phase = AccessPhase::Compare { slot, job };
-                    return Err(error.into());
+                    return Err(error);
                 }
             },
             AccessPhase::InitializeMigration => {
@@ -698,14 +524,23 @@ impl DictAccessJob {
         Ok(Progress::Continue)
     }
 
-    pub fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
+    pub fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let phase = std::mem::replace(&mut self.phase, AccessPhase::Done);
+        let result = match phase {
+            AccessPhase::Hash(mut job) => {
+                job.abort(meter);
+                Ok(())
+            }
+            AccessPhase::Compare { job, .. } => job.abort(meter),
+            _ => Ok(()),
+        };
         if let Some(removal) = self.removal {
             meter.release_scratch(removal.receipt);
         }
         if meter.dict(self.target)?.migration.is_some() {
-            meter.abort_dict_resize(self.target)?;
+            return result.and(meter.abort_dict_resize(self.target));
         }
-        Ok(())
+        result
     }
 }
 
@@ -1076,9 +911,8 @@ impl DictViewJob {
                     meter.release(tuple)?;
                     return Err(error);
                 }
-                let elements = &mut meter.sequence_mut(tuple)?.elements;
-                elements.push(entry.key);
-                elements.push(entry.value);
+                append_sequence_element(meter, tuple, entry.key)?;
+                append_sequence_element(meter, tuple, entry.value)?;
                 meter
                     .sequence_mut(self.output.unwrap())?
                     .elements

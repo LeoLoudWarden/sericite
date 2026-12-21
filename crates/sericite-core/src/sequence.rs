@@ -5,6 +5,22 @@ use crate::job::{Job, Progress};
 use crate::metered::{CreatedObjects, MeteredVec};
 use crate::value::{SequenceKind, Value};
 
+pub(crate) fn append_sequence_element<C: PrimitiveContext>(
+    context: &mut C,
+    handle: Handle,
+    value: Value,
+) -> Result<(), Error> {
+    let element_hashable = if context.sequence(handle)?.kind == SequenceKind::Tuple {
+        crate::key::is_hashable(value, context)?
+    } else {
+        false
+    };
+    let sequence = context.sequence_mut(handle)?;
+    sequence.elements.push(value);
+    sequence.hashable &= element_hashable;
+    Ok(())
+}
+
 #[derive(Debug)]
 enum SequenceOperation {
     Construct {
@@ -438,10 +454,7 @@ impl SequenceJob {
                 context.string_mut(element)?.codepoints = 1;
                 context.check_text_codepoints(1)?;
                 self.created.push(element, context)?;
-                context
-                    .sequence_mut(self.output)?
-                    .elements
-                    .push(Value::String(element));
+                append_sequence_element(context, self.output, Value::String(element))?;
                 self.byte_position += width;
             }
             SequenceOperation::RepeatString { source, source_len } => {
@@ -501,7 +514,7 @@ impl SequenceJob {
             _ => {
                 let value = self.source_element(registers, operands, context)?;
                 context.work(1)?;
-                context.sequence_mut(self.output)?.elements.push(value);
+                append_sequence_element(context, self.output, value)?;
             }
         }
         self.position += 1;
@@ -523,7 +536,7 @@ impl SequenceJob {
             }
             let value = meter.dict(source)?.entries[self.position].key;
             meter.work(1)?;
-            meter.sequence_mut(self.output)?.elements.push(value);
+            append_sequence_element(meter, self.output, value)?;
             self.position += 1;
             return Ok(Progress::Continue);
         }

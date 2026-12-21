@@ -206,6 +206,7 @@ impl VmObject {
 pub struct SequenceValue {
     pub(crate) kind: SequenceKind,
     pub(crate) elements: Vec<Value>,
+    pub(crate) hashable: bool,
 }
 
 impl SequenceValue {

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import struct
 from dataclasses import dataclass
 from typing import Any
@@ -17,6 +16,7 @@ class HostCall:
     name: str
     args: list[Any]
     kwargs: dict[str, Any]
+    representation_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -50,11 +50,15 @@ def _consume_node(nodes: list[int]) -> None:
 
 
 def _validate_key(key: Any) -> None:
-    if key is None or type(key) in (bool, int, str):
-        return
-    if type(key) is float and not math.isnan(key):
-        return
-    raise ValueError("host dict key type is invalid")
+    pending = [key]
+    while pending:
+        item = pending.pop()
+        if item is None or type(item) in (bool, int, str):
+            continue
+        if type(item) is tuple:
+            pending.extend(item)
+            continue
+        raise ValueError("host dict key type is invalid")
 
 
 def encode_value(value: Any, depth: int = 0, nodes: list[int] | None = None) -> bytes:
@@ -104,6 +108,7 @@ class _Reader:
         self.data = data
         self.position = 0
         self.nodes = 0
+        self.representation_error = False
 
     def read(self, length: int) -> bytes:
         end = self.position + length
@@ -155,11 +160,17 @@ class _Reader:
             values = [self.value(depth + 1) for _ in range(self.u32())]
             return values if tag == 6 else tuple(values)
         if tag == 8:
-            result = {}
+            entries = []
             for _ in range(self.u32()):
                 key = self.value(depth + 1)
                 _validate_key(key)
-                result[key] = self.value(depth + 1)
+                entries.append((key, self.value(depth + 1)))
+            result = {}
+            for key, value in entries:
+                if key in result:
+                    self.representation_error = True
+                else:
+                    result[key] = value
             return result
         raise ValueError(f"unknown host value tag: {tag}")
 
@@ -185,6 +196,8 @@ def _single_value(data: bytes) -> Any:
     result = reader.value()
     if reader.position != len(reader.data):
         raise ValueError("host value has trailing data")
+    if reader.representation_error:
+        raise ValueError("host dict cannot preserve distinct Sericite keys")
     return result
 
 
@@ -244,7 +257,12 @@ def decode_host_call(data: bytes) -> HostCall:
         raise ValueError("host call arguments have invalid shapes")
     if any(type(key) is not str for key in kwargs):
         raise ValueError("host call keyword names must be strings")
-    return HostCall(call_id, callback_id, name, args, kwargs)
+    representation_error = (
+        "host dict cannot preserve distinct Sericite keys"
+        if reader.representation_error
+        else None
+    )
+    return HostCall(call_id, callback_id, name, args, kwargs, representation_error)
 
 
 def encode_response(value: Any) -> bytes:

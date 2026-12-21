@@ -221,6 +221,9 @@ impl Parser<'_, '_, '_, '_> {
 
     fn simple_atom(&mut self) -> Result<Option<Expression>, Error> {
         let token = self.token();
+        if self.associated_native_name().is_some() {
+            return Ok(None);
+        }
         if token.kind == TokenKind::Name
             && self.peek(1).map(|token| token.kind) == Some(TokenKind::LeftParen)
             && (matches!(self.text(token), "len" | "print") || Self::native_name(self.text(token)))
@@ -250,6 +253,18 @@ impl Parser<'_, '_, '_, '_> {
 
     fn native_name(name: &str) -> bool {
         is_native_name(name)
+    }
+
+    fn associated_native_name(&self) -> Option<&'static str> {
+        if self.text(self.token()) == "tuple"
+            && self.peek(1).map(|token| token.kind) == Some(TokenKind::Dot)
+            && self.peek(2).map(|token| token.kind) == Some(TokenKind::Name)
+            && self.text(self.peek(2)?) == "from_float"
+            && self.peek(3).map(|token| token.kind) == Some(TokenKind::LeftParen)
+        {
+            return Some("tuple.from_float");
+        }
+        None
     }
 
     fn len_has_expansion(&mut self) -> Result<bool, Error> {
@@ -576,6 +591,15 @@ impl Parser<'_, '_, '_, '_> {
                         {
                             self.advance();
                             self.start_call(&mut tasks, CallKind::Print, min_bp)?;
+                        }
+                        TokenKind::Name if self.associated_native_name().is_some() => {
+                            let name = self.associated_native_name().ok_or_else(|| {
+                                Error::internal("associated native name is missing")
+                            })?;
+                            self.advance();
+                            self.advance();
+                            self.advance();
+                            self.start_call(&mut tasks, CallKind::Native(name.to_owned()), min_bp)?;
                         }
                         TokenKind::Name
                             if self.peek(1).map(|token| token.kind)

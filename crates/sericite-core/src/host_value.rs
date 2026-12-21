@@ -12,6 +12,7 @@ use crate::dict::DictAccessJob;
 use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::job::Progress;
+use crate::sequence::append_sequence_element;
 use crate::trace::Trace;
 use crate::value::{SequenceKind, Value};
 
@@ -563,7 +564,7 @@ impl ValueDecoder {
                         .values
                         .pop()
                         .ok_or_else(|| Error::internal("host sequence element is missing"))?;
-                    meter.sequence_mut(handle)?.elements.push(value);
+                    append_sequence_element(meter, handle, value)?;
                 }
                 if index == count {
                     let value = match kind {
@@ -645,17 +646,7 @@ impl ValueDecoder {
                             .values
                             .pop()
                             .ok_or_else(|| Error::internal("host dict value is missing"))?;
-                        if matches!(key, Value::Float(bits) if f64::from_bits(bits).is_nan()) {
-                            return Err(addon_error("NaN dict keys are not allowed"));
-                        }
-                        if !matches!(
-                            key,
-                            Value::None
-                                | Value::Bool(_)
-                                | Value::Float(_)
-                                | Value::BigInt(_)
-                                | Value::String(_)
-                        ) {
+                        if !crate::key::is_hashable(key, meter)? {
                             return Err(addon_error("host dict key type is invalid"));
                         }
                         let job = DictAccessJob::set(handle, key, value, meter)?;

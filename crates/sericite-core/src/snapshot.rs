@@ -5,6 +5,7 @@ use crate::error::{Error, ErrorFrame, ErrorKind};
 use crate::heap::Handle;
 use crate::job::Progress;
 use crate::output::{PrintJob, TextRenderSink};
+use crate::sequence::append_sequence_element;
 use crate::trace::Trace;
 use crate::value::{SequenceKind, Value};
 
@@ -114,7 +115,7 @@ fn sequence_value(
     for value in values {
         let value = value.into_value_with_created(meter, created)?;
         meter.work(1)?;
-        meter.sequence_mut(handle)?.elements.push(value);
+        append_sequence_element(meter, handle, value)?;
     }
     Ok(handle)
 }
