@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-22
+
 ### Changed
 - 统一普通函数、schema、native、addon 与 Print 的实参收集、签名绑定和完成结算；赋值、循环与推导式共用目标 lowering，宿主明确区分核心 VM 状态、host 健康状态与句柄生命周期。
 
