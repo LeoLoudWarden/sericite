@@ -17,6 +17,16 @@
       "expected": {"state": "done", "stdout": "[1, (2, 3), {'x': 4}]\n"}
     },
     {
+      "name": "variadic_defaults_keywords_and_empty_expansion_share_binding_plan",
+      "source": "def f(a=1, *rest):\n    return (a, rest)\nprint(f())\nprint(f(a=2))\nprint(f(**{'a': 3}))\nprint(f(4))\nprint(f(4, 5))\nprint(f(*[]))\ndef g(a, b=2, *rest):\n    return (a, b, rest)\nprint(g(1))\nprint(g(a=1))\nprint(g(1, b=3))\nprint(g(**{'a': 1, 'b': 2}))\nprint(g(1, **{'b': 2}))\n",
+      "expected": {"state": "done", "stdout": "(1, ())\n(2, ())\n(3, ())\n(4, ())\n(4, (5,))\n(1, ())\n(1, 2, ())\n(1, 2, ())\n(1, 3, ())\n(1, 2, ())\n(1, 2, ())\n"}
+    },
+    {
+      "name": "variadic_rest_tuple_uses_unified_hashable_construction",
+      "source": "def f(a=1, *rest):\n    return {rest: a}\nprint(f())\n",
+      "expected": {"state": "done", "stdout": "{(): 1}\n"}
+    },
+    {
       "name": "decorators_apply_from_inner_to_outer",
       "source": "def tag(text):\n    def decorate(function):\n        def wrapped():\n            return text + function()\n        return wrapped\n    return decorate\n@tag('a')\n@tag('b')\ndef value():\n    return 'x'\nprint(value())\n",
       "expected": {"state": "done", "stdout": "abx\n"}

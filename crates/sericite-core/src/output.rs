@@ -1,14 +1,14 @@
 use crate::Kernel;
 use crate::accounting::{AccountId, AllocationReceipt, Meter};
+use crate::call_arguments::{ArgumentPack, CollectedArgument};
 use crate::decimal::{DecimalRenderJob, DecimalText};
 use crate::error::Error;
 use crate::float_render::{FloatRenderJob, FloatText};
 use crate::heap::{Handle, decode_codepoint};
-use crate::isa::{CallArgumentKind, CallOperand};
-use crate::iteration::NextJob;
+use crate::isa::CallOperand;
 use crate::job::{Job, Progress};
 use crate::sequence::ListAppendJob;
-use crate::value::{Contract, ReturnPayload, SequenceKind, Value};
+use crate::value::{Contract, Value};
 
 const OUTPUT_CHUNK_BYTES: usize = 64;
 
@@ -1263,21 +1263,13 @@ impl RenderSink for CallPrintSink<'_> {
 
 #[derive(Debug)]
 pub struct PrintCallJob {
-    operands_start: u32,
-    operands_len: u32,
-    positionals: Handle,
-    positionals_released: bool,
+    arguments: ArgumentPack,
     separator: Option<Handle>,
     ending: Option<Handle>,
     separator_seen: bool,
     ending_seen: bool,
-    operand_index: u32,
-    mapping_index: usize,
-    expansion: Option<NextJob>,
-    pending_expanded: Option<Value>,
     append: Option<ListAppendJob>,
-    append_expanded: bool,
-    created: Vec<Handle>,
+    commit_argument: bool,
     index: u32,
     phase: CallPrintPhase,
     pending: Option<PrintJob>,
@@ -1295,45 +1287,26 @@ impl PrintCallJob {
         capture_output: bool,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
-        let positionals = meter.allocate_sequence(SequenceKind::List, operands_len as usize)?;
+        let arguments = ArgumentPack::new(operands_start, operands_len as usize, None, meter)?;
         let capture = if capture_output {
             match TextRenderSink::new(meter) {
                 Ok(sink) => Some(sink),
                 Err(error) => {
-                    meter.release(positionals)?;
+                    arguments.abort(meter)?;
                     return Err(error);
                 }
             }
         } else {
             None
         };
-        let mut created = Vec::new();
-        if created
-            .try_reserve_exact(operands_len as usize + 4)
-            .is_err()
-        {
-            if let Some(capture) = capture {
-                capture.abort(meter)?;
-            }
-            meter.release(positionals)?;
-            return Err(Error::internal("print ownership allocation failed"));
-        }
         Ok(Self {
-            operands_start,
-            operands_len,
-            positionals,
-            positionals_released: false,
+            arguments,
             separator: None,
             ending: None,
             separator_seen: false,
             ending_seen: false,
-            operand_index: 0,
-            mapping_index: 0,
-            expansion: None,
-            pending_expanded: None,
             append: None,
-            append_expanded: false,
-            created,
+            commit_argument: false,
             index: 0,
             phase: CallPrintPhase::Collect,
             pending: None,
@@ -1346,7 +1319,9 @@ impl PrintCallJob {
     }
 
     pub(crate) fn disposal_hint(&self) -> usize {
-        self.created.len() + 16 + self.pending.as_ref().map_or(0, |job| job.disposal_hint())
+        self.arguments.disposal_hint()
+            + 16
+            + self.pending.as_ref().map_or(0, |job| job.disposal_hint())
     }
 
     fn set_keyword(
@@ -1391,27 +1366,6 @@ impl PrintCallJob {
         Ok(())
     }
 
-    fn operand(
-        &self,
-        registers: &[Option<Value>],
-        operands: &[CallOperand],
-    ) -> Result<(CallArgumentKind, Value, Option<u32>), Error> {
-        let operand = operands
-            .get((self.operands_start + self.operand_index) as usize)
-            .copied()
-            .ok_or_else(|| Error::internal("print operand is out of bounds"))?;
-        let value = registers
-            .get(operand.register as usize)
-            .copied()
-            .flatten()
-            .ok_or_else(|| Error::name("undefined print argument at runtime"))?;
-        let key = match operand.kind {
-            CallArgumentKind::Keyword { key, .. } => Some(key),
-            _ => None,
-        };
-        Ok((operand.kind, value, key))
-    }
-
     fn collect_step(
         &mut self,
         registers: &[Option<Value>],
@@ -1421,75 +1375,39 @@ impl PrintCallJob {
         if let Some(job) = &mut self.append {
             if job.step(meter)? == Progress::Done(()) {
                 self.append = None;
-                if !self.append_expanded {
-                    self.operand_index += 1;
+                if self.commit_argument {
+                    self.arguments.commit();
+                    self.commit_argument = false;
                 }
             }
             return Ok(());
         }
-        if self.operand_index == self.operands_len {
-            self.phase = CallPrintPhase::Value;
-            return Ok(());
-        }
-        let (kind, value, keyword) = self.operand(registers, operands)?;
-        match kind {
-            CallArgumentKind::Positional => {
-                self.append_expanded = false;
-                self.append = Some(ListAppendJob::new(self.positionals, value, meter)?);
+        match self.arguments.step_with(operands, registers, meter)? {
+            Progress::Continue => {}
+            Progress::Done(Some(CollectedArgument::Positional(value))) => {
+                self.commit_argument = true;
+                self.append = Some(ListAppendJob::new(
+                    self.arguments.positionals,
+                    value,
+                    meter,
+                )?);
             }
-            CallArgumentKind::Keyword { .. } => {
-                let register =
-                    keyword.ok_or_else(|| Error::internal("print keyword is missing"))?;
-                let key = registers
-                    .get(register as usize)
-                    .copied()
-                    .flatten()
-                    .ok_or_else(|| Error::name("undefined keyword name at runtime"))?;
+            Progress::Done(Some(CollectedArgument::ExpandedPositional(value))) => {
+                self.commit_argument = false;
+                self.append = Some(ListAppendJob::new(
+                    self.arguments.positionals,
+                    value,
+                    meter,
+                )?);
+            }
+            Progress::Done(Some(CollectedArgument::Keyword { key, value })) => {
                 self.set_keyword(key, value, meter)?;
-                self.operand_index += 1;
+                self.arguments.commit();
             }
-            CallArgumentKind::ExpandSequence => {
-                if self.expansion.is_none() {
-                    self.expansion = Some(NextJob::new(value, meter)?);
-                    return Ok(());
-                }
-                if let Some(item) = self.pending_expanded.take() {
-                    self.append_expanded = true;
-                    self.append = Some(ListAppendJob::new(self.positionals, item, meter)?);
-                    return Ok(());
-                }
-                match self.expansion.as_mut().unwrap().step(meter)? {
-                    Progress::Continue => {}
-                    Progress::Done(ReturnPayload::Vacuum) => {
-                        let job = self.expansion.take().unwrap();
-                        job.abort(meter)?;
-                        self.operand_index += 1;
-                    }
-                    Progress::Done(ReturnPayload::Value(item)) => {
-                        if let Some(created) = self.expansion.as_mut().unwrap().take_created() {
-                            self.created.push(created);
-                        }
-                        self.pending_expanded = Some(item);
-                    }
-                }
+            Progress::Done(Some(CollectedArgument::ExpandedKeyword { key, value })) => {
+                self.set_keyword(key, value, meter)?;
             }
-            CallArgumentKind::ExpandMapping => {
-                let source = value
-                    .as_dict()
-                    .ok_or_else(|| Error::type_error("** expansion requires a dict"))?;
-                let entry = meter
-                    .dict(source)?
-                    .entries
-                    .get(self.mapping_index)
-                    .map(|entry| (entry.key, entry.value));
-                if let Some((key, item)) = entry {
-                    self.mapping_index += 1;
-                    self.set_keyword(key, item, meter)?;
-                } else {
-                    self.operand_index += 1;
-                    self.mapping_index = 0;
-                }
-            }
+            Progress::Done(None) => self.phase = CallPrintPhase::Value,
         }
         Ok(())
     }
@@ -1501,23 +1419,14 @@ impl PrintCallJob {
         if let Some(job) = self.append.take() {
             job.abort(meter)?;
         }
-        if let Some(job) = self.expansion.take() {
-            job.abort(meter)?;
-        }
-        for handle in self.created.drain(..) {
-            meter.release(handle)?;
-        }
+        self.arguments.abort(meter)?;
         if let Some(capture) = self.capture.take() {
             capture.abort(meter)?;
         }
         if let Some(text) = self.callback_text.take() {
             meter.release(text)?;
         }
-        if self.positionals_released {
-            Ok(())
-        } else {
-            meter.release(self.positionals)
-        }
+        Ok(())
     }
 
     pub fn step_with(
@@ -1541,12 +1450,13 @@ impl PrintCallJob {
             };
             if let Progress::Done(()) = job.step(&mut sink, meter)? {
                 self.pending = None;
-                self.phase =
-                    if (self.index as usize) < meter.sequence(self.positionals)?.elements.len() {
-                        CallPrintPhase::Separator
-                    } else {
-                        CallPrintPhase::End
-                    };
+                self.phase = if (self.index as usize)
+                    < meter.sequence(self.arguments.positionals)?.elements.len()
+                {
+                    CallPrintPhase::Separator
+                } else {
+                    CallPrintPhase::End
+                };
             }
             return Ok(Progress::Continue);
         }
@@ -1583,9 +1493,11 @@ impl PrintCallJob {
         match self.phase {
             CallPrintPhase::Collect => unreachable!(),
             CallPrintPhase::Value
-                if (self.index as usize) < meter.sequence(self.positionals)?.elements.len() =>
+                if (self.index as usize)
+                    < meter.sequence(self.arguments.positionals)?.elements.len() =>
             {
-                let value = meter.sequence(self.positionals)?.elements[self.index as usize];
+                let value =
+                    meter.sequence(self.arguments.positionals)?.elements[self.index as usize];
                 self.index += 1;
                 self.pending = Some(PrintJob::render(value, meter, false)?);
                 Ok(Progress::Continue)
@@ -1619,13 +1531,7 @@ impl PrintCallJob {
                 Ok(Progress::Done(self.callback_text))
             }
             CallPrintPhase::Done => {
-                if let Some(handle) = self.created.pop() {
-                    meter.release(handle)?;
-                    return Ok(Progress::Continue);
-                }
-                if !self.positionals_released {
-                    meter.release(self.positionals)?;
-                    self.positionals_released = true;
+                if self.arguments.release_next(meter)? {
                     return Ok(Progress::Continue);
                 }
                 if let Some(capture) = &mut self.capture {
@@ -1642,17 +1548,10 @@ impl PrintCallJob {
 
 impl crate::trace::Trace for PrintCallJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        if !self.positionals_released {
-            self.positionals.trace_handles(visitor);
-        }
+        self.arguments.trace_handles(visitor);
         self.separator.trace_handles(visitor);
         self.ending.trace_handles(visitor);
-        self.expansion.trace_handles(visitor);
-        self.pending_expanded.trace_handles(visitor);
         self.append.trace_handles(visitor);
-        for handle in &self.created {
-            handle.trace_handles(visitor);
-        }
         self.pending.trace_handles(visitor);
         if let Some(handle) = self.text.as_ref().and_then(|text| text.handle) {
             handle.trace_handles(visitor);
