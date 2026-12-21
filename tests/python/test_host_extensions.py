@@ -21,6 +21,23 @@ class HostExecutionTests(unittest.TestCase):
             vm.exec("print(missing)\n")
         self.assertEqual(vm.exec("print(value)\n"), "42\n")
 
+    def test_stdout_remains_cumulative_after_exec_and_waiting_input(self):
+        vm = SericiteEngine().create_root('print("a")\n')
+        self.assertEqual(vm.run(), "a\n")
+        self.assertEqual(vm.exec("print('绢🙂')\n"), "绢🙂\n")
+        self.assertEqual(vm.stdout(), "a\n绢🙂\n")
+        self.assertEqual(vm.snapshot()["stdout"], "a\n绢🙂\n")
+
+        self.assertEqual(
+            vm.exec("print('before')\nvalue = input()\nprint(value)\n"),
+            "before\n",
+        )
+        self.assertEqual(vm.state, "waiting_input")
+        self.assertEqual(vm.stdout(), "a\n绢🙂\nbefore\n")
+        vm.feed_input("ok")
+        self.assertEqual(vm.run(), "a\n绢🙂\nbefore\nok\n")
+        vm.dispose()
+
     def test_exec_replaces_paused_program(self):
         vm = SericiteEngine().create_root("x = 1\nprint('old')\nx = 2\n")
         vm.add_breakpoint(2)
