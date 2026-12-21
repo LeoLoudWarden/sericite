@@ -33,6 +33,7 @@ Rust 核心（`crates/sericite-core/src/`）主要职责：
 | `accounting`、`metered` | Account/AccountRoute、统一 Meter、多维收费、AllocationReceipt 和计量容器 |
 | `heap`、`gc`、`disposal` | 对象图、增量 GC、Home、VM 状态与增量销毁队列 |
 | `native`、`conversion`、`deep` | 原生操作、值转换、深比较、渲染与深拷贝 |
+| `dict`、`key`、`sequence` | 字典访问、封闭键资格、递归哈希、list/tuple 构造及 tuple 键资格标记 |
 | `module`、`import` | 模块环境、加载状态、成功缓存和可续跑导入任务 |
 | `vfs` | 路径、文件与目录操作、工作区变更原子性和排他移交 |
 | `session`、`observation`、`snapshot` | 持久 HostSession、事件和宿主安全快照/SCS1 编码 |
@@ -101,6 +102,8 @@ Python 宿主（`src/sericite/`）主要职责：
   - c. VM 之间的函数授予在同一引擎信任域内按引用传递，不拷贝；定义方环境与所有权规则见不变量 13。
   - d. SCV1 的深度按包裹值的容器数计算，每个用户值最多 64 层容器，最深容器中的标量合法。固定 `args`/`kwargs` 信封不占用户深度，但计入请求共享的 100,000 节点预算；成功返回值独立使用 100,000 节点预算。
   - e. 所有响应 kind 必须先经过同一 MAGIC、截断与尾随数据校验，再进入 continuation。成功值响应从原 continuation 恢复，不重复参数收集或入口收费。
+  - f. 字典键使用封闭结构论域：`None`、bool、int、str 和元素递归合法的 tuple。float 在任何递归位置都没有键资格。
+  - g. Python 无法区分不同的合法键时，addon 以 `addon_error` 拒绝且不调用回调，SCS1 宿主投影使用 `<host-incompatible dict>` 占位。任何路径都不得静默合并条目。
 13. **授予函数的执行环境。**
   - a. 授予的 Sericite 函数执行在**调用方 VM 的帧栈**上，指令计入调用方及祖先。
   - b. 函数同时保留**定义方环境**：定义方函数的闭包 cell、定义方 Home 的模块变量、已授予函数环境，以及 IO/文件系统/子 VM 创建等内建服务仍解析回定义 Home。
@@ -165,7 +168,7 @@ Python 宿主（`src/sericite/`）主要职责：
 
 ## 4. 脚本接口
 
-脚本可见的内建函数与容器方法以[通用内建](manual/scripting/reference/02-builtins.zh-CN.md)、[值类型方法](manual/scripting/reference/03-types.zh-CN.md)和[文件与目录](manual/scripting/reference/04-files.zh-CN.md)参考为准；VM/VFS 句柄方法与 VM 状态以 [VM](manual/scripting/reference/06-vm.zh-CN.md) 和 [VFS](manual/scripting/reference/07-vfs.zh-CN.md) 参考为准。引擎侧对这份接口只承担两条内部职责：这些名字的编译器/原生分发白名单有唯一来源（不变量 11）；容器与字符串方法走封闭的原生分发，不暴露任意宿主属性。
+脚本可见的内建函数与容器方法以[通用内建](manual/scripting/reference/02-builtins.zh-CN.md)、[值类型接口](manual/scripting/reference/03-types.zh-CN.md)和[文件与目录](manual/scripting/reference/04-files.zh-CN.md)参考为准；VM/VFS 句柄方法与 VM 状态以 [VM](manual/scripting/reference/06-vm.zh-CN.md) 和 [VFS](manual/scripting/reference/07-vfs.zh-CN.md) 参考为准。引擎侧对这份接口只承担两条内部职责：这些名字的编译器/原生分发白名单有唯一来源（不变量 11）；容器与字符串方法走封闭的原生分发，不暴露任意宿主属性。
 
 错误 kind 与固定的编译期过滤组由 Rust 错误注册表集中定义。编译器接受具体可捕获 kind 与固定组名，把组展开为 handler 表中的实际 kind，并拒绝未知过滤名字与始终不可捕获的 kind；组名不会成为运行期错误 kind。`compile_resource_exhausted` 表示局部编译会话耗尽；`resource_exhausted` 的运行时可捕获性由来源 VM 决定（不变量 10），`file_limit_error` 则是与执行账户耗尽无关的普通可捕获错误。完整 kind 清单与固定组成员见[脚本错误与异常参考](manual/scripting/reference/05-errors.zh-CN.md)。
 

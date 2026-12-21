@@ -1,8 +1,10 @@
-# 值类型方法
+# 值类型接口
 
-本文列出 `list`、`tuple`、`dict` 和 `str` 的全部公开方法。方法集合是封闭的，未列出的属性报 `attribute_error`。索引、切片、迭代和运算见[语言与模块](01-language.zh-CN.md)。
+本文列出 `list`、`tuple`、`dict` 和 `str` 的构造器、关联内建与全部公开值方法。值方法集合是封闭的，未列出的属性报 `attribute_error`。索引、切片、迭代和运算见[语言与模块](01-language.zh-CN.md)。
 
-这些方法按位置传参。签名中的 `None` 表示可以省略该位置，也可以显式传 `None`。方法可以作为绑定方法值传递，调用时仍操作原对象。
+值方法按位置传参。签名中的 `None` 表示可以省略该位置，也可以显式传 `None`。
+
+值方法可以作为绑定方法值传递，调用时仍操作原对象。
 
 ## `list`
 
@@ -54,6 +56,52 @@ tuple(value) -> tuple
 ```
 
 元组不可写入。输入和顺序规则同 `list`。
+
+### `tuple.from_float`
+
+```text
+tuple.from_float(value) -> tuple
+```
+
+接受位置参数或 `value=` 关键字，也支持 `*`/`**` 实参展开。
+
+需要按浮点的二进制表示作键时，可以使用这个内建。它把 float 转换成三个整数组成的 tuple，结果可直接作为字典键。
+
+返回结构为：
+
+```text
+(sign, exponent, fraction)
+```
+
+| 位置 | 含义 | 值域 |
+|---|---|---|
+| `sign` | 符号位 | `0` 或 `1` |
+| `exponent` | 原始 11 位指数字段（含偏置） | `0..2047` |
+| `fraction` | 原始 52 位尾数字段，不含隐含位 | `0..4503599627370495` |
+
+无穷的 `exponent` 为 2047、`fraction` 为 0。NaN 的 `exponent` 为 2047、`fraction` 非 0。
+
+分解保留调用时输入的 NaN 符号和 payload，不对输入再次规范化。文本构造和数值运算（包括一元 `-`）产生的 NaN 会统一为规范形式 `(0, 2047, 2251799813685248)`；`float(n)` 在 `n` 已是 float 时保留输入位模式。
+
+这个转换不修改普通浮点的 `==` 规则。例如 `0.0 == -0.0`，但二者的分解结果不同。
+
+参数必须严格为 float。其他类型或参数数量错误报 `type_error`。
+
+```sericite
+print(tuple.from_float(0.0))
+print(tuple.from_float(-0.0))
+print(tuple.from_float(1.0))
+print(tuple.from_float(float("inf")))
+print(tuple.from_float(float("nan")))
+```
+
+```text
+(0, 0, 0)
+(1, 0, 0)
+(0, 1023, 0)
+(0, 2047, 0)
+(0, 2047, 2251799813685248)
+```
 
 ### `tuple.count`
 

@@ -41,7 +41,9 @@ Python 回调可以接收位置参数、关键字参数以及脚本展开的可�
 | 容器 | `list`、`dict`、`tuple` |
 
 - list/tuple 类型在两个方向都保留。
-- dict 的键和值都受边界约束；双向键都只能是 `str`、`int`、非 NaN 的 `float`、`bool` 或 `None`。
+- dict 键遵循脚本规则：float 及含 float 的 tuple 不能作为键。
+- Sericite 把 `True` 和 `1` 视为不同键，Python 会把它们合并；`(True,)` 和 `(1,)` 同理。
+- addon 边界遇到这类无法无损转换的字典时，以 `addon_error` 拒绝且不调用回调，不会静默覆盖条目。
 - 嵌套容器逐项复制，脚本和宿主不共享可变容器。
 - record/schema、模块、VM/VFS 句柄、函数及其他对象不能越过宿主边界。
 - 需要把 record 交给宿主时，先在脚本内用 `unwrap()` 转成 dict。

@@ -22,7 +22,7 @@
 |---|---|
 | [语言与模块](reference/01-language.zh-CN.md) | 值、运算、赋值、控制流、函数、record/schema、f-string、模块、`__addon__` |
 | [通用内建](reference/02-builtins.zh-CN.md) | `input`、`print`、转换、渲染、`range`、`wrap`、`unwrap` |
-| [值类型方法](reference/03-types.zh-CN.md) | `list`、`tuple`、`dict`、`str` 的全部公开方法 |
+| [值类型接口](reference/03-types.zh-CN.md) | `list`、`tuple`、`dict`、`str` 的构造器、关联内建与全部公开值方法 |
 | [文件与目录](reference/04-files.zh-CN.md) | 路径和目录共同规则、11 个文件与目录接口 |
 | [错误与异常](reference/05-errors.zh-CN.md) | 捕获和抛出、异常 record、全部错误 kind、固定过滤器组 |
 | [VM](reference/06-vm.zh-CN.md) | VM 构造、状态、驱动、调试、快照、配额和 addon 授予 |

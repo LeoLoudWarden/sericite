@@ -41,7 +41,9 @@ Arguments and return values are deep-copied in both directions. Only the followi
 | Containers | `list`, `dict`, `tuple` |
 
 - list/tuple types are preserved in both directions.
-- dict keys and values are both subject to the boundary; keys in either direction can only be `str`, `int`, non-NaN `float`, `bool`, or `None`.
+- dict keys follow the script rules: floats and tuples containing floats cannot be keys.
+- Sericite treats `True` and `1` as distinct keys, while Python merges them; the same applies to `(True,)` and `(1,)`.
+- When the addon boundary encounters a dict that cannot be converted without losing this distinction, it raises `addon_error` without invoking the callback. Entries are never silently overwritten.
 - Nested containers are copied item by item; the script and the host do not share mutable containers.
 - records/schemas, modules, VM/VFS handles, functions, and other objects cannot cross the host boundary.
 - To hand a record to the host, first `unwrap()` it to a dict inside the script.

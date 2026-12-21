@@ -33,6 +33,7 @@ Rust core (`crates/sericite-core/src/`) responsibilities:
 | `accounting`, `metered` | Account/AccountRoute, unified Meter, multi-dimensional charging, AllocationReceipt, and metered containers |
 | `heap`, `gc`, `disposal` | Object graph, incremental GC, Home, VM state, and incremental disposal queue |
 | `native`, `conversion`, `deep` | Native operations, value conversion, deep comparison, rendering, and deep copying |
+| `dict`, `key`, `sequence` | Dict access, the closed key domain, recursive hashing, list/tuple construction, and tuple key-eligibility metadata |
 | `module`, `import` | Module environments, loading state, success cache, and resumable import jobs |
 | `vfs` | Paths, file and directory operations, workspace mutation atomicity, and exclusive transfer |
 | `session`, `observation`, `snapshot` | Persistent HostSession, events, and host-safe snapshot/SCS1 encoding |
@@ -101,6 +102,8 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - c. Sericite functions granted across VMs pass by reference within the same engine trust domain without copying; defining-side environment and ownership follow invariant 13.
   - d. SCV1 depth counts the containers enclosing a value. Each user value may contain at most 64 container levels, and scalar leaves in the deepest container are valid. Fixed `args`/`kwargs` envelopes do not consume user depth but count toward the request's shared 100,000-node budget; a successful return value has an independent 100,000-node budget.
   - e. Every response kind must pass the same MAGIC, truncation, and trailing-data validation before reaching its continuation. A successful value response resumes that continuation without repeating argument collection or entry charges.
+  - f. Dict keys use a closed structural domain: `None`, bool, int, str, and tuples whose elements recursively satisfy the same rule. Floats have no key eligibility at any recursive position.
+  - g. When Python cannot distinguish valid distinct keys, addon data exchange raises `addon_error` without invoking the callback, while the SCS1 host projection uses `<host-incompatible dict>`. Entries must never be merged silently.
 13. **Granted-function execution environment.**
   - a. A granted Sericite function executes on the **caller VM's frame stack**, and its instructions are charged to the caller and its ancestors.
   - b. The function also retains the **definer's environment**: closure cells, module variables in the defining Home, previously granted function environments, and built-in services such as IO/file system/child VM creation still resolve to the defining Home.
@@ -165,7 +168,7 @@ This section organizes invariants by implementation subsystem. Numbers provide s
 
 ## 4. Script interface
 
-Script-visible built-ins and container methods are defined by the [built-ins](manual/scripting/reference/02-builtins.md), [value methods](manual/scripting/reference/03-types.md), and [files and directories](manual/scripting/reference/04-files.md) references; VM/VFS handle methods and VM state are defined by the [VM](manual/scripting/reference/06-vm.md) and [VFS](manual/scripting/reference/07-vfs.md) references. The engine has only two internal responsibilities for this interface: the compiler/native dispatch whitelist for these names has one source (invariant 11); container and string methods use closed native dispatch and expose no arbitrary host attributes.
+Script-visible built-ins and container methods are defined by the [built-ins](manual/scripting/reference/02-builtins.md), [value type interfaces](manual/scripting/reference/03-types.md), and [files and directories](manual/scripting/reference/04-files.md) references; VM/VFS handle methods and VM state are defined by the [VM](manual/scripting/reference/06-vm.md) and [VFS](manual/scripting/reference/07-vfs.md) references. The engine has only two internal responsibilities for this interface: the compiler/native dispatch whitelist for these names has one source (invariant 11); container and string methods use closed native dispatch and expose no arbitrary host attributes.
 
 Error kinds and fixed compile-time filter groups are defined centrally by the Rust error registry. The compiler accepts concrete catchable kinds and fixed group names, expands groups to actual kinds in the handler table, and rejects unknown filter names and always-uncatchable kinds; group names never become runtime error kinds. `compile_resource_exhausted` reports local compilation-session exhaustion; runtime catchability of `resource_exhausted` depends on the source VM (invariant 10), while `file_limit_error` is an ordinary catchable error unrelated to execution-account exhaustion. For the complete kind list and fixed groups see the [script errors and exceptions reference](manual/scripting/reference/05-errors.md).
 

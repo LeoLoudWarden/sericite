@@ -1,6 +1,6 @@
 # Language and modules
 
-This document defines the language surface of Sericite scripts, for checking syntax and runtime semantics. For detailed function and method signatures, see [general built-ins](02-builtins.md), [value type methods](03-types.md), and the pages for each object.
+This document defines the language surface of Sericite scripts, for checking syntax and runtime semantics. For detailed function and method signatures, see [general built-ins](02-builtins.md), [value type interfaces](03-types.md), and the pages for each object.
 
 Sericite borrows part of Python's syntax but is not Python; language behavior not listed in this document cannot therefore be assumed to be available.
 
@@ -24,7 +24,9 @@ Sericite borrows part of Python's syntax but is not Python; language behavior no
 
 A one-element tuple must write a trailing comma: `(1,)`. `(1)` is just a parenthesized integer. Tuple parentheses can be omitted in destructuring and in expressions such as `pair = 1, 2`.
 
-Dict keys may only be `str`, non-NaN `float`, `int`, `bool`, and `None`. Using NaN as a key raises `type_error`. Lists, tuples, dicts, records, schemas, functions, and handles cannot be dict keys. Dicts preserve insertion order.
+Floats cannot be used directly as dict keys, and the same applies to tuples containing floats. To key by a float's binary representation, use [`tuple.from_float`](03-types.md#tuplefrom_float) to convert it into a hashable tuple of integers.
+
+Dicts preserve insertion order.
 
 Strings contain valid Unicode scalar values; there is no separate byte type. Lone surrogates and values above `U+10FFFF` raise `syntax_error` during compilation. `max_text_codepoints` limits the scalar count of one string; file content and output quotas use UTF-8 byte counts, see [VM limits](06-vm.md#limits).
 
@@ -45,7 +47,7 @@ make_dir delete_dir rename_dir copy_dir list_dir path_exists
 any bool list dict tuple wrap unwrap
 ```
 
-`int`, `float`, `str`, `bool`, `list`, `dict`, and `tuple` can be called directly and can also serve as contract names. `any` can only appear as a contract name in annotation positions. Callable built-ins cannot be saved as ordinary variables and then called indirectly.
+`int`, `float`, `str`, `bool`, `list`, `dict`, and `tuple` can be called directly and can also serve as contract names. `any` can only appear as a contract name in annotation positions. Callable built-ins cannot be saved as ordinary variables and then called indirectly. The associated built-in `tuple.from_float(...)` must also be called directly.
 
 ## Operations and evaluation
 
@@ -97,13 +99,19 @@ print(nan == nan)
 items = [nan]
 print(items == items)
 print([nan] == [nan])
+print(items.count(nan))
+print(nan in items)
 ```
 
 ```text
 False
 True
 False
+0
+False
 ```
+
+Element lookup does not use the identity fast path for the whole container; `count` and membership still compare each element structurally.
 
 ### Truthiness and short-circuiting
 
