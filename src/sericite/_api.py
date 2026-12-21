@@ -65,6 +65,7 @@ class VFSHandle:
             raise SericiteError("VFS handle has been consumed")
         if self._host._driving:
             raise SericiteError("host session is already running")
+        self._host._raise_if_poisoned()
 
     def _update(self, result: Result) -> Result:
         if result.status != 0:
@@ -129,6 +130,8 @@ class VFSHandle:
         if self._host._driving:
             raise SericiteError("host session is already running")
         self._disposed = True
+        if self._host._poisoned:
+            return
         self._update(self._host.dispose_vfs(self._raw))
 
     def __enter__(self) -> Self:
@@ -189,6 +192,7 @@ class VMHandle:
             raise SericiteError("VM has been disposed")
         if self._host._driving:
             raise SericiteError("VM is already running")
+        self._host._raise_if_poisoned()
 
     def _update(self, result: Result) -> Result:
         self._result = result
@@ -308,6 +312,8 @@ class VMHandle:
     def _close_now(self) -> None:
         self._host._close_pending = False
         self._addons.clear()
+        if self._host._poisoned:
+            return
         result = self._host.close_session()
         self._engine._dispatch_result(result)
         if result.status != 0:
@@ -491,6 +497,11 @@ class VMHandle:
     def dispose(self) -> None:
         self._engine._begin_operation()
         if self._disposed:
+            return
+        if self._host._poisoned:
+            self._disposed = True
+            self._host._close_pending = False
+            self._addons.clear()
             return
         if self._host._driving:
             self._disposed = True

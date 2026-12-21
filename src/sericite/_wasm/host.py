@@ -122,6 +122,7 @@ class WasmHost:
         if module is None:
             module = WasmModule.shared()
         self._poisoned = False
+        self._poison_error: SericiteError | None = None
         self._driving = False
         self._close_pending = False
         self.store = Store(module.engine)
@@ -135,9 +136,21 @@ class WasmHost:
             )
         self.memory = self.exports["memory"]
 
+    def _poison(self, message: str) -> None:
+        if not self._poisoned:
+            self._poisoned = True
+            self._poison_error = SericiteError(message, kind="internal_error")
+
+    def _raise_if_poisoned(self) -> None:
+        if not self._poisoned:
+            return
+        error = self._poison_error or SericiteError(
+            "WASM host is poisoned", kind="internal_error"
+        )
+        raise SericiteError(error.message, kind=error.kind) from None
+
     def _call(self, name: str, *args: Any) -> Any:
-        if self._poisoned:
-            raise SericiteError("WASM host is poisoned", kind="internal_error")
+        self._raise_if_poisoned()
         try:
             transactional = (
                 name.startswith("sericite_")
@@ -158,8 +171,8 @@ class WasmHost:
             status = self._exports[name](self.store, *args)
             return self._exports["sericite_response_finish"](self.store, status)
         except (Trap, WasmtimeError):
-            self._poisoned = True
-            raise SericiteError("WASM engine trapped", kind="internal_error") from None
+            self._poison("WASM engine trapped")
+            self._raise_if_poisoned()
 
     def decode_response(
         self, data: bytes, decoder: Callable[[bytes], T], message: str
@@ -167,8 +180,8 @@ class WasmHost:
         try:
             return decoder(data)
         except (ValueError, TypeError, KeyError, IndexError, OverflowError):
-            self._poisoned = True
-            raise SericiteError(message, kind="internal_error") from None
+            self._poison(message)
+            self._raise_if_poisoned()
 
     def _write_input(
         self,

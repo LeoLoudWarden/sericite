@@ -357,6 +357,16 @@ fn fail(error: Error) -> u32 {
     error_status(error.kind)
 }
 
+fn fail_response(error: Error) -> u32 {
+    let status = fail(error);
+    unsafe {
+        std::ptr::addr_of_mut!(LAST_FAILED).write(1);
+        std::ptr::addr_of_mut!(LAST_FAILURE_KIND).write(status);
+        std::ptr::addr_of_mut!(RESPONSE_VIEW_VALID).write(true);
+    }
+    status
+}
+
 fn record_handle(handle: Handle) {
     unsafe {
         std::ptr::addr_of_mut!(LAST_HANDLE).write(Some(handle));
@@ -1000,8 +1010,7 @@ pub extern "C" fn sericite_response_finish(status: u32) -> u32 {
     let result = session.view().and_then(|view| record_session(&view));
     match result {
         Ok(()) => status,
-        Err(_) if status != 0 && status != 26 => status,
-        Err(error) => fail(error),
+        Err(_) => fail_response(Error::internal("failed to record host session view")),
     }
 }
 
@@ -1366,6 +1375,14 @@ pub extern "C" fn sericite_session_request_dispose() -> u32 {
 }
 
 fn close_host_session(collect: bool) -> u32 {
+    if unsafe { &*std::ptr::addr_of!(HOST_SESSION) }.is_none() {
+        unsafe { std::ptr::addr_of_mut!(EVENTS_LEN).write(0) };
+        return 0;
+    }
+    let previous = match with_session(|session| session.view()) {
+        Ok(view) => view,
+        Err(error) => return fail(error),
+    };
     let session = unsafe { (&mut *std::ptr::addr_of_mut!(HOST_SESSION)).take() };
     let mut session = match session {
         Some(session) => session,
@@ -1373,10 +1390,6 @@ fn close_host_session(collect: bool) -> u32 {
             unsafe { std::ptr::addr_of_mut!(EVENTS_LEN).write(0) };
             return 0;
         }
-    };
-    let previous = match session.view() {
-        Ok(view) => view,
-        Err(error) => return fail(error),
     };
     let result = if collect {
         session.collect()
