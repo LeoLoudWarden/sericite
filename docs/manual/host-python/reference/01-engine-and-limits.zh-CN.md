@@ -18,8 +18,6 @@ SericiteEngine(
 
 一个引擎只创建一个 root VM；root 销毁或被回收后，不能在同一个引擎上再创建第二个 root。需要另一段独立 root 时创建另一个引擎。首次创建因参数、语法或资源错误失败时，可以在同一个引擎上修正后重试。
 
-引擎核心以 Rust 编写并编译为 WASM，由 Python 宿主通过 `wasmtime` 加载。宿主不使用 Python `exec()` 或 `eval()` 执行 Sericite 源码。编译和执行的内部结构不属于宿主 API。
-
 ## SericiteEngine.create_root
 
 ```python
@@ -93,7 +91,7 @@ addon 的完整校验、数据和异常契约见[addon 参考](04-addons.zh-CN.m
 
 参数形状错误通常以 `SericiteError(kind="type_error")` 报告；未知 Python 关键字参数和配置 dataclass 的非法字段值由 Python 抛出 `TypeError`。
 
-参数校验、入口读取和编译全部成功后才提交 VM 创建及观察事件。失败创建不产生 `vm.created`，也不应留下可用的新 root 句柄。源码或入口编译错误使用 `syntax_error` 或 `compile_resource_exhausted`，文件读取使用相应文件错误。
+只有参数校验、入口读取和编译全部成功后，才会创建 VM 并发送 `vm.created` 事件；失败时不会得到新的 root 句柄。源码或入口编译错误使用 `syntax_error` 或 `compile_resource_exhausted`，文件读取使用相应文件错误。
 
 ## SericiteEngine.create_vfs
 
@@ -184,7 +182,7 @@ CompileLimits(
 )
 ```
 
-每次编译都使用独立的局部编译会话。root 编译工作量不消耗未来 root 的 `max_work`；脚本运行期的 VM 创建、`exec()` 和 import 触发的编译也会消耗运行工作量。局部编译耗尽使用 `compile_resource_exhausted`，与运行账户耗尽的 `resource_exhausted` 区分。
+每次编译都有独立配额。root 的编译工作量不会消耗它之后运行时的 `max_work`；脚本运行期间由 VM 创建、`exec()` 或 import 触发的编译也会消耗运行工作量。编译配额耗尽使用 `compile_resource_exhausted`，与运行配额耗尽的 `resource_exhausted` 不同。
 
 | 字段 | 默认值 | 限制对象 |
 |---|---:|---|

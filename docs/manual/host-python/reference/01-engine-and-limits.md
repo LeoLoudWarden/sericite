@@ -18,8 +18,6 @@ Create a Python host engine. An engine executes the root VM created through it, 
 
 An engine creates only one root VM; after the root is disposed or collected, the same engine cannot create a second root. Create another engine when you need another independent root. If the first creation fails because of arguments, syntax, or resource errors, you can fix the input and retry on the same engine.
 
-The engine core is written in Rust and compiled to WASM, loaded by the Python host through `wasmtime`. The host never uses Python `exec()` or `eval()` to execute Sericite source. The internal structure of compilation and execution is not part of the host API.
-
 ## SericiteEngine.create_root
 
 ```python
@@ -93,7 +91,7 @@ For the complete validation, data, and exception contract of addons, see the [ad
 
 Wrong parameter shapes are usually reported as `SericiteError(kind="type_error")`; unknown Python keyword arguments and invalid dataclass field values are raised as Python `TypeError`.
 
-The VM creation and observation events are committed only after parameter validation, entry reading, and compilation all succeed. A failed creation produces no `vm.created` and should not leave a usable new root handle. Source or entry compilation errors use `syntax_error` or `compile_resource_exhausted`; file reads use the corresponding file errors.
+The VM is created and the `vm.created` event is sent only after parameter validation, entry reading, and compilation all succeed; a failed creation does not return a new root handle. Source or entry compilation errors use `syntax_error` or `compile_resource_exhausted`; file reads use the corresponding file errors.
 
 ## SericiteEngine.create_vfs
 
@@ -184,7 +182,7 @@ CompileLimits(
 )
 ```
 
-Every compilation uses an independent local compilation session. Root compilation work does not consume the future root's `max_work`; compilation triggered during script execution by VM creation, `exec()`, or imports also consumes runtime work. Exhausting local compilation quotas uses `compile_resource_exhausted`, distinct from the runtime account's `resource_exhausted`.
+Each compilation has independent quotas. Root compilation work does not consume the `max_work` available when that root later runs; compilation triggered during script execution by VM creation, `exec()`, or imports also consumes runtime work. Exhausting a compilation quota raises `compile_resource_exhausted`, distinct from `resource_exhausted` for runtime quotas.
 
 | Field | Default | What it limits |
 |---|---:|---|

@@ -129,6 +129,7 @@ dict(value, **entries) -> dict
 ```
 
 `value` must be one of the following:
+
 - another dict;
 - a list or tuple of two-element lists/tuples. A key-value pair whose length is not 2 raises `value_error`.
 

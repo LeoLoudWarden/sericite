@@ -96,13 +96,13 @@ Script error kinds fall into three categories the host needs to distinguish:
 |---|---|---|
 | Ordinary catchable kind | Catchable by a matching static `except` | The driving method raises `SericiteError` when uncaught |
 | `resource_exhausted` | Exhaustion of the current VM or an ancestor cannot be caught by that VM itself; coming from another terminated VM, it can be caught by a still-live parent | Can and should be caught; inspect the state and stop or dispose the target |
-| `host_error`, `internal_error` | Always uncatchable by the script, including a bare `except` | Can and should be caught; treat as addon governance failure or engine implementation failure |
+| `host_error`, `internal_error` | Always uncatchable by the script, including a bare `except` | Can and should be caught; treat them as addon callback failure or internal engine failure respectively |
 
-`compile_resource_exhausted` reports local compilation-session exhaustion and is an ordinary error a controller can handle, distinct from the runtime account's `resource_exhausted`.
+`compile_resource_exhausted` reports that the current compilation's quota is exhausted and can be handled by the Python code creating or driving the VM. It is distinct from `resource_exhausted` during VM execution.
 
 An uncaught ordinary error usually puts the target into `error`; quota exhaustion puts it into `resource_exhausted`. `host_error` and `internal_error` also appear as error terminal states in the state view, with the specific kind read from the exception or from event/snapshot diagnostics.
 
-A Rust/WASM trap is sanitized to `internal_error` at the Python boundary and poisons the current host. The host must not resume a potentially damaged session or read an old response. Once poisoned, `state` and every operation that needs a trustworthy core scene report the initial `internal_error` instead of presenting a stale snapshot as `ready`. `dispose()` remains safe: it only abandons the handle locally and idempotently, without entering WASM or fabricating disposed events. This failure is isolated from independent engines.
+If the Sericite engine encounters an unrecoverable internal failure, the affected call raises `internal_error`, and the current engine and its VM/VFS handles can no longer be used. Reading `state` or operating on those handles again reports the same error. `dispose()` remains safe to call, including in `finally`, and does not replace the original error. Other `SericiteEngine` instances are unaffected.
 
 A script file built-in whose constraint refuses a change uses the ordinary, catchable `file_limit_error`, unlike the `resource_exhausted` of an exhausted execution quota. The script can retry after shrinking the file world, and the host should not mistake it for the whole VM's execution budget being exhausted. Host handles and VFS handle methods do not perform these three file-limit checks.
 
