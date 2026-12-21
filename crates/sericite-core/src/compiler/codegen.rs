@@ -34,8 +34,10 @@ struct NativeFrame {
     node: ExpressionId,
     function: NativeFunction,
     label: Option<u32>,
+    expanded: bool,
     index: usize,
     evaluated: Vec<u32>,
+    operands: Vec<CallOperand>,
 }
 
 struct FStringFrame {
@@ -338,6 +340,7 @@ impl CodeGenerator<'_, '_, '_> {
             "rename_dir" => Ok(NativeFunction::RenameDir),
             "copy_dir" => Ok(NativeFunction::CopyDir),
             "int" => Ok(NativeFunction::Int),
+            "len" => Ok(NativeFunction::Len),
             "float" => Ok(NativeFunction::Float),
             "bool" => Ok(NativeFunction::Bool),
             "str" => Ok(NativeFunction::Str),
@@ -352,10 +355,44 @@ impl CodeGenerator<'_, '_, '_> {
         }
     }
 
+    fn call_operand(&mut self, argument: &Argument, register: u32) -> Result<CallOperand, Error> {
+        let kind = match &argument.kind {
+            ArgumentKind::Keyword(name) => {
+                let handle = self.parse_string_constant(&format!("\"{name}\""))?;
+                let key = self.scalar(Value::String(handle))?;
+                CallArgumentKind::Keyword {
+                    name: self.call_keyword(name)?,
+                    key,
+                }
+            }
+            ArgumentKind::Positional => CallArgumentKind::Positional,
+            ArgumentKind::ExpandSequence => CallArgumentKind::ExpandSequence,
+            ArgumentKind::ExpandMapping => CallArgumentKind::ExpandMapping,
+        };
+        Ok(CallOperand { register, kind })
+    }
+
     fn finish_native(&mut self, frame: NativeFrame) -> Result<u32, Error> {
         let Expression::NativeCall { arguments, .. } = self.syntax.expression(frame.node) else {
             return Err(Error::internal("native call continuation is invalid"));
         };
+        if frame.expanded {
+            let operands_start = u32::try_from(self.code.call_operands.len())
+                .map_err(|_| Error::internal("call operand index overflow"))?;
+            self.code.call_operands.extend(frame.operands);
+            let operands_len = u32::try_from(arguments.len())
+                .map_err(|_| Error::internal("native argument count overflow"))?;
+            let dst = self.temporary()?;
+            let continuation = self.ordinary_continuation(dst)?;
+            self.emit(Instruction::ExpandedNativeCall {
+                continuation,
+                function: frame.function,
+                operands_start,
+                operands_len,
+                diagnostic_label: frame.label,
+            })?;
+            return Ok(dst);
+        }
         let (arguments_start, arguments_len, arguments_valid) =
             if frame.function == NativeFunction::Dict {
                 let mut source = NATIVE_MISSING_ARGUMENT;
@@ -379,7 +416,9 @@ impl CodeGenerator<'_, '_, '_> {
                                 .push_temporary(&mut keyword_pairs, value_register)?;
                         }
                         ArgumentKind::ExpandSequence | ArgumentKind::ExpandMapping => {
-                            valid = false;
+                            return Err(Error::internal(
+                                "expanded native call reached fixed-slot argument binding",
+                            ));
                         }
                     }
                 }
@@ -429,8 +468,9 @@ impl CodeGenerator<'_, '_, '_> {
                             found
                         }
                         ArgumentKind::ExpandSequence | ArgumentKind::ExpandMapping => {
-                            valid = false;
-                            continue;
+                            return Err(Error::internal(
+                                "expanded native call reached fixed-slot argument binding",
+                            ));
                         }
                     };
                     let Some(slot) = slot else {
@@ -759,7 +799,13 @@ impl CodeGenerator<'_, '_, '_> {
                     }
                     Expression::NativeCall { name, arguments } => {
                         let function = Self::native_function(name)?;
-                        let label = if function == NativeFunction::Wrap {
+                        let expanded = arguments.iter().any(|argument| {
+                            matches!(
+                                &argument.kind,
+                                ArgumentKind::ExpandSequence | ArgumentKind::ExpandMapping
+                            )
+                        });
+                        let label = if function == NativeFunction::Wrap && !expanded {
                             match arguments.first() {
                                 Some(schema) => self.expression_label(schema.value)?,
                                 None => None,
@@ -773,8 +819,10 @@ impl CodeGenerator<'_, '_, '_> {
                                 node: id,
                                 function,
                                 label,
+                                expanded,
                                 index: 0,
                                 evaluated: Vec::new(),
+                                operands: Vec::new(),
                             }),
                         )?;
                     }
@@ -861,22 +909,9 @@ impl CodeGenerator<'_, '_, '_> {
                     let argument = arguments
                         .get(frame.index)
                         .ok_or_else(|| Error::internal("call argument is missing"))?;
-                    let kind = match &argument.kind {
-                        ArgumentKind::Keyword(name) => {
-                            let handle = self.parse_string_constant(&format!("\"{name}\""))?;
-                            let key = self.scalar(Value::String(handle))?;
-                            CallArgumentKind::Keyword {
-                                name: self.call_keyword(name)?,
-                                key,
-                            }
-                        }
-                        ArgumentKind::Positional => CallArgumentKind::Positional,
-                        ArgumentKind::ExpandSequence => CallArgumentKind::ExpandSequence,
-                        ArgumentKind::ExpandMapping => CallArgumentKind::ExpandMapping,
-                    };
+                    let operand = self.call_operand(argument, register)?;
                     self.session.allocate_temporary(CALL_OPERAND_BYTES)?;
-                    self.session
-                        .push_temporary(&mut frame.operands, CallOperand { register, kind })?;
+                    self.session.push_temporary(&mut frame.operands, operand)?;
                     frame.index += 1;
                     self.task(&mut tasks, Task::CallArguments(frame))?;
                 }
@@ -897,8 +932,22 @@ impl CodeGenerator<'_, '_, '_> {
                 }
                 Task::NativeArgument(mut frame) => {
                     let value = Self::pop_value(&mut values)?;
-                    self.session.push_temporary(&mut frame.evaluated, value)?;
-                    self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+                    if frame.expanded {
+                        let Expression::NativeCall { arguments, .. } =
+                            self.syntax.expression(frame.node)
+                        else {
+                            return Err(Error::internal("native argument continuation is invalid"));
+                        };
+                        let argument = arguments
+                            .get(frame.index)
+                            .ok_or_else(|| Error::internal("native argument is missing"))?;
+                        let operand = self.call_operand(argument, value)?;
+                        self.session.allocate_temporary(CALL_OPERAND_BYTES)?;
+                        self.session.push_temporary(&mut frame.operands, operand)?;
+                    } else {
+                        self.session.push_temporary(&mut frame.evaluated, value)?;
+                        self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+                    }
                     frame.index += 1;
                     self.task(&mut tasks, Task::NativeArguments(frame))?;
                 }

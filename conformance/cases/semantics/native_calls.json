@@ -1,0 +1,91 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "native_write_file_sequence_expansion",
+      "source": "result = write_file(*['/star.txt', 'sequence'])\nprint(result)\nprint(read_file('/star.txt'))\n",
+      "expected": {"state": "done", "stdout": "None\nsequence\n"}
+    },
+    {
+      "name": "native_write_file_mapping_expansion",
+      "source": "write_file(**{'path': '/mapping.txt', 'text': 'mapping'})\nprint(read_file('/mapping.txt'))\n",
+      "expected": {"state": "done", "stdout": "mapping\n"}
+    },
+    {
+      "name": "native_int_sequence_expansion",
+      "source": "print(int(*['42']))\n",
+      "expected": {"state": "done", "stdout": "42\n"}
+    },
+    {
+      "name": "native_str_mapping_expansion",
+      "source": "print(str(**{'value': 42}))\n",
+      "expected": {"state": "done", "stdout": "42\n"}
+    },
+    {
+      "name": "native_vm_source_and_options_expansion",
+      "source": "source = \"print('expanded vm')\"\noptions = {'buffer_output': True}\nchild = VM(*[source], **options)\nprint(child.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "expanded vm\n"}
+    },
+    {
+      "name": "native_input_empty_expansion_uses_real_session_input",
+      "source": "print(input(*[], **{}))\n",
+      "inputs": ["expanded input"],
+      "expected": {"state": "done", "stdout": "expanded input\n"}
+    },
+    {
+      "name": "native_empty_expansions_preserve_nullable_constructors",
+      "source": "print(int(*[]), float(**{}), bool(*[]))\nprint(str(*[]), list(**{}), tuple(*[]), dict(**{}))\nprint(int(*[], **{}), str(**{}, *[]))\n",
+      "expected": {"state": "done", "stdout": "0 0.0 False\n [] () {}\n0 \n"}
+    },
+    {
+      "name": "native_len_expansion_and_direct_fast_path",
+      "source": "print(len(*[[1, 2]]), len(*['绢🙂']))\nprint(len(*[], *[[1]]), len(*[[1]], **{}))\nprint(len([1, 2]))\n",
+      "expected": {"state": "done", "stdout": "2 2\n1 1\n2\n"}
+    },
+    {
+      "name": "native_range_expansion_binding_rules",
+      "source": "print(range(*[4]))\nprint(range(*[4], **{}))\nprint(range(*[2], stop=6, **{'step': 2}))\nprint(range(*[2, 6], **{'step': 2}))\nprint(range(*[1], *[5], 2))\n",
+      "expected": {"state": "done", "stdout": "[0, 1, 2, 3]\n[0, 1, 2, 3]\n[2, 4]\n[2, 4]\n[1, 3]\n"}
+    },
+    {
+      "name": "native_dict_source_and_keyword_expansion_override",
+      "source": "print(dict(*[{'a': 1, 'b': 1}], **{'a': 2}, c=3, **{'d': 4}))\nprint(dict(**{'not-an-identifier': 7}))\n",
+      "expected": {"state": "done", "stdout": "{'a': 2, 'b': 1, 'c': 3, 'd': 4}\n{'not-an-identifier': 7}\n"}
+    },
+    {
+      "name": "native_explicit_and_expanded_duplicate_keyword_is_arity_error",
+      "source": "int(value=1, **{'value': 2})\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}
+    },
+    {
+      "name": "native_positional_and_keyword_duplicate_binding_is_type_error",
+      "source": "int(*[1], value=2)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "native_expanded_unknown_keyword_is_type_error",
+      "source": "int(**{'unknown': 1})\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "native_expanded_missing_range_stop_is_arity_error",
+      "source": "range(*[])\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}
+    },
+    {
+      "name": "native_len_multiple_expanded_values_are_type_error",
+      "source": "len(*[[1]], *[[2]])\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "native_len_mapping_expansion_is_type_error",
+      "source": "len(**{'value': [1, 2]})\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "native_len_keyword_form_remains_syntax_error",
+      "source": "len(value=[1, 2])\n",
+      "expected": {"error_kind": "syntax_error", "stdout": ""}
+    }
+  ]
+}

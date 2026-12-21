@@ -27,6 +27,7 @@ pub(crate) fn native_function_signature(
         NativeFunction::RenameFile | NativeFunction::RenameDir => &["old_path", "new_path"],
         NativeFunction::CopyFile | NativeFunction::CopyDir => &["source_path", "destination_path"],
         NativeFunction::Int
+        | NativeFunction::Len
         | NativeFunction::Float
         | NativeFunction::Bool
         | NativeFunction::Str

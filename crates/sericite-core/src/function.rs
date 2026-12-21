@@ -6,7 +6,7 @@ use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::home::HomeReference;
 use crate::host_value::{HostResponse, ValueDecoder, ValueEncoder, parse_host_response};
-use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit, ContractOperand};
+use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit, ContractOperand, NativeFunction};
 use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::module::CodeIdentity;
@@ -364,12 +364,22 @@ pub(crate) struct PreparedCall {
 }
 
 #[derive(Debug)]
+pub(crate) struct NativeCallCompletion {
+    pub(crate) function: NativeFunction,
+    pub(crate) positionals: Handle,
+    pub(crate) keywords: Handle,
+    pub(crate) diagnostic_label: Option<u32>,
+    pub(crate) created: Vec<Handle>,
+}
+
+#[derive(Debug)]
 pub(crate) enum CallCompletion {
     Frame(PreparedCall),
     Payload {
         payload: ReturnPayload,
         created: Vec<Handle>,
     },
+    Native(NativeCallCompletion),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -392,7 +402,8 @@ pub struct HostCallView {
 
 #[derive(Debug)]
 pub(crate) struct FunctionCallJob {
-    target: Handle,
+    target: Option<Handle>,
+    native_function: Option<NativeFunction>,
     definition: u32,
     schema: Option<Handle>,
     foreign: bool,
@@ -449,6 +460,27 @@ impl FunctionCallJob {
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
+        Self::new_inner(Some(target), None, spec, program, context, meter)
+    }
+
+    pub(crate) fn new_native(
+        function: NativeFunction,
+        spec: FunctionCallSpec,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        Self::new_inner(None, Some(function), spec, program, context, meter)
+    }
+
+    fn new_inner(
+        target: Option<Value>,
+        native_function: Option<NativeFunction>,
+        spec: FunctionCallSpec,
+        program: &CompiledProgram,
+        context: &ProgramContext<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
         let FunctionCallSpec {
             caller_home,
             session_home,
@@ -460,21 +492,22 @@ impl FunctionCallJob {
         } = spec;
         meter.work(1)?;
         let schema = match target {
-            Value::Schema(handle) => Some(handle),
+            Some(Value::Schema(handle)) => Some(handle),
             _ => None,
         };
         let target = match target {
-            Value::Function(handle) | Value::Schema(handle) => handle,
+            Some(Value::Function(handle)) | Some(Value::Schema(handle)) => Some(handle),
+            None if native_function.is_some() => None,
             _ => return Err(Error::type_error("value is not callable")),
         };
-        let (host_callback, native_method) = if schema.is_some() {
+        let (host_callback, native_method) = if schema.is_some() || native_function.is_some() {
             (None, None)
         } else {
-            let function = meter.function(target)?;
+            let function = meter.function(target.unwrap())?;
             (function.host_callback, function.native_method)
         };
-        if schema.is_none() {
-            let function = meter.function(target)?;
+        if schema.is_none() && native_function.is_none() {
+            let function = meter.function(target.unwrap())?;
             let home = function.home_ref.state.borrow();
             if !home.alive {
                 return Err(Error::new(
@@ -483,20 +516,21 @@ impl FunctionCallJob {
                 ));
             }
         }
-        let code_home = if schema.is_some() {
+        let code_home = if schema.is_some() || native_function.is_some() {
             caller_home
         } else {
-            meter.function(target)?.home_ref.handle
+            meter.function(target.unwrap())?.home_ref.handle
         };
-        let foreign = DiagnosticView::new(session_home).hides_definition(code_home);
+        let foreign = native_function.is_none()
+            && DiagnosticView::new(session_home).hides_definition(code_home);
         let diagnostic_label = if foreign { None } else { diagnostic_label };
         let (definition_index, parameter_count, has_kwargs) =
-            if host_callback.is_some() || native_method.is_some() {
+            if host_callback.is_some() || native_method.is_some() || native_function.is_some() {
                 (u32::MAX, 0, false)
             } else if let Some(schema) = schema {
                 (u32::MAX, meter.schema(schema)?.fields.len(), false)
             } else {
-                let home = meter.function(target)?.home;
+                let home = meter.function(target.unwrap())?.home;
                 let program = if home == program.identity() {
                     program
                 } else if let Some(program) = context.get(home) {
@@ -507,7 +541,7 @@ impl FunctionCallJob {
                 if program.identity() != home {
                     return Err(Error::internal("function home program is unavailable"));
                 }
-                let definition_index = meter.function(target)?.definition;
+                let definition_index = meter.function(target.unwrap())?.definition;
                 let definition = program.function_definition(definition_index)?;
                 (
                     definition_index,
@@ -515,7 +549,11 @@ impl FunctionCallJob {
                     definition.kwargs.is_some(),
                 )
             };
-        if schema.is_none() && host_callback.is_none() && native_method.is_none() {
+        if schema.is_none()
+            && host_callback.is_none()
+            && native_method.is_none()
+            && native_function.is_none()
+        {
             meter.check_frames(depth)?;
         }
         let mut created = Vec::new();
@@ -597,6 +635,7 @@ impl FunctionCallJob {
         }
         Ok(Self {
             target,
+            native_function,
             definition: definition_index,
             schema,
             foreign,
@@ -789,7 +828,7 @@ impl FunctionCallJob {
         meter: &mut Meter<'_>,
     ) -> Result<Progress<CallCompletion>, Error> {
         if self.native_call.is_none() {
-            let function = meter.function(self.target)?;
+            let function = meter.function(self.target.unwrap())?;
             let capture = *function
                 .captures
                 .first()
@@ -845,7 +884,7 @@ impl FunctionCallJob {
         if !self.foreign {
             return Ok(definition_name.to_owned());
         }
-        match meter.function(self.target)?.granted_name {
+        match meter.function(self.target.unwrap())?.granted_name {
             Some(name) => string_text(name, meter),
             None => Ok("function".to_owned()),
         }
@@ -909,12 +948,13 @@ impl FunctionCallJob {
             .ok_or_else(|| Error::name("undefined call argument at runtime"))?;
         if let Value::Function(handle) = value
             && self.schema.is_none()
+            && self.native_function.is_none()
         {
             let (home, granted_name) = {
                 let function = meter.function(handle)?;
                 (function.home_ref.handle, function.granted_name)
             };
-            let target_home = meter.function(self.target)?.home_ref.clone();
+            let target_home = meter.function(self.target.unwrap())?.home_ref.clone();
             if home != target_home.handle {
                 let cloned = meter.grant_function_for_home(handle, granted_name, &target_home)?;
                 meter.own_home_function(&target_home, cloned)?;
@@ -979,13 +1019,16 @@ impl FunctionCallJob {
         if self.phase == CallPhase::NativeRequest {
             return self.step_native_request(call_site, context, meter);
         }
-        if self.host_callback.is_some() || self.native_method.is_some() {
+        if self.host_callback.is_some()
+            || self.native_method.is_some()
+            || self.native_function.is_some()
+        {
             return self.step_with_resolved(unit, registers, program, call_site, context, meter);
         }
         let id = if self.schema.is_some() {
             None
         } else {
-            Some(meter.function(self.target)?.home)
+            Some(meter.function(self.target.unwrap())?.home)
         };
         let Some(id) = id else {
             return self.step_with_resolved(unit, registers, program, call_site, context, meter);
@@ -1016,11 +1059,12 @@ impl FunctionCallJob {
         }
         let definition_program = if self.host_callback.is_some()
             || self.native_method.is_some()
+            || self.native_function.is_some()
             || self.schema.is_some()
         {
             program
         } else {
-            let home = meter.function(self.target)?.home;
+            let home = meter.function(self.target.unwrap())?.home;
             if program.identity() != home {
                 return Err(Error::internal("function home program is unavailable"));
             }
@@ -1028,13 +1072,17 @@ impl FunctionCallJob {
         };
         let definition = if self.host_callback.is_some()
             || self.native_method.is_some()
+            || self.native_function.is_some()
             || self.schema.is_some()
         {
             None
         } else {
             Some(definition_program.function_definition(self.definition)?)
         };
-        let parameter_count = if self.host_callback.is_some() || self.native_method.is_some() {
+        let parameter_count = if self.host_callback.is_some()
+            || self.native_method.is_some()
+            || self.native_function.is_some()
+        {
             0
         } else {
             match (definition, self.schema) {
@@ -1062,7 +1110,7 @@ impl FunctionCallJob {
                         )?);
                     }
                     let definition = definition.unwrap();
-                    let contract = meter.function(self.target)?.parameter_contracts
+                    let contract = meter.function(self.target.unwrap())?.parameter_contracts
                         [self.parameter_index]
                         .unwrap();
                     let call_name = self.call_name(&definition.name, meter)?;
@@ -1157,6 +1205,19 @@ impl FunctionCallJob {
             }
             CallPhase::Collect => {
                 if self.argument_index == self.operands_len {
+                    if let Some(function) = self.native_function {
+                        self.phase = CallPhase::Done;
+                        meter.release_scratch(self.bindings_receipt.take().unwrap());
+                        return Ok(Progress::Done(CallCompletion::Native(
+                            NativeCallCompletion {
+                                function,
+                                positionals: self.positionals,
+                                keywords: self.keywords,
+                                diagnostic_label: self.diagnostic_label,
+                                created: std::mem::take(&mut self.created),
+                            },
+                        )));
+                    }
                     self.phase = if self.native_method.is_some() {
                         CallPhase::NativeRequest
                     } else if self.host_callback.is_some() {
@@ -1366,7 +1427,7 @@ impl FunctionCallJob {
                         return Err(Error::arity("missing required argument"));
                     }
                     let default = meter
-                        .function(self.target)?
+                        .function(self.target.unwrap())?
                         .defaults
                         .get(self.default_index - definition.required)
                         .copied()
@@ -1425,18 +1486,18 @@ impl FunctionCallJob {
                     definition.unwrap().code.variables.len() + definition.unwrap().captures.len();
                 self.frame = Some(Frame::allocate(
                     FrameCode::Function {
-                        home: meter.function(self.target)?.home,
+                        home: meter.function(self.target.unwrap())?.home,
                         definition: self.definition,
                     },
                     &definition.unwrap().code,
                     Some(self.continuation),
-                    meter.function(self.target)?.return_contract,
+                    meter.function(self.target.unwrap())?.return_contract,
                     cell_count,
-                    Some(meter.function(self.target)?.home_ref.clone()),
+                    Some(meter.function(self.target.unwrap())?.home_ref.clone()),
                     meter,
                 )?);
                 self.frame.as_mut().unwrap().display_name =
-                    meter.function(self.target)?.granted_name;
+                    meter.function(self.target.unwrap())?.granted_name;
                 self.phase = CallPhase::InitializeFrame;
             }
             CallPhase::InitializeFrame => {
@@ -1456,12 +1517,12 @@ impl FunctionCallJob {
                 self.local_cell_index += 1;
             }
             CallPhase::CopyCaptures => {
-                let captures = meter.function(self.target)?.captures.len();
+                let captures = meter.function(self.target.unwrap())?.captures.len();
                 if self.capture_index == captures {
                     self.phase = CallPhase::CopyParameters;
                     return Ok(Progress::Continue);
                 }
-                let cell = meter.function(self.target)?.captures[self.capture_index];
+                let cell = meter.function(self.target.unwrap())?.captures[self.capture_index];
                 meter.work(1)?;
                 self.frame.as_mut().unwrap().cells.push(cell);
                 self.capture_index += 1;
@@ -1504,7 +1565,7 @@ impl FunctionCallJob {
                     })));
                 }
                 let contract =
-                    meter.function(self.target)?.parameter_contracts[self.parameter_index];
+                    meter.function(self.target.unwrap())?.parameter_contracts[self.parameter_index];
                 let Some(contract) = contract else {
                     self.parameter_index += 1;
                     return Ok(Progress::Continue);
@@ -1522,7 +1583,7 @@ impl FunctionCallJob {
                     let call_id = meter.next_host_call_id();
                     self.host_call_id = Some(call_id);
                     let callback_id = self.host_callback.unwrap();
-                    let name = match meter.function(self.target)?.granted_name {
+                    let name = match meter.function(self.target.unwrap())?.granted_name {
                         Some(name) => string_text(name, meter)?,
                         None => "addon".to_owned(),
                     };
