@@ -16,6 +16,7 @@ pub mod engine;
 pub mod error;
 pub mod exception;
 pub mod float;
+mod float_exponent;
 pub mod float_parse;
 pub mod float_render;
 pub mod format;

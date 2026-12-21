@@ -2,6 +2,7 @@ use crate::accounting::Meter;
 use crate::decimal::{DecimalRenderJob, DecimalText};
 use crate::error::{Error, ResourceKind};
 use crate::float::{from_bits, is_infinite, is_nan, is_negative, is_zero};
+use crate::float_exponent::FloatExponentJob;
 use crate::float_render::{FloatRenderJob, FloatText};
 use crate::format_spec::FormatSpec;
 use crate::heap::Handle;
@@ -43,8 +44,8 @@ impl SourceText {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Source,
+    Exponent,
     Scale,
-    Rounding,
     Digits,
     Build,
     FirstPad,
@@ -61,8 +62,8 @@ pub struct FloatFormatJob {
     spec: FormatSpec,
     sink: TextRenderSink,
     source: Option<SourceJob>,
+    exponent_job: Option<FloatExponentJob>,
     scale_job: Option<ScaledDecimalJob>,
-    rounding: Option<ScaledDecimalJob>,
     digits_job: Option<DecimalRenderJob>,
     source_text: Option<SourceText>,
     text: Option<DecimalText>,
@@ -70,10 +71,7 @@ pub struct FloatFormatJob {
     content: MeteredVec<u8>,
     phase: Phase,
     scale: i64,
-    rounding_scale: i64,
     significant: usize,
-    rounded_to_significant: bool,
-    carry_candidate: bool,
     exponent: i32,
     build_position: usize,
     exponent_position: usize,
@@ -158,8 +156,8 @@ impl FloatFormatJob {
             spec,
             sink,
             source,
+            exponent_job: None,
             scale_job: None,
-            rounding: None,
             digits_job: None,
             source_text: None,
             text: None,
@@ -173,10 +171,7 @@ impl FloatFormatJob {
                 Phase::Scale
             },
             scale: 0,
-            rounding_scale: 0,
             significant: 0,
-            rounded_to_significant: false,
-            carry_candidate: false,
             exponent: 0,
             build_position: 0,
             exponent_position: 0,
@@ -235,16 +230,6 @@ impl FloatFormatJob {
         Ok(())
     }
 
-    fn start_rounding(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        self.phase = Phase::Rounding;
-        self.rounding = Some(ScaledDecimalJob::new(
-            Value::BigInt(self.rounded.unwrap()),
-            self.rounding_scale,
-            meter,
-        )?);
-        Ok(())
-    }
-
     fn decimal_digits(&self) -> usize {
         let text = self.text.as_ref().unwrap();
         let high = text.chunks[text.chunks.len() - 1];
@@ -276,11 +261,6 @@ impl FloatFormatJob {
             divisor *= 10;
         }
         ((text.chunks[chunk] / divisor) % 10) as u8
-    }
-
-    fn is_power_of_ten(&self) -> bool {
-        self.decimal_digit(0) == 1
-            && (1..self.decimal_digits()).all(|position| self.decimal_digit(position) == 0)
     }
 
     fn push(&mut self, byte: u8, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -333,6 +313,17 @@ impl FloatFormatJob {
         0
     }
 
+    fn start_significant_scale(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if matches!(self.spec.presentation, b'e' | b'E') {
+            let precision = self.precision();
+            self.significant = precision as usize + 1;
+        } else {
+            let significant = self.spec.precision.unwrap_or(6).max(1) as i128;
+            self.significant = significant as usize;
+        }
+        self.start_scale(self.significant as i128 - 1 - self.exponent as i128, meter)
+    }
+
     fn source_done(&mut self, text: SourceText, meter: &mut Meter<'_>) -> Result<(), Error> {
         if self.spec.presentation == 0 && self.spec.precision.is_none() {
             self.build_position = usize::from(text.bytes().first() == Some(&b'-'));
@@ -340,8 +331,17 @@ impl FloatFormatJob {
             self.phase = Phase::Build;
             return Ok(());
         }
-        self.exponent = match &text {
-            SourceText::Float(text) => Self::float_exponent(text.as_bytes()),
+        match &text {
+            SourceText::Float(text) => {
+                let bits = self.value.as_float().unwrap();
+                if !is_zero(bits) {
+                    let candidate = Self::float_exponent(text.as_bytes());
+                    self.exponent_job = Some(FloatExponentJob::new(bits, candidate));
+                    self.phase = Phase::Exponent;
+                } else {
+                    self.exponent = 0;
+                }
+            }
             SourceText::Decimal(text) => {
                 let high = text.chunks[text.chunks.len() - 1];
                 let mut digits = 1;
@@ -350,35 +350,14 @@ impl FloatFormatJob {
                     digits += 1;
                     divisor *= 10;
                 }
-                ((text.chunks.len() - 1) * 9 + digits) as i32 - 1
+                self.exponent = ((text.chunks.len() - 1) * 9 + digits) as i32 - 1;
             }
-        };
-        let leading = match &text {
-            SourceText::Float(text) => text
-                .as_bytes()
-                .iter()
-                .find(|byte| byte.is_ascii_digit())
-                .copied()
-                .unwrap_or(b'0'),
-            SourceText::Decimal(text) => {
-                let high = text.chunks[text.chunks.len() - 1];
-                let mut divisor: u32 = 1;
-                while high >= divisor.saturating_mul(10) && divisor < 100_000_000 {
-                    divisor *= 10;
-                }
-                b'0' + (high / divisor) as u8
-            }
-        };
-        self.carry_candidate = leading == b'9';
-        text.dispose(meter);
-        if matches!(self.spec.presentation, b'e' | b'E') {
-            let precision = self.precision();
-            self.significant = precision as usize + 1;
-            return self.start_scale(self.significant as i128 - 1 - self.exponent as i128, meter);
         }
-        let significant = self.spec.precision.unwrap_or(6).max(1) as i128;
-        self.significant = significant as usize;
-        self.start_scale(significant - 1 - self.exponent as i128, meter)
+        text.dispose(meter);
+        if self.exponent_job.is_some() {
+            return Ok(());
+        }
+        self.start_significant_scale(meter)
     }
 
     fn scale_done(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -645,10 +624,10 @@ impl FloatFormatJob {
                 SourceJob::Decimal(job) => job.abort(meter)?,
             }
         }
-        if let Some(job) = self.scale_job.take() {
+        if let Some(job) = self.exponent_job.take() {
             job.abort(meter)?;
         }
-        if let Some(job) = self.rounding.take() {
+        if let Some(job) = self.scale_job.take() {
             job.abort(meter)?;
         }
         if let Some(job) = self.digits_job.take() {
@@ -687,6 +666,17 @@ impl FloatFormatJob {
                 self.start_scale(precision.into(), meter)?;
                 Ok(Progress::Continue)
             }
+            Phase::Exponent => {
+                if let Some(job) = &mut self.exponent_job {
+                    if let Progress::Done(exponent) = job.step(meter)? {
+                        self.exponent_job = None;
+                        self.exponent = exponent;
+                    }
+                    return Ok(Progress::Continue);
+                }
+                self.start_significant_scale(meter)?;
+                Ok(Progress::Continue)
+            }
             Phase::Scale => {
                 if self.scale_job.is_none() {
                     self.start_scale(self.scale.into(), meter)?;
@@ -700,22 +690,6 @@ impl FloatFormatJob {
                 }
                 Ok(Progress::Continue)
             }
-            Phase::Rounding => {
-                if self.rounding.is_none() {
-                    self.start_rounding(meter)?;
-                    return Ok(Progress::Continue);
-                }
-                let job = self.rounding.as_mut().unwrap();
-                if let Progress::Done(handle) = job.step(meter)? {
-                    self.rounding = None;
-                    if let Some(old) = self.rounded.replace(handle) {
-                        meter.release(old)?;
-                    }
-                    self.rounded_to_significant = true;
-                    self.start_digits(meter)?;
-                }
-                Ok(Progress::Continue)
-            }
             Phase::Digits => {
                 if self.digits_job.is_none() {
                     self.start_digits(meter)?;
@@ -726,32 +700,21 @@ impl FloatFormatJob {
                     self.digits_job = None;
                     self.text = Some(text);
                     let digits = self.decimal_digits();
-                    let needs_rounding =
-                        matches!(self.spec.presentation, b'g' | b'G' | b'e' | b'E' | 0)
-                            && digits > self.significant
-                            && !self.rounded_to_significant;
-                    if needs_rounding {
-                        self.text.take().unwrap().dispose(meter);
-                        self.rounding_scale = -(digits as i64 - self.significant as i64);
-                        self.start_rounding(meter)?;
-                    } else {
-                        if matches!(self.spec.presentation, b'g' | b'G' | b'e' | b'E' | 0)
-                            && (digits > self.significant
-                                || (self.carry_candidate && self.is_power_of_ten()))
-                        {
-                            self.exponent += 1;
-                        }
-                        if self.spec.negative_zero
-                            && self.sign == Some(b'-')
-                            && meter.bigint(self.rounded.unwrap())?.is_zero()
-                        {
-                            self.sign = None;
-                        }
-                        if let Some(rounded) = self.rounded.take() {
-                            meter.release(rounded)?;
-                        }
-                        self.phase = Phase::Build;
+                    if matches!(self.spec.presentation, b'g' | b'G' | b'e' | b'E' | 0)
+                        && digits > self.significant
+                    {
+                        self.exponent += 1;
                     }
+                    if self.spec.negative_zero
+                        && self.sign == Some(b'-')
+                        && meter.bigint(self.rounded.unwrap())?.is_zero()
+                    {
+                        self.sign = None;
+                    }
+                    if let Some(rounded) = self.rounded.take() {
+                        meter.release(rounded)?;
+                    }
+                    self.phase = Phase::Build;
                 }
                 Ok(Progress::Continue)
             }
@@ -833,8 +796,8 @@ impl Trace for FloatFormatJob {
             Some(SourceJob::Decimal(job)) => job.trace_handles(visitor),
             None => {}
         }
+        self.exponent_job.trace_handles(visitor);
         self.scale_job.trace_handles(visitor);
-        self.rounding.trace_handles(visitor);
         self.digits_job.trace_handles(visitor);
         self.rounded.trace_handles(visitor);
     }
@@ -891,7 +854,7 @@ mod tests {
     }
 
     #[test]
-    fn denied_float_work_and_heap_growth_resume_without_losing_rounding_state() {
+    fn denied_float_work_and_heap_growth_resume_without_losing_exponent_state() {
         let unlimited = ResourceLimits {
             max_work: None,
             ..ResourceLimits::default()
