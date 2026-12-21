@@ -60,6 +60,25 @@ pub(crate) enum Target {
 }
 
 #[derive(Debug)]
+pub(crate) enum Place {
+    Name(String),
+    Index {
+        target: ExpressionId,
+        index: ExpressionId,
+    },
+    Attribute {
+        target: ExpressionId,
+        name: String,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) enum AssignmentTarget {
+    Pattern(TargetId),
+    Place(Place),
+}
+
+#[derive(Debug)]
 pub(crate) struct Argument {
     pub(crate) value: ExpressionId,
     pub(crate) kind: ArgumentKind,
@@ -182,7 +201,7 @@ pub(crate) enum StatementKind {
         bindings: Vec<(String, String)>,
     },
     Assignment {
-        target: TargetId,
+        target: AssignmentTarget,
         value: ExpressionId,
     },
     ChainAssignment {
@@ -190,23 +209,13 @@ pub(crate) enum StatementKind {
         value: ExpressionId,
     },
     AugmentedAssignment {
-        target: ExpressionId,
+        target: Place,
         operator: AugmentedOperator,
         value: ExpressionId,
     },
     Scope {
         global: bool,
         names: Vec<String>,
-    },
-    IndexAssignment {
-        target: ExpressionId,
-        index: ExpressionId,
-        value: ExpressionId,
-    },
-    AttributeAssignment {
-        target: ExpressionId,
-        name: String,
-        value: ExpressionId,
     },
     AnnotatedAssignment {
         name: String,
@@ -319,6 +328,24 @@ impl Syntax {
 
     fn target_height(&self, id: TargetId) -> u32 {
         self.target_heights[id.0 as usize]
+    }
+
+    fn place_height(&self, place: &Place) -> u32 {
+        match place {
+            Place::Name(_) => 1,
+            Place::Index { target, index } => self
+                .expression_height(*target)
+                .max(self.expression_height(*index))
+                .saturating_add(1),
+            Place::Attribute { target, .. } => self.expression_height(*target).saturating_add(1),
+        }
+    }
+
+    fn assignment_target_height(&self, target: &AssignmentTarget) -> u32 {
+        match target {
+            AssignmentTarget::Pattern(target) => self.target_height(*target),
+            AssignmentTarget::Place(place) => self.place_height(place),
+        }
     }
 
     fn fstring_height(&self, id: FStringPartsId) -> u32 {
@@ -538,7 +565,7 @@ impl Syntax {
             | StatementKind::Raise(None) => height = 1,
             StatementKind::Assignment { target, value } => {
                 include_expression(&mut height, *value);
-                height = height.max(self.target_height(*target));
+                height = height.max(self.assignment_target_height(target));
             }
             StatementKind::ChainAssignment { targets, value } => {
                 include_expression(&mut height, *value);
@@ -547,20 +574,7 @@ impl Syntax {
                 }
             }
             StatementKind::AugmentedAssignment { target, value, .. } => {
-                include_expression(&mut height, *target);
-                include_expression(&mut height, *value);
-            }
-            StatementKind::IndexAssignment {
-                target,
-                index,
-                value,
-            } => {
-                include_expression(&mut height, *target);
-                include_expression(&mut height, *index);
-                include_expression(&mut height, *value);
-            }
-            StatementKind::AttributeAssignment { target, value, .. } => {
-                include_expression(&mut height, *target);
+                height = height.max(self.place_height(target));
                 include_expression(&mut height, *value);
             }
             StatementKind::AnnotatedAssignment { value, .. }

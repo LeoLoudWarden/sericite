@@ -935,17 +935,25 @@ impl CodeGenerator<'_, '_, '_> {
                 ClearTask::Statement(statement) => statement,
             };
             match &self.syntax.statement(statement).kind {
-                StatementKind::Assignment { target, .. } => self.clear_target_labels(target)?,
+                StatementKind::Assignment { target, .. } => match target {
+                    AssignmentTarget::Pattern(target) => self.clear_target_labels(*target)?,
+                    AssignmentTarget::Place(Place::Name(name)) => {
+                        let name = name.clone();
+                        self.set_label(&name, None)?;
+                    }
+                    AssignmentTarget::Place(Place::Index { .. } | Place::Attribute { .. }) => {}
+                },
                 StatementKind::ChainAssignment { targets, .. } => {
                     for target in targets {
                         self.clear_target_labels(target)?;
                     }
                 }
-                StatementKind::AugmentedAssignment { target, .. } => {
-                    if let Expression::Name(name) = self.syntax.expression(*target) {
-                        let name = name.clone();
-                        self.set_label(&name, None)?;
-                    }
+                StatementKind::AugmentedAssignment {
+                    target: Place::Name(name),
+                    ..
+                } => {
+                    let name = name.clone();
+                    self.set_label(&name, None)?;
                 }
                 StatementKind::AnnotatedAssignment { name, .. }
                 | StatementKind::Function { name, .. }
@@ -1363,6 +1371,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         syntax: Syntax::default(),
         embedded: Vec::new(),
         defer_bodies: false,
+        stop_at_in: false,
     };
     let token = parser.token();
     parser.session.note_error_position(token.line, token.start);

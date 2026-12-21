@@ -366,7 +366,7 @@ fn binary_nodes_and_compile_work_have_exact_boundaries() {
     for operator in ["and", "or", "+"] {
         let source = format!("value = 0 {operator} 1\n");
         let (mut kernel, program) = compile(&source);
-        assert_eq!(program.code.instructions.capacity(), 17, "{operator}");
+        assert_eq!(program.code.instructions.capacity(), 21, "{operator}");
         let required = program.compile_work();
         dispose(&mut kernel, program);
 
@@ -402,8 +402,8 @@ fn rhs_syntax_errors_precede_binary_node_resource_accounting() {
     let source = "value = 1 + )\n";
     let work = syntax_work_boundary(source);
     let heap = syntax_heap_boundary(source);
-    assert_eq!(work, 22);
-    assert_eq!(heap, 1137);
+    assert_eq!(work, 23);
+    assert_eq!(heap, 1595);
     assert_eq!(
         compile_error(
             source,

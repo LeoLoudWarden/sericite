@@ -27,6 +27,16 @@
       "expected": {"state": "done", "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n"}
     },
     {
+      "name": "iteration_parenthesized_assignment_targets",
+      "source": "(a, b), c = (1, 2), 3\n(a), b = 1, 2\n((d, e), f) = ((4, 5), 6)\nprint(a, b, c, d, e, f)\nfor (x, y), z in [((7, 8), 9)]:\n    print(x, y, z)\nvalues = [(u, v) for (u), v in [(10, 11)]]\nprint(values)\n",
+      "expected": {"state": "done", "stdout": "1 2 3 4 5 6\n7 8 9\n[(10, 11)]\n"}
+    },
+    {
+      "name": "iteration_chain_assignment_uses_shared_target_lowering",
+      "source": "(a, b), c = (d, e), f = ((1, 2), 3)\nprint(a, b, c, d, e, f)\n",
+      "expected": {"state": "done", "stdout": "1 2 3 1 2 3\n"}
+    },
+    {
       "name": "iteration_singleton_string_and_dict_unpacking",
       "source": "(a,) = [1]\nb, = (2,)\nc, d = '绢🙂'\ne, f = {'x': 1, 'y': 2}\nprint(a)\nprint(b)\nprint(c)\nprint(d)\nprint(e)\nprint(f)\n",
       "expected": {"state": "done", "stdout": "1\n2\n绢\n🙂\nx\ny\n"}

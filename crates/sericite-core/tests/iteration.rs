@@ -79,6 +79,41 @@ fn assignment_and_for_targets_support_nested_fixed_length_unpacking() {
 }
 
 #[test]
+fn parenthesized_targets_share_assignment_loop_and_comprehension_lowering() {
+    let stdout = execute(
+        "(a, b), c = (1, 2), 3\n(a), b = 1, 2\n((d, e), f) = ((4, 5), 6)\ng, (h, i) = 7, (8, 9)\n(j, k) = 10, 11\n(l,) = [12]\nm, = [13]\nprint(a, b, c, d, e, f, g, h, i, j, k, l, m)\nfor (n, o), p in [((14, 15), 16)]:\n    print(n, o, p)\nfor (q), r in [(17, 18)]:\n    print(q, r)\nvalues = [(s, t) for (s), t in [(19, 20)]]\nprint(values)\npair = (a, b), c\n(pair, c)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "1 2 3 4 5 6 7 8 9 10 11 12 13\n14 15 16\n17 18\n[(19, 20)]\n"
+    );
+}
+
+#[test]
+fn assignment_target_lowering_preserves_scope_and_commit_rules() {
+    let stdout = execute(
+        "events = []\ndef mark(value):\n    events.append(value)\n    return value\nitems = [0]\nitems[mark(0)] = mark(1)\nprint(events)\na = 0\nb = 0\nc = 0\ntry:\n    a, (b, c) = [1, [2]]\nexcept value_error:\n    print(a, b, c)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "[0, 1]\n1 2 0\n");
+    for source in ["(items[0], b) = (1, 2)\n", "(point.x, b) = (1, 2)\n"] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::SyntaxError, "{source:?}");
+    }
+}
+
+#[test]
+fn chain_assignment_uses_the_same_pattern_lowering() {
+    let stdout = execute("(a, b), c = (d, e), f = ((1, 2), 3)\nprint(a, b, c, d, e, f)\n").unwrap();
+    assert_eq!(stdout, "1 2 3 1 2 3\n");
+    for source in ["items[0] = a = 1\n", "a = items[0] = 1\n"] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::SyntaxError, "{source:?}");
+    }
+}
+
+#[test]
 fn singleton_and_string_or_dict_unpacking_follow_sequence_rules() {
     let stdout = execute(
         "(a,) = [1]\nb, = (2,)\nc, d = '绢🙂'\ne, f = {'x': 1, 'y': 2}\nprint(a)\nprint(b)\nprint(c)\nprint(d)\nprint(e)\nprint(f)\n",

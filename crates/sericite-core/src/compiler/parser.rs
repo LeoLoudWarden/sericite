@@ -79,6 +79,7 @@ pub(crate) struct Parser<'source, 'tokens, 'session, 'meter> {
     pub(crate) syntax: Syntax,
     pub(crate) embedded: Vec<EmbeddedContext>,
     pub(crate) defer_bodies: bool,
+    pub(crate) stop_at_in: bool,
 }
 
 impl Parser<'_, '_, '_, '_> {
