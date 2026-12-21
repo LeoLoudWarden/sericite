@@ -753,6 +753,7 @@ impl CodeGenerator<'_, '_, '_> {
     pub(super) fn statement(&mut self, statement: StatementId) -> Result<(), Error> {
         let statement = self.syntax.statement(statement);
         self.current_line = statement.line;
+        self.current_statement_line = Some(statement.line);
         self.statement_pending = true;
         match &statement.kind {
             StatementKind::ImportAddon(bindings) => {
@@ -998,6 +999,7 @@ impl CodeGenerator<'_, '_, '_> {
                 ));
             }
         }
+        self.end_statement();
         Ok(())
     }
 }

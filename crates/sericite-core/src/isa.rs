@@ -601,6 +601,7 @@ pub struct CodeUnit {
     pub handlers: Vec<ExceptionHandler>,
     pub error_scope_operands: Vec<u32>,
     pub source_lines: Vec<u32>,
+    pub statement_lines: Vec<Option<u32>>,
     pub statement_starts: Vec<u64>,
     pub live_registers: Vec<u64>,
     pub live_words: u32,
@@ -610,6 +611,10 @@ pub struct CodeUnit {
 }
 
 impl CodeUnit {
+    pub fn statement_line(&self, pc: usize) -> Option<u32> {
+        self.statement_lines.get(pc).copied().flatten()
+    }
+
     pub fn is_statement_start(&self, pc: usize) -> bool {
         self.statement_starts
             .get(pc / 64)

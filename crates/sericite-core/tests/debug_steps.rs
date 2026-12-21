@@ -236,3 +236,87 @@ fn terminal_steps_return_unchanged_snapshots() {
     );
     assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
+
+#[test]
+fn statement_step_does_not_stop_at_trailing_pass_or_stop() {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, "x = 1\npass\n", CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.step_statement_debug_with_context(&program, None, &mut meter)
+        .unwrap();
+    let snapshot = vm.snapshot(&program, &mut meter).unwrap();
+    assert_eq!(snapshot.state, SnapshotState::Done);
+    assert_eq!(snapshot.last_line, Some(1));
+    assert_eq!(snapshot.next_line, None);
+    assert_eq!(
+        vm.instructions_retired(),
+        program.code.instructions.len() as u64
+    );
+    drop(meter);
+    dispose(&mut kernel, vm, program);
+}
+
+#[test]
+fn synthetic_instructions_never_report_pass_lines() {
+    let cases: &[(&str, &[u32], Option<u32>, bool)] = &[
+        ("x = 1\npass\n", &[2], Some(1), false),
+        ("def f():\n    pass\nresult = f()\n", &[2], Some(3), true),
+        (
+            "i = 0\nwhile i < 1:\n    i += 1\n    pass\n",
+            &[4],
+            Some(2),
+            false,
+        ),
+        ("for value in [1]:\n    pass\n", &[2], Some(1), false),
+        (
+            "try:\n    pass\nfinally:\n    pass\nx = 1\n",
+            &[2, 4],
+            Some(5),
+            false,
+        ),
+    ];
+    for (source, pass_lines, expected_last_line, returns_vacuum) in cases {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        loop {
+            vm.step_instruction_debug_with_context(&program, None, &mut meter)
+                .unwrap();
+            let snapshot = vm.snapshot(&program, &mut meter).unwrap();
+            assert!(
+                !pass_lines.contains(&snapshot.last_line.unwrap_or(0)),
+                "{source}"
+            );
+            assert!(
+                !pass_lines.contains(&snapshot.next_line.unwrap_or(0)),
+                "{source}"
+            );
+            if snapshot.state == SnapshotState::Done {
+                assert_eq!(snapshot.last_line, *expected_last_line, "{source}");
+                break;
+            }
+        }
+        if *returns_vacuum {
+            let expected_retired =
+                program.code.instructions.len() + program.functions[0].code.instructions.len();
+            assert_eq!(
+                vm.instructions_retired(),
+                expected_retired as u64,
+                "{source}"
+            );
+            assert!(matches!(vm.register(&program, "result"), Some(Value::None)));
+        }
+        drop(meter);
+        dispose(&mut kernel, vm, program);
+    }
+}

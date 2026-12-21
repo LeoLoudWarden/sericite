@@ -4046,9 +4046,11 @@ impl PrimitiveContext for Meter<'_> {
 
 impl Meter<'_> {
     pub fn vm_debug_target(&self, target: Handle) -> Result<Handle, Error> {
-        self.heap
-            .vm(target)?
-            .debug_target
+        let vm = self.heap.vm(target)?;
+        if vm.state() == VmState::Disposed {
+            return Err(Error::new(ErrorKind::RuntimeError, "VM handle is disposed"));
+        }
+        vm.debug_target
             .ok_or_else(|| Error::internal("VM debug target is missing"))
     }
 
@@ -4071,11 +4073,10 @@ impl Meter<'_> {
     }
 
     pub fn breakpoints(&mut self, target: Handle) -> Result<Vec<DebugPosition>, Error> {
-        let positions = self.debug.positions(target);
-        for _ in &positions {
-            self.work(1)?;
-        }
-        Ok(positions)
+        let debug = std::mem::take(self.debug);
+        let result = debug.positions(target, self);
+        *self.debug = debug;
+        result
     }
 
     pub fn dispose_debug_target(&mut self, target: Handle) {

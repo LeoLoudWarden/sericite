@@ -327,7 +327,6 @@ enum BreakpointEditKind {
 struct BreakpointEditJob {
     target: Handle,
     line: u32,
-    path: Option<Handle>,
     normalize: Option<PathNormalizeJob>,
     kind: BreakpointEditKind,
     output: Option<Value>,
@@ -361,7 +360,6 @@ impl BreakpointEditJob {
         Ok(Self {
             target,
             line,
-            path,
             normalize,
             kind,
             output: None,
@@ -371,11 +369,6 @@ impl BreakpointEditJob {
     fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
         if let Some(normalizer) = &mut self.normalize {
             if let Progress::Done(normalized) = normalizer.step(meter)? {
-                let path = self
-                    .path
-                    .take()
-                    .ok_or_else(|| Error::internal("breakpoint path is missing"))?;
-                meter.release(path)?;
                 let position = DebugPosition::new(self.line, Some(normalized.into_string(meter)));
                 let target = meter.vm_debug_target(self.target)?;
                 match self.kind {
@@ -403,9 +396,6 @@ impl BreakpointEditJob {
         if let Some(normalizer) = self.normalize.take() {
             normalizer.abort(meter);
         }
-        if let Some(path) = self.path.take() {
-            meter.release(path)?;
-        }
         Ok(())
     }
 }
@@ -413,7 +403,6 @@ impl BreakpointEditJob {
 impl Trace for BreakpointEditJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.target.trace_handles(visitor);
-        self.path.trace_handles(visitor);
         self.normalize.trace_handles(visitor);
         self.output.trace_handles(visitor);
     }

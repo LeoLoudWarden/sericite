@@ -83,6 +83,7 @@ struct GeneratorStorage {
     capture_labels: Vec<Option<u32>>,
     in_function: bool,
     current_line: u32,
+    current_statement_line: Option<u32>,
     statement_pending: bool,
     error_scopes: Vec<u32>,
 }
@@ -151,6 +152,7 @@ impl CodeGenerator<'_, '_, '_> {
             capture_labels: std::mem::take(&mut self.capture_labels),
             in_function: std::mem::replace(&mut self.in_function, false),
             current_line: std::mem::replace(&mut self.current_line, 0),
+            current_statement_line: self.current_statement_line.take(),
             statement_pending: std::mem::replace(&mut self.statement_pending, false),
             error_scopes: std::mem::take(&mut self.error_scopes),
         }
@@ -170,13 +172,20 @@ impl CodeGenerator<'_, '_, '_> {
         self.capture_labels = storage.capture_labels;
         self.in_function = storage.in_function;
         self.current_line = storage.current_line;
+        self.current_statement_line = storage.current_statement_line;
         self.statement_pending = storage.statement_pending;
         self.error_scopes = storage.error_scopes;
     }
 
     fn statement_context(&mut self, statement: StatementId) {
         self.current_line = self.syntax.statement(statement).line;
+        self.current_statement_line = Some(self.current_line);
         self.statement_pending = true;
+    }
+
+    pub(super) fn end_statement(&mut self) {
+        self.current_statement_line = None;
+        self.statement_pending = false;
     }
 
     fn copy_labels(
@@ -262,7 +271,7 @@ impl CodeGenerator<'_, '_, '_> {
         self.clear_assigned_labels(&[state.statement])?;
         let drop = self.current_target()?;
         if let Some(iterator) = state.iterator {
-            self.emit(Instruction::IterDrop { iterator })?;
+            self.emit_synthetic(Instruction::IterDrop { iterator })?;
         }
         let end = self.current_target()?;
         for jump in context.break_jumps {
@@ -295,7 +304,7 @@ impl CodeGenerator<'_, '_, '_> {
         state.handler_target = Some(target);
         if let Some(name) = binding {
             let binding = self.exception_binding(name)?;
-            self.emit(Instruction::BindException {
+            self.emit_synthetic(Instruction::BindException {
                 error_slot: state.error_slot,
                 binding,
             })?;
@@ -432,7 +441,7 @@ impl CodeGenerator<'_, '_, '_> {
                     (branches.len(), !else_body.is_empty())
                 };
                 if state.branch + 1 < branch_count || has_else {
-                    let exit = self.emit(Instruction::Jump { target: 0 })?;
+                    let exit = self.emit_synthetic(Instruction::Jump { target: 0 })?;
                     self.session.push_temporary(&mut state.exits, exit)?;
                 }
                 let target = self.current_target()?;
@@ -465,7 +474,7 @@ impl CodeGenerator<'_, '_, '_> {
                     .loops
                     .pop()
                     .ok_or_else(|| Error::internal("loop context is missing"))?;
-                self.emit(Instruction::Jump {
+                self.emit_synthetic(Instruction::Jump {
                     target: state.start,
                 })?;
                 let normal_exit = self.current_target()?;
@@ -492,7 +501,7 @@ impl CodeGenerator<'_, '_, '_> {
                     .loops
                     .pop()
                     .ok_or_else(|| Error::internal("loop context is missing"))?;
-                self.emit(Instruction::Jump {
+                self.emit_synthetic(Instruction::Jump {
                     target: state.start,
                 })?;
                 let normal_exit = self.current_target()?;
@@ -531,12 +540,12 @@ impl CodeGenerator<'_, '_, '_> {
                 let body_end = self.current_target()?;
                 state.body_end = Some(body_end);
                 state.body_exit = Some(if !finally_body.is_empty() && else_body.is_empty() {
-                    self.emit(Instruction::EnterFinally {
+                    self.emit_synthetic(Instruction::EnterFinally {
                         target: 0,
                         error_slot: state.error_slot,
                     })?
                 } else {
-                    self.emit(Instruction::Jump { target: 0 })?
+                    self.emit_synthetic(Instruction::Jump { target: 0 })?
                 });
                 if handlers.is_empty() {
                     self.begin_try_else(driver, state)
@@ -592,12 +601,12 @@ impl CodeGenerator<'_, '_, '_> {
                     _ => return Err(Error::internal("try continuation is invalid")),
                 };
                 let exit = if has_finally {
-                    self.emit(Instruction::EnterFinally {
+                    self.emit_synthetic(Instruction::EnterFinally {
                         target: 0,
                         error_slot: state.error_slot,
                     })?
                 } else {
-                    self.emit(Instruction::Jump { target: 0 })?
+                    self.emit_synthetic(Instruction::Jump { target: 0 })?
                 };
                 self.session
                     .push_temporary(&mut state.handler_exits, exit)?;
@@ -632,7 +641,7 @@ impl CodeGenerator<'_, '_, '_> {
                     _ => return Err(Error::internal("try continuation is invalid")),
                 };
                 if !finally_body.is_empty() {
-                    state.else_exit = Some(self.emit(Instruction::EnterFinally {
+                    state.else_exit = Some(self.emit_synthetic(Instruction::EnterFinally {
                         target: 0,
                         error_slot: state.error_slot,
                     })?);
@@ -641,7 +650,7 @@ impl CodeGenerator<'_, '_, '_> {
             }
             StatementTask::TryFinally(state) => {
                 self.error_scopes.pop();
-                let finish = self.emit(Instruction::FinishFinally { next: 0 })?;
+                let finish = self.emit_synthetic(Instruction::FinishFinally { next: 0 })?;
                 let end = self.current_target()?;
                 self.patch_jump(finish, end)?;
                 let finally_target = state
@@ -1004,6 +1013,7 @@ impl CodeGenerator<'_, '_, '_> {
             capture_labels: Vec::new(),
             in_function: true,
             current_line: 0,
+            current_statement_line: None,
             statement_pending: false,
             error_scopes: Vec::new(),
         });
@@ -1057,7 +1067,7 @@ impl CodeGenerator<'_, '_, '_> {
             else {
                 return Err(Error::internal("function statement is invalid"));
             };
-            self.emit(Instruction::Return { source: None })?;
+            self.emit_synthetic(Instruction::Return { source: None })?;
             let receipt = compute_liveness(&mut self.code, self.session)?;
             self.receipts.push(receipt);
             let parameter_count = parameters.ordinary.len()
@@ -1242,6 +1252,7 @@ impl CodeGenerator<'_, '_, '_> {
                     .last()
                     .is_some_and(|sequence| sequence.index == sequence.statements.len())
                 {
+                    self.end_statement();
                     driver.sequences.pop();
                 }
                 if let Some(task) = driver.tasks.pop() {
@@ -1253,6 +1264,7 @@ impl CodeGenerator<'_, '_, '_> {
                         return Ok(());
                     }
                     driver = self.finish_function(&mut suspended)?;
+                    self.end_statement();
                     continue;
                 }
                 return Err(Error::internal("statement driver is inconsistent"));

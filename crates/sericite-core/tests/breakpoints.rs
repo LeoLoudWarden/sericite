@@ -1,6 +1,12 @@
+use sericite_core::Kernel;
 use sericite_core::accounting::ResourceLimits;
 use sericite_core::compiler::CompileLimits;
+use sericite_core::engine::EngineRoots;
+use sericite_core::error::{ErrorKind, ResourceKind};
+use sericite_core::job::Progress;
 use sericite_core::session::HostSession;
+use sericite_core::value::Value;
+use sericite_core::vm::RegisterVm;
 
 fn run(source: &str) -> String {
     let mut session = HostSession::new(
@@ -146,4 +152,128 @@ fn paused_vm_can_be_terminated_without_running_finally() {
         "child = VM('x = 1\\nx += 1')\nchild.add_breakpoint(2)\nchild.run()\nchild.terminate()\nprint(child.snapshot()['state'])\n",
     );
     assert_eq!(stdout, "terminated\n");
+}
+
+#[test]
+fn script_path_arguments_survive_edits_disposal_and_collection() {
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_work: None,
+        ..ResourceLimits::default()
+    });
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            "child = VM('x = 1')\npath = '/a/../module.sericite'\nchild.add_breakpoint(1, path)\nprint(path)\nchild.remove_breakpoint(1, path)\nprint(path, child.breakpoints())\nchild.dispose()\nprint(path)\n",
+            CompileLimits::default(),
+        )
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    loop {
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        drop(meter);
+        let mut roots = EngineRoots::default();
+        roots.add_session(&program, &vm);
+        kernel.run_collection(&roots).unwrap();
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        vm.stdout().bytes(),
+        b"/a/../module.sericite\n/a/../module.sericite []\n/a/../module.sericite\n"
+    );
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn normalization_abort_does_not_release_the_borrowed_path() {
+    let source =
+        "child = VM('x = 1')\npath = '/a/very/long/borrowed/path'\nchild.add_breakpoint(1, path)\n";
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_work: None,
+        ..ResourceLimits::default()
+    });
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.step_statement_debug_with_context(&program, None, &mut meter)
+        .unwrap();
+    vm.step_statement_debug_with_context(&program, None, &mut meter)
+        .unwrap();
+    let work_before_edit = meter.account_work(root).unwrap();
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    drop(meter);
+
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_work: Some(work_before_edit + 8),
+        ..ResourceLimits::default()
+    });
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    let error = vm.run(&program, &mut meter).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    let path = vm.register(&program, "path").unwrap();
+    let Value::String(path) = path else {
+        panic!("expected path string")
+    };
+    assert_eq!(
+        meter.string(path).unwrap().as_bytes(),
+        b"/a/very/long/borrowed/path"
+    );
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn disposed_targets_reject_breakpoint_add_remove_and_list() {
+    let stdout = run(
+        "child = VM('x = 1')\nchild.dispose()\ntry:\n    child.add_breakpoint(1, '/module.sericite')\nexcept runtime_error:\n    print('add rejected')\ntry:\n    child.remove_breakpoint(1)\nexcept runtime_error:\n    print('remove rejected')\ntry:\n    child.breakpoints()\nexcept runtime_error:\n    print('list rejected')\n",
+    );
+    assert_eq!(stdout, "add rejected\nremove rejected\nlist rejected\n");
+}
+
+#[test]
+fn trailing_pass_never_creates_a_breakpoint_entry() {
+    let cases: &[(&str, &[u32])] = &[
+        ("pass", &[1]),
+        ("def f():\n    pass\nf()", &[2]),
+        ("i = 0\nwhile i < 1:\n    i += 1\n    pass", &[4]),
+        ("for value in [1]:\n    pass", &[2]),
+        ("try:\n    pass\nfinally:\n    pass", &[2, 4]),
+    ];
+    for (body, lines) in cases {
+        let edits = lines
+            .iter()
+            .map(|line| format!("child.add_breakpoint({line})\n"))
+            .collect::<String>();
+        let script =
+            format!("child = VM({body:?})\n{edits}print(child.run(), child.snapshot()['state'])\n");
+        assert_eq!(run(&script), " done\n", "source: {body}");
+    }
+}
+
+#[test]
+fn explicit_return_remains_a_breakpoint_entry() {
+    let stdout = run(
+        "child = VM('def f():\\n    return 7\\nresult = f()')\nchild.add_breakpoint(2)\nprint(child.run(), child.snapshot()['state'])\nprint(child.run(), child.snapshot()['state'], child.snapshot()['locals']['result'])\n",
+    );
+    assert_eq!(stdout, " paused\n done 7\n");
 }
