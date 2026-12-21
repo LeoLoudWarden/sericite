@@ -1,4 +1,5 @@
 use crate::accounting::{AccountRoute, AllocationReceipt, Meter};
+use crate::call_arguments::{ArgumentPack, CollectedArgument};
 use crate::compiler::CompiledProgram;
 use crate::diagnostic::{DiagnosticView, contract_violation, string_text};
 use crate::dict::DictAccessJob;
@@ -6,7 +7,7 @@ use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::home::HomeReference;
 use crate::host_value::{HostResponse, ValueDecoder, ValueEncoder, parse_host_response};
-use crate::isa::{CallArgumentKind, CallContinuation, CodeUnit, ContractOperand, NativeFunction};
+use crate::isa::{CallContinuation, CodeUnit, ContractOperand, NativeFunction};
 use crate::iteration::NextJob;
 use crate::job::Progress;
 use crate::module::CodeIdentity;
@@ -400,33 +401,107 @@ pub struct HostCallView {
     pub payload: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Callable {
+    Script(Handle),
+    Schema(Handle),
+    Native(NativeFunction),
+    HostCallback {
+        target: Handle,
+        callback_id: u64,
+    },
+    NativeMethod {
+        target: Handle,
+        method: crate::isa::NativeMethod,
+    },
+}
+
+impl Callable {
+    fn target(self) -> Option<Handle> {
+        match self {
+            Self::Script(target)
+            | Self::Schema(target)
+            | Self::HostCallback { target, .. }
+            | Self::NativeMethod { target, .. } => Some(target),
+            Self::Native(_) => None,
+        }
+    }
+
+    fn script_target(self) -> Option<Handle> {
+        match self {
+            Self::Script(target) => Some(target),
+            _ => None,
+        }
+    }
+
+    fn schema(self) -> Option<Handle> {
+        match self {
+            Self::Schema(schema) => Some(schema),
+            _ => None,
+        }
+    }
+
+    fn native(self) -> Option<NativeFunction> {
+        match self {
+            Self::Native(function) => Some(function),
+            _ => None,
+        }
+    }
+
+    fn host_callback(self) -> Option<u64> {
+        match self {
+            Self::HostCallback { callback_id, .. } => Some(callback_id),
+            _ => None,
+        }
+    }
+
+    fn native_method(self) -> Option<crate::isa::NativeMethod> {
+        match self {
+            Self::NativeMethod { method, .. } => Some(method),
+            _ => None,
+        }
+    }
+
+    fn has_resolved_definition(self) -> bool {
+        !matches!(self, Self::Script(_))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BindingPlan {
+    positional_consumed: usize,
+    rest_len: usize,
+}
+
+impl BindingPlan {
+    fn new(positional_len: usize, fixed_len: usize) -> Self {
+        let positional_consumed = positional_len.min(fixed_len);
+        Self {
+            positional_consumed,
+            rest_len: positional_len - positional_consumed,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct FunctionCallJob {
-    target: Option<Handle>,
-    native_function: Option<NativeFunction>,
+    callable: Callable,
     definition: u32,
-    schema: Option<Handle>,
     foreign: bool,
     diagnostic_label: Option<u32>,
     record: Option<Handle>,
     contract_check: Option<ContractCheckJob>,
     contract_value: Option<Value>,
     continuation: CallContinuation,
-    operands_start: u32,
-    operands_len: usize,
-    direct_argument: Option<Value>,
+    arguments: ArgumentPack,
     phase: CallPhase,
-    positionals: Handle,
     keywords: Handle,
     varargs: Option<Handle>,
+    binding_plan: Option<BindingPlan>,
     kwargs: Option<Handle>,
     created: Vec<Handle>,
-    argument_index: usize,
-    expansion: Option<NextJob>,
-    pending_expanded: Option<Value>,
-    mapping_index: usize,
     append: Option<ListAppendJob>,
-    append_expanded: bool,
+    commit_argument: bool,
     write: Option<DictAccessJob>,
     reject_duplicate_write: bool,
     bindings: Vec<Option<Value>>,
@@ -441,8 +516,6 @@ pub(crate) struct FunctionCallJob {
     local_cell_index: usize,
     capture_index: usize,
     parameter_index: usize,
-    host_callback: Option<u64>,
-    native_method: Option<crate::isa::NativeMethod>,
     native_call: Option<Box<crate::native::NativeCallJob>>,
     host_call_id: Option<u64>,
     host_encoder: Option<ValueEncoder>,
@@ -491,24 +564,30 @@ impl FunctionCallJob {
             depth,
         } = spec;
         meter.work(1)?;
-        let schema = match target {
-            Some(Value::Schema(handle)) => Some(handle),
-            _ => None,
-        };
-        let target = match target {
-            Some(Value::Function(handle)) | Some(Value::Schema(handle)) => Some(handle),
-            None if native_function.is_some() => None,
+        let callable = match (target, native_function) {
+            (Some(Value::Function(target)), None) => {
+                let function = meter.function(target)?;
+                match (function.host_callback, function.native_method) {
+                    (Some(callback_id), None) => Callable::HostCallback {
+                        target,
+                        callback_id,
+                    },
+                    (None, Some(method)) => Callable::NativeMethod { target, method },
+                    (None, None) => Callable::Script(target),
+                    (Some(_), Some(_)) => {
+                        return Err(Error::internal("function has multiple callable roles"));
+                    }
+                }
+            }
+            (Some(Value::Schema(schema)), None) => Callable::Schema(schema),
+            (None, Some(function)) => Callable::Native(function),
             _ => return Err(Error::type_error("value is not callable")),
         };
-        let (host_callback, native_method) = if schema.is_some() || native_function.is_some() {
-            (None, None)
-        } else {
-            let function = meter.function(target.unwrap())?;
-            (function.host_callback, function.native_method)
-        };
-        if schema.is_none() && native_function.is_none() {
-            let function = meter.function(target.unwrap())?;
-            let home = function.home_ref.state.borrow();
+        if !matches!(callable, Callable::Schema(_) | Callable::Native(_)) {
+            let target = callable
+                .target()
+                .ok_or_else(|| Error::internal("callable target is missing"))?;
+            let home = meter.function(target)?.home_ref.state.borrow();
             if !home.alive {
                 return Err(Error::new(
                     crate::error::ErrorKind::RuntimeError,
@@ -516,21 +595,24 @@ impl FunctionCallJob {
                 ));
             }
         }
-        let code_home = if schema.is_some() || native_function.is_some() {
+        let code_home = if matches!(callable, Callable::Schema(_) | Callable::Native(_)) {
             caller_home
         } else {
-            meter.function(target.unwrap())?.home_ref.handle
+            let target = callable
+                .target()
+                .ok_or_else(|| Error::internal("callable target is missing"))?;
+            meter.function(target)?.home_ref.handle
         };
-        let foreign = native_function.is_none()
+        let foreign = !matches!(callable, Callable::Native(_))
             && DiagnosticView::new(session_home).hides_definition(code_home);
         let diagnostic_label = if foreign { None } else { diagnostic_label };
-        let (definition_index, parameter_count, has_kwargs) =
-            if host_callback.is_some() || native_method.is_some() || native_function.is_some() {
+        let (definition_index, parameter_count, has_kwargs) = match callable {
+            Callable::HostCallback { .. } | Callable::NativeMethod { .. } | Callable::Native(_) => {
                 (u32::MAX, 0, false)
-            } else if let Some(schema) = schema {
-                (u32::MAX, meter.schema(schema)?.fields.len(), false)
-            } else {
-                let home = meter.function(target.unwrap())?.home;
+            }
+            Callable::Schema(schema) => (u32::MAX, meter.schema(schema)?.fields.len(), false),
+            Callable::Script(target) => {
+                let home = meter.function(target)?.home;
                 let program = if home == program.identity() {
                     program
                 } else if let Some(program) = context.get(home) {
@@ -541,26 +623,31 @@ impl FunctionCallJob {
                 if program.identity() != home {
                     return Err(Error::internal("function home program is unavailable"));
                 }
-                let definition_index = meter.function(target.unwrap())?.definition;
+                let definition_index = meter.function(target)?.definition;
                 let definition = program.function_definition(definition_index)?;
                 (
                     definition_index,
                     definition.parameters.len(),
                     definition.kwargs.is_some(),
                 )
-            };
-        if schema.is_none()
-            && host_callback.is_none()
-            && native_method.is_none()
-            && native_function.is_none()
-        {
+            }
+        };
+        if matches!(callable, Callable::Script(_)) {
             meter.check_frames(depth)?;
         }
+        let argument_home = match callable {
+            Callable::Script(target)
+            | Callable::HostCallback { target, .. }
+            | Callable::NativeMethod { target, .. } => {
+                Some(meter.function(target)?.home_ref.clone())
+            }
+            Callable::Schema(_) | Callable::Native(_) => None,
+        };
         let mut created = Vec::new();
         created
             .try_reserve_exact(operands_len + 4)
             .map_err(|_| Error::internal("call ownership allocation failed"))?;
-        let positionals = meter.allocate_sequence(SequenceKind::List, operands_len)?;
+        let arguments = ArgumentPack::new(operands_start, operands_len, argument_home, meter)?;
         let table_capacity = operands_len
             .checked_mul(2)
             .and_then(|value| value.checked_next_power_of_two())
@@ -568,7 +655,7 @@ impl FunctionCallJob {
         let keywords = match meter.allocate_dict(operands_len, table_capacity) {
             Ok(handle) => handle,
             Err(error) => {
-                meter.release(positionals)?;
+                arguments.abort(meter)?;
                 return Err(error);
             }
         };
@@ -576,7 +663,7 @@ impl FunctionCallJob {
             match meter.allocate_dict(operands_len, table_capacity) {
                 Ok(handle) => Some(handle),
                 Err(error) => {
-                    meter.release(positionals)?;
+                    arguments.abort(meter)?;
                     meter.release(keywords)?;
                     return Err(error);
                 }
@@ -588,7 +675,7 @@ impl FunctionCallJob {
         let base = match meter.allocate_scratch(requested_bytes) {
             Ok(receipt) => receipt,
             Err(error) => {
-                meter.release(positionals)?;
+                arguments.abort(meter)?;
                 meter.release(keywords)?;
                 if let Some(kwargs) = kwargs {
                     meter.release(kwargs)?;
@@ -599,7 +686,7 @@ impl FunctionCallJob {
         let mut bindings = Vec::new();
         if bindings.try_reserve_exact(parameter_count).is_err() {
             meter.release_scratch(base);
-            meter.release(positionals)?;
+            arguments.abort(meter)?;
             meter.release(keywords)?;
             if let Some(kwargs) = kwargs {
                 meter.release(kwargs)?;
@@ -612,7 +699,7 @@ impl FunctionCallJob {
                 Ok(receipt) => receipt,
                 Err(error) => {
                     meter.release_scratch(base);
-                    meter.release(positionals)?;
+                    arguments.abort(meter)?;
                     meter.release(keywords)?;
                     if let Some(kwargs) = kwargs {
                         meter.release(kwargs)?;
@@ -628,37 +715,28 @@ impl FunctionCallJob {
         } else {
             base
         };
-        created.push(positionals);
         created.push(keywords);
         if let Some(kwargs) = kwargs {
             created.push(kwargs);
         }
         Ok(Self {
-            target,
-            native_function,
+            callable,
             definition: definition_index,
-            schema,
             foreign,
             diagnostic_label,
             record: None,
             contract_check: None,
             contract_value: None,
             continuation,
-            operands_start,
-            operands_len,
-            direct_argument: None,
+            arguments,
             phase: CallPhase::InitializeBindings,
-            positionals,
             keywords,
             varargs: None,
+            binding_plan: None,
             kwargs,
             created,
-            argument_index: 0,
-            expansion: None,
-            pending_expanded: None,
-            mapping_index: 0,
             append: None,
-            append_expanded: false,
+            commit_argument: false,
             write: None,
             reject_duplicate_write: false,
             bindings,
@@ -673,8 +751,6 @@ impl FunctionCallJob {
             local_cell_index: 0,
             capture_index: 0,
             parameter_index: 0,
-            host_callback,
-            native_method,
             native_call: None,
             host_call_id: None,
             host_encoder: None,
@@ -695,13 +771,19 @@ impl FunctionCallJob {
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
         let mut job = Self::new(Value::Function(target), spec, program, context, meter)?;
-        job.direct_argument = Some(Value::String(text));
+        job.arguments.push_leading(Value::String(text));
         job.host_io = host_io;
         Ok(job)
     }
 
     pub(crate) fn continuation(&self) -> CallContinuation {
         self.continuation
+    }
+
+    fn take_created(&mut self) -> Vec<Handle> {
+        let mut created = self.arguments.take_created();
+        created.append(&mut self.created);
+        created
     }
 
     pub(crate) fn take_delegated_vm(&mut self, target: Handle) -> Result<Box<VmRunJob>, Error> {
@@ -752,7 +834,7 @@ impl FunctionCallJob {
         let encoder = self.host_encoder.as_ref()?;
         Some(HostCallView {
             call_id: self.host_call_id?,
-            callback_id: self.host_callback?,
+            callback_id: self.callable.host_callback()?,
             payload: encoder.output.clone(),
         })
     }
@@ -828,7 +910,7 @@ impl FunctionCallJob {
         meter: &mut Meter<'_>,
     ) -> Result<Progress<CallCompletion>, Error> {
         if self.native_call.is_none() {
-            let function = meter.function(self.target.unwrap())?;
+            let function = meter.function(self.callable.target().unwrap())?;
             let capture = *function
                 .captures
                 .first()
@@ -838,9 +920,9 @@ impl FunctionCallJob {
                 .value
                 .ok_or_else(|| Error::internal("native receiver is uninitialized"))?;
             self.native_call = Some(Box::new(crate::native::NativeCallJob::method_bound(
-                self.native_method.unwrap(),
+                self.callable.native_method().unwrap(),
                 receiver,
-                self.positionals,
+                self.arguments.positionals,
                 self.keywords,
                 meter,
             )?));
@@ -857,7 +939,7 @@ impl FunctionCallJob {
                     }
                 }
                 if matches!(
-                    self.native_method,
+                    self.callable.native_method(),
                     Some(
                         crate::isa::NativeMethod::VmRun
                             | crate::isa::NativeMethod::VmExec
@@ -873,7 +955,7 @@ impl FunctionCallJob {
                 meter.release_scratch(self.bindings_receipt.take().unwrap());
                 return Ok(Progress::Done(CallCompletion::Payload {
                     payload,
-                    created: std::mem::take(&mut self.created),
+                    created: self.take_created(),
                 }));
             }
         }
@@ -884,14 +966,17 @@ impl FunctionCallJob {
         if !self.foreign {
             return Ok(definition_name.to_owned());
         }
-        match meter.function(self.target.unwrap())?.granted_name {
+        match meter
+            .function(self.callable.target().unwrap())?
+            .granted_name
+        {
             Some(name) => string_text(name, meter),
             None => Ok("function".to_owned()),
         }
     }
 
     fn argument_error(&self, message: &'static str) -> Error {
-        if self.schema.is_some() {
+        if self.callable.schema().is_some() {
             Error::contract(message)
         } else {
             Error::arity(message)
@@ -923,47 +1008,6 @@ impl FunctionCallJob {
         )))
     }
 
-    fn operand(
-        &mut self,
-        unit: &CodeUnit,
-        registers: &[Option<Value>],
-        start: u32,
-        index: usize,
-        meter: &mut Meter<'_>,
-    ) -> Result<(CallArgumentKind, Value), Error> {
-        if index == 0
-            && let Some(value) = self.direct_argument
-        {
-            return Ok((CallArgumentKind::Positional, value));
-        }
-        let operand = unit
-            .call_operands
-            .get(start as usize + index)
-            .copied()
-            .ok_or_else(|| Error::internal("call operand is out of bounds"))?;
-        let mut value = registers
-            .get(operand.register as usize)
-            .copied()
-            .flatten()
-            .ok_or_else(|| Error::name("undefined call argument at runtime"))?;
-        if let Value::Function(handle) = value
-            && self.schema.is_none()
-            && self.native_function.is_none()
-        {
-            let (home, granted_name) = {
-                let function = meter.function(handle)?;
-                (function.home_ref.handle, function.granted_name)
-            };
-            let target_home = meter.function(self.target.unwrap())?.home_ref.clone();
-            if home != target_home.handle {
-                let cloned = meter.grant_function_for_home(handle, granted_name, &target_home)?;
-                meter.own_home_function(&target_home, cloned)?;
-                value = Value::Function(cloned);
-            }
-        }
-        Ok((operand.kind, value))
-    }
-
     fn start_write(
         &mut self,
         target: Handle,
@@ -993,7 +1037,7 @@ impl FunctionCallJob {
         let key = self.write.as_ref().map(|job| job.key());
         self.write = None;
         if self.reject_duplicate_write && matched {
-            if self.schema.is_some() {
+            if self.callable.schema().is_some() {
                 return Err(self.schema_field_error(
                     "got multiple values for field '",
                     key.unwrap().as_string().unwrap(),
@@ -1019,20 +1063,10 @@ impl FunctionCallJob {
         if self.phase == CallPhase::NativeRequest {
             return self.step_native_request(call_site, context, meter);
         }
-        if self.host_callback.is_some()
-            || self.native_method.is_some()
-            || self.native_function.is_some()
-        {
-            return self.step_with_resolved(unit, registers, program, call_site, context, meter);
-        }
-        let id = if self.schema.is_some() {
-            None
-        } else {
-            Some(meter.function(self.target.unwrap())?.home)
-        };
-        let Some(id) = id else {
+        let Some(target) = self.callable.script_target() else {
             return self.step_with_resolved(unit, registers, program, call_site, context, meter);
         };
+        let id = meter.function(target)?.home;
         if id == program.identity() {
             return self.step_with_resolved(unit, registers, program, call_site, context, meter);
         }
@@ -1057,47 +1091,41 @@ impl FunctionCallJob {
         if self.phase == CallPhase::Done {
             return Err(Error::internal("function call job has already finished"));
         }
-        let definition_program = if self.host_callback.is_some()
-            || self.native_method.is_some()
-            || self.native_function.is_some()
-            || self.schema.is_some()
-        {
+        let definition_program = if self.callable.has_resolved_definition() {
             program
         } else {
-            let home = meter.function(self.target.unwrap())?.home;
+            let target = self
+                .callable
+                .script_target()
+                .ok_or_else(|| Error::internal("script call target is missing"))?;
+            let home = meter.function(target)?.home;
             if program.identity() != home {
                 return Err(Error::internal("function home program is unavailable"));
             }
             program
         };
-        let definition = if self.host_callback.is_some()
-            || self.native_method.is_some()
-            || self.native_function.is_some()
-            || self.schema.is_some()
-        {
+        let definition = if self.callable.has_resolved_definition() {
             None
         } else {
             Some(definition_program.function_definition(self.definition)?)
         };
-        let parameter_count = if self.host_callback.is_some()
-            || self.native_method.is_some()
-            || self.native_function.is_some()
-        {
-            0
-        } else {
-            match (definition, self.schema) {
-                (Some(definition), _) => definition.parameters.len(),
-                (None, Some(schema)) => meter.schema(schema)?.fields.len(),
-                _ => return Err(Error::internal("call target metadata is missing")),
+        let parameter_count = match self.callable {
+            Callable::HostCallback { .. } | Callable::NativeMethod { .. } | Callable::Native(_) => {
+                0
             }
+            Callable::Schema(schema) => meter.schema(schema)?.fields.len(),
+            Callable::Script(_) => definition
+                .ok_or_else(|| Error::internal("script function metadata is missing"))?
+                .parameters
+                .len(),
         };
         if let Some(job) = &mut self.contract_check {
             match job.step(meter)? {
                 Progress::Continue => return Ok(Progress::Continue),
                 Progress::Done(false) => {
                     if self.phase == CallPhase::CheckRecordFields {
-                        let field =
-                            meter.schema(self.schema.unwrap())?.fields[self.positional_index];
+                        let field = meter.schema(self.callable.schema().unwrap())?.fields
+                            [self.positional_index];
                         let name = string_text(field.name, meter)?;
                         return Err(contract_violation(
                             &format!("field {name}"),
@@ -1110,8 +1138,9 @@ impl FunctionCallJob {
                         )?);
                     }
                     let definition = definition.unwrap();
-                    let contract = meter.function(self.target.unwrap())?.parameter_contracts
-                        [self.parameter_index]
+                    let contract = meter
+                        .function(self.callable.target().unwrap())?
+                        .parameter_contracts[self.parameter_index]
                         .unwrap();
                     let call_name = self.call_name(&definition.name, meter)?;
                     let location = if self.foreign {
@@ -1157,8 +1186,9 @@ impl FunctionCallJob {
         if let Some(job) = &mut self.append {
             if job.step(meter)? == Progress::Done(()) {
                 self.append = None;
-                if !self.append_expanded {
-                    self.argument_index += 1;
+                if self.commit_argument {
+                    self.arguments.commit();
+                    self.commit_argument = false;
                 }
             }
             return Ok(Progress::Continue);
@@ -1166,11 +1196,9 @@ impl FunctionCallJob {
         if let Some(job) = &mut self.write {
             if job.step(meter)? == Progress::Done(Value::None) {
                 self.finish_write(call_site, meter)?;
-                if self.phase == CallPhase::Collect
-                    && self.expansion.is_none()
-                    && self.mapping_index == 0
-                {
-                    self.argument_index += 1;
+                if self.commit_argument {
+                    self.arguments.commit();
+                    self.commit_argument = false;
                 }
             }
             return Ok(Progress::Continue);
@@ -1204,108 +1232,72 @@ impl FunctionCallJob {
                 }
             }
             CallPhase::Collect => {
-                if self.argument_index == self.operands_len {
-                    if let Some(function) = self.native_function {
-                        self.phase = CallPhase::Done;
-                        meter.release_scratch(self.bindings_receipt.take().unwrap());
-                        return Ok(Progress::Done(CallCompletion::Native(
-                            NativeCallCompletion {
-                                function,
-                                positionals: self.positionals,
-                                keywords: self.keywords,
-                                diagnostic_label: self.diagnostic_label,
-                                created: std::mem::take(&mut self.created),
-                            },
-                        )));
+                match self
+                    .arguments
+                    .step_with(&unit.call_operands, registers, meter)?
+                {
+                    Progress::Continue => {}
+                    Progress::Done(Some(CollectedArgument::Positional(value))) => {
+                        self.commit_argument = true;
+                        self.append = Some(ListAppendJob::new(
+                            self.arguments.positionals,
+                            value,
+                            meter,
+                        )?);
                     }
-                    self.phase = if self.native_method.is_some() {
-                        CallPhase::NativeRequest
-                    } else if self.host_callback.is_some() {
-                        CallPhase::HostRequest
-                    } else {
-                        CallPhase::BindPositionals
-                    };
-                    return Ok(Progress::Continue);
-                }
-                let (kind, value) = self.operand(
-                    unit,
-                    registers,
-                    self.operands_start,
-                    self.argument_index,
-                    meter,
-                )?;
-                match kind {
-                    CallArgumentKind::Positional => {
-                        self.append_expanded = false;
-                        self.append = Some(ListAppendJob::new(self.positionals, value, meter)?);
+                    Progress::Done(Some(CollectedArgument::ExpandedPositional(value))) => {
+                        self.commit_argument = false;
+                        self.append = Some(ListAppendJob::new(
+                            self.arguments.positionals,
+                            value,
+                            meter,
+                        )?);
                     }
-                    CallArgumentKind::Keyword { key, .. } => {
-                        let key = registers
-                            .get(key as usize)
-                            .copied()
-                            .flatten()
-                            .ok_or_else(|| Error::name("undefined keyword name at runtime"))?;
+                    Progress::Done(Some(CollectedArgument::Keyword { key, value })) => {
+                        self.commit_argument = true;
                         self.start_write(self.keywords, key, value, true, meter)?;
                     }
-                    CallArgumentKind::ExpandSequence => {
-                        if self.expansion.is_none() {
-                            self.expansion = Some(NextJob::new(value, meter)?);
-                            return Ok(Progress::Continue);
-                        }
-                        if let Some(item) = self.pending_expanded.take() {
-                            self.append_expanded = true;
-                            self.append = Some(ListAppendJob::new(self.positionals, item, meter)?);
-                            return Ok(Progress::Continue);
-                        }
-                        let result = self.expansion.as_mut().unwrap().step(meter)?;
-                        match result {
-                            Progress::Continue => {}
-                            Progress::Done(ReturnPayload::Vacuum) => {
-                                let job = self.expansion.take().unwrap();
-                                job.abort(meter)?;
-                                self.argument_index += 1;
-                            }
-                            Progress::Done(ReturnPayload::Value(item)) => {
-                                if let Some(created) =
-                                    self.expansion.as_mut().unwrap().take_created()
-                                {
-                                    self.created.push(created);
-                                }
-                                self.pending_expanded = Some(item);
-                            }
-                        }
+                    Progress::Done(Some(CollectedArgument::ExpandedKeyword { key, value })) => {
+                        self.commit_argument = false;
+                        self.start_write(self.keywords, key, value, true, meter)?;
                     }
-                    CallArgumentKind::ExpandMapping => {
-                        let source = value
-                            .as_dict()
-                            .ok_or_else(|| Error::type_error("** expansion requires a dict"))?;
-                        let entry = meter
-                            .dict(source)?
-                            .entries
-                            .get(self.mapping_index)
-                            .map(|entry| (entry.key, entry.value));
-                        if let Some((key, item)) = entry {
-                            self.mapping_index += 1;
-                            self.start_write(self.keywords, key, item, true, meter)?;
-                        } else {
-                            self.argument_index += 1;
-                            self.mapping_index = 0;
+                    Progress::Done(None) => {
+                        if let Some(function) = self.callable.native() {
+                            self.phase = CallPhase::Done;
+                            meter.release_scratch(self.bindings_receipt.take().unwrap());
+                            return Ok(Progress::Done(CallCompletion::Native(
+                                NativeCallCompletion {
+                                    function,
+                                    positionals: self.arguments.positionals,
+                                    keywords: self.keywords,
+                                    diagnostic_label: self.diagnostic_label,
+                                    created: self.take_created(),
+                                },
+                            )));
                         }
+                        self.phase = if self.callable.native_method().is_some() {
+                            CallPhase::NativeRequest
+                        } else if self.callable.host_callback().is_some() {
+                            CallPhase::HostRequest
+                        } else {
+                            CallPhase::BindPositionals
+                        };
                     }
                 }
             }
             CallPhase::BindPositionals => {
-                let length = meter.sequence(self.positionals)?.elements.len();
+                let length = meter.sequence(self.arguments.positionals)?.elements.len();
                 if self.positional_index == length {
                     self.phase = CallPhase::BindKeywords;
                     return Ok(Progress::Continue);
                 }
                 meter.work(1)?;
-                let value = meter.sequence(self.positionals)?.elements[self.positional_index];
+                let value =
+                    meter.sequence(self.arguments.positionals)?.elements[self.positional_index];
                 if self.positional_index < parameter_count {
                     self.bindings[self.positional_index] = Some(value);
                 } else if definition.is_none_or(|definition| definition.varargs.is_none()) {
-                    if self.schema.is_some() {
+                    if self.callable.schema().is_some() {
                         return Err(Error::contract_diagnostic(format!(
                             "{} takes {} positional argument(s), got {}",
                             self.schema_call_name(call_site),
@@ -1329,7 +1321,7 @@ impl FunctionCallJob {
                 };
                 if self.keyword_candidate == parameter_count {
                     if definition.is_none_or(|definition| definition.kwargs.is_none()) {
-                        if self.schema.is_some() {
+                        if self.callable.schema().is_some() {
                             let key = meter.dict(self.keywords)?.entries[self.keyword_index].key;
                             return Err(self.schema_field_error(
                                 "got unexpected field '",
@@ -1356,8 +1348,9 @@ impl FunctionCallJob {
                 let candidate = match definition {
                     Some(definition) => definition.parameters[self.keyword_candidate].as_bytes(),
                     None => {
-                        let name =
-                            meter.schema(self.schema.unwrap())?.fields[self.keyword_candidate].name;
+                        let name = meter.schema(self.callable.schema().unwrap())?.fields
+                            [self.keyword_candidate]
+                            .name;
                         meter.string(name)?.as_bytes()
                     }
                 };
@@ -1381,7 +1374,7 @@ impl FunctionCallJob {
                 }
                 meter.work(1)?;
                 if self.bindings[self.keyword_candidate].is_some() {
-                    if self.schema.is_some() {
+                    if self.callable.schema().is_some() {
                         return Err(self.schema_field_error(
                             "got multiple values for field '",
                             key_handle,
@@ -1399,9 +1392,9 @@ impl FunctionCallJob {
             }
             CallPhase::FillDefaults => {
                 if self.default_index == parameter_count {
-                    self.phase = if self.host_callback.is_some() {
+                    self.phase = if self.callable.host_callback().is_some() {
                         CallPhase::HostRequest
-                    } else if self.schema.is_some() {
+                    } else if self.callable.schema().is_some() {
                         CallPhase::AllocateRecord
                     } else if definition.unwrap().varargs.is_some() {
                         CallPhase::PrepareVarargs
@@ -1412,7 +1405,7 @@ impl FunctionCallJob {
                 }
                 meter.work(1)?;
                 if self.bindings[self.default_index].is_none() {
-                    if let Some(schema) = self.schema {
+                    if let Some(schema) = self.callable.schema() {
                         let field = meter.schema(schema)?.fields[self.default_index].name;
                         return Err(self.schema_field_error(
                             "missing field(s): ",
@@ -1427,7 +1420,7 @@ impl FunctionCallJob {
                         return Err(Error::arity("missing required argument"));
                     }
                     let default = meter
-                        .function(self.target.unwrap())?
+                        .function(self.callable.target().unwrap())?
                         .defaults
                         .get(self.default_index - definition.required)
                         .copied()
@@ -1437,7 +1430,8 @@ impl FunctionCallJob {
                 self.default_index += 1;
             }
             CallPhase::AllocateRecord => {
-                let output = meter.allocate_record(self.schema.unwrap(), parameter_count)?;
+                let output =
+                    meter.allocate_record(self.callable.schema().unwrap(), parameter_count)?;
                 self.created.push(output);
                 self.record = Some(output);
                 self.positional_index = 0;
@@ -1449,34 +1443,47 @@ impl FunctionCallJob {
                     meter.release_scratch(self.bindings_receipt.take().unwrap());
                     return Ok(Progress::Done(CallCompletion::Payload {
                         payload: ReturnPayload::Value(Value::Record(self.record.unwrap())),
-                        created: std::mem::take(&mut self.created),
+                        created: self.take_created(),
                     }));
                 }
                 let value = self.bindings[self.positional_index]
                     .take()
                     .ok_or_else(|| Error::internal("record field binding is missing"))?;
-                let contract =
-                    meter.schema(self.schema.unwrap())?.fields[self.positional_index].contract;
+                let contract = meter.schema(self.callable.schema().unwrap())?.fields
+                    [self.positional_index]
+                    .contract;
                 self.contract_value = Some(value);
                 self.contract_check = Some(ContractCheckJob::new(value, contract));
             }
             CallPhase::PrepareVarargs => {
-                let length = meter.sequence(self.positionals)?.elements.len();
-                let extra = length.saturating_sub(parameter_count);
-                let output = meter.allocate_sequence(SequenceKind::Tuple, extra)?;
+                let length = meter.sequence(self.arguments.positionals)?.elements.len();
+                let plan = *self
+                    .binding_plan
+                    .get_or_insert_with(|| BindingPlan::new(length, parameter_count));
+                let output = meter.allocate_sequence(SequenceKind::Tuple, plan.rest_len)?;
                 self.created.push(output);
                 self.varargs = Some(output);
                 self.phase = CallPhase::CopyVarargs;
             }
             CallPhase::CopyVarargs => {
                 let output = self.varargs.unwrap();
-                let extra = meter.sequence(self.positionals)?.elements.len() - parameter_count;
-                if self.varargs_index == extra {
+                let plan = self
+                    .binding_plan
+                    .ok_or_else(|| Error::internal("varargs binding plan is missing"))?;
+                if self.varargs_index == plan.rest_len {
                     self.phase = CallPhase::AllocateFrame;
                     return Ok(Progress::Continue);
                 }
-                let value = meter.sequence(self.positionals)?.elements
-                    [parameter_count + self.varargs_index];
+                let source_index = plan
+                    .positional_consumed
+                    .checked_add(self.varargs_index)
+                    .ok_or_else(|| Error::internal("varargs source index overflow"))?;
+                let value = meter
+                    .sequence(self.arguments.positionals)?
+                    .elements
+                    .get(source_index)
+                    .copied()
+                    .ok_or_else(|| Error::internal("varargs source is out of bounds"))?;
                 meter.work(1)?;
                 append_sequence_element(meter, output, value)?;
                 self.varargs_index += 1;
@@ -1486,18 +1493,26 @@ impl FunctionCallJob {
                     definition.unwrap().code.variables.len() + definition.unwrap().captures.len();
                 self.frame = Some(Frame::allocate(
                     FrameCode::Function {
-                        home: meter.function(self.target.unwrap())?.home,
+                        home: meter.function(self.callable.target().unwrap())?.home,
                         definition: self.definition,
                     },
                     &definition.unwrap().code,
                     Some(self.continuation),
-                    meter.function(self.target.unwrap())?.return_contract,
+                    meter
+                        .function(self.callable.target().unwrap())?
+                        .return_contract,
                     cell_count,
-                    Some(meter.function(self.target.unwrap())?.home_ref.clone()),
+                    Some(
+                        meter
+                            .function(self.callable.target().unwrap())?
+                            .home_ref
+                            .clone(),
+                    ),
                     meter,
                 )?);
-                self.frame.as_mut().unwrap().display_name =
-                    meter.function(self.target.unwrap())?.granted_name;
+                self.frame.as_mut().unwrap().display_name = meter
+                    .function(self.callable.target().unwrap())?
+                    .granted_name;
                 self.phase = CallPhase::InitializeFrame;
             }
             CallPhase::InitializeFrame => {
@@ -1517,12 +1532,16 @@ impl FunctionCallJob {
                 self.local_cell_index += 1;
             }
             CallPhase::CopyCaptures => {
-                let captures = meter.function(self.target.unwrap())?.captures.len();
+                let captures = meter
+                    .function(self.callable.target().unwrap())?
+                    .captures
+                    .len();
                 if self.capture_index == captures {
                     self.phase = CallPhase::CopyParameters;
                     return Ok(Progress::Continue);
                 }
-                let cell = meter.function(self.target.unwrap())?.captures[self.capture_index];
+                let cell =
+                    meter.function(self.callable.target().unwrap())?.captures[self.capture_index];
                 meter.work(1)?;
                 self.frame.as_mut().unwrap().cells.push(cell);
                 self.capture_index += 1;
@@ -1561,11 +1580,12 @@ impl FunctionCallJob {
                     meter.release_scratch(self.bindings_receipt.take().unwrap());
                     return Ok(Progress::Done(CallCompletion::Frame(PreparedCall {
                         frame: Box::new(self.frame.take().unwrap()),
-                        created: std::mem::take(&mut self.created),
+                        created: self.take_created(),
                     })));
                 }
-                let contract =
-                    meter.function(self.target.unwrap())?.parameter_contracts[self.parameter_index];
+                let contract = meter
+                    .function(self.callable.target().unwrap())?
+                    .parameter_contracts[self.parameter_index];
                 let Some(contract) = contract else {
                     self.parameter_index += 1;
                     return Ok(Progress::Continue);
@@ -1582,8 +1602,11 @@ impl FunctionCallJob {
                 if self.host_encoder.is_none() {
                     let call_id = meter.next_host_call_id();
                     self.host_call_id = Some(call_id);
-                    let callback_id = self.host_callback.unwrap();
-                    let name = match meter.function(self.target.unwrap())?.granted_name {
+                    let callback_id = self.callable.host_callback().unwrap();
+                    let name = match meter
+                        .function(self.callable.target().unwrap())?
+                        .granted_name
+                    {
                         Some(name) => string_text(name, meter)?,
                         None => "addon".to_owned(),
                     };
@@ -1592,7 +1615,7 @@ impl FunctionCallJob {
                         call_id,
                         callback_id,
                         &name,
-                        self.positionals,
+                        self.arguments.positionals,
                         self.keywords,
                     );
                     self.host_encoder = Some(encoder);
@@ -1617,7 +1640,7 @@ impl FunctionCallJob {
                     self.phase = CallPhase::Done;
                     return Ok(Progress::Done(CallCompletion::Payload {
                         payload: ReturnPayload::Value(value),
-                        created: std::mem::take(&mut self.created),
+                        created: self.take_created(),
                     }));
                 }
             }
@@ -1630,9 +1653,7 @@ impl FunctionCallJob {
         if let Some(job) = self.append.take() {
             job.abort(meter)?;
         }
-        if let Some(job) = self.expansion.take() {
-            job.abort(meter)?;
-        }
+        self.arguments.abort(meter)?;
         if let Some(job) = self.contract_check.take() {
             job.abort(meter);
         }
@@ -1657,8 +1678,8 @@ impl FunctionCallJob {
 
 impl Trace for FunctionCallJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
-        self.target.trace_handles(visitor);
-        self.positionals.trace_handles(visitor);
+        self.callable.target().trace_handles(visitor);
+        self.arguments.trace_handles(visitor);
         self.keywords.trace_handles(visitor);
         self.varargs.trace_handles(visitor);
         self.kwargs.trace_handles(visitor);
@@ -1668,10 +1689,7 @@ impl Trace for FunctionCallJob {
         for value in self.bindings.iter().flatten() {
             value.trace_handles(visitor);
         }
-        self.expansion.trace_handles(visitor);
-        self.pending_expanded.trace_handles(visitor);
         self.contract_value.trace_handles(visitor);
-        self.direct_argument.trace_handles(visitor);
         self.contract_check.trace_handles(visitor);
         self.record.trace_handles(visitor);
         self.append.trace_handles(visitor);

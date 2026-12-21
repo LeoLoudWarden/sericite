@@ -10,7 +10,7 @@
 use crate::accounting::{
     AccountRoute, AllocationReceipt, Meter, ResourceLimits, ScratchMeter, VmGrants, VmLimitRequest,
 };
-use crate::compiler::{CompiledProgram, native_function_signature};
+use crate::compiler::{CompiledProgram, native_function_signature, native_single_positional_slot};
 use crate::conversion::{ConversionJob, ConversionKind};
 use crate::debug::DebugPosition;
 use crate::deep::SequenceSearchJob;
@@ -1075,63 +1075,145 @@ pub struct NativeCallJob {
     workspace_override: Option<Handle>,
 }
 
-struct ExpandedNativeArguments {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NativeBindingStyle {
+    Immediate { positional_only: bool },
+    Deferred,
+}
+
+#[derive(Debug)]
+struct NativeArgumentBinding {
     arguments: Vec<u32>,
     registers: Vec<Option<Value>>,
     valid: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct NativeBindingSpec<'a> {
+    signature: &'a [&'static str],
+    empty_is_zero_slots: bool,
+    single_positional_slot: Option<usize>,
+    dictionary_keywords: bool,
+    allow_keywords: bool,
+    style: NativeBindingStyle,
+}
+
 impl NativeCallJob {
-    fn bound_argument_parts(
-        method: NativeMethod,
+    fn bind_argument_parts(
         positionals: Handle,
         keywords: Handle,
+        spec: NativeBindingSpec<'_>,
         meter: &mut Meter<'_>,
-    ) -> Result<(Vec<u32>, Vec<Option<Value>>), Error> {
-        let signature = method.signature();
+    ) -> Result<NativeArgumentBinding, Error> {
+        let positional_count = meter.sequence(positionals)?.elements.len();
+        let keyword_count = meter.dict(keywords)?.entries.len();
+        let slot_count = if spec.dictionary_keywords {
+            1 + keyword_count * 2
+        } else if spec.empty_is_zero_slots && positional_count == 0 && keyword_count == 0 {
+            0
+        } else {
+            spec.signature.len()
+        };
         let mut registers = Vec::new();
         registers
-            .try_reserve_exact(signature.len())
-            .map_err(|_| Error::internal("bound native argument allocation failed"))?;
-        registers.resize(signature.len(), None);
-        let positional_count = meter.sequence(positionals)?.elements.len();
-        if positional_count > signature.len() {
-            return Err(if method.is_positional_only() {
-                Error::arity("too many value method arguments")
-            } else {
-                Error::type_error("too many native method arguments")
-            });
+            .try_reserve_exact(slot_count)
+            .map_err(|_| Error::internal("native argument allocation failed"))?;
+        registers.resize(slot_count, None);
+        let mut valid = spec.allow_keywords || keyword_count == 0;
+        if positional_count > spec.signature.len() && !spec.dictionary_keywords {
+            match spec.style {
+                NativeBindingStyle::Immediate { positional_only } => {
+                    return Err(if positional_only {
+                        Error::arity("too many value method arguments")
+                    } else {
+                        Error::type_error("too many native method arguments")
+                    });
+                }
+                NativeBindingStyle::Deferred => valid = false,
+            }
         }
-        for (index, slot) in registers.iter_mut().take(positional_count).enumerate() {
-            meter.work(1)?;
-            *slot = Some(meter.sequence(positionals)?.elements[index]);
-        }
-        if method.is_positional_only() && !meter.dict(keywords)?.entries.is_empty() {
-            meter.work(1)?;
-            return Err(Error::type_error(
-                "value methods accept positional arguments only",
-            ));
-        }
-        for index in 0..meter.dict(keywords)?.entries.len() {
-            meter.work(1)?;
-            let entry = meter.dict(keywords)?.entries[index].key;
-            let key = entry
-                .as_string()
-                .ok_or_else(|| Error::type_error("native keyword names must be strings"))?;
-            let mut matched = None;
-            for (candidate, name) in signature.iter().enumerate() {
-                meter.work(1)?;
-                if meter.string(key)?.as_bytes() == name.as_bytes() {
-                    matched = Some(candidate);
-                    break;
+        if spec.dictionary_keywords {
+            if positional_count > 1 {
+                match spec.style {
+                    NativeBindingStyle::Immediate { .. } => {
+                        return Err(Error::type_error("too many native arguments"));
+                    }
+                    NativeBindingStyle::Deferred => valid = false,
                 }
             }
-            let candidate =
-                matched.ok_or_else(|| Error::type_error("unexpected native method keyword"))?;
-            if registers[candidate].is_some() {
-                return Err(Error::type_error("native method argument was bound twice"));
+            if positional_count == 1 {
+                meter.work(1)?;
+                registers[0] = Some(meter.sequence(positionals)?.elements[0]);
             }
-            registers[candidate] = Some(meter.dict(keywords)?.entries[index].value);
+            for index in 0..keyword_count {
+                meter.work(1)?;
+                let entry = &meter.dict(keywords)?.entries[index];
+                if entry.key.as_string().is_none() {
+                    return Err(Error::type_error("native keyword names must be strings"));
+                }
+                registers[1 + index * 2] = Some(entry.key);
+                registers[2 + index * 2] = Some(entry.value);
+            }
+        } else {
+            for index in 0..positional_count.min(spec.signature.len()) {
+                meter.work(1)?;
+                let slot = if index == 0 {
+                    spec.single_positional_slot.unwrap_or(index)
+                } else {
+                    index
+                };
+                registers[slot] = Some(meter.sequence(positionals)?.elements[index]);
+            }
+            if matches!(
+                spec.style,
+                NativeBindingStyle::Immediate {
+                    positional_only: true
+                }
+            ) && keyword_count != 0
+            {
+                meter.work(1)?;
+                return Err(Error::type_error(
+                    "value methods accept positional arguments only",
+                ));
+            }
+            for index in 0..keyword_count {
+                meter.work(1)?;
+                let entry = meter.dict(keywords)?.entries[index].key;
+                let key = entry
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("native keyword names must be strings"))?;
+                let mut matched = None;
+                for (candidate, name) in spec.signature.iter().enumerate() {
+                    meter.work(1)?;
+                    if meter.string(key)?.as_bytes() == name.as_bytes() {
+                        matched = Some(candidate);
+                        break;
+                    }
+                }
+                let Some(candidate) = matched else {
+                    match spec.style {
+                        NativeBindingStyle::Immediate { .. } => {
+                            return Err(Error::type_error("unexpected native method keyword"));
+                        }
+                        NativeBindingStyle::Deferred => {
+                            valid = false;
+                            continue;
+                        }
+                    }
+                };
+                if registers[candidate].is_some() {
+                    match spec.style {
+                        NativeBindingStyle::Immediate { .. } => {
+                            return Err(Error::type_error(
+                                "native method argument was bound twice",
+                            ));
+                        }
+                        NativeBindingStyle::Deferred => valid = false,
+                    }
+                } else {
+                    registers[candidate] = Some(meter.dict(keywords)?.entries[index].value);
+                }
+            }
         }
         let arguments = registers
             .iter()
@@ -1144,7 +1226,35 @@ impl NativeCallJob {
                 }
             })
             .collect();
-        Ok((arguments, registers))
+        Ok(NativeArgumentBinding {
+            arguments,
+            registers,
+            valid,
+        })
+    }
+
+    fn bound_argument_parts(
+        method: NativeMethod,
+        positionals: Handle,
+        keywords: Handle,
+        meter: &mut Meter<'_>,
+    ) -> Result<(Vec<u32>, Vec<Option<Value>>), Error> {
+        let binding = Self::bind_argument_parts(
+            positionals,
+            keywords,
+            NativeBindingSpec {
+                signature: method.signature(),
+                empty_is_zero_slots: false,
+                single_positional_slot: None,
+                dictionary_keywords: false,
+                allow_keywords: true,
+                style: NativeBindingStyle::Immediate {
+                    positional_only: method.is_positional_only(),
+                },
+            },
+            meter,
+        )?;
+        Ok((binding.arguments, binding.registers))
     }
 
     pub(crate) fn method_bound(
@@ -1176,95 +1286,27 @@ impl NativeCallJob {
         positionals: Handle,
         keywords: Handle,
         meter: &mut Meter<'_>,
-    ) -> Result<ExpandedNativeArguments, Error> {
+    ) -> Result<NativeArgumentBinding, Error> {
         let (signature, empty_is_zero_slots) = native_function_signature(function);
         let positional_count = meter.sequence(positionals)?.elements.len();
         let keyword_count = meter.dict(keywords)?.entries.len();
-        let slot_count = if function == NativeFunction::Dict {
-            1 + keyword_count * 2
-        } else if empty_is_zero_slots && positional_count == 0 && keyword_count == 0 {
-            0
-        } else {
-            signature.len()
-        };
-        let mut registers = Vec::new();
-        registers
-            .try_reserve_exact(slot_count)
-            .map_err(|_| Error::internal("expanded native argument allocation failed"))?;
-        registers.resize(slot_count, None);
-        let mut valid = function != NativeFunction::Len || keyword_count == 0;
-        if function == NativeFunction::Dict {
-            if positional_count > 1 {
-                valid = false;
-            }
-            if positional_count == 1 {
-                meter.work(1)?;
-                registers[0] = Some(meter.sequence(positionals)?.elements[0]);
-            }
-            for index in 0..keyword_count {
-                meter.work(1)?;
-                let entry = &meter.dict(keywords)?.entries[index];
-                if entry.key.as_string().is_none() {
-                    return Err(Error::type_error("native keyword names must be strings"));
-                }
-                registers[1 + index * 2] = Some(entry.key);
-                registers[2 + index * 2] = Some(entry.value);
-            }
-        } else {
-            if positional_count > signature.len() {
-                valid = false;
-            }
-            let range_stop =
-                function == NativeFunction::Range && positional_count == 1 && keyword_count == 0;
-            for index in 0..positional_count.min(signature.len()) {
-                meter.work(1)?;
-                let slot = if range_stop { 1 } else { index };
-                registers[slot] = Some(meter.sequence(positionals)?.elements[index]);
-            }
-            for index in 0..keyword_count {
-                meter.work(1)?;
-                let (key, value) = {
-                    let entry = &meter.dict(keywords)?.entries[index];
-                    (entry.key, entry.value)
-                };
-                let key = key
-                    .as_string()
-                    .ok_or_else(|| Error::type_error("native keyword names must be strings"))?;
-                let mut matched = None;
-                for (candidate, name) in signature.iter().enumerate() {
-                    meter.work(1)?;
-                    if meter.string(key)?.as_bytes() == name.as_bytes() {
-                        matched = Some(candidate);
-                        break;
-                    }
-                }
-                if let Some(candidate) = matched {
-                    if registers[candidate].is_some() {
-                        valid = false;
-                    } else {
-                        registers[candidate] = Some(value);
-                    }
-                } else {
-                    valid = false;
-                }
-            }
-        }
-        let arguments = registers
-            .iter()
-            .enumerate()
-            .map(|(index, value)| {
-                if value.is_some() {
-                    index as u32
-                } else {
-                    NATIVE_MISSING_ARGUMENT
-                }
-            })
-            .collect();
-        Ok(ExpandedNativeArguments {
-            arguments,
-            registers,
-            valid,
-        })
+        Self::bind_argument_parts(
+            positionals,
+            keywords,
+            NativeBindingSpec {
+                signature,
+                empty_is_zero_slots,
+                single_positional_slot: native_single_positional_slot(
+                    function,
+                    positional_count,
+                    keyword_count,
+                ),
+                dictionary_keywords: function == NativeFunction::Dict,
+                allow_keywords: function != NativeFunction::Len,
+                style: NativeBindingStyle::Deferred,
+            },
+            meter,
+        )
     }
 
     pub(crate) fn call_expanded_with_home(

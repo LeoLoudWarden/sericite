@@ -434,7 +434,8 @@ impl CodeGenerator<'_, '_, '_> {
                 (start, len, valid)
             } else {
                 let (signature, empty_is_zero_slots) = native_function_signature(frame.function);
-                let single_positional_slot = (frame.function == NativeFunction::Range).then_some(1);
+                let single_positional_slot =
+                    native_single_positional_slot(frame.function, arguments.len(), 0);
                 let slot_count = if empty_is_zero_slots && arguments.is_empty() {
                     0
                 } else {
@@ -450,7 +451,7 @@ impl CodeGenerator<'_, '_, '_> {
                 for (register, argument) in frame.evaluated.into_iter().zip(arguments) {
                     let slot = match &argument.kind {
                         ArgumentKind::Positional => {
-                            let slot = if arguments.len() == 1 {
+                            let slot = if next_positional == 0 {
                                 single_positional_slot.unwrap_or(next_positional)
                             } else {
                                 next_positional

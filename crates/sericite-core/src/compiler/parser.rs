@@ -51,6 +51,14 @@ pub(crate) fn native_function_signature(
     (signature, empty_is_zero_slots)
 }
 
+pub(crate) fn native_single_positional_slot(
+    function: NativeFunction,
+    positional_count: usize,
+    keyword_count: usize,
+) -> Option<usize> {
+    (function == NativeFunction::Range && positional_count == 1 && keyword_count == 0).then_some(1)
+}
+
 #[derive(Debug)]
 pub(crate) struct EmbeddedContext {
     source: String,

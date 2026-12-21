@@ -382,6 +382,41 @@ fn variadic_parameters_and_sequence_expansion_follow_reference_semantics() {
 }
 
 #[test]
+fn varargs_binding_is_independent_of_fixed_argument_sources() {
+    for (source, expected) in [
+        (
+            "def f(a=1, *rest):\n    return (a, rest)\nprint(f())\nprint(f(a=2))\nprint(f(**{'a': 3}))\nprint(f(4))\nprint(f(4, 5))\nprint(f(*[]))\nprint(f(*[6]))\n",
+            "(1, ())\n(2, ())\n(3, ())\n(4, ())\n(4, (5,))\n(1, ())\n(6, ())\n",
+        ),
+        (
+            "def f(a, b=2, *rest):\n    return (a, b, rest)\nprint(f(1))\nprint(f(a=1))\nprint(f(1, b=3))\nprint(f(**{'a': 1, 'b': 2}))\nprint(f(*[1]))\nprint(f(1, **{'b': 2}))\nprint(f(1, 2, 3))\n",
+            "(1, 2, ())\n(1, 2, ())\n(1, 3, ())\n(1, 2, ())\n(1, 2, ())\n(1, 2, ())\n(1, 2, (3,))\n",
+        ),
+        (
+            "def f(a, *rest, **kwargs):\n    return (a, rest, kwargs)\nprint(f(a=1))\nprint(f(**{'a': 1, 'x': 2}))\nprint(f(1, 2, x=3))\n",
+            "(1, (), {})\n(1, (), {'x': 2})\n(1, (2,), {'x': 3})\n",
+        ),
+        (
+            "def f(*rest):\n    return rest\nprint(f())\nprint(f(*[]))\n",
+            "()\n()\n",
+        ),
+        (
+            "def f(a=1, *rest):\n    return {rest: a}\nprint(f())\n",
+            "{(): 1}\n",
+        ),
+        (
+            "def f(a=1, *rest):\n    return (a, rest)\nchild = VM('from __addon__ import f\\nprint(f())', addons={'f': f})\nprint(child.run(), end='')\n",
+            "(1, ())\n",
+        ),
+    ] {
+        let stdout = execute(source).unwrap_or_else(|error| panic!("{source:?}: {error:?}"));
+        assert_eq!(stdout, expected, "{source:?}");
+    }
+    let error = execute("def f(a, b=2, *rest):\n    return (a, b, rest)\nf()\n").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ArityError);
+}
+
+#[test]
 fn expansion_and_variadic_errors_are_stable_and_do_not_leak() {
     for (source, kind) in [
         (
