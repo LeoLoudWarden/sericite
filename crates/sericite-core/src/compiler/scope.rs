@@ -80,6 +80,36 @@ impl CodeGenerator<'_, '_, '_> {
         Ok(())
     }
 
+    fn predeclare_assignment_target(&mut self, target: &AssignmentTarget) -> Result<(), Error> {
+        match target {
+            AssignmentTarget::Pattern(target) => self.predeclare_target(*target),
+            AssignmentTarget::Place(Place::Name(name)) => self.declare_variable(name),
+            AssignmentTarget::Place(Place::Index { .. } | Place::Attribute { .. }) => Ok(()),
+        }
+    }
+
+    fn scope_place(&mut self, usage: &mut ScopeUse, place: &Place) -> Result<(), Error> {
+        match place {
+            Place::Name(name) => self.scope_write(usage, name),
+            Place::Index { target, index } => {
+                self.scope_expression(usage, *target)?;
+                self.scope_expression(usage, *index)
+            }
+            Place::Attribute { target, .. } => self.scope_expression(usage, *target),
+        }
+    }
+
+    fn scope_assignment_target(
+        &mut self,
+        usage: &mut ScopeUse,
+        target: &AssignmentTarget,
+    ) -> Result<(), Error> {
+        match target {
+            AssignmentTarget::Pattern(target) => self.scope_target(usage, *target),
+            AssignmentTarget::Place(place) => self.scope_place(usage, place),
+        }
+    }
+
     pub(super) fn scope_expression(
         &mut self,
         usage: &mut ScopeUse,
@@ -360,7 +390,7 @@ impl CodeGenerator<'_, '_, '_> {
                         }
                         StatementKind::Assignment { target, value } => {
                             self.scope_expression(usage, value)?;
-                            self.scope_target(usage, target)?;
+                            self.scope_assignment_target(usage, target)?;
                         }
                         StatementKind::ChainAssignment { targets, value } => {
                             self.scope_expression(usage, value)?;
@@ -369,30 +399,12 @@ impl CodeGenerator<'_, '_, '_> {
                             }
                         }
                         StatementKind::AugmentedAssignment { target, value, .. } => {
-                            if let Expression::Name(name) = self.syntax.expression(*target) {
-                                let name = Self::copy_scope_string(self.session, name)?;
-                                self.scope_write(usage, &name)?;
-                            } else {
-                                self.scope_expression(usage, target)?;
-                            }
-                            self.scope_expression(usage, value)?;
-                        }
-                        StatementKind::IndexAssignment {
-                            target,
-                            index,
-                            value,
-                        } => {
-                            self.scope_expression(usage, target)?;
-                            self.scope_expression(usage, index)?;
+                            self.scope_place(usage, target)?;
                             self.scope_expression(usage, value)?;
                         }
                         StatementKind::Expression(value)
                         | StatementKind::Return(Some(value))
                         | StatementKind::Raise(Some(value)) => {
-                            self.scope_expression(usage, value)?;
-                        }
-                        StatementKind::AttributeAssignment { target, value, .. } => {
-                            self.scope_expression(usage, target)?;
                             self.scope_expression(usage, value)?;
                         }
                         StatementKind::AnnotatedAssignment {
@@ -809,7 +821,9 @@ impl CodeGenerator<'_, '_, '_> {
                         self.declare_variable(local)?;
                     }
                 }
-                StatementKind::Assignment { target, .. } => self.predeclare_target(target)?,
+                StatementKind::Assignment { target, .. } => {
+                    self.predeclare_assignment_target(target)?;
+                }
                 StatementKind::ChainAssignment { targets, .. } => {
                     for target in targets {
                         self.predeclare_target(target)?;
@@ -892,14 +906,12 @@ impl CodeGenerator<'_, '_, '_> {
                     }
                 }
                 StatementKind::AugmentedAssignment { target, .. } => {
-                    if let Expression::Name(name) = self.syntax.expression(*target) {
+                    if let Place::Name(name) = target {
                         let name = Self::copy_scope_string(self.session, name)?;
                         self.declare_variable(&name)?;
                     }
                 }
-                StatementKind::IndexAssignment { .. }
-                | StatementKind::AttributeAssignment { .. }
-                | StatementKind::Pass
+                StatementKind::Pass
                 | StatementKind::Scope { .. }
                 | StatementKind::Expression(_)
                 | StatementKind::Return(_)

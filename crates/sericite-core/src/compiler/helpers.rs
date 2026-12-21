@@ -488,6 +488,39 @@ impl CodeGenerator<'_, '_, '_> {
         self.codegen_expression(expression.expression_id())
     }
 
+    fn bind_place(&mut self, place: &Place, value: ExpressionId) -> Result<(), Error> {
+        match place {
+            Place::Name(name) => {
+                let value = self.expression(value)?;
+                self.store_name(name, value, false)
+            }
+            Place::Index { target, index } => {
+                let target = self.expression(*target)?;
+                let index = self.expression(*index)?;
+                let value = self.expression(value)?;
+                self.emit(Instruction::SetIndex {
+                    target,
+                    index,
+                    value,
+                })?;
+                Ok(())
+            }
+            Place::Attribute { target, name } => {
+                let diagnostic_label = self.expression_label(*target)?;
+                let target = self.expression(*target)?;
+                let attribute = self.call_keyword(name)?;
+                let value = self.expression(value)?;
+                self.emit(Instruction::SetAttribute {
+                    target,
+                    attribute,
+                    value,
+                    diagnostic_label,
+                })?;
+                Ok(())
+            }
+        }
+    }
+
     pub(super) fn bind_target(
         &mut self,
         target: impl TargetOperand,
@@ -764,10 +797,20 @@ impl CodeGenerator<'_, '_, '_> {
             }
             StatementKind::Assignment { target, value } => {
                 let label = self.expression_label(*value)?;
-                let value = self.expression(*value)?;
-                self.bind_target(*target, value)?;
-                if let Target::Name(name) = self.syntax.target(*target) {
-                    self.set_label(name, label)?;
+                match target {
+                    AssignmentTarget::Pattern(target) => {
+                        let value = self.expression(*value)?;
+                        self.bind_target(*target, value)?;
+                        if let Target::Name(name) = self.syntax.target(*target) {
+                            self.set_label(name, label)?;
+                        }
+                    }
+                    AssignmentTarget::Place(place) => {
+                        self.bind_place(place, *value)?;
+                        if let Place::Name(name) = place {
+                            self.set_label(name, label)?;
+                        }
+                    }
                 }
             }
             StatementKind::ChainAssignment { targets, value } => {
@@ -784,17 +827,17 @@ impl CodeGenerator<'_, '_, '_> {
                 target,
                 operator,
                 value,
-            } => match self.syntax.expression(*target) {
-                Expression::Name(name) => {
-                    let left = self.expression(*target)?;
+            } => match target {
+                Place::Name(name) => {
+                    let left = self.name(name)?;
                     let right = self.expression(*value)?;
                     let result = self.temporary()?;
                     self.augmented_operation(*operator, result, left, right)?;
                     self.store_name(name, result, false)?;
                 }
-                Expression::Index { target, index } => {
-                    let container = self.expression(*target)?;
-                    let index = self.expression(*index)?;
+                Place::Index { target, index } => {
+                    let container = self.expression(target)?;
+                    let index = self.expression(index)?;
                     let left = self.temporary()?;
                     self.emit(Instruction::GetIndex {
                         dst: left,
@@ -810,9 +853,9 @@ impl CodeGenerator<'_, '_, '_> {
                         value: result,
                     })?;
                 }
-                Expression::GetAttribute { target, name } => {
-                    let diagnostic_label = self.expression_label(*target)?;
-                    let record = self.expression(*target)?;
+                Place::Attribute { target, name } => {
+                    let diagnostic_label = self.expression_label(target)?;
+                    let record = self.expression(target)?;
                     let attribute = self.call_keyword(name)?;
                     let left = self.temporary()?;
                     self.emit(Instruction::GetAttribute {
@@ -831,23 +874,8 @@ impl CodeGenerator<'_, '_, '_> {
                         diagnostic_label,
                     })?;
                 }
-                _ => return Err(Error::internal("invalid augmented assignment target")),
             },
             StatementKind::Scope { .. } => {}
-            StatementKind::IndexAssignment {
-                target,
-                index,
-                value,
-            } => {
-                let target = self.expression(*target)?;
-                let index = self.expression(*index)?;
-                let value = self.expression(*value)?;
-                self.emit(Instruction::SetIndex {
-                    target,
-                    index,
-                    value,
-                })?;
-            }
             StatementKind::Schema { name, fields } => {
                 let fields_start = self.code.field_operands.len() as u32;
                 let mut label_fields = Vec::new();
@@ -901,22 +929,6 @@ impl CodeGenerator<'_, '_, '_> {
                 self.store_name(name, dst, false)?;
                 let label = self.session.intern_diagnostic_label(annotation)?;
                 self.set_label(name, Some(label))?;
-            }
-            StatementKind::AttributeAssignment {
-                target,
-                name,
-                value,
-            } => {
-                let diagnostic_label = self.expression_label(*target)?;
-                let target = self.expression(*target)?;
-                let attribute = self.call_keyword(name)?;
-                let value = self.expression(*value)?;
-                self.emit(Instruction::SetAttribute {
-                    target,
-                    attribute,
-                    value,
-                    diagnostic_label,
-                })?;
             }
             StatementKind::Pass => {}
             StatementKind::Expression(value) => {

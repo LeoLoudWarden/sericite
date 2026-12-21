@@ -150,28 +150,6 @@ enum ExpressionTask {
     EmbeddedEnd,
 }
 
-#[derive(Debug)]
-enum TargetTask {
-    List {
-        parenthesized: bool,
-    },
-    Primary {
-        parenthesized: bool,
-        elements: Vec<TargetId>,
-        tuple: bool,
-    },
-    After {
-        parenthesized: bool,
-        elements: Vec<TargetId>,
-        tuple: bool,
-    },
-    Nested {
-        parenthesized: bool,
-        elements: Vec<TargetId>,
-        tuple: bool,
-    },
-}
-
 impl Parser<'_, '_, '_, '_> {
     fn expression_node(
         &mut self,
@@ -187,11 +165,6 @@ impl Parser<'_, '_, '_, '_> {
         expression: Expression,
     ) -> Result<ExpressionId, Error> {
         self.syntax.push_expression(expression, self.session)
-    }
-
-    fn target_node(&mut self, target: Target, text_len: usize) -> Result<TargetId, Error> {
-        self.allocate_node(text_len)?;
-        self.syntax.push_target(target, self.session)
     }
 
     fn task(&mut self, tasks: &mut Vec<ExpressionTask>, task: ExpressionTask) -> Result<(), Error> {
@@ -523,7 +496,8 @@ impl Parser<'_, '_, '_, '_> {
                     | TokenKind::End
                     | TokenKind::Equal
                     | TokenKind::Colon
-            ) {
+            ) || (self.stop_at_in && self.keyword("in"))
+            {
                 break;
             }
             let element = self.parse_expression()?;
@@ -779,7 +753,7 @@ impl Parser<'_, '_, '_, '_> {
                         (2, 3, BinaryOperator::Or)
                     } else if self.keyword("and") {
                         (3, 4, BinaryOperator::And)
-                    } else if !compared && self.keyword("in") {
+                    } else if !compared && self.keyword("in") && !self.stop_at_in {
                         (5, 6, BinaryOperator::Contains(false))
                     } else if !compared
                         && self.keyword("not")
@@ -1432,144 +1406,54 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     pub(super) fn parse_target_list(&mut self) -> Result<TargetId, Error> {
-        let mut tasks = Vec::new();
-        self.session.push_temporary(
-            &mut tasks,
-            TargetTask::List {
-                parenthesized: false,
-            },
-        )?;
-        let mut values = Vec::new();
-        while let Some(task) = tasks.pop() {
-            match task {
-                TargetTask::List { parenthesized } => {
-                    self.session.push_temporary(
-                        &mut tasks,
-                        TargetTask::Primary {
-                            parenthesized,
-                            elements: Vec::new(),
-                            tuple: false,
-                        },
-                    )?;
-                }
-                TargetTask::Primary {
-                    parenthesized,
-                    mut elements,
-                    tuple,
-                } => {
-                    let token = self.token();
-                    match token.kind {
-                        TokenKind::Name => {
-                            let name = self.text(token).to_owned();
-                            if !Self::target_name_allowed(&name) {
-                                return Err(Error::syntax("cannot assign to a keyword"));
-                            }
-                            self.advance();
-                            let id =
-                                self.target_node(Target::Name(name), token.end - token.start)?;
-                            self.session.push_temporary(&mut elements, id)?;
-                            self.session.push_temporary(
-                                &mut tasks,
-                                TargetTask::After {
-                                    parenthesized,
-                                    elements,
-                                    tuple,
-                                },
-                            )?;
-                        }
-                        TokenKind::LeftParen => {
-                            self.advance();
-                            self.enter_delimiter()?;
-                            self.session.push_temporary(
-                                &mut tasks,
-                                TargetTask::Nested {
-                                    parenthesized,
-                                    elements,
-                                    tuple,
-                                },
-                            )?;
-                            self.session.push_temporary(
-                                &mut tasks,
-                                TargetTask::List {
-                                    parenthesized: true,
-                                },
-                            )?;
-                        }
-                        _ => return Err(Error::syntax("expected an unpack target")),
-                    }
-                }
-                TargetTask::Nested {
-                    parenthesized,
-                    mut elements,
-                    tuple,
-                } => {
-                    let value = values
-                        .pop()
-                        .ok_or_else(|| Error::internal("nested target value is missing"))?;
-                    self.session.push_temporary(&mut elements, value)?;
-                    self.session.push_temporary(
-                        &mut tasks,
-                        TargetTask::After {
-                            parenthesized,
-                            elements,
-                            tuple,
-                        },
-                    )?;
-                }
-                TargetTask::After {
-                    parenthesized,
-                    elements,
-                    tuple,
-                } => {
-                    let mut tuple = tuple;
-                    if self.token().kind == TokenKind::Comma {
-                        tuple = true;
-                        self.advance();
-                        let trailing = self.token().kind == TokenKind::RightParen
-                            || (!parenthesized
-                                && (self.token().kind == TokenKind::Equal || self.keyword("in")));
-                        if !trailing {
-                            self.session.push_temporary(
-                                &mut tasks,
-                                TargetTask::Primary {
-                                    parenthesized,
-                                    elements,
-                                    tuple,
-                                },
-                            )?;
-                            continue;
-                        }
-                    }
-                    if parenthesized {
-                        if self.token().kind != TokenKind::RightParen {
-                            return Err(Error::syntax("expected ')' after an unpack target"));
-                        }
-                        self.advance();
-                        self.leave_delimiter();
-                    }
-                    let id = if tuple {
-                        self.target_node(Target::Tuple(elements), 0)?
-                    } else {
-                        elements
-                            .into_iter()
-                            .next()
-                            .ok_or_else(|| Error::internal("target list is empty"))?
-                    };
-                    self.session.push_temporary(&mut values, id)?;
-                }
-            }
-        }
-        if values.len() != 1 {
-            return Err(Error::internal(
-                "target parser produced an invalid value count",
-            ));
-        }
-        values
-            .pop()
-            .ok_or_else(|| Error::internal("target value is missing"))
+        let stop_at_in = std::mem::replace(&mut self.stop_at_in, true);
+        let expression = self.parse_expression_list();
+        self.stop_at_in = stop_at_in;
+        self.lower_pattern(expression?)
     }
 
-    pub(super) fn chain_target(&mut self, expression: ExpressionId) -> Result<TargetId, Error> {
+    pub(super) fn lower_assignment_target(
+        &mut self,
+        expression: ExpressionId,
+    ) -> Result<AssignmentTarget, Error> {
+        match self.syntax.expression(expression) {
+            Expression::Index { target, index } => Ok(AssignmentTarget::Place(Place::Index {
+                target: *target,
+                index: *index,
+            })),
+            Expression::GetAttribute { target, name } => {
+                Ok(AssignmentTarget::Place(Place::Attribute {
+                    target: *target,
+                    name: Self::temporary_string(self.session, name)?,
+                }))
+            }
+            _ => Ok(AssignmentTarget::Pattern(self.lower_pattern(expression)?)),
+        }
+    }
+
+    pub(super) fn lower_place(&mut self, expression: ExpressionId) -> Result<Place, Error> {
+        match self.syntax.expression(expression) {
+            Expression::Name(name) => {
+                if !Self::target_name_allowed(name) {
+                    return Err(Error::syntax("cannot assign to a keyword"));
+                }
+                Ok(Place::Name(Self::temporary_string(self.session, name)?))
+            }
+            Expression::Index { target, index } => Ok(Place::Index {
+                target: *target,
+                index: *index,
+            }),
+            Expression::GetAttribute { target, name } => Ok(Place::Attribute {
+                target: *target,
+                name: Self::temporary_string(self.session, name)?,
+            }),
+            _ => Err(Error::syntax(
+                "augmented assignment needs a name, index or field",
+            )),
+        }
+    }
+
+    pub(super) fn lower_pattern(&mut self, expression: ExpressionId) -> Result<TargetId, Error> {
         let mut tasks = Vec::new();
         let mut values = Vec::new();
         self.session
@@ -1581,12 +1465,12 @@ impl Parser<'_, '_, '_, '_> {
                         kind: SequenceKind::Tuple,
                         elements,
                     } => elements.len(),
-                    _ => return Err(Error::syntax("chain assignment targets must be names")),
+                    _ => return Err(Error::syntax("unpack targets must be names")),
                 };
                 let start = values
                     .len()
                     .checked_sub(elements)
-                    .ok_or_else(|| Error::internal("chain target value stack is inconsistent"))?;
+                    .ok_or_else(|| Error::internal("target value stack is inconsistent"))?;
                 let mut targets = Vec::new();
                 for target in values.drain(start..) {
                     self.session.push_temporary(&mut targets, target)?;
@@ -1599,6 +1483,9 @@ impl Parser<'_, '_, '_, '_> {
             }
             match self.syntax.expression(id) {
                 Expression::Name(name) => {
+                    if !Self::target_name_allowed(name) {
+                        return Err(Error::syntax("cannot assign to a keyword"));
+                    }
                     let name = Self::temporary_string(self.session, name)?;
                     let target = self.syntax.push_target(Target::Name(name), self.session)?;
                     self.session.push_temporary(&mut values, target)?;
@@ -1612,16 +1499,16 @@ impl Parser<'_, '_, '_, '_> {
                         self.session.push_temporary(&mut tasks, (child, false))?;
                     }
                 }
-                _ => return Err(Error::syntax("chain assignment targets must be names")),
+                _ => return Err(Error::syntax("unpack targets must be names")),
             }
         }
         if values.len() != 1 {
             return Err(Error::internal(
-                "chain target conversion produced multiple values",
+                "target conversion produced multiple values",
             ));
         }
         values
             .pop()
-            .ok_or_else(|| Error::internal("chain target value is missing"))
+            .ok_or_else(|| Error::internal("target value is missing"))
     }
 }

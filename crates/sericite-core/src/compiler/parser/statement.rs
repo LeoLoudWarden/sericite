@@ -81,82 +81,32 @@ impl Parser<'_, '_, '_, '_> {
             .push_statement(Statement { kind, line }, self.session)
     }
 
-    fn parse_assignment_with_target(&mut self, target: TargetId) -> Result<StatementKind, Error> {
-        if self.token().kind != TokenKind::Equal {
-            return Err(Error::syntax("expected '=' after an unpack target"));
-        }
+    fn parse_assignment_statement(&mut self, first: ExpressionId) -> Result<StatementKind, Error> {
+        let first_target = self.lower_assignment_target(first)?;
         self.advance();
         let mut targets = Vec::new();
-        self.session.push_temporary(&mut targets, target)?;
         let mut value = self.parse_expression_list()?;
         while self.token().kind == TokenKind::Equal {
-            let target = self.chain_target(value)?;
+            let target = self.lower_pattern(value)?;
             self.session.push_temporary(&mut targets, target)?;
             self.advance();
             value = self.parse_expression_list()?;
         }
         self.finish_statement()?;
         self.allocate_node(0)?;
-        if targets.len() == 1 {
-            Ok(StatementKind::Assignment {
-                target: targets
-                    .pop()
-                    .ok_or_else(|| Error::internal("assignment target is missing"))?,
+        if targets.is_empty() {
+            return Ok(StatementKind::Assignment {
+                target: first_target,
                 value,
-            })
-        } else {
-            Ok(StatementKind::ChainAssignment { targets, value })
+            });
         }
-    }
-
-    fn parenthesized_assignment(&mut self) -> Result<bool, Error> {
-        let mut depth = 0_usize;
-        let tokens = if let Some(context) = self.embedded.last() {
-            &context.tokens[context.position..]
-        } else {
-            &self.tokens[self.position..]
+        let AssignmentTarget::Pattern(first) = first_target else {
+            return Err(Error::syntax(
+                "chain assignment targets must be names or unpacking",
+            ));
         };
-        for (offset, token) in tokens.iter().enumerate() {
-            self.session.work(1)?;
-            match token.kind {
-                TokenKind::LeftParen => depth += 1,
-                TokenKind::RightParen => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return Ok(self
-                            .peek(offset + 1)
-                            .is_some_and(|token| token.kind == TokenKind::Equal));
-                    }
-                }
-                TokenKind::Newline | TokenKind::End => return Ok(false),
-                _ => {}
-            }
-        }
-        Ok(false)
-    }
-
-    fn unparenthesized_assignment(&mut self) -> Result<bool, Error> {
-        let mut depth = 0_usize;
-        let tokens = if let Some(context) = self.embedded.last() {
-            &context.tokens[context.position..]
-        } else {
-            &self.tokens[self.position..]
-        };
-        for token in tokens {
-            self.session.work(1)?;
-            match token.kind {
-                TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::LeftBrace => depth += 1,
-                TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
-                    depth = depth.saturating_sub(1);
-                }
-                TokenKind::Equal if depth == 0 => return Ok(true),
-                TokenKind::Semicolon | TokenKind::Newline | TokenKind::Dedent | TokenKind::End => {
-                    return Ok(false);
-                }
-                _ => {}
-            }
-        }
-        Ok(false)
+        targets.insert(0, first);
+        Ok(StatementKind::ChainAssignment { targets, value })
     }
 
     fn parse_annotation(&mut self) -> Result<String, Error> {
@@ -544,7 +494,7 @@ impl Parser<'_, '_, '_, '_> {
 
     fn parse_augmented(
         &mut self,
-        target: ExpressionId,
+        target: Place,
         operator: AugmentedOperator,
     ) -> Result<StatementKind, Error> {
         self.advance();
@@ -759,49 +709,11 @@ impl Parser<'_, '_, '_, '_> {
 
     fn parse_expression_statement(&mut self, target: ExpressionId) -> Result<StatementKind, Error> {
         if let Some(operator) = Self::augmented_operator(self.token().kind) {
-            if !matches!(
-                self.syntax.expression(target),
-                Expression::Index { .. } | Expression::GetAttribute { .. }
-            ) {
-                return Err(Error::syntax(
-                    "augmented assignment needs a name, index or field",
-                ));
-            }
+            let target = self.lower_place(target)?;
             return self.parse_augmented(target, operator);
         }
         if self.token().kind == TokenKind::Equal {
-            self.advance();
-            let value = self.parse_expression_list()?;
-            self.finish_statement()?;
-            self.allocate_node(0)?;
-            enum AssignmentTarget {
-                Index(ExpressionId, ExpressionId),
-                Attribute(ExpressionId, String),
-            }
-            let target = match self.syntax.expression(target) {
-                Expression::Index { target, index } => AssignmentTarget::Index(*target, *index),
-                Expression::GetAttribute { target, name } => AssignmentTarget::Attribute(
-                    *target,
-                    Self::temporary_string(self.session, name)?,
-                ),
-                _ => {
-                    return Err(Error::syntax(
-                        "assignment target must be a name, index or field",
-                    ));
-                }
-            };
-            return Ok(match target {
-                AssignmentTarget::Index(target, index) => StatementKind::IndexAssignment {
-                    target,
-                    index,
-                    value,
-                },
-                AssignmentTarget::Attribute(target, name) => StatementKind::AttributeAssignment {
-                    target,
-                    name,
-                    value,
-                },
-            });
+            return self.parse_assignment_statement(target);
         }
         self.finish_statement()?;
         self.allocate_node(0)?;
@@ -812,10 +724,6 @@ impl Parser<'_, '_, '_, '_> {
         let name = self.token();
         if name.kind == TokenKind::At {
             return self.parse_decorated();
-        }
-        if name.kind == TokenKind::LeftParen && self.parenthesized_assignment()? {
-            let target = self.parse_target_list()?;
-            return self.parse_assignment_with_target(target);
         }
         if name.kind != TokenKind::Name {
             let expression = self.parse_expression_list()?;
@@ -913,14 +821,6 @@ impl Parser<'_, '_, '_, '_> {
                 StatementKind::Continue
             });
         }
-        if self
-            .peek(1)
-            .is_some_and(|token| token.kind == TokenKind::Comma)
-            && self.unparenthesized_assignment()?
-        {
-            let target = self.parse_target_list()?;
-            return self.parse_assignment_with_target(target);
-        }
         if self.peek(1).map(|token| token.kind) == Some(TokenKind::Colon) {
             let name = self.text(name).to_owned();
             if !Self::target_name_allowed(&name) {
@@ -942,52 +842,8 @@ impl Parser<'_, '_, '_, '_> {
                 value,
             });
         }
-        if let Some(operator) = Self::augmented_operator(
-            self.peek(1)
-                .map(|token| token.kind)
-                .unwrap_or(TokenKind::End),
-        ) {
-            let target =
-                self.expression_without_node(Expression::Name(self.text(name).to_owned()))?;
-            self.advance();
-            return self.parse_augmented(target, operator);
-        }
-        if self.peek(1).map(|token| token.kind) != Some(TokenKind::Equal) {
-            let target = self.parse_expression_list()?;
-            return self.parse_expression_statement(target);
-        }
-        if !Self::target_name_allowed(self.text(name)) {
-            return Err(Error::syntax("cannot assign to a keyword"));
-        }
-        self.advance();
-        if self.token().kind != TokenKind::Equal {
-            return Err(Error::syntax("expected '=' after a name"));
-        }
-        self.advance();
-        let first = self
-            .syntax
-            .push_target(Target::Name(self.text(name).to_owned()), self.session)?;
-        let mut targets = Vec::new();
-        self.session.push_temporary(&mut targets, first)?;
-        let mut value = self.parse_expression_list()?;
-        while self.token().kind == TokenKind::Equal {
-            let target = self.chain_target(value)?;
-            self.session.push_temporary(&mut targets, target)?;
-            self.advance();
-            value = self.parse_expression_list()?;
-        }
-        self.finish_statement()?;
-        self.allocate_node(name.end - name.start)?;
-        if targets.len() == 1 {
-            Ok(StatementKind::Assignment {
-                target: targets
-                    .pop()
-                    .ok_or_else(|| Error::internal("assignment target is missing"))?,
-                value,
-            })
-        } else {
-            Ok(StatementKind::ChainAssignment { targets, value })
-        }
+        let target = self.parse_expression_list()?;
+        self.parse_expression_statement(target)
     }
 
     fn start_deferred_block(
