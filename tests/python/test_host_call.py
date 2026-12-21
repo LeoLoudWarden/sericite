@@ -212,6 +212,52 @@ class MalformedCoreResponseTests(unittest.TestCase):
                 self.assertTrue(target._host._poisoned)
 
 
+class PoisonedPublicApiTests(unittest.TestCase):
+    def test_vm_failure_is_stable_and_finally_dispose_is_local(self) -> None:
+        vm = SericiteEngine().create_root("print('before')")
+        vm._host._poison("WASM engine trapped")
+        with self.assertRaises(SericiteError) as caught:
+            vm.run()
+        self.assertEqual(caught.exception.kind, "internal_error")
+        self.assertEqual(caught.exception.message, "WASM engine trapped")
+        self.assertNotIn("secret trap detail", str(caught.exception))
+        for operation in (
+            lambda: vm.state,
+            vm.run,
+            vm.view,
+            vm.snapshot,
+        ):
+            with (
+                self.subTest(operation=operation),
+                self.assertRaises(SericiteError) as failed,
+            ):
+                operation()
+            self.assertEqual(failed.exception.message, "WASM engine trapped")
+        with self.assertRaises(SericiteError) as preserved:
+            try:
+                vm.run()
+            finally:
+                vm.dispose()
+        self.assertEqual(preserved.exception.message, "WASM engine trapped")
+        self.assertTrue(vm.disposed)
+        vm.dispose()
+        other = SericiteEngine().create_root("print('alive')")
+        self.assertEqual(other.run(), "alive\n")
+        other.dispose()
+
+    def test_vfs_failure_allows_local_idempotent_dispose(self) -> None:
+        vfs = SericiteEngine().create_vfs()
+        vfs._host._poison("WASM engine trapped")
+        with self.assertRaises(SericiteError) as caught:
+            vfs.list_dir("/")
+        self.assertEqual(caught.exception.message, "WASM engine trapped")
+        with self.assertRaises(SericiteError):
+            vfs.path_exists("/")
+        vfs.dispose()
+        self.assertTrue(vfs.disposed)
+        vfs.dispose()
+
+
 class HostCallDriverTests(unittest.TestCase):
     def open_host(
         self,

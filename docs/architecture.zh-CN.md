@@ -73,6 +73,7 @@ Python 宿主（`src/sericite/`）主要职责：
 6. **自有编译器入口与源码区间。** 新语法必须先过自有编译器校验，再编译为指令；禁止为了省事引入宿主 `exec`/`eval` 或绕过自有执行路径。
   - a. 嵌入源码使用受检区间，派生区间必须保持顺序、UTF-8 边界与根源码映射；空区间也是合法值。用户源码不得依赖宿主裸切片或 panic 来完成语法校验。
   - b. f-string 的字段边界、顶层 `:`、debug `=` 与 conversion `!` 共用同一份结构布局；注释、字符串与嵌套字段不得被后续扫描重新解释。内嵌表达式继续复用主 lexer/parser，诊断保留根源码位置。
+  - c. 赋值、`for` 与推导式目标复用普通表达式的括号和逗号规则，再统一 lowering 为 `Place` 或名字 `Pattern`。不得用独立预扫描重新判断目标文法；解构叶子、增强赋值和链式赋值各自的合法集合由统一目标类型约束。
 
 ### 3.2 错误诊断与运行时治理
 
@@ -84,7 +85,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - e. 损坏的调用方 `pc` 以未知行号降级，不得抛出诊断侧异常。
   - f. 调用栈捕获、快照与脚本 record 物化均纳入计量。
   - g. 诊断构造中耗尽配额时：普通错误可转为当前 VM 的 `resource_exhausted`；已有 `resource_exhausted`、`internal_error` 或 `host_error` 时保留原错误并以空调用栈降级，不得递归替换。
-  - h. 内部故障按 `CoreError` 的 Language/Internal/Host 分类。可达的非法内部状态应返回错误而非裸 panic；主错误与清理错误按统一优先级合并。WASM Trap 在 Python 边界脱敏为 `internal_error`，当前 host 标为 poisoned，不继续驱动可能损坏的会话。
+  - h. 内部故障按 `CoreError` 的 Language/Internal/Host 分类。可达的非法内部状态应返回错误而非裸 panic；主错误与清理错误按统一优先级合并。WASM Trap 在 Python 边界脱敏为 `internal_error`，当前 host 标为 poisoned，不继续驱动可能损坏的会话。poisoned 后不得把旧响应投影为 `ready`；依赖核心现场的入口报告首次故障，`dispose()` 只在宿主本地幂等放弃，不再调用 WASM 或伪造 disposed 事件。没有本次响应的有效 SessionView 时必须按协议故障处理。
 8. **新增能力的实现审查。** 新增能力时同步考虑隔离、资源记账、生命周期和调试语义，不只做语法可运行。所有脚本侧动态消耗进入统一 Meter 与 AccountRoute；子 VM 的消耗计入相关祖先。
 9. **引擎定义值语义。** Sericite 值语义由引擎自身实现定义，不直接继承宿主语言的隐式行为（如 bool 不参与算术）。
 10. **资源错误传播与可捕获性。**
@@ -112,6 +113,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - e. foreign 帧对全局名字的写入直接提交到定义方 Home 的模块环境；只有 `session_home` 与该 Home 相同的执行现场可以同步 dirty root registers 并清除标记。借用方 execution 不得把宿主变量写入自己的 root frame。
   - f. VM 管理操作以 `session_home` 对应的主程序、workspace、input、stdout 和账户为准；当前 defining Home 只决定活跃指令的定义环境。资源终止后保留 foreign 帧是合法现场，快照不得因此暴露定义方 locals 或把父子会话资源混用。
   - g. 函数与 native 的完成路径统一保留 `ReturnPayload`，由公共 continuation 决定普通值交付、`Vacuum` 物化为 `None` 或控制流分支；错误与暂停走各自独立通道。
+  - h. 普通函数、schema、native、addon 和 Print 的实参展开共享 `ArgumentPack`。调用目标用封闭 `Callable` 表示，签名匹配与绑定计划只有一个来源；rest 的消费起点和长度保存后供各阶段复用，不得分别重算。前插实参与公开 operands 进入同一收集路径。created objects、结果所有权和逻辑指令退休由公共 settlement 结算，立即完成的调用只退休一次。
 
 ### 3.4 资源计量、重入与跨 VM 值
 

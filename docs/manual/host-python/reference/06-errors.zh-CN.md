@@ -102,7 +102,7 @@ SericiteFrame(function: str, line: int | None)
 
 未捕获的普通错误通常使目标进入 `error`；配额耗尽进入 `resource_exhausted`。`host_error` 和 `internal_error` 在状态视图上也表现为错误终态，具体 kind 从异常或事件/快照诊断读取。
 
-若 Rust/WASM 引擎发生 Trap，Python 宿主将其脱敏为 `internal_error`，并把当前 host 标为 poisoned；不得继续驱动可能损坏的会话，也不读取旧响应。该故障不影响独立引擎。
+若 Rust/WASM 引擎发生 Trap，Python 宿主将其脱敏为 `internal_error`，并把当前 host 标为 poisoned；不得继续驱动可能损坏的会话，也不读取旧响应。poisoned 后，`state` 和其他依赖可信核心现场的入口统一报告首次 `internal_error`，不把旧快照显示为 `ready`。`dispose()` 仍可安全调用：它只在宿主本地幂等放弃句柄，不再进入 WASM，也不伪造 disposed 事件。该故障不影响独立引擎。
 
 脚本文件内建的约束拒绝变更时使用普通、可捕获的 `file_limit_error`，与执行配额耗尽的 `resource_exhausted` 不同。脚本可以在收缩文件世界后重试，宿主不应把它误判为整个 VM 的执行预算已经耗尽；宿主句柄与 VFS 句柄方法不执行这三项文件限制检查。
 
