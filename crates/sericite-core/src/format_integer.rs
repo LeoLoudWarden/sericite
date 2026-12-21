@@ -1,6 +1,7 @@
 use crate::accounting::Meter;
 use crate::decimal::{DecimalRenderJob, DecimalText};
 use crate::error::Error;
+use crate::format_layout::{GroupingState, NumericLayout};
 use crate::format_spec::FormatSpec;
 use crate::heap::Handle;
 use crate::job::Progress;
@@ -30,9 +31,8 @@ pub struct IntegerFormatJob {
     fill: u32,
     digit_count: u64,
     digit_position: u64,
-    group: u64,
-    group_byte: u8,
-    separator_done: bool,
+    grouping: GroupingState,
+    numeric_zero: bool,
     sign: Option<u8>,
     sign_done: bool,
     prefix: &'static [u8],
@@ -81,9 +81,8 @@ impl IntegerFormatJob {
             fill: b' ' as u32,
             digit_count: 0,
             digit_position: 0,
-            group: 0,
-            group_byte: 0,
-            separator_done: false,
+            grouping: GroupingState::default(),
+            numeric_zero: false,
             sign: None,
             sign_done: false,
             prefix: b"",
@@ -172,12 +171,11 @@ impl IntegerFormatJob {
                 ((text.chunks.len() - 1) * 9 + high_digits) as u64
             }
         };
-        self.group = match self.spec.grouping {
+        let grouping_size = match self.spec.grouping {
             Some(_) if matches!(presentation, 0 | b'd') => 3,
             Some(b'_') if matches!(presentation, b'b' | b'o' | b'x' | b'X') => 4,
             _ => 0,
         };
-        self.group_byte = self.spec.grouping.unwrap_or(0);
         self.sign = if bigint.negative {
             Some(b'-')
         } else {
@@ -194,26 +192,21 @@ impl IntegerFormatJob {
         } else {
             b""
         };
-        let groups = (self.digit_count - 1).checked_div(self.group).unwrap_or(0);
-        let content =
-            self.digit_count + groups + u64::from(self.sign.is_some()) + self.prefix.len() as u64;
-        let padding = self.spec.width.saturating_sub(content);
-        let zero = self.spec.zero && !self.spec.fill_explicit;
-        self.fill = if zero { b'0' as u32 } else { self.spec.fill };
-        let align = if zero && self.spec.align.is_none() {
-            b'='
-        } else {
-            self.spec.align.unwrap_or(b'>')
-        };
-        let (first, numeric, last) = match align {
-            b'>' => (padding, 0, 0),
-            b'^' => (padding / 2, 0, padding - padding / 2),
-            b'=' => (0, padding, 0),
-            _ => (0, 0, padding),
-        };
-        self.padding_remaining = first;
-        self.numeric_padding = numeric;
-        self.right_padding = last;
+        let layout = NumericLayout::new(
+            &self.spec,
+            self.digit_count,
+            self.digit_count,
+            self.prefix.len() as u64,
+            self.sign.is_some(),
+            grouping_size,
+            meter,
+        )?;
+        self.grouping = layout.grouping_state();
+        self.numeric_zero = layout.numeric_zero;
+        self.fill = layout.fill;
+        self.padding_remaining = layout.first_padding;
+        self.numeric_padding = layout.numeric_padding;
+        self.right_padding = layout.right_padding;
         self.phase = Phase::FirstPad;
         self.chunk = 0;
         self.value = 0;
@@ -269,17 +262,20 @@ impl IntegerFormatJob {
         Ok(())
     }
 
-    fn write_digit(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        if self.group != 0
-            && self.digit_position != 0
-            && (self.digit_count - self.digit_position).is_multiple_of(self.group)
-            && !self.separator_done
-        {
-            self.sink.write(meter, self.group_byte)?;
-            self.separator_done = true;
+    fn write_numeric_zero(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if self.grouping.write_separator(&mut self.sink, meter)? {
             return Ok(());
         }
-        self.separator_done = false;
+        self.sink.write(meter, b'0')?;
+        self.grouping.digit_done();
+        self.padding_remaining -= 1;
+        Ok(())
+    }
+
+    fn write_digit(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        if self.grouping.write_separator(&mut self.sink, meter)? {
+            return Ok(());
+        }
         match self.spec.presentation {
             0 | b'd' => self.write_decimal_digit(meter)?,
             b'c' => {
@@ -299,6 +295,7 @@ impl IntegerFormatJob {
             }
         }
         self.digit_position += 1;
+        self.grouping.digit_done();
         Ok(())
     }
 
@@ -338,16 +335,28 @@ impl IntegerFormatJob {
                 self.prepare(meter)?;
                 Ok(Progress::Continue)
             }
-            Phase::FirstPad | Phase::NumericPad | Phase::LastPad => {
+            Phase::FirstPad | Phase::LastPad => {
                 if self.padding_remaining == 0 {
-                    self.phase = match self.phase {
-                        Phase::FirstPad => Phase::Sign,
-                        Phase::NumericPad => Phase::Digits,
-                        _ => Phase::Done,
+                    self.phase = if self.phase == Phase::FirstPad {
+                        Phase::Sign
+                    } else {
+                        Phase::Done
                     };
                     return Ok(Progress::Continue);
                 }
                 self.write_fill(meter)?;
+                Ok(Progress::Continue)
+            }
+            Phase::NumericPad => {
+                if self.padding_remaining == 0 {
+                    self.phase = Phase::Digits;
+                    return Ok(Progress::Continue);
+                }
+                if self.numeric_zero {
+                    self.write_numeric_zero(meter)?;
+                } else {
+                    self.write_fill(meter)?;
+                }
                 Ok(Progress::Continue)
             }
             Phase::Sign => {

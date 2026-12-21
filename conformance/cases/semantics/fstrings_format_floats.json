@@ -3,33 +3,33 @@
   "cases": [
     {
       "name": "fstring_float_precision_scientific_general_and_percent",
-      "source": "value = 3.14159\nprint(f\"{value:.2f}|{value:10.3f}|{value:.1e}|{value:.3g}\")\nprint(f\"{0.125:.1%}|{1.25:.2}\")\n",
-      "expected": {"state": "done", "stdout": "3.14|     3.142|3.1e+00|3.14\n12.5%|1.2\n"}
+      "source": "value = 3.14159\nprint(f\"{value:.2f}|{value:10.3f}|{value:.1e}|{value:.3g}\")\nprint(f\"{0.005:.0%}|{0.015:.0%}|{0.125:.1%}|{1.25:.2}\")\n",
+      "expected": {"state": "done", "stdout": "3.14|     3.142|3.1e+00|3.14\n1%|1%|12.5%|1.2\n"}
     },
     {
       "name": "fstring_integer_can_use_float_presentation_types",
-      "source": "print(f\"{1:.2f}|{1:e}|{1:%}\")\nprint(f\"{2 ** 80:.2e}\")\nprint(f\"{2 ** 80:.1f}\")\n",
-      "expected": {"state": "done", "stdout": "1.00|1.000000e+00|100.000000%\n1.21e+24\n1208925819614629174706176.0\n"}
+      "source": "print(f\"{1:.2f}|{1:e}|{1:%}\")\nprint(f\"{2 ** 80:.2e}\")\nprint(f\"{2 ** 80:.1f}\")\nprint(f\"{10 ** 1000:.2e}\")\n",
+      "expected": {"state": "done", "stdout": "1.00|1.000000e+00|100.000000%\n1.21e+24\n1208925819614629174706176.0\n1.00e+1000\n"}
     },
     {
       "name": "fstring_float_uppercase_and_special_values",
       "source": "print(f\"{1.25:.1e}|{1.25:.1E}\")\nprint(f\"{float('inf'):E}|{float('inf'):F}|{float('nan'):G}\")\nprint(f\"{1.7976931348623157e308:.0%}\")\n",
-      "expected": {"state": "done", "stdout": "1.2e+00|1.2E+00\nINF|INF|NAN\ninf%\n"}
+      "expected": {"state": "done", "stdout": "1.2e+00|1.2E+00\nINF|INF|NAN\n17976931348623157081452742373170435679807056752584499659891747680315726078002853876058955863276687817154045895351438246423432132688946418276846754670353751698604991057655128207624549009038932894407586850845513394230458323690322294816580855933212334827479782620414472316873817718091929988125040402618412485836800%\n"}
     },
     {
-      "name": "fstring_float_comma_grouping",
-      "source": "print(f\"{1234.5:,}\")\nprint(f\"{1234.5:,f}\")\nprint(f\"{1234.5:,e}\")\n",
-      "expected": {"state": "done", "stdout": "1,234.5\n1,234.500000\n1.234500e+03\n"}
+      "name": "fstring_float_comma_and_underscore_grouping_with_numeric_zeroes",
+      "source": "print(f\"{1234.5:,}|{1234.5:_}\")\nprint(f\"{1234.5:,f}|{1234.5:,e}\")\nprint(f\"{1234.5:012,.2f}|{1234.5:012_.2f}\")\nprint(f\"{1234.5:011,.2f}|{1234.5:012_.2e}\")\n",
+      "expected": {"state": "done", "stdout": "1,234.5|1_234.5\n1,234.500000|1.234500e+03\n0,001,234.50|0_001_234.50\n0,001,234.50|0_001.23e+03\n"}
     },
     {
       "name": "fstring_float_signed_zero_and_z",
-      "source": "print(f\"{-0.0:.2f}\")\nprint(f\"{-0.0:z.2f}\")\nprint(f\"{1.0:+010.2f}\")\nprint(f\"{-0.0:010}\")\nprint(f\"{-0.0001:.2f}|{-0.0001:z.2f}\")\n",
-      "expected": {"state": "done", "stdout": "-0.00\n0.00\n+000001.00\n-0000000.0\n-0.00|0.00\n"}
+      "source": "print(f\"{-0.0:.2f}\")\nprint(f\"{-0.0:z.2f}\")\nprint(f\"{1.0:+010.2f}\")\nprint(f\"{-0.0:010}\")\nprint(f\"{-0.0001:.2f}|{-0.0001:z.2f}\")\nprint(f\"{-0.00001:.2%}|{-0.00001:z.2%}\")\n",
+      "expected": {"state": "done", "stdout": "-0.00\n0.00\n+000001.00\n-0000000.0\n-0.00|0.00\n-0.00%|0.00%\n"}
     },
     {
       "name": "fstring_general_alternate_preserves_decimal_and_zeroes",
-      "source": "print(f\"{1.0:#.0g}|{1.0:#.3g}|{1.25:#.3g}\")\nprint(f\"{0.00123:.0g}|{1234.5:.0g}\")\nprint(f\"{1.25:#.0f}|{1.25:#.0e}\")\nprint(f\"{0.0:.3g}|{0.0:#.3g}\")\n",
-      "expected": {"state": "done", "stdout": "1.|1.00|1.25\n0.001|1e+03\n1.|1.e+00\n0|0.00\n"}
+      "source": "print(f\"{1.0:#.0g}|{1.0:#.3g}|{1.25:#.3g}\")\nprint(f\"{0.00123:.0g}|{1234.5:.0g}\")\nprint(f\"{1.25:#.0f}|{1.25:#.0e}\")\nprint(f\"{0.0:.3g}|{0.0:#.3g}\")\nprint(f\"{1.5:.0}|{1.5:.0g}|{0.00123:.0}|{0.00123:.0g}\")\nprint(f\"{1e100:#}|{1e-7:#}|{1.0:#}|{1.5:#}\")\nprint(f\"{float('inf'):#_}|{float('nan'):#_}\")\n",
+      "expected": {"state": "done", "stdout": "1.|1.00|1.25\n0.001|1e+03\n1.|1.e+00\n0|0.00\n2|2|0.001|0.001\n1.e+100|1.e-07|1.0|1.5\ninf|nan\n"}
     },
     {
       "name": "fstring_dynamic_width_precision_and_float_type",
@@ -42,9 +42,9 @@
       "expected": {"state": "done", "stdout": "1.0e+02|10\n4.94e-324\n1000\n2.2e-308\n"}
     },
     {
-      "name": "fstring_float_underscore_grouping_is_invalid",
-      "source": "result = f\"{1.0:_10.2f}\"\n",
-      "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
+      "name": "fstring_float_underscore_grouping_is_valid",
+      "source": "print(f\"{1234.0:10_.2f}|{0.0:08_}\")\n",
+      "expected": {"state": "done", "stdout": "  1_234.00|00_000.0\n"}
     }
   ]
 }

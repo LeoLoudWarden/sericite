@@ -253,6 +253,23 @@ fn nested_fstrings_obey_the_compile_nesting_limit() {
 }
 
 #[test]
+fn numeric_format_contract_runs_through_fstring_fields() {
+    let source = concat!(
+        "print(f\"{1234:08,}|{0:05_}|{1234.5:012,.2f}\")\n",
+        "print(f\"{1234.0:10_.2f}|{1.5:.0}|{1e100:#}\")\n",
+        "print(f\"{0.005:.0%}|{-0.00001:z.2%}|{10 ** 1000:.2e}\")\n",
+    );
+    assert_eq!(
+        execute(source),
+        concat!(
+            "0,001,234|0_000|0,001,234.50\n",
+            "  1_234.00|2|1.e+100\n",
+            "1%|0.00%|1.00e+1000\n",
+        )
+    );
+}
+
+#[test]
 fn fstring_compile_and_runtime_work_have_exact_boundaries() {
     let source = "value = 123456789\ntext = f\"pre{value}post\"\nprint(text)\n";
     let mut baseline = Kernel::default();

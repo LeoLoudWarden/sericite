@@ -20,6 +20,14 @@ fn session(source: &str, work: Option<u64>) -> HostSession {
     .unwrap()
 }
 
+fn execute(source: &str) -> String {
+    let mut session = session(source, None);
+    session.resume().unwrap();
+    let output = String::from_utf8(session.view().unwrap().stdout).unwrap();
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+    output
+}
+
 #[test]
 fn large_integer_format_has_an_exact_runtime_work_boundary() {
     let source =
@@ -85,6 +93,27 @@ fn character_format_rejects_surrogates_and_out_of_range_values() {
         assert_eq!(error.kind, ErrorKind::ConversionError);
         assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
     }
+}
+
+#[test]
+fn numeric_zeroes_join_grouping_and_width_remains_a_minimum() {
+    let source = concat!(
+        "print(f\"{1234:08,}|{1234:08_}\")\n",
+        "print(f\"{0:05,}|{0:05_}\")\n",
+        "print(f\"{-1234:09,}|{1234:+09,}\")\n",
+        "print(f\"{1234:<08,}|{1234:>08,}|{1234:^08,}|{1234:*=9,}\")\n",
+        "print(f\"{255:#010_x}|{255:#010x}\")\n",
+    );
+    assert_eq!(
+        execute(source),
+        concat!(
+            "0,001,234|0_001_234\n",
+            "0,000|0_000\n",
+            "-0,001,234|+0,001,234\n",
+            "1,234000|0001,234|01,23400|****1,234\n",
+            "0x000_00ff|0x000000ff\n",
+        )
+    );
 }
 
 #[test]
