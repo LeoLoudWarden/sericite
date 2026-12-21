@@ -1333,11 +1333,6 @@ impl HostSession {
                 "VM cannot accept exec in its current state",
             ));
         }
-        let output_offset = self
-            .execution
-            .as_ref()
-            .map(|execution| execution.stdout().len())
-            .unwrap_or(0);
         let current_id = self
             .program
             .ok_or_else(|| Error::internal("host session program is missing"))?;
@@ -1376,9 +1371,7 @@ impl HostSession {
         self.pending_host_call = self.execution.as_ref().and_then(RegisterVm::host_call);
         self.emit_root_state(crate::heap::VmState::Ready, StateReason::Exec, None)?;
         self.sync_root_execution(None)?;
-        let mut view = self.view()?;
-        view.stdout = view.stdout.split_off(output_offset);
-        Ok(view)
+        self.view()
     }
 
     pub fn request_dispose(&mut self) {

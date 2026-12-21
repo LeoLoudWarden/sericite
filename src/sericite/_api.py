@@ -357,7 +357,7 @@ class VMHandle:
             result = self._update(result)
             if result.waiting_input:
                 return self._drive().stdout[output_offset:]
-            return result.stdout
+            return result.stdout[output_offset:]
         finally:
             self._end_drive()
 

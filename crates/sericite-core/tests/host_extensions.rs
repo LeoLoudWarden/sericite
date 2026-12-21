@@ -22,12 +22,36 @@ fn host_exec_preserves_environment_and_recovers_from_errors() {
         "42 ['program', 'arg']\n"
     );
     let view = session.exec("print(len(argv))\n").unwrap();
-    assert_eq!(String::from_utf8(view.stdout).unwrap(), "2\n");
+    assert_eq!(
+        String::from_utf8(view.stdout).unwrap(),
+        "42 ['program', 'arg']\n2\n"
+    );
     assert!(session.exec("print(missing)\n").is_err());
     assert!(session.view().unwrap().failed);
     let view = session.exec("print(value)\n").unwrap();
     assert!(!view.failed);
-    assert_eq!(String::from_utf8(view.stdout).unwrap(), "42\n");
+    assert_eq!(
+        String::from_utf8(view.stdout).unwrap(),
+        "42 ['program', 'arg']\n2\n42\n"
+    );
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn host_session_view_stdout_is_cumulative_across_exec() {
+    let mut session = HostSession::new(
+        "print('a')\n",
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.resume().unwrap();
+    let view = session.exec("print('绢🙂')\n").unwrap();
+    assert_eq!(view.stdout, "a\n绢🙂\n".as_bytes());
+    let view = session.exec("print('c')\n").unwrap();
+    assert_eq!(view.stdout, "a\n绢🙂\nc\n".as_bytes());
+    assert_eq!(session.view().unwrap().stdout, view.stdout);
     assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
 

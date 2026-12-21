@@ -168,6 +168,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - d. 程序上下文查找、调用帧追踪和循环导入诊断使用迭代遍历；调用帧、stdout 分块与 output-writer 链的自动析构不得递归。语言配额正常生效不得依赖 WASM Trap 或宿主栈溢出。
   - e. 程序只读解析统一经过 fallback、当前 `ProgramContext`、`ProgramStore` 的顺序，已 checkout 不等于身份丢失。临时 checkout 由闭包式助手持有，正常与错误返回都必须恢复；双程序解析中内层失败不得遗失外层程序。
   - f. `run()`、`exec()` 与 VFS 移交采用 prepare–commit–settle：能在移动前完成的校验、计费与容量预留必须先完成；所有权一旦移动就必须立即由 job/lease 持有，后续可失败的准备、提交与清理统一汇入结算，不得由 `?` 直接丢弃现场。`take_fs()` 必须先验证 session workspace 一致性并完成账目迁移预检，失败时双方状态与账目保持不变。
+  - g. `SessionView` 始终描述会话状态，其中 stdout 是当前累计保留输出。核心 `exec()` 不把增量结果写回视图；Python `VMHandle.exec()` 根据投递前的累计长度截取本次新增输出，宿主缓存、`stdout()` 与快照因此共用同一口径。
 
 ### 3.8 数值与格式化
 
