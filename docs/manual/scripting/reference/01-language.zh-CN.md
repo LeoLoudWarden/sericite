@@ -1,6 +1,6 @@
 # 语言与模块
 
-本文定义 Sericite 脚本的语言表面，供需要核对语法和运行语义时使用。函数与方法的详细签名见[通用内建](02-builtins.zh-CN.md)、[值类型方法](03-types.zh-CN.md)和各对象专页。
+本文定义 Sericite 脚本的语言表面，供需要核对语法和运行语义时使用。函数与方法的详细签名见[通用内建](02-builtins.zh-CN.md)、[值类型接口](03-types.zh-CN.md)和各对象专页。
 
 Sericite 借用 Python 的一部分语法，但不是 Python，本文没有列出的语言行为不能因此推定为可用。
 
@@ -24,7 +24,9 @@ Sericite 借用 Python 的一部分语法，但不是 Python，本文没有列�
 
 单元素元组必须写尾逗号：`(1,)`。`(1)` 只是带括号的整数。元组括号在解构和 `pair = 1, 2` 这类表达式中可以省略。
 
-字典键只允许 `str`、非 NaN 的 `float`、`int`、`bool` 和 `None`。NaN 作为键报 `type_error`。列表、元组、字典、record、schema、函数和句柄都不能作为字典键。字典保留插入顺序。
+float 不能直接作为字典键，tuple 中含有 float 时也一样。需要按浮点的二进制表示作键时，使用 [`tuple.from_float`](03-types.zh-CN.md#tuplefrom_float) 把它转换成可哈希的整数 tuple。
+
+字典保留插入顺序。
 
 字符串由合法 Unicode 标量组成，没有独立的字节类型。孤立代理和超过 `U+10FFFF` 的值在编译期报 `syntax_error`。`max_text_codepoints` 限制单字符串的标量数量；文件内容和输出的相关配额使用 UTF-8 字节数，见 [VM 配额](06-vm.zh-CN.md#配额)。
 
@@ -45,7 +47,7 @@ make_dir delete_dir rename_dir copy_dir list_dir path_exists
 any bool list dict tuple wrap unwrap
 ```
 
-`int`、`float`、`str`、`bool`、`list`、`dict` 和 `tuple` 既可直接调用，也可作为契约名。`any` 只能作为契约名出现在注解位。可调用内建不能先保存为普通变量再间接调用。
+`int`、`float`、`str`、`bool`、`list`、`dict` 和 `tuple` 既可直接调用，也可作为契约名。`any` 只能作为契约名出现在注解位。可调用内建不能先保存为普通变量再间接调用。关联内建 `tuple.from_float(...)` 也只能直接调用。
 
 ## 运算与求值
 
@@ -97,13 +99,19 @@ print(nan == nan)
 items = [nan]
 print(items == items)
 print([nan] == [nan])
+print(items.count(nan))
+print(nan in items)
 ```
 
 ```text
 False
 True
 False
+0
+False
 ```
+
+元素查找不使用容器自身的身份快路径；`count` 和成员判断仍逐元素比较。
 
 ### 真值与短路
 

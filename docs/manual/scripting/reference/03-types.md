@@ -1,8 +1,10 @@
-# Value type methods
+# Value type interfaces
 
-This document lists all public methods of `list`, `tuple`, `dict`, and `str`. The method set is closed; unlisted attributes raise `attribute_error`. Indexing, slicing, iteration, and operations are in [language and modules](01-language.md).
+This document lists the constructors, associated built-ins, and all public value methods of `list`, `tuple`, `dict`, and `str`. The value method set is closed; unlisted attributes raise `attribute_error`. Indexing, slicing, iteration, and operations are in [language and modules](01-language.md).
 
-These methods take arguments positionally. A `None` in a signature means that position can be omitted or passed `None` explicitly. Methods can be passed as bound method values and still operate on the original object when called.
+Value methods take arguments positionally. A `None` in a signature means that position can be omitted or passed `None` explicitly.
+
+Value methods can be passed as bound method values and still operate on the original object when called.
 
 ## `list`
 
@@ -54,6 +56,52 @@ tuple(value) -> tuple
 ```
 
 Tuples are not writable. Input and ordering rules are the same as `list`.
+
+### `tuple.from_float`
+
+```text
+tuple.from_float(value) -> tuple
+```
+
+Accepts a positional argument or `value=` keyword and also supports `*`/`**` argument expansion.
+
+Use this built-in to key by a float's binary representation. It converts the float into a tuple of three integers that can be used directly as a dict key.
+
+The result has this shape:
+
+```text
+(sign, exponent, fraction)
+```
+
+| Position | Meaning | Range |
+|---|---|---|
+| `sign` | Sign bit | `0` or `1` |
+| `exponent` | Raw 11-bit biased exponent field | `0..2047` |
+| `fraction` | Raw 52-bit fraction field, excluding the implicit leading 1 | `0..4503599627370495` |
+
+Infinity has `exponent=2047` and `fraction=0`. NaN has `exponent=2047` and a nonzero `fraction`.
+
+Decomposition preserves the NaN sign and payload presented at the call without normalizing the input again. NaNs produced by text construction and numeric operations, including unary `-`, are normalized to `(0, 2047, 2251799813685248)`; `float(n)` preserves the input bit pattern when `n` is already a float.
+
+This conversion does not change ordinary float `==`. For example, `0.0 == -0.0`, while their decomposed tuples differ.
+
+The argument must be strictly float. Other types and wrong argument counts raise `type_error`.
+
+```sericite
+print(tuple.from_float(0.0))
+print(tuple.from_float(-0.0))
+print(tuple.from_float(1.0))
+print(tuple.from_float(float("inf")))
+print(tuple.from_float(float("nan")))
+```
+
+```text
+(0, 0, 0)
+(1, 0, 0)
+(0, 1023, 0)
+(0, 2047, 0)
+(0, 2047, 2251799813685248)
+```
 
 ### `tuple.count`
 

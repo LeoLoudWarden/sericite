@@ -108,6 +108,8 @@ observation.snapshot(vm_id: int) -> dict[str, object]
 
 返回值只有安全值，不包含可操作的 VM 句柄或内部上下文，不赋予驱动或修改权限，也不通过缓存引用延长 VM 存活。修改返回字典不会修改 VM。它返回与 `VMHandle.snapshot()` 相同的基础字段，并额外附加 `vm_id`、`parent_id`、`depth` 和 `child_count`。
 
+快照构造使用独立观察预算。因此，即使目标自身的 work 已耗尽，仍可通过观察会话读取现场；这与计入 root 一般账户的 `VMHandle.snapshot()` 不同。
+
 `vm_id` 必须是非负严格整数，`bool` 也会被拒绝；类型非法报 `type_error`。ID 未知或已销毁、以及对已关闭观察会话调用快照，均报 `runtime_error`。`vm.disposed` 通知在注销之后到达，因此此时目标已经不能再快照。
 
 ### 上下文管理器

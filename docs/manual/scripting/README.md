@@ -22,7 +22,7 @@ When learning the language for the first time, start with the [scripting guide](
 |---|---|
 | [Language and modules](reference/01-language.md) | Values, operations, assignment, control flow, functions, records/schemas, f-strings, modules, `__addon__` |
 | [General built-ins](reference/02-builtins.md) | `input`, `print`, conversions, rendering, `range`, `wrap`, `unwrap` |
-| [Value type methods](reference/03-types.md) | All public methods of `list`, `tuple`, `dict`, `str` |
+| [Value type interfaces](reference/03-types.md) | Constructors, associated built-ins, and all public value methods of `list`, `tuple`, `dict`, `str` |
 | [Files and directories](reference/04-files.md) | Common path and directory rules, the 11 file and directory interfaces |
 | [Errors and exceptions](reference/05-errors.md) | Catching and raising, exception records, all error kinds, the fixed filter groups |
 | [VM](reference/06-vm.md) | VM construction, states, driving, debugging, snapshots, quotas, and addon granting |

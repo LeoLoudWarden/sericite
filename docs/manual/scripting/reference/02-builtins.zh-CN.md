@@ -78,6 +78,8 @@ float(value) -> float
 
 字符串忽略两端空白，接受常规十进制浮点写法以及规范定义的 `nan`、`inf` 等特殊浮点文本。无效文本报 `conversion_error`，其他类型报 `type_error`。
 
+输入已是 float 时原样返回，包括 NaN 的符号和 payload。文本形式的 NaN（包括带符号形式）统一生成为规范 NaN。
+
 ## `str`
 
 ```text

@@ -78,6 +78,8 @@ Converts an `int`, `float`, `bool`, or `str` to a float. `float()` returns `0.0`
 
 Strings ignore surrounding whitespace and accept ordinary decimal float spellings as well as the special float texts defined by the language, including `nan` and `inf`. Invalid text raises `conversion_error`; other types raise `type_error`.
 
+An input that is already a float is returned unchanged, including its NaN sign and payload. Textual NaNs, including signed forms, consistently produce the canonical NaN.
+
 ## `str`
 
 ```text
