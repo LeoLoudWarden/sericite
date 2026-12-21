@@ -1053,7 +1053,7 @@ enum NativePhase {
     DisposeVm {
         target: Handle,
     },
-    Ready(Value),
+    Ready(ReturnPayload),
     ReadyWithCreated {
         value: Value,
         created: MeteredVec<Handle>,
@@ -1778,7 +1778,7 @@ impl NativeCallJob {
                 }
                 let output = meter.allocate_detached_workspace()?;
                 Ok(Self {
-                    phase: NativePhase::Ready(Value::Vfs(output)),
+                    phase: NativePhase::Ready(ReturnPayload::Value(Value::Vfs(output))),
                     finished: false,
                     waiting_input: false,
                     workspace_override: None,
@@ -2036,7 +2036,7 @@ impl NativeCallJob {
                     return Err(error);
                 }
                 Ok(Self {
-                    phase: NativePhase::Ready(Value::BigInt(output)),
+                    phase: NativePhase::Ready(ReturnPayload::Value(Value::BigInt(output))),
                     finished: false,
                     waiting_input: false,
                     workspace_override: None,
@@ -2046,7 +2046,7 @@ impl NativeCallJob {
                 if function == NativeFunction::Str && arguments.is_empty() {
                     let output = meter.allocate_string(0)?;
                     return Ok(Self {
-                        phase: NativePhase::Ready(Value::String(output)),
+                        phase: NativePhase::Ready(ReturnPayload::Value(Value::String(output))),
                         finished: false,
                         waiting_input: false,
                         workspace_override: None,
@@ -2766,7 +2766,10 @@ impl NativeCallJob {
             NativePhase::Conversion(job) => job.abort(meter),
             NativePhase::Wrap(job) => job.abort(meter),
             NativePhase::Unwrap(job) => job.abort(meter),
-            NativePhase::Ready(value) => meter.release_value(value),
+            NativePhase::Ready(payload) => match payload {
+                ReturnPayload::Value(value) => meter.release_value(value),
+                ReturnPayload::Vacuum => Ok(()),
+            },
             NativePhase::ReadyWithCreated { mut created, .. } => {
                 let mut result = Ok(());
                 for &handle in created.iter() {
@@ -2971,7 +2974,7 @@ impl NativeCallJob {
                         output_writer,
                     },
                 )?;
-                self.phase = NativePhase::Ready(Value::Vm(output));
+                self.phase = NativePhase::Ready(ReturnPayload::Value(Value::Vm(output)));
                 Ok(Progress::Continue)
             }
             NativePhase::RunVm(ref mut job) => match job.step(context, meter) {
@@ -2981,7 +2984,7 @@ impl NativeCallJob {
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
                 Err(error) => {
-                    self.phase = NativePhase::Ready(Value::None);
+                    self.phase = NativePhase::Ready(ReturnPayload::Value(Value::None));
                     Err(error)
                 }
             },
@@ -3207,9 +3210,9 @@ impl NativeCallJob {
                 self.finished = true;
                 Ok(Progress::Done(ReturnPayload::Value(Value::None)))
             }
-            NativePhase::Ready(value) => {
+            NativePhase::Ready(payload) => {
                 self.finished = true;
-                Ok(Progress::Done(ReturnPayload::Value(value)))
+                Ok(Progress::Done(payload))
             }
             NativePhase::ReadyWithCreated { value, .. } => {
                 self.finished = true;
@@ -3327,7 +3330,7 @@ impl NativeCallJob {
             | NativePhase::DisposeVm { target } => {
                 target.trace_handles(visitor);
             }
-            NativePhase::Ready(value) => value.trace_handles(visitor),
+            NativePhase::Ready(payload) => payload.trace_handles(visitor),
             NativePhase::ReadyWithCreated { value, created } => {
                 value.trace_handles(visitor);
                 for &handle in created.iter() {

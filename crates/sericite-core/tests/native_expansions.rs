@@ -124,6 +124,30 @@ fn expanded_vm_addons_keep_caller_home_and_output_writer_restrictions() {
 }
 
 #[test]
+fn immediate_native_completion_retires_the_call_once() {
+    let mut kernel = Kernel::new(ResourceLimits::default());
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            "values = range(*[3])\nprint(values)\n",
+            CompileLimits::default(),
+        )
+        .unwrap();
+    let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+    assert_eq!(
+        vm.instructions_retired(),
+        program.code.instructions.len() as u64
+    );
+    assert_eq!(vm.stdout().bytes(), b"[0, 1, 2]\n");
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
 fn expanded_native_arguments_finish_left_to_right_evaluation_before_binding_errors() {
     let stdout = execute(
         "order = []\ndef mark(value):\n    order.append(value)\n    return value\ntry:\n    int(*[mark(1)], value=mark(2))\nexcept type_error:\n    pass\nprint(order)\n",
