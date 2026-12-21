@@ -506,6 +506,38 @@ impl Parser<'_, '_, '_, '_> {
         self.task(tasks, ExpressionTask::Parse(0))
     }
 
+    pub(super) fn parse_expression_list(&mut self) -> Result<ExpressionId, Error> {
+        let first = self.parse_expression()?;
+        if self.token().kind != TokenKind::Comma {
+            return Ok(first);
+        }
+        let mut elements = Vec::new();
+        self.session.push_temporary(&mut elements, first)?;
+        while self.token().kind == TokenKind::Comma {
+            self.advance();
+            if matches!(
+                self.token().kind,
+                TokenKind::Semicolon
+                    | TokenKind::Newline
+                    | TokenKind::Dedent
+                    | TokenKind::End
+                    | TokenKind::Equal
+                    | TokenKind::Colon
+            ) {
+                break;
+            }
+            let element = self.parse_expression()?;
+            self.session.push_temporary(&mut elements, element)?;
+        }
+        self.expression_node(
+            Expression::Sequence {
+                kind: SequenceKind::Tuple,
+                elements,
+            },
+            0,
+        )
+    }
+
     pub(super) fn parse_expression(&mut self) -> Result<ExpressionId, Error> {
         let mut tasks = Vec::new();
         let mut values = Vec::new();

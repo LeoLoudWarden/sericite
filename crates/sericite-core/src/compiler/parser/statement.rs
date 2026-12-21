@@ -88,12 +88,12 @@ impl Parser<'_, '_, '_, '_> {
         self.advance();
         let mut targets = Vec::new();
         self.session.push_temporary(&mut targets, target)?;
-        let mut value = self.parse_expression()?;
+        let mut value = self.parse_expression_list()?;
         while self.token().kind == TokenKind::Equal {
             let target = self.chain_target(value)?;
             self.session.push_temporary(&mut targets, target)?;
             self.advance();
-            value = self.parse_expression()?;
+            value = self.parse_expression_list()?;
         }
         self.finish_statement()?;
         self.allocate_node(0)?;
@@ -129,6 +129,30 @@ impl Parser<'_, '_, '_, '_> {
                     }
                 }
                 TokenKind::Newline | TokenKind::End => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    fn unparenthesized_assignment(&mut self) -> Result<bool, Error> {
+        let mut depth = 0_usize;
+        let tokens = if let Some(context) = self.embedded.last() {
+            &context.tokens[context.position..]
+        } else {
+            &self.tokens[self.position..]
+        };
+        for token in tokens {
+            self.session.work(1)?;
+            match token.kind {
+                TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::LeftBrace => depth += 1,
+                TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::Equal if depth == 0 => return Ok(true),
+                TokenKind::Semicolon | TokenKind::Newline | TokenKind::Dedent | TokenKind::End => {
+                    return Ok(false);
+                }
                 _ => {}
             }
         }
@@ -524,7 +548,7 @@ impl Parser<'_, '_, '_, '_> {
         operator: AugmentedOperator,
     ) -> Result<StatementKind, Error> {
         self.advance();
-        let value = self.parse_expression()?;
+        let value = self.parse_expression_list()?;
         self.finish_statement()?;
         self.allocate_node(0)?;
         Ok(StatementKind::AugmentedAssignment {
@@ -747,7 +771,7 @@ impl Parser<'_, '_, '_, '_> {
         }
         if self.token().kind == TokenKind::Equal {
             self.advance();
-            let value = self.parse_expression()?;
+            let value = self.parse_expression_list()?;
             self.finish_statement()?;
             self.allocate_node(0)?;
             enum AssignmentTarget {
@@ -794,7 +818,7 @@ impl Parser<'_, '_, '_, '_> {
             return self.parse_assignment_with_target(target);
         }
         if name.kind != TokenKind::Name {
-            let expression = self.parse_expression()?;
+            let expression = self.parse_expression_list()?;
             return self.parse_expression_statement(expression);
         }
         if self.keyword("from") {
@@ -835,7 +859,7 @@ impl Parser<'_, '_, '_, '_> {
             ) {
                 None
             } else {
-                Some(self.parse_expression()?)
+                Some(self.parse_expression_list()?)
             };
             self.finish_statement()?;
             self.allocate_node(0)?;
@@ -892,6 +916,7 @@ impl Parser<'_, '_, '_, '_> {
         if self
             .peek(1)
             .is_some_and(|token| token.kind == TokenKind::Comma)
+            && self.unparenthesized_assignment()?
         {
             let target = self.parse_target_list()?;
             return self.parse_assignment_with_target(target);
@@ -908,7 +933,7 @@ impl Parser<'_, '_, '_, '_> {
                 return Err(Error::syntax("annotated assignment requires a value"));
             }
             self.advance();
-            let value = self.parse_expression()?;
+            let value = self.parse_expression_list()?;
             self.finish_statement()?;
             self.allocate_node(0)?;
             return Ok(StatementKind::AnnotatedAssignment {
@@ -928,7 +953,7 @@ impl Parser<'_, '_, '_, '_> {
             return self.parse_augmented(target, operator);
         }
         if self.peek(1).map(|token| token.kind) != Some(TokenKind::Equal) {
-            let target = self.parse_expression()?;
+            let target = self.parse_expression_list()?;
             return self.parse_expression_statement(target);
         }
         if !Self::target_name_allowed(self.text(name)) {
@@ -944,12 +969,12 @@ impl Parser<'_, '_, '_, '_> {
             .push_target(Target::Name(self.text(name).to_owned()), self.session)?;
         let mut targets = Vec::new();
         self.session.push_temporary(&mut targets, first)?;
-        let mut value = self.parse_expression()?;
+        let mut value = self.parse_expression_list()?;
         while self.token().kind == TokenKind::Equal {
             let target = self.chain_target(value)?;
             self.session.push_temporary(&mut targets, target)?;
             self.advance();
-            value = self.parse_expression()?;
+            value = self.parse_expression_list()?;
         }
         self.finish_statement()?;
         self.allocate_node(name.end - name.start)?;
@@ -1456,7 +1481,7 @@ impl Parser<'_, '_, '_, '_> {
                         return Err(Error::syntax("expected 'in' after a for target"));
                     }
                     self.advance();
-                    let iterable = self.parse_expression()?;
+                    let iterable = self.parse_expression_list()?;
                     self.loop_depth += 1;
                     self.start_deferred_block(
                         &mut tasks,

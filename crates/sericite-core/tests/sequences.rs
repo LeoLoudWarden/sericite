@@ -55,6 +55,18 @@ fn sequence_literals_and_safe_rendering_cover_nesting_and_strings() {
 }
 
 #[test]
+fn unparenthesized_tuple_expressions_cover_statement_contexts() {
+    let stdout = execute(
+        "pair = 1, 'x'\nsingle = 1,\nnested = 2, (3, 4),\na = 1\nb = 2\na, b = b, a\nfirst = second = 5, 6\nannotated: tuple = 7, 8\nitems = [0, 0]\nitems[0] = 9, 10\nschema Box:\n    value\nbox = Box((0, 0))\nbox.value = 11, 12\ndef make():\n    return 13, 14\ndef make_single():\n    return 15,\nvalues = (16,)\nvalues += 17, 18\nfor item in 19, 20:\n    print(item)\npair, single\nprint(pair, single, nested)\nprint(a, b, first, second, annotated)\nprint(items, box.value, make(), make_single(), values)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "19\n20\n(1, 'x') (1,) (2, (3, 4))\n2 1 (5, 6) (5, 6) (7, 8)\n[(9, 10), 0] (11, 12) (13, 14) (15,) (16, 17, 18)\n"
+    );
+}
+
+#[test]
 fn concatenation_repetition_and_slicing_match_reference() {
     let stdout = execute(
         "print([1, 2] + [3])\nprint((1, 2) * 2)\nprint(2 * [3, 4])\nprint('ab' * 3)\nprint('abcd'[::-1])\nprint([0, 1, 2, 3, 4][1:5:2])\nprint([0, 1, 2, 3, 4][4:1:-2])\nprint([0, 1, 2][2:-1:-1])\nprint([0, 1, 2][2::-1])\nprint('abcdef'[1:4])\nprint('abcdef'[100:200])\n",
