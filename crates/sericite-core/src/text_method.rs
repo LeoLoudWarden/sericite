@@ -3,7 +3,7 @@ use crate::error::Error;
 use crate::heap::Handle;
 use crate::job::Progress;
 use crate::metered::{CreatedObjects, MeteredVec};
-use crate::sequence::{ListAppendJob, integer_or_none};
+use crate::sequence::{ListAppendJob, append_sequence_element, integer_or_none};
 use crate::trace::Trace;
 use crate::value::{SequenceKind, Value};
 
@@ -1540,10 +1540,7 @@ impl PartitionJob {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     meter.work(1)?;
-                    meter
-                        .sequence_mut(self.output)?
-                        .elements
-                        .push(Value::String(value));
+                    append_sequence_element(meter, self.output, Value::String(value))?;
                     self.written += 1;
                     self.phase = PartitionPhase::Write;
                     Ok(Progress::Continue)

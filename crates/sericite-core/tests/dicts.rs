@@ -45,22 +45,22 @@ fn roots<'a>(
 #[test]
 fn scalar_keys_updates_len_truthiness_and_identity_work() {
     let stdout = execute(
-        "values = {'a': 1, 2: 'two', None: 3, True: 4, 1.5: 'float'}\nprint(values['a'])\nprint(values[2])\nprint(values[None])\nprint(values[True])\nprint(values[1.5])\nprint(len(values))\nvalues['a'] = 9\nprint(values['a'])\nprint(len(values))\nprint(not {})\nprint(not values)\nprint(values == values)\nprint(len(dict()))\nnested = {'items': list('ab'), 'inner': {'x': 7}}\nprint(nested['items'])\nprint(nested['inner']['x'])\n",
+        "values = {'a': 1, 2: 'two', None: 3, True: 4}\nprint(values['a'])\nprint(values[2])\nprint(values[None])\nprint(values[True])\nprint(len(values))\nvalues['a'] = 9\nprint(values['a'])\nprint(len(values))\nprint(not {})\nprint(not values)\nprint(values == values)\nprint(len(dict()))\nnested = {'items': list('ab'), 'inner': {'x': 7}}\nprint(nested['items'])\nprint(nested['inner']['x'])\n",
     )
     .unwrap();
     assert_eq!(
         stdout,
-        "1\ntwo\n3\n4\nfloat\n5\n9\n5\nTrue\nFalse\nTrue\n0\n['a', 'b']\n7\n"
+        "1\ntwo\n3\n4\n4\n9\n4\nTrue\nFalse\nTrue\n0\n['a', 'b']\n7\n"
     );
 }
 
 #[test]
-fn duplicate_and_numeric_equivalent_keys_keep_one_entry() {
+fn duplicate_and_boolean_integer_keys_follow_structural_equality() {
     let stdout = execute(
-        "values = {'a': 1, 'a': 2, 1: 'integer', True: 'bool'}\nprint(values['a'])\nprint(len(values))\nvalues[1.0] = 'float'\nprint(values[1])\nprint(len(values))\nvalues[9007199254740992.0] = 'wide'\nprint(values[9007199254740992])\nprint(len(values))\nvalues[False] = 'false'\nprint(values[False])\n",
+        "values = {'a': 1, 'a': 2, 1: 'integer', True: 'bool'}\nprint(values['a'])\nprint(len(values))\nvalues[9007199254740992] = 'wide'\nprint(values[9007199254740992])\nprint(len(values))\nvalues[False] = 'false'\nprint(values[False])\n",
     )
     .unwrap();
-    assert_eq!(stdout, "2\n3\nfloat\n3\nwide\n4\nfalse\n");
+    assert_eq!(stdout, "2\n3\nwide\n4\nfalse\n");
 }
 
 #[test]
@@ -78,6 +78,48 @@ fn collisions_are_probed_and_have_observable_deterministic_cost() {
         execute_with_limits(source, limits()).unwrap(),
         execute_with_limits(source, limits()).unwrap()
     );
+}
+
+#[test]
+fn tuple_keys_are_structural_across_independent_construction() {
+    let stdout = execute(
+        "values = {(): 'empty', (1, 'x'): 'scalar', (None, (True, 2)): 'nested'}\nprint(values[()])\nprint(values[tuple([1, 'x'])])\nprint(values[(None, (True, 2))])\nconverted = tuple(['a', (2, 3)])\nvalues[converted] = 'converted'\nprint(values[tuple(('a', (2, 3)))])\nvalues[('a', (2, 3))] = 'updated'\nprint(len(values))\nprint(values.pop(tuple(['a', (2, 3)])))\nprint((None, (True, 2)) in values)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "empty\nscalar\nnested\nconverted\n4\nupdated\nTrue\n"
+    );
+}
+
+#[test]
+fn every_tuple_production_family_computes_key_eligibility() {
+    let stdout = execute(
+        "values = {}\nvalues[tuple([1, 2])] = 'list'\nvalues[tuple((3, 4))] = 'tuple'\nvalues[tuple({(5, 6): 0})] = 'dict'\nvalues[tuple('ab')] = 'string'\nvalues[(1,) + ('x',)] = 'concat'\nvalues[(True,) * 2] = 'repeat'\nvalues[(9, (2, 3), 8)[1:2]] = 'slice'\ndef pack(*args):\n    return args\nvalues[pack(4, 5)] = 'varargs'\nitem = {(8, 9): 'item'}.items()[0]\nvalues[item] = 'items'\nvalues['a,b'.partition(',')] = 'partition'\nprint(len(values))\nprint(values[(1, 2)], values[(3, 4)], values[((5, 6),)])\nprint(values[('a', 'b')], values[(1, 'x')], values[(True, True)])\nprint(values[((2, 3),)], values[(4, 5)], values[((8, 9), 'item')])\nprint(values[('a', ',', 'b')])\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "10\nlist tuple dict\nstring concat repeat\nslice varargs items\npartition\n"
+    );
+    for source in [
+        "values = {}\nvalues[tuple([1.0])] = 1\n",
+        "values = {}\nvalues[(1.0,)[0:1]] = 1\n",
+        "values = {}\nvalues[(1.0,) * 1] = 1\n",
+        "def pack(*args):\n    return args\nvalues = {}\nvalues[pack(1.0)] = 1\n",
+        "values = {}\nvalues[(1, [])] = 1\n",
+    ] {
+        assert_eq!(execute(source).unwrap_err().kind, ErrorKind::TypeError);
+    }
+}
+
+#[test]
+fn tuple_hash_collisions_and_deep_nesting_use_structural_comparison() {
+    let stdout = execute(
+        "values = {(0,): 'zero', (2305843009213693951,): 'modulus'}\nprint(len(values))\nprint(values[(0,)])\nprint(values[(2305843009213693951,)])\nprint(values.pop((0,)))\nprint(values[(2305843009213693951,)])\na = 0\nb = 0\ni = 0\nwhile i < 70:\n    a = (a,)\n    b = (b,)\n    i = i + 1\ndeep = {a: 'deep'}\nprint(deep[b])\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "2\nzero\nmodulus\nzero\nmodulus\ndeep\n");
 }
 
 #[test]
@@ -159,7 +201,7 @@ fn every_dict_pending_slice_charges_at_most_one_work() {
     let program = kernel
         .compile_root(
             root,
-            "initial = {'x': 'abcdefghijklmno'}\nvalues = dict()\ni = 0\nwhile i < 6:\n    values['abcdefghijklmno' + 'p'] = i\n    i = i + 1\n",
+            "initial = {'x': 'abcdefghijklmno'}\nvalues = dict()\ni = 0\nwhile i < 6:\n    values['abcdefghijklmno' + 'p'] = i\n    i = i + 1\nleft = 0\nright = 0\ni = 0\nwhile i < 70:\n    left = (left,)\n    right = (right,)\n    i = i + 1\nvalues[left] = 'deep'\nvalues[(0,)] = 'zero'\nvalues[(2305843009213693951,)] = 'modulus'\nprint(values[right])\nprint(values[(2305843009213693951,)])\n",
             CompileLimits::default(),
         )
         .unwrap();
@@ -194,6 +236,7 @@ fn runtime_work_boundaries_and_failed_resize_cleanup_are_exact() {
         "values = {'a': 1, 'b': 2}\nprint(values['a'])\n",
         "values = dict()\ni = 0\nwhile i < 10:\n    values[i] = i\n    i = i + 1\nprint(values[9])\n",
         "values = dict()\nvalues['abcdefghijklmno'] = 1\nprint(values['abcdefghijklmno'])\n",
+        "left = 0\nright = 0\ni = 0\nwhile i < 70:\n    left = (left,)\n    right = (right,)\n    i = i + 1\nvalues = {left: 'deep', (0,): 'zero', (2305843009213693951,): 'modulus'}\nprint(values[right], values[(2305843009213693951,)])\n",
     ] {
         let (_, required) = execute_with_limits(source, limits()).unwrap();
         let error = execute_with_limits(
@@ -243,7 +286,12 @@ fn mapping_limit_missing_keys_and_unhashable_keys_have_owned_errors() {
     for (source, kind) in [
         ("print({}['missing'])\n", ErrorKind::KeyError),
         ("values = {}\nvalues[[1]] = 2\n", ErrorKind::TypeError),
-        ("values = {}\nvalues[(1,)] = 2\n", ErrorKind::TypeError),
+        ("values = {}\nvalues[1.0] = 2\n", ErrorKind::TypeError),
+        ("values = {}\nvalues[(1.0,)] = 2\n", ErrorKind::TypeError),
+        (
+            "values = {}\nvalues[((1,), 2.0)] = 2\n",
+            ErrorKind::TypeError,
+        ),
         ("values = {}\nvalues[{}] = 2\n", ErrorKind::TypeError),
         (
             "values = {}\nvalues[float('nan')] = 2\n",
@@ -307,9 +355,26 @@ fn nested_dict_work_and_allocation_follow_child_and_ancestor_routes() {
 }
 
 #[test]
-fn nan_dict_keys_are_explicitly_rejected() {
-    let error = execute("values = {}\nvalues[float('nan')] = 1\n").unwrap_err();
-    assert_eq!(error.kind, ErrorKind::TypeError);
+fn tuple_keys_remain_structural_across_vm_grants() {
+    let stdout = execute(
+        "shared = (1, 'x')\ndef get_shared():\n    return shared\nchild = VM(\"from __addon__ import get_shared\\nvalues = {get_shared(): 'ok'}\\nprint(values[(1, 'x')])\", addons={'get_shared': get_shared})\nprint(child.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "ok\n");
+}
+
+#[test]
+fn every_float_dict_key_is_explicitly_rejected() {
+    for source in [
+        "values = {}\nvalues[1.5] = 1\n",
+        "values = {}\nvalues[-0.0] = 1\n",
+        "values = {}\nvalues[float('inf')] = 1\n",
+        "values = {}\nvalues[float('nan')] = 1\n",
+    ] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TypeError);
+        assert_eq!(error.message, "dict key is not hashable");
+    }
 }
 
 #[test]
@@ -337,9 +402,9 @@ fn dict_get_and_pop_support_defaults_and_saved_bound_methods() {
 }
 
 #[test]
-fn dict_pop_preserves_collision_chains_and_numeric_key_rules() {
+fn dict_pop_preserves_collision_chains_and_boolean_integer_keys() {
     let stdout = execute(
-        "values = {0: 'zero', 4: 'four', 8: 'eight', 12: 'twelve'}\nprint(values.pop(0))\nprint(values[4], values[8], values[12])\nprint(values.pop(4))\nprint(values[8], values[12])\nvalues[0] = 'new'\nprint(values)\nother = {1: 'integer', True: 'bool'}\nprint(other.pop(1.0))\nprint(other)\n",
+        "values = {0: 'zero', 4: 'four', 8: 'eight', 12: 'twelve'}\nprint(values.pop(0))\nprint(values[4], values[8], values[12])\nprint(values.pop(4))\nprint(values[8], values[12])\nvalues[0] = 'new'\nprint(values)\nother = {1: 'integer', True: 'bool'}\nprint(other.pop(1))\nprint(other)\n",
     )
     .unwrap();
     assert_eq!(
@@ -367,7 +432,7 @@ fn dict_methods_enforce_closed_interfaces_arity_and_key_types() {
     }
     for source in [
         "data = {}\ndata.get([])\n",
-        "data = {}\ndata.pop((1,))\n",
+        "data = {}\ndata.pop((1.0,))\n",
         "data = {}\ndata.get({})\n",
         "data = {}\ndata.pop(float('nan'))\n",
         "data = {}\ndata.get(key=1)\n",
@@ -525,7 +590,7 @@ fn denied_dict_pop_is_atomic_before_and_after_commit() {
 
 #[test]
 fn dict_method_pending_values_survive_collection_between_every_slice() {
-    let source = "data = {'a': [1], 'b': [2], 'c': [3]}\nprint(data.keys())\nprint(data.values())\nprint(data.items())\nprint(data.pop('a'))\nprint(data.get('x', [9]))\nprint(data)\n";
+    let source = "left = 0\nright = 0\ni = 0\nwhile i < 70:\n    left = (left,)\n    right = (right,)\n    i = i + 1\nnested = {left: [0], (0,): [1], (2305843009213693951,): [2]}\ndata = {'a': [1], 'b': [2], 'c': [3]}\nprint(nested[right])\nprint(nested[(2305843009213693951,)])\nprint(data.keys())\nprint(data.values())\nprint(data.items())\nprint(data.pop('a'))\nprint(data.get('x', [9]))\nprint(data)\n";
     let mut kernel = Kernel::new(limits());
     let root = kernel.root();
     let program = kernel
@@ -551,7 +616,7 @@ fn dict_method_pending_values_survive_collection_between_every_slice() {
     }
     assert_eq!(
         String::from_utf8(vm.stdout().bytes()).unwrap(),
-        "['a', 'b', 'c']\n[[1], [2], [3]]\n[('a', [1]), ('b', [2]), ('c', [3])]\n[1]\n[9]\n{'b': [2], 'c': [3]}\n"
+        "[0]\n[2]\n['a', 'b', 'c']\n[[1], [2], [3]]\n[('a', [1]), ('b', [2]), ('c', [3])]\n[1]\n[9]\n{'b': [2], 'c': [3]}\n"
     );
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();
@@ -571,6 +636,28 @@ fn disposing_any_dict_method_prefix_releases_all_execution_state() {
         let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
         for _ in 0..steps {
             if vm.step(&program, &mut meter).is_err() {
+                break;
+            }
+        }
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0, "steps {steps}");
+    }
+}
+
+#[test]
+fn disposing_deep_tuple_hash_prefixes_releases_jobs_and_scratch() {
+    let source = "left = 0\nright = 0\ni = 0\nwhile i < 70:\n    left = (left,)\n    right = (right,)\n    i = i + 1\nvalues = {left: 'deep', (0,): 'zero', (2305843009213693951,): 'modulus'}\nprint(values[right])\nprint(values[(2305843009213693951,)])\n";
+    for steps in 0..800 {
+        let mut kernel = Kernel::new(limits());
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        for _ in 0..steps {
+            if vm.step(&program, &mut meter).unwrap() == Progress::Done(()) {
                 break;
             }
         }

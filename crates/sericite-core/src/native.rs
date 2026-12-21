@@ -30,7 +30,7 @@ use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::range::RangeJob;
 use crate::record::{UnwrapJob, WrapJob};
-use crate::sequence::{ListAppendJob, ListPopJob};
+use crate::sequence::{ListAppendJob, ListPopJob, append_sequence_element};
 use crate::snapshot::{
     ErrorSnapshot, SnapshotInput, SnapshotJob, SnapshotState, debug_position_value,
 };
@@ -1054,6 +1054,10 @@ enum NativePhase {
         target: Handle,
     },
     Ready(Value),
+    ReadyWithCreated {
+        value: Value,
+        created: MeteredVec<Handle>,
+    },
 }
 
 fn trace_addons(addons: &MeteredVec<(Handle, Value)>, visitor: &mut dyn FnMut(Handle)) {
@@ -1906,6 +1910,60 @@ impl NativeCallJob {
                     workspace_override: None,
                 })
             }
+            NativeFunction::TupleFromFloat => {
+                if arguments.len() != 1 {
+                    return Err(Error::type_error("tuple.from_float requires one argument"));
+                }
+                meter.work(1)?;
+                let bits = Self::argument(arguments, registers, 0)?
+                    .as_float()
+                    .ok_or_else(|| Error::type_error("tuple.from_float requires a float"))?;
+                let mut created = MeteredVec::with_capacity(4, meter)?;
+                let built: Result<Value, Error> = (|| {
+                    let fields = crate::float::decompose(bits);
+                    let mut elements = [Value::None; 3];
+                    for (index, field) in [fields.0, fields.1, fields.2].into_iter().enumerate() {
+                        let output = meter.allocate_bigint(2)?;
+                        created.push_reserved(output);
+                        let initialized = (|| {
+                            let bigint = meter.bigint_mut(output)?;
+                            if field != 0 {
+                                bigint.limbs.push(field as u32);
+                                if field > u64::from(u32::MAX) {
+                                    bigint.limbs.push((field >> 32) as u32);
+                                }
+                            }
+                            let bits = bigint.bit_length();
+                            meter.check_integer_bits(bits)
+                        })();
+                        initialized?;
+                        elements[index] = Value::BigInt(output);
+                    }
+                    let output = meter.allocate_sequence(SequenceKind::Tuple, 3)?;
+                    created.push_reserved(output);
+                    for element in elements {
+                        append_sequence_element(meter, output, element)?;
+                    }
+                    Ok(Value::Tuple(output))
+                })();
+                match built {
+                    Ok(value) => Ok(Self {
+                        phase: NativePhase::ReadyWithCreated { value, created },
+                        finished: false,
+                        waiting_input: false,
+                        workspace_override: None,
+                    }),
+                    Err(mut error) => {
+                        for &handle in created.iter() {
+                            if let Err(cleanup) = meter.release(handle) {
+                                error = error.after_cleanup(cleanup);
+                            }
+                        }
+                        created.release(meter);
+                        Err(error)
+                    }
+                }
+            }
             NativeFunction::Len => {
                 if arguments.len() != 1 {
                     return Err(Error::type_error("len requires one argument"));
@@ -2129,6 +2187,7 @@ impl NativeCallJob {
                     }
                     NativeFunction::Input
                     | NativeFunction::Len
+                    | NativeFunction::TupleFromFloat
                     | NativeFunction::Vm
                     | NativeFunction::Vfs
                     | NativeFunction::ReadFile
@@ -2505,6 +2564,7 @@ impl NativeCallJob {
             NativePhase::SnapshotVm(job) => job.created_len(),
             NativePhase::BreakpointList(job) => job.created_len(),
             NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
+            NativePhase::ReadyWithCreated { created, .. } => created.len(),
             _ => 0,
         }
     }
@@ -2576,6 +2636,10 @@ impl NativeCallJob {
             NativePhase::RunVm(job) => job.take_created(),
             NativePhase::SnapshotVm(job) => job.take_created(),
             NativePhase::BreakpointList(job) => job.take_created(),
+            NativePhase::ReadyWithCreated { created, .. } => {
+                let (handles, receipt) = std::mem::take(created).into_parts();
+                Some(CreatedObjects { handles, receipt })
+            }
             _ => None,
         }
     }
@@ -2661,6 +2725,16 @@ impl NativeCallJob {
             NativePhase::Wrap(job) => job.abort(meter),
             NativePhase::Unwrap(job) => job.abort(meter),
             NativePhase::Ready(value) => meter.release_value(value),
+            NativePhase::ReadyWithCreated { mut created, .. } => {
+                let mut result = Ok(());
+                for &handle in created.iter() {
+                    if let Err(error) = meter.release(handle) {
+                        result = Err(error);
+                    }
+                }
+                created.release(meter);
+                result
+            }
             NativePhase::DisposeVm { .. }
             | NativePhase::TakeVm { .. }
             | NativePhase::TerminateVm { .. } => Ok(()),
@@ -3095,6 +3169,10 @@ impl NativeCallJob {
                 self.finished = true;
                 Ok(Progress::Done(ReturnPayload::Value(value)))
             }
+            NativePhase::ReadyWithCreated { value, .. } => {
+                self.finished = true;
+                Ok(Progress::Done(ReturnPayload::Value(value)))
+            }
         }
     }
 }
@@ -3208,6 +3286,12 @@ impl NativeCallJob {
                 target.trace_handles(visitor);
             }
             NativePhase::Ready(value) => value.trace_handles(visitor),
+            NativePhase::ReadyWithCreated { value, created } => {
+                value.trace_handles(visitor);
+                for &handle in created.iter() {
+                    visitor(handle);
+                }
+            }
         }
         self.workspace_override.trace_handles(visitor);
     }

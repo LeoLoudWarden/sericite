@@ -35,6 +35,7 @@ pub(crate) fn native_function_signature(
         | NativeFunction::Ascii
         | NativeFunction::List
         | NativeFunction::Tuple => &["value"],
+        NativeFunction::TupleFromFloat => &["value"],
         NativeFunction::Wrap => &["schema", "data"],
         NativeFunction::Unwrap => &["record"],
     };

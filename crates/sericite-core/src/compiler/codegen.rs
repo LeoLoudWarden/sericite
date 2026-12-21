@@ -348,6 +348,7 @@ impl CodeGenerator<'_, '_, '_> {
             "range" => Ok(NativeFunction::Range),
             "list" => Ok(NativeFunction::List),
             "tuple" => Ok(NativeFunction::Tuple),
+            "tuple.from_float" => Ok(NativeFunction::TupleFromFloat),
             "dict" => Ok(NativeFunction::Dict),
             "wrap" => Ok(NativeFunction::Wrap),
             "unwrap" => Ok(NativeFunction::Unwrap),

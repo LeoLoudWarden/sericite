@@ -9,6 +9,7 @@ from wasmtime import Trap
 
 from sericite import CompileLimits, SericiteEngine, SericiteError, SericiteLimits
 from sericite._wasm.codec import (
+    MAGIC,
     ContractFailure,
     HostCall,
     HostFailure,
@@ -78,15 +79,50 @@ class ValueCodecTests(unittest.TestCase):
             encode_host_call(HostCall(1, 2, "identity", [], {"value": [value]}))
 
     def test_dict_keys_follow_the_transfer_whitelist(self) -> None:
-        for key in ((), math.nan):
+        for key in ((), (1, "x"), (None, (True, 2))):
+            with self.subTest(key=key):
+                self.assertEqual(decode_value(encode_value({key: 1})), {key: 1})
+        for key in (1.5, math.nan, (1.0,), ((1,), float("nan"))):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 encode_value({key: 1})
         tuple_key = b"\x08\x01\x00\x00\x00\x07\x00\x00\x00\x00\x00"
+        self.assertEqual(decode_value(tuple_key), {(): None})
         list_key = b"\x08\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00"
         nan_key = b"\x08\x01\x00\x00\x00\x04\x01\x00\x00\x00\x00\xf8\x7f\x00"
-        for payload in (tuple_key, list_key, nan_key):
+        float_key = b"\x08\x01\x00\x00\x00" + encode_value(1.5) + encode_value(1)
+        float_in_tuple_key = (
+            b"\x08\x01\x00\x00\x00" + encode_value((1.0,)) + encode_value(1)
+        )
+        for payload in (list_key, nan_key, float_key, float_in_tuple_key):
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 decode_value(payload)
+
+    def test_host_decoding_marks_python_key_collisions(self) -> None:
+        entries = (
+            encode_value(1)
+            + encode_value("integer")
+            + encode_value(True)
+            + encode_value("boolean")
+        )
+        payload = b"\x08\x02\x00\x00\x00" + entries
+        with self.assertRaisesRegex(ValueError, "distinct Sericite keys"):
+            decode_value(payload)
+        name = b"inspect"
+        request = (
+            MAGIC
+            + b"\x01"
+            + struct.pack("<QQ", 1, 2)
+            + len(name).to_bytes(4, "little")
+            + name
+            + b"\x06\x01\x00\x00\x00"
+            + payload
+            + b"\x08\x00\x00\x00\x00"
+        )
+        call = decode_host_call(request)
+        self.assertEqual((call.call_id, call.callback_id, call.name), (1, 2, "inspect"))
+        self.assertIsNotNone(call.representation_error)
+        with self.assertRaises(ValueError):
+            decode_host_call(request + b"trailing")
 
     def test_host_call_encoder_shares_one_node_budget(self) -> None:
         with patch("sericite._wasm.codec.MAX_NODES", 100):

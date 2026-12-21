@@ -201,6 +201,10 @@ class VMHandle:
         return result
 
     def _invoke(self, call: HostCall) -> bytes:
+        if call.representation_error is not None:
+            return encode_contract_failure(
+                ContractFailure("addon_error", call.representation_error)
+            )
         callback = self._addons.get(call.callback_id)
         if callback is None:
             raise SericiteError("host addon callback is missing", kind="internal_error")

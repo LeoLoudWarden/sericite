@@ -3,7 +3,10 @@ from __future__ import annotations
 import struct
 from typing import Any
 
+from .codec import _validate_key
+
 MAGIC = b"SCS1"
+HOST_INCOMPATIBLE_DICT = "<host-incompatible dict>"
 MAX_DEPTH = 64
 
 
@@ -74,9 +77,17 @@ class Reader:
         if tag == 7:
             return tuple(self.value(depth + 1) for _ in range(self.u32()))
         if tag == 8:
-            return {
-                self.value(depth + 1): self.value(depth + 1) for _ in range(self.u32())
-            }
+            entries = []
+            for _ in range(self.u32()):
+                key = self.value(depth + 1)
+                _validate_key(key)
+                entries.append((key, self.value(depth + 1)))
+            result = {}
+            for key, value in entries:
+                if key in result:
+                    return HOST_INCOMPATIBLE_DICT
+                result[key] = value
+            return result
         if tag == 9:
             return {
                 "<record>": {

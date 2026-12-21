@@ -76,6 +76,23 @@ class DebugApiTests(unittest.TestCase):
                 self.assertEqual(vm.step_instruction()["locals"]["x"], expected)
                 vm.dispose()
 
+    def test_host_snapshot_marks_python_key_collisions(self):
+        vm = SericiteEngine().create_root(
+            "valid = {(1, 'x'): 1}\n"
+            "values = {1: 'integer', True: 'boolean'}\n"
+            "tuples = {(1,): 'integer', (True,): 'boolean'}\n"
+            "other = 7\n"
+        )
+        vm.run()
+        snapshot = vm.snapshot()
+        self.assertEqual(snapshot["locals"]["valid"], {(1, "x"): 1})
+        self.assertEqual(snapshot["locals"]["values"], "<host-incompatible dict>")
+        self.assertEqual(snapshot["locals"]["tuples"], "<host-incompatible dict>")
+        self.assertEqual(snapshot["locals"]["other"], 7)
+        self.assertEqual(vm.snapshot()["state"], "done")
+        self.assertFalse(vm._host._poisoned)
+        vm.dispose()
+
     def test_observation_snapshot_accepts_the_rust_depth_boundary(self):
         engine = SericiteEngine()
         scenes = []

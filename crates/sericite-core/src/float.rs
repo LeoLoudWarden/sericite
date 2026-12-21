@@ -25,6 +25,14 @@ pub fn from_bits(bits: u64) -> f64 {
     f64::from_bits(bits)
 }
 
+pub fn decompose(bits: u64) -> (u64, u64, u64) {
+    (
+        (bits & SIGN) >> 63,
+        (bits & EXPONENT) >> 52,
+        bits & FRACTION,
+    )
+}
+
 pub fn is_zero(bits: u64) -> bool {
     bits & !SIGN == 0
 }

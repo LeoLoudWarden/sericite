@@ -27,6 +27,11 @@
       "expected": {"state": "done", "stdout": "True\nTrue\nFalse\nTrue\nTrue\nTrue\nTrue\n"}
     },
     {
+      "name": "float_binary64_decomposition_and_structural_keys",
+      "source": "print(tuple.from_float(0.0))\nprint(tuple.from_float(-0.0))\nprint(tuple.from_float(1.0))\nprint(tuple.from_float(5e-324))\nprint(tuple.from_float(float('inf')))\nprint(tuple.from_float(float('nan')))\nvalues = {tuple.from_float(-0.0): 'zero', tuple.from_float(float('nan')): 'nan'}\nprint(values[tuple.from_float(-0.0)], values[tuple.from_float(float('nan'))])\n",
+      "expected": {"state": "done", "stdout": "(0, 0, 0)\n(1, 0, 0)\n(0, 1023, 0)\n(0, 0, 1)\n(0, 2047, 0)\n(0, 2047, 2251799813685248)\nzero nan\n"}
+    },
+    {
       "name": "float_rendering_boundaries_and_signed_zero",
       "source": "print(-0.0)\nprint(1e-5)\nprint(1e16)\nprint(1e15)\nprint(5e-324)\nprint(1.7976931348623157e308)\nprint(0.1)\n",
       "expected": {"state": "done", "stdout": "-0.0\n1e-05\n1e+16\n1000000000000000.0\n5e-324\n1.7976931348623157e+308\n0.1\n"}

@@ -86,14 +86,14 @@ fn cyclic_values_become_placeholders_not_gc_roots() {
 #[test]
 fn script_snapshot_uses_the_closed_native_method_path() {
     let mut session = sericite_core::session::HostSession::new(
-        "child = VM('x = 1')\nchild.run()\nprint(child.snapshot()['state'], child.snapshot()['locals']['x'])\n",
+        "child = VM(\"x = (1, 'a')\")\nchild.run()\nscene = child.snapshot()\nvalues = {scene['locals']['x']: 'ok'}\nprint(scene['state'], values[(1, 'a')])\n",
         sericite_core::accounting::ResourceLimits::default(),
         CompileLimits::default(),
         false,
     )
     .unwrap();
     session.resume().unwrap();
-    assert_eq!(session.view().unwrap().stdout, b"done 1\n");
+    assert_eq!(session.view().unwrap().stdout, b"done ok\n");
     assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
 

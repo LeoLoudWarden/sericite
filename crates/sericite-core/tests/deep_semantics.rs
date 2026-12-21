@@ -65,7 +65,7 @@ fn independent_cyclic_graphs_terminate_with_structural_results() {
 #[test]
 fn membership_covers_deep_sequence_items_dict_keys_and_unicode_substrings() {
     let stdout = execute(
-        "items = [[1], [2], (3, 4)]\nprint([1] in items)\nprint([5] in items)\nprint((3, 4) in items)\nprint(3 not in items)\nprint('绢🙂' in 'A绢🙂B')\nprint('🙂B' in 'A绢🙂B')\nprint('绢A' not in 'A绢🙂B')\nprint('' in 'abc')\nprint('bc' in 'ababc')\nprint('b' in {'b': 1})\nprint(1.0 in {1: 'one'})\nprint(2 not in {1: 'one'})\n",
+        "items = [[1], [2], (3, 4)]\nprint([1] in items)\nprint([5] in items)\nprint((3, 4) in items)\nprint(3 not in items)\nprint('绢🙂' in 'A绢🙂B')\nprint('🙂B' in 'A绢🙂B')\nprint('绢A' not in 'A绢🙂B')\nprint('' in 'abc')\nprint('bc' in 'ababc')\nprint('b' in {'b': 1})\nprint((1,) in {(1,): 'one'})\nprint(2 not in {1: 'one'})\n",
     )
     .unwrap();
     assert_eq!(
@@ -80,6 +80,8 @@ fn membership_type_errors_are_owned_and_stable() {
         "print(1 in 1)\n",
         "print(1 in '123')\n",
         "print([1] in {'a': 1})\n",
+        "print(1.0 in {1: 'one'})\n",
+        "print((1.0,) in {(1,): 'one'})\n",
     ] {
         assert_eq!(execute(source).unwrap_err().kind, ErrorKind::TypeError);
     }

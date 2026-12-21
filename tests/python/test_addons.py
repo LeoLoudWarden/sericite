@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import struct
 import unittest
 
 from sericite import SericiteEngine, SericiteError, SericiteLimits
@@ -58,17 +59,56 @@ class PythonAddonTests(unittest.TestCase):
         self.assertEqual(vm.run(), "[255, -255, 0]\n")
         vm.dispose()
 
-    def test_returned_nan_dict_key_is_a_catchable_addon_error(self) -> None:
+    def test_returned_invalid_dict_keys_are_catchable_addon_errors(self) -> None:
+        for returned in ({1.5: 1}, {float("nan"): 1}, {(1.0,): 1}):
+            with self.subTest(returned=returned):
+                vm = SericiteEngine().create_root(
+                    "from __addon__ import produce\n"
+                    "try:\n"
+                    "    produce()\n"
+                    "except addon_error:\n"
+                    "    print('caught')\n",
+                    addons={"produce": lambda returned=returned: returned},
+                )
+                self.assertEqual(vm.run(), "caught\n")
+                vm.dispose()
+
+    def test_tuple_dict_keys_round_trip_through_addons(self) -> None:
         vm = SericiteEngine().create_root(
-            "from __addon__ import produce\n"
-            "try:\n"
-            "    produce()\n"
-            "except addon_error:\n"
-            "    print('caught')\n",
-            addons={"produce": lambda: {float("nan"): 1}},
+            "from __addon__ import identity\n"
+            "print(identity({(1, 'x'): [None, (True, 2)]}))\n",
+            addons={"identity": lambda value: value},
         )
-        self.assertEqual(vm.run(), "caught\n")
+        self.assertEqual(vm.run(), "{(1, 'x'): [None, (True, 2)]}\n")
         vm.dispose()
+
+    def test_float_decomposition_preserves_host_nan_payload(self) -> None:
+        value = struct.unpack("<d", bytes.fromhex("010000000000f87f"))[0]
+        vm = SericiteEngine().create_root(
+            "from __addon__ import produce\nprint(tuple.from_float(produce()))\n",
+            addons={"produce": lambda: value},
+        )
+        self.assertEqual(vm.run(), "(0, 2047, 2251799813685249)\n")
+        vm.dispose()
+
+    def test_python_key_collisions_do_not_invoke_the_addon(self) -> None:
+        for expression in (
+            "{1: 'integer', True: 'boolean'}",
+            "{(1,): 'integer', (True,): 'boolean'}",
+        ):
+            with self.subTest(expression=expression):
+                calls = []
+                vm = SericiteEngine().create_root(
+                    "from __addon__ import inspect\n"
+                    "try:\n"
+                    f"    inspect({expression})\n"
+                    "except addon_error:\n"
+                    "    print('caught')\n",
+                    addons={"inspect": lambda value, calls=calls: calls.append(value)},
+                )
+                self.assertEqual(vm.run(), "caught\n")
+                self.assertEqual(calls, [])
+                vm.dispose()
 
     def test_unicode_addon_names_use_core_identifier_rules(self) -> None:
         engine = SericiteEngine()

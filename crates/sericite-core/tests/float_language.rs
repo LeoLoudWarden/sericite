@@ -86,6 +86,61 @@ fn numeric_constructors_cover_defaults_scalars_and_text() {
 }
 
 #[test]
+fn float_binary_decomposition_preserves_raw_binary64_fields() {
+    let stdout = execute(
+        "print(tuple.from_float(0.0))\nprint(tuple.from_float(-0.0))\nprint(tuple.from_float(1.0))\nprint(tuple.from_float(-2.5))\nprint(tuple.from_float(5e-324))\nprint(tuple.from_float(float('inf')))\nprint(tuple.from_float(float('-inf')))\nprint(tuple.from_float(float('nan')))\nprint(tuple.from_float(value=1.0))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "(0, 0, 0)\n(1, 0, 0)\n(0, 1023, 0)\n(1, 1024, 1125899906842624)\n(0, 0, 1)\n(0, 2047, 0)\n(1, 2047, 0)\n(0, 2047, 2251799813685248)\n(0, 1023, 0)\n"
+    );
+}
+
+#[test]
+fn decomposed_float_fields_are_stable_structural_dict_keys() {
+    let stdout = execute(
+        "values = {}\nvalues[tuple.from_float(0.0)] = 'positive zero'\nvalues[tuple.from_float(-0.0)] = 'negative zero'\nnan = float('nan')\nvalues[tuple.from_float(nan)] = 'nan'\nprint(len(values))\nprint(values[tuple.from_float(0.0)])\nprint(values[tuple.from_float(-0.0)])\nprint(values[tuple.from_float(float('nan'))])\nprint(0.0 == -0.0)\nprint(nan == nan)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "3\npositive zero\nnegative zero\nnan\nTrue\nFalse\n"
+    );
+}
+
+#[test]
+fn float_binary_decomposition_rejects_other_types_and_respects_limits() {
+    for source in [
+        "tuple.from_float()\n",
+        "tuple.from_float(1)\n",
+        "tuple.from_float(True)\n",
+        "tuple.from_float(None)\n",
+        "tuple.from_float(1.0, 2.0)\n",
+    ] {
+        assert_eq!(execute(source).unwrap_err().kind, ErrorKind::TypeError);
+    }
+    let error = execute_with_limits(
+        "result = tuple.from_float(1.5)\n",
+        ResourceLimits {
+            max_integer_bits: 10,
+            ..limits()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::IntegerBits));
+    let error = execute_with_limits(
+        "result = tuple.from_float(1.5)\n",
+        ResourceLimits {
+            max_sequence_length: 2,
+            ..limits()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.resource, Some(ResourceKind::SequenceLength));
+}
+
+#[test]
 fn mixed_comparison_does_not_round_large_integers() {
     let stdout = execute(
         "print(1 == 1.0)\nprint(9007199254740992 == 9007199254740992.0)\nprint(9007199254740993 == 9007199254740992.0)\nprint(9007199254740993 > 9007199254740992.0)\nprint(0.5 < 1)\nprint(-0.5 > -1)\nprint(-0.0 == 0)\nnan = float('nan')\nprint(nan == nan)\nprint(nan != nan)\nprint(nan < 1)\nprint(float('inf') > 999999999999999999999999999999)\n",
@@ -138,6 +193,7 @@ fn float_programs_have_exact_runtime_work_boundaries() {
         "print(int('12345678901234567890'))\n",
         "print(float('2.2250738585072014e-308'))\n",
         "print(int(1e30))\n",
+        "print(tuple.from_float(1.5))\n",
     ] {
         let (_, required) = execute_with_limits(source, limits()).unwrap();
         let error = execute_with_limits(

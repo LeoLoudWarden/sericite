@@ -53,6 +53,18 @@ fn empty_multiple_and_mixed_expansions_cover_constructors_len_range_and_dict() {
 }
 
 #[test]
+fn associated_native_calls_share_expanded_argument_binding() {
+    let stdout = execute(
+        "print(tuple.from_float(*[1.0], **{}))\nprint(tuple.from_float(**{'value': -0.0}))\nprint(tuple.from_float(*[], value=1.5))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "(0, 1023, 0)\n(1, 0, 0)\n(0, 1023, 2251799813685248)\n"
+    );
+}
+
+#[test]
 fn expanded_native_errors_and_len_compatibility_match_call_rules() {
     for source in [
         "int(**{'unknown': 1})\n",
@@ -144,6 +156,7 @@ fn disposing_expanded_native_prefixes_traces_and_releases_pending_created_handle
     for source in [
         "values = range(*[12, 2, -3], **{})\nprint(values)\n",
         "values = dict(*[{'a': [1]}], **{'b': [2]})\nprint(values)\n",
+        "value = tuple.from_float(*[1.5], **{})\nprint(value)\n",
     ] {
         for steps in 0..160 {
             let mut kernel = Kernel::new(ResourceLimits {

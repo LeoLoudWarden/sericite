@@ -32,6 +32,7 @@ pub mod input;
 pub mod isa;
 pub mod iteration;
 pub mod job;
+pub mod key;
 pub mod metered;
 pub mod module;
 pub mod native;

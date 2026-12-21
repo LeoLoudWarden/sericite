@@ -62,6 +62,7 @@ pub enum NativeFunction {
     Range,
     List,
     Tuple,
+    TupleFromFloat,
     Dict,
     Wrap,
     Unwrap,
