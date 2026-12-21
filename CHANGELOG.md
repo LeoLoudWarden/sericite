@@ -7,6 +7,20 @@
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-21
+
+### Added
+- tuple 在所有元素递归可哈希时可作为 dict 键；结构相等的 tuple 使用同一字典项。
+- 新增关联内建 `tuple.from_float(value)`，返回原始 binary64 的 `(sign, exponent, fraction)` 整数字段，可直接作为 dict 键，并保留 NaN payload 等特殊位模式。
+
+### Changed
+- **破坏性变更**：float 及含 float 的 tuple 不可作为 dict 键。原有浮点键改用 `tuple.from_float(value)`；普通浮点运算与比较不变。
+- 宿主 addon 双向支持合法 tuple 键。
+
+### Fixed
+- addon 遇到 Python 无法区分的键时，以 `addon_error` 拒绝且不调用回调；宿主快照改用 `<host-incompatible dict>` 占位，不再静默合并条目。
+- 修复 0.24 引擎迁移后无括号 tuple 表达式被误拒绝的回归，恢复 `pair = 1, 2`、`x = 1,`、`a, b = b, a`、`return 1, 2` 和 `for x in 1, 2` 等写法；解构目标与调用参数的逗号规则不变。
+
 ## [0.25.2] - 2026-12-21
 
 ### Changed
