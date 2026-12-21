@@ -605,12 +605,25 @@ struct CodeGenerator<'a, 'b, 'syntax> {
     capture_labels: Vec<Option<u32>>,
     in_function: bool,
     current_line: u32,
+    current_statement_line: Option<u32>,
     statement_pending: bool,
     error_scopes: Vec<u32>,
 }
 
 impl CodeGenerator<'_, '_, '_> {
     fn emit(&mut self, instruction: Instruction) -> Result<usize, Error> {
+        self.emit_with_statement(instruction, self.current_statement_line)
+    }
+
+    fn emit_synthetic(&mut self, instruction: Instruction) -> Result<usize, Error> {
+        self.emit_with_statement(instruction, None)
+    }
+
+    fn emit_with_statement(
+        &mut self,
+        instruction: Instruction,
+        statement_line: Option<u32>,
+    ) -> Result<usize, Error> {
         if self.session.emitted_instructions >= self.session.limits.max_emitted_instructions {
             return Err(Error::compile_resource(
                 ResourceKind::EmittedInstructions,
@@ -622,7 +635,8 @@ impl CodeGenerator<'_, '_, '_> {
         let index = self.code.instructions.len();
         self.code.instructions.push(instruction);
         self.code.source_lines.push(self.current_line);
-        if self.statement_pending {
+        self.code.statement_lines.push(statement_line);
+        if statement_line.is_some() && self.statement_pending {
             let word = index / 64;
             self.code.statement_starts[word] |= 1_u64 << (index % 64);
             self.statement_pending = false;
@@ -1268,6 +1282,7 @@ fn reserve_code(
         + nodes as u64 * NATIVE_ARGUMENT_BYTES
         + nodes as u64 * (size_of::<ContractOperand>() + size_of::<FieldOperand>()) as u64
         + instruction_capacity as u64 * 4
+        + instruction_capacity as u64 * size_of::<Option<u32>>() as u64
         + instruction_capacity.div_ceil(64) as u64 * 8
         + nodes as u64 * size_of::<ExceptionHandler>() as u64
         + nodes as u64 * NATIVE_ARGUMENT_BYTES;
@@ -1286,6 +1301,7 @@ fn reserve_code(
         handlers: Vec::new(),
         error_scope_operands: Vec::new(),
         source_lines: Vec::new(),
+        statement_lines: Vec::new(),
         statement_starts: Vec::new(),
         live_registers: Vec::new(),
         live_words: 0,
@@ -1310,6 +1326,10 @@ fn reserve_code(
         || code.error_scope_operands.try_reserve_exact(nodes).is_err()
         || code
             .source_lines
+            .try_reserve_exact(instruction_capacity)
+            .is_err()
+        || code
+            .statement_lines
             .try_reserve_exact(instruction_capacity)
             .is_err()
         || code
@@ -1341,6 +1361,7 @@ fn reserve_code(
         + code.handlers.capacity() as u64 * size_of::<ExceptionHandler>() as u64
         + code.error_scope_operands.capacity() as u64 * NATIVE_ARGUMENT_BYTES
         + code.source_lines.capacity() as u64 * 4
+        + code.statement_lines.capacity() as u64 * size_of::<Option<u32>>() as u64
         + code.statement_starts.capacity() as u64 * 8;
     let mut receipts = vec![base];
     if actual > base_bytes {
@@ -1401,6 +1422,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         capture_labels: Vec::new(),
         in_function: false,
         current_line: 0,
+        current_statement_line: None,
         statement_pending: false,
         error_scopes: Vec::new(),
     };
@@ -1410,7 +1432,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         generator.validate_declaration_order(&statements, &[])?;
         generator.predeclare_statements(&statements)?;
         generator.statements(&statements)?;
-        generator.emit(Instruction::Stop)?;
+        generator.emit_synthetic(Instruction::Stop)?;
         let receipt = compute_liveness(&mut generator.code, generator.session)?;
         generator.receipts.push(receipt);
         let metadata_bytes = generator.session.metadata.storage_bytes();
@@ -1800,6 +1822,7 @@ mod liveness_tests {
             handlers: Vec::new(),
             error_scope_operands: Vec::new(),
             source_lines: vec![0; 3],
+            statement_lines: vec![None; 3],
             statement_starts: vec![0; 1],
             live_registers: Vec::new(),
             live_words: 0,

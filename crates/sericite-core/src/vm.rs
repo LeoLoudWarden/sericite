@@ -679,11 +679,7 @@ impl RegisterVm {
         }
         let program = resolve_program(self.code.home(), fallback, context, meter.programs)?;
         let unit = Self::code_for(program, self.code)?;
-        Ok(unit
-            .source_lines
-            .get(self.pc)
-            .copied()
-            .and_then(|line| (line != 0).then_some(line)))
+        Ok(unit.statement_line(self.pc))
     }
 
     pub fn snapshot(
@@ -2115,7 +2111,7 @@ impl RegisterVm {
         }
     }
 
-    fn frame_line(
+    fn frame_statement_line(
         code: FrameCode,
         pc: usize,
         fallback: &CompiledProgram,
@@ -2131,11 +2127,7 @@ impl RegisterVm {
             meter.programs.get(root)?
         };
         let unit = Self::code_for(program, code)?;
-        Ok(unit
-            .source_lines
-            .get(pc)
-            .copied()
-            .and_then(|line| (line != 0).then_some(line)))
+        Ok(unit.statement_line(pc))
     }
 
     fn capture_frame(
@@ -2819,7 +2811,7 @@ impl RegisterVm {
         if !unit.is_statement_start(self.pc) {
             return Ok(false);
         }
-        let Some(line) = unit.source_lines.get(self.pc).copied() else {
+        let Some(line) = unit.statement_line(self.pc) else {
             return Ok(false);
         };
         let main = self.home().state.borrow().program;
@@ -2890,8 +2882,12 @@ impl RegisterVm {
             Err(error) => self.handle_runtime_error(error, meter),
             result => result,
         };
-        if self.instructions_retired > previous_retired && !foreign {
-            self.last_line = Self::frame_line(previous_code, previous_pc, active, context, meter)?;
+        if self.instructions_retired > previous_retired
+            && !foreign
+            && let Some(line) =
+                Self::frame_statement_line(previous_code, previous_pc, active, context, meter)?
+        {
+            self.last_line = Some(line);
         }
         result
     }

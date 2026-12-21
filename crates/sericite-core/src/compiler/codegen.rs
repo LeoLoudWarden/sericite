@@ -596,7 +596,7 @@ impl CodeGenerator<'_, '_, '_> {
         frame: ComprehensionFrame,
     ) -> Result<(), Error> {
         for context in frame.loops.iter().rev() {
-            self.emit(Instruction::Jump {
+            self.emit_synthetic(Instruction::Jump {
                 target: context.start,
             })?;
             let normal_exit = self.current_target()?;
@@ -604,7 +604,7 @@ impl CodeGenerator<'_, '_, '_> {
             for jump in context.condition_jumps.iter().copied() {
                 self.patch_jump(jump, context.start)?;
             }
-            self.emit(Instruction::IterDrop {
+            self.emit_synthetic(Instruction::IterDrop {
                 iterator: context.iterator,
             })?;
         }

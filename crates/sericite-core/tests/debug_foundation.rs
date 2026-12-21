@@ -2,6 +2,7 @@ use sericite_core::Kernel;
 use sericite_core::compiler::CompileLimits;
 use sericite_core::debug::DebugPosition;
 use sericite_core::error::ErrorKind;
+use sericite_core::isa::{CodeUnit, Instruction};
 use sericite_core::job::Progress;
 use sericite_core::vm::RegisterVm;
 
@@ -121,5 +122,62 @@ fn only_uncaught_errors_become_terminal_diagnostics() {
     vm.run(&program, &mut meter).unwrap();
     assert!(vm.terminal_error().is_none());
     drop(meter);
+    dispose(&mut kernel, vm, program);
+}
+
+#[test]
+fn statement_origins_are_distinct_from_diagnostic_lines() {
+    let mut kernel = Kernel::default();
+    let program = compile(&mut kernel, "pass");
+    assert_eq!(program.code.source_lines, [1]);
+    assert_eq!(program.code.statement_lines, [None]);
+    assert!(!program.code.is_statement_start(0));
+    let vm = RegisterVm::new(
+        &program,
+        &mut kernel.meter(kernel.route(&[kernel.root()]).unwrap()),
+    )
+    .unwrap();
+    dispose(&mut kernel, vm, program);
+
+    let source = "pass\ndef f():\n    pass\ni = 0\nwhile i < 1:\n    i += 1\n    pass\nfor value in [1]:\n    pass\ntry:\n    pass\nfinally:\n    pass\nresult = f()\n";
+    let program = compile(&mut kernel, source);
+    let pass_lines = [1, 3, 7, 9, 11, 13];
+    let check_unit = |unit: &CodeUnit| {
+        assert_eq!(unit.statement_lines.len(), unit.instructions.len());
+        assert_eq!(unit.source_lines.len(), unit.instructions.len());
+        for (pc, instruction) in unit.instructions.iter().enumerate() {
+            assert!(!pass_lines.contains(&unit.statement_line(pc).unwrap_or(0)));
+            if unit.is_statement_start(pc) {
+                assert!(unit.statement_line(pc).is_some());
+            }
+            if matches!(
+                instruction,
+                Instruction::Jump { .. }
+                    | Instruction::IterDrop { .. }
+                    | Instruction::EnterFinally { .. }
+                    | Instruction::FinishFinally { .. }
+                    | Instruction::Return { .. }
+                    | Instruction::Stop
+            ) {
+                assert_eq!(unit.statement_line(pc), None, "pc {pc}");
+            }
+        }
+    };
+    check_unit(&program.code);
+    for function in &program.functions {
+        check_unit(&function.code);
+    }
+    let function = &program.functions[0].code;
+    assert_eq!(
+        function.instructions,
+        [Instruction::Return { source: None }]
+    );
+    assert_eq!(function.source_lines, [3]);
+    assert_eq!(function.statement_lines, [None]);
+    let vm = RegisterVm::new(
+        &program,
+        &mut kernel.meter(kernel.route(&[kernel.root()]).unwrap()),
+    )
+    .unwrap();
     dispose(&mut kernel, vm, program);
 }
