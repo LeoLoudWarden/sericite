@@ -10,7 +10,7 @@
 use crate::accounting::{
     AccountRoute, AllocationReceipt, Meter, ResourceLimits, ScratchMeter, VmGrants, VmLimitRequest,
 };
-use crate::compiler::CompiledProgram;
+use crate::compiler::{CompiledProgram, native_function_signature};
 use crate::conversion::{ConversionJob, ConversionKind};
 use crate::debug::DebugPosition;
 use crate::deep::SequenceSearchJob;
@@ -1071,6 +1071,12 @@ pub struct NativeCallJob {
     workspace_override: Option<Handle>,
 }
 
+struct ExpandedNativeArguments {
+    arguments: Vec<u32>,
+    registers: Vec<Option<Value>>,
+    valid: bool,
+}
+
 impl NativeCallJob {
     fn bound_argument_parts(
         method: NativeMethod,
@@ -1159,6 +1165,144 @@ impl NativeCallJob {
             job.workspace_override = Some(workspace);
         }
         Ok(job)
+    }
+
+    fn expanded_argument_parts(
+        function: NativeFunction,
+        positionals: Handle,
+        keywords: Handle,
+        meter: &mut Meter<'_>,
+    ) -> Result<ExpandedNativeArguments, Error> {
+        let (signature, empty_is_zero_slots) = native_function_signature(function);
+        let positional_count = meter.sequence(positionals)?.elements.len();
+        let keyword_count = meter.dict(keywords)?.entries.len();
+        let slot_count = if function == NativeFunction::Dict {
+            1 + keyword_count * 2
+        } else if empty_is_zero_slots && positional_count == 0 && keyword_count == 0 {
+            0
+        } else {
+            signature.len()
+        };
+        let mut registers = Vec::new();
+        registers
+            .try_reserve_exact(slot_count)
+            .map_err(|_| Error::internal("expanded native argument allocation failed"))?;
+        registers.resize(slot_count, None);
+        let mut valid = function != NativeFunction::Len || keyword_count == 0;
+        if function == NativeFunction::Dict {
+            if positional_count > 1 {
+                valid = false;
+            }
+            if positional_count == 1 {
+                meter.work(1)?;
+                registers[0] = Some(meter.sequence(positionals)?.elements[0]);
+            }
+            for index in 0..keyword_count {
+                meter.work(1)?;
+                let entry = &meter.dict(keywords)?.entries[index];
+                if entry.key.as_string().is_none() {
+                    return Err(Error::type_error("native keyword names must be strings"));
+                }
+                registers[1 + index * 2] = Some(entry.key);
+                registers[2 + index * 2] = Some(entry.value);
+            }
+        } else {
+            if positional_count > signature.len() {
+                valid = false;
+            }
+            let range_stop =
+                function == NativeFunction::Range && positional_count == 1 && keyword_count == 0;
+            for index in 0..positional_count.min(signature.len()) {
+                meter.work(1)?;
+                let slot = if range_stop { 1 } else { index };
+                registers[slot] = Some(meter.sequence(positionals)?.elements[index]);
+            }
+            for index in 0..keyword_count {
+                meter.work(1)?;
+                let (key, value) = {
+                    let entry = &meter.dict(keywords)?.entries[index];
+                    (entry.key, entry.value)
+                };
+                let key = key
+                    .as_string()
+                    .ok_or_else(|| Error::type_error("native keyword names must be strings"))?;
+                let mut matched = None;
+                for (candidate, name) in signature.iter().enumerate() {
+                    meter.work(1)?;
+                    if meter.string(key)?.as_bytes() == name.as_bytes() {
+                        matched = Some(candidate);
+                        break;
+                    }
+                }
+                if let Some(candidate) = matched {
+                    if registers[candidate].is_some() {
+                        valid = false;
+                    } else {
+                        registers[candidate] = Some(value);
+                    }
+                } else {
+                    valid = false;
+                }
+            }
+        }
+        let arguments = registers
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                if value.is_some() {
+                    index as u32
+                } else {
+                    NATIVE_MISSING_ARGUMENT
+                }
+            })
+            .collect();
+        Ok(ExpandedNativeArguments {
+            arguments,
+            registers,
+            valid,
+        })
+    }
+
+    pub(crate) fn call_expanded_with_home(
+        function: NativeFunction,
+        diagnostic_label: Option<u32>,
+        positionals: Handle,
+        keywords: Handle,
+        home: Option<(
+            &crate::home::HomeReference,
+            &CompiledProgram,
+            &[Option<Value>],
+        )>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, Error> {
+        let positional_count = meter.sequence(positionals)?.elements.len();
+        let keyword_count = meter.dict(keywords)?.entries.len();
+        let slot_count = if function == NativeFunction::Dict {
+            1 + keyword_count * 2
+        } else {
+            let (signature, empty_is_zero_slots) = native_function_signature(function);
+            if empty_is_zero_slots && positional_count == 0 && keyword_count == 0 {
+                0
+            } else {
+                signature.len()
+            }
+        };
+        let storage = slot_count as u64 * (size_of::<u32>() + size_of::<Option<Value>>()) as u64;
+        let receipt = meter.allocate_scratch(storage)?;
+        let result = (|| {
+            let expanded = Self::expanded_argument_parts(function, positionals, keywords, meter)?;
+            Self::call_with_home(
+                function,
+                diagnostic_label,
+                &expanded.arguments,
+                &expanded.registers,
+                expanded.valid,
+                home,
+                meter,
+            )
+        })();
+        meter.release_scratch(receipt);
+        result
     }
 
     pub(crate) fn step_bound(
@@ -1762,6 +1906,42 @@ impl NativeCallJob {
                     workspace_override: None,
                 })
             }
+            NativeFunction::Len => {
+                if arguments.len() != 1 {
+                    return Err(Error::type_error("len requires one argument"));
+                }
+                meter.work(1)?;
+                let length = match Self::argument(arguments, registers, 0)? {
+                    Value::String(handle) => meter.string(handle)?.len(),
+                    Value::List(handle) | Value::Tuple(handle) => {
+                        meter.sequence(handle)?.elements.len() as u64
+                    }
+                    Value::Dict(handle) => meter.dict(handle)?.len() as u64,
+                    _ => return Err(Error::type_error("len requires a string or container")),
+                };
+                let output = meter.allocate_bigint(2)?;
+                let initialized = (|| {
+                    let bigint = meter.bigint_mut(output)?;
+                    if length != 0 {
+                        bigint.limbs.push(length as u32);
+                        if length > u64::from(u32::MAX) {
+                            bigint.limbs.push((length >> 32) as u32);
+                        }
+                    }
+                    let bits = bigint.bit_length();
+                    meter.check_integer_bits(bits)
+                })();
+                if let Err(error) = initialized {
+                    meter.release(output)?;
+                    return Err(error);
+                }
+                Ok(Self {
+                    phase: NativePhase::Ready(Value::BigInt(output)),
+                    finished: false,
+                    waiting_input: false,
+                    workspace_override: None,
+                })
+            }
             NativeFunction::Str | NativeFunction::Repr | NativeFunction::Ascii => {
                 if function == NativeFunction::Str && arguments.is_empty() {
                     let output = meter.allocate_string(0)?;
@@ -1948,6 +2128,7 @@ impl NativeCallJob {
                         return Err(Error::internal("native conversion source is invalid"));
                     }
                     NativeFunction::Input
+                    | NativeFunction::Len
                     | NativeFunction::Vm
                     | NativeFunction::Vfs
                     | NativeFunction::ReadFile

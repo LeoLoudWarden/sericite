@@ -134,6 +134,7 @@ pub(crate) struct PendingConcat {
 pub(crate) struct PendingNative {
     pub(crate) job: Box<NativeCallJob>,
     continuation: CallContinuation,
+    created: Vec<Handle>,
 }
 
 #[derive(Debug)]
@@ -1505,7 +1506,10 @@ impl RegisterVm {
                 PendingOperation::Deep(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Contains(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Native(pending) => {
-                    pending.job.trace_with_programs(programs, visitor)
+                    pending.job.trace_with_programs(programs, visitor);
+                    for handle in &pending.created {
+                        handle.trace_handles(visitor);
+                    }
                 }
                 PendingOperation::Import(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::ModuleAttribute(pending) => pending.job.trace_handles(visitor),
@@ -2063,6 +2067,16 @@ impl RegisterVm {
                 )?;
                 self.finish_output_writer(code, meter)
             }
+            Progress::Done(CallCompletion::Native(completion)) => {
+                let state = self.output_writer.as_deref_mut().unwrap();
+                state.call = None;
+                for handle in completion.created {
+                    meter.release(handle)?;
+                }
+                Err(Error::internal(
+                    "expanded native call reached output writer",
+                ))
+            }
         }
     }
 
@@ -2239,7 +2253,16 @@ impl RegisterVm {
             PendingOperation::Compare(_) => {}
             PendingOperation::Deep(pending) => pending.job.abort(meter)?,
             PendingOperation::Contains(pending) => pending.job.abort(meter)?,
-            PendingOperation::Native(pending) => pending.job.abort(meter)?,
+            PendingOperation::Native(mut pending) => {
+                let result = pending.job.abort(meter);
+                let cleanup = (|| {
+                    for handle in pending.created.drain(..) {
+                        meter.release(handle)?;
+                    }
+                    Ok(())
+                })();
+                with_cleanup(result, cleanup)?;
+            }
             PendingOperation::Import(mut pending) => {
                 pending.job.abort(meter)?;
                 for retired in pending.job.take_retired() {
@@ -2984,6 +3007,16 @@ impl RegisterVm {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(outcome) => {
                             let continuation = pending.continuation;
+                            if !pending.created.is_empty() {
+                                adopt_created(
+                                    &mut self.owned,
+                                    CreatedObjects {
+                                        handles: std::mem::take(&mut pending.created),
+                                        receipt: None,
+                                    },
+                                    meter,
+                                )?;
+                            }
                             if let Some(created) = pending.job.take_created() {
                                 adopt_created(&mut self.owned, created, meter)?;
                             }
@@ -3258,6 +3291,41 @@ impl RegisterVm {
                             )?;
                             self.instructions_retired += 1;
                             self.complete_outcome(code, payload, continuation, false, meter)?;
+                            return Ok(Progress::Continue);
+                        }
+                        Progress::Done(CallCompletion::Native(completion)) => {
+                            let continuation = job.continuation();
+                            self.pending = None;
+                            let native = (|| {
+                                let calling_home = self.home().clone();
+                                let root = self.root_registers()?;
+                                NativeCallJob::call_expanded_with_home(
+                                    completion.function,
+                                    completion.diagnostic_label,
+                                    completion.positionals,
+                                    completion.keywords,
+                                    Some((&calling_home, current, &root)),
+                                    meter,
+                                )
+                            })();
+                            match native {
+                                Ok(native) => {
+                                    self.pending = Some(PendingOperation::Native(PendingNative {
+                                        job: Box::new(native),
+                                        continuation,
+                                        created: completion.created,
+                                    }));
+                                }
+                                Err(error) => {
+                                    let cleanup = (|| {
+                                        for handle in completion.created {
+                                            meter.release(handle)?;
+                                        }
+                                        Ok(())
+                                    })();
+                                    return with_cleanup(Err(error), cleanup);
+                                }
+                            }
                             return Ok(Progress::Continue);
                         }
                     }
@@ -4160,7 +4228,37 @@ impl RegisterVm {
                 self.pending = Some(PendingOperation::Native(PendingNative {
                     job: Box::new(job),
                     continuation,
+                    created: Vec::new(),
                 }));
+            }
+            Instruction::ExpandedNativeCall {
+                continuation,
+                function,
+                operands_start,
+                operands_len,
+                diagnostic_label,
+            } => {
+                let diagnostic_label = if self.foreign() {
+                    None
+                } else {
+                    diagnostic_label
+                };
+                let job = FunctionCallJob::new_native(
+                    function,
+                    FunctionCallSpec {
+                        caller_home: self.home_handle(),
+                        session_home: self.session_home_handle(),
+                        continuation,
+                        diagnostic_label,
+                        operands_start,
+                        operands_len: operands_len as usize,
+                        depth: self.frame_depth + 1,
+                    },
+                    current,
+                    context,
+                    meter,
+                )?;
+                self.pending = Some(PendingOperation::Call(Box::new(job)));
             }
             Instruction::Call {
                 continuation,
@@ -4384,7 +4482,10 @@ impl RegisterVm {
         match &self.pending {
             Some(PendingOperation::Sequence(pending)) => pending.job.created_len(),
             Some(PendingOperation::FunctionBuild(_)) => 1,
-            Some(PendingOperation::Native(pending)) => pending.job.created_len(),
+            Some(PendingOperation::Native(pending)) => pending
+                .job
+                .created_len()
+                .saturating_add(pending.created.len()),
             Some(PendingOperation::Deep(pending)) => pending.job.disposal_hint(),
             Some(PendingOperation::Contains(pending)) => pending.job.disposal_hint(),
             Some(PendingOperation::Print(pending)) => pending.job.disposal_hint(),
@@ -4627,7 +4728,12 @@ impl Trace for RegisterVm {
                 PendingOperation::Compare(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Deep(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Contains(pending) => pending.job.trace_handles(visitor),
-                PendingOperation::Native(pending) => pending.job.trace_handles(visitor),
+                PendingOperation::Native(pending) => {
+                    pending.job.trace_handles(visitor);
+                    for handle in &pending.created {
+                        handle.trace_handles(visitor);
+                    }
+                }
                 PendingOperation::Import(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::ModuleAttribute(pending) => pending.job.trace_handles(visitor),
                 PendingOperation::Numeric(pending) => pending.job.trace_handles(visitor),

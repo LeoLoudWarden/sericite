@@ -62,6 +62,11 @@ pub(super) fn for_each_read(
             operands_start,
             operands_len,
             ..
+        }
+        | Instruction::ExpandedNativeCall {
+            operands_start,
+            operands_len,
+            ..
         } => {
             let end = operands_start
                 .checked_add(*operands_len)
@@ -257,6 +262,7 @@ pub(super) fn for_each_definition(
         | Instruction::Compare { dst, .. }
         | Instruction::Contains { dst, .. } => visit(*dst)?,
         Instruction::NativeCall { continuation, .. }
+        | Instruction::ExpandedNativeCall { continuation, .. }
         | Instruction::ImportModule { continuation, .. }
         | Instruction::ImportFrom { continuation, .. }
         | Instruction::Print { continuation, .. }
@@ -359,6 +365,7 @@ pub(super) fn compute_liveness(
                     add_successor(pc + 1)?;
                 }
                 Instruction::NativeCall { continuation, .. }
+                | Instruction::ExpandedNativeCall { continuation, .. }
                 | Instruction::ImportModule { continuation, .. }
                 | Instruction::Print { continuation, .. }
                 | Instruction::CheckContract { continuation, .. }

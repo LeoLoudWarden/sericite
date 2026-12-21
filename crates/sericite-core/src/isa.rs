@@ -52,6 +52,7 @@ pub enum NativeFunction {
     RenameDir,
     CopyDir,
     Int,
+    Len,
     Float,
     Bool,
     Str,
@@ -470,6 +471,13 @@ pub enum Instruction {
         arguments_start: u32,
         arguments_len: u32,
         arguments_valid: bool,
+        diagnostic_label: Option<u32>,
+    },
+    ExpandedNativeCall {
+        continuation: CallContinuation,
+        function: NativeFunction,
+        operands_start: u32,
+        operands_len: u32,
         diagnostic_label: Option<u32>,
     },
     Call {

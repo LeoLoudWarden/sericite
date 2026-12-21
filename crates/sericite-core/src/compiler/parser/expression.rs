@@ -252,6 +252,37 @@ impl Parser<'_, '_, '_, '_> {
         is_native_name(name)
     }
 
+    fn len_has_expansion(&mut self) -> Result<bool, Error> {
+        let tokens = if let Some(context) = self.embedded.last() {
+            &context.tokens[context.position..]
+        } else {
+            &self.tokens[self.position..]
+        };
+        let mut depth = 0_usize;
+        let mut argument_start = true;
+        for token in tokens.iter().skip(1) {
+            self.session.work(1)?;
+            match token.kind {
+                TokenKind::Star | TokenKind::DoubleStar if depth == 0 && argument_start => {
+                    return Ok(true);
+                }
+                TokenKind::Comma if depth == 0 => argument_start = true,
+                TokenKind::RightParen if depth == 0 => return Ok(false),
+                TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::LeftBrace => {
+                    depth += 1;
+                    argument_start = false;
+                }
+                TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
+                    depth = depth.saturating_sub(1);
+                    argument_start = false;
+                }
+                TokenKind::Newline | TokenKind::End => return Ok(false),
+                _ => argument_start = false,
+            }
+        }
+        Ok(false)
+    }
+
     fn start_call(
         &mut self,
         tasks: &mut Vec<ExpressionTask>,
@@ -525,10 +556,18 @@ impl Parser<'_, '_, '_, '_> {
                                     == Some(TokenKind::LeftParen) =>
                         {
                             self.advance();
-                            self.advance();
-                            self.enter_delimiter()?;
-                            self.task(&mut tasks, ExpressionTask::LenArgument(min_bp))?;
-                            self.task(&mut tasks, ExpressionTask::Parse(0))?;
+                            if self.len_has_expansion()? {
+                                self.start_call(
+                                    &mut tasks,
+                                    CallKind::Native("len".to_owned()),
+                                    min_bp,
+                                )?;
+                            } else {
+                                self.advance();
+                                self.enter_delimiter()?;
+                                self.task(&mut tasks, ExpressionTask::LenArgument(min_bp))?;
+                                self.task(&mut tasks, ExpressionTask::Parse(0))?;
+                            }
                         }
                         TokenKind::Name
                             if self.text(token) == "print"
