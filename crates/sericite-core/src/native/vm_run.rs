@@ -1,12 +1,3 @@
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::todo,
-    clippy::unimplemented
-)]
-
 use super::*;
 
 #[derive(Debug)]
@@ -636,12 +627,28 @@ impl VmRunJob {
     }
 
     pub(crate) fn begin_output(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        let stdout = self
+        let mut stdout = self
             .execution
             .as_mut()
             .ok_or_else(|| Error::internal("VM execution is missing"))?
             .take_stdout();
-        let reader = StdoutReader::new(stdout, self.output_offset);
+        let reader = match StdoutReader::new(&mut stdout, self.output_offset) {
+            Ok(reader) => reader,
+            Err(mut error) => {
+                let restored = match self.execution.as_mut() {
+                    Some(execution) => {
+                        execution.restore_stdout(stdout);
+                        Ok(())
+                    }
+                    None => Err(Error::internal("VM execution is missing")),
+                };
+                let settled = self.settle(meter, self.settle_state);
+                if let Err(cleanup) = restored.and(settled) {
+                    error = error.after_cleanup(cleanup);
+                }
+                return Err(error);
+            }
+        };
         let length = reader.len();
         match meter.allocate_string(length) {
             Ok(output) => {
@@ -650,11 +657,15 @@ impl VmRunJob {
                 Ok(())
             }
             Err(mut error) => {
-                self.execution
-                    .as_mut()
-                    .ok_or_else(|| Error::internal("VM execution is missing"))?
-                    .restore_stdout(reader.restore());
-                if let Err(cleanup) = self.settle(meter, self.settle_state) {
+                let restored = match self.execution.as_mut() {
+                    Some(execution) => {
+                        execution.restore_stdout(reader.restore());
+                        Ok(())
+                    }
+                    None => Err(Error::internal("VM execution is missing")),
+                };
+                let settled = self.settle(meter, self.settle_state);
+                if let Err(cleanup) = restored.and(settled) {
                     error = error.after_cleanup(cleanup);
                 }
                 Err(error)
@@ -757,7 +768,7 @@ impl VmRunJob {
                 meter.work(1)?;
                 return Ok(Progress::Continue);
             }
-            if reader.skip_step() {
+            if reader.skip_step()? {
                 meter.work(1)?;
                 return Ok(Progress::Continue);
             }
@@ -1030,8 +1041,6 @@ impl Trace for VmRunJob {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
-
     use super::*;
     use crate::Kernel;
     use crate::accounting::ResourceLimits;

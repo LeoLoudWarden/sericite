@@ -9,6 +9,10 @@ use crate::job::Progress;
 use crate::trace::Trace;
 use crate::value::Value;
 
+fn required_handle(handle: Option<Handle>) -> Result<Handle, Error> {
+    handle.ok_or_else(|| Error::internal("scaled decimal operand is missing"))
+}
+
 #[derive(Debug)]
 enum Pending {
     Multiply(BigIntMultiplyJob),
@@ -239,7 +243,7 @@ impl ScaledDecimalJob {
         if matches!(self.pending.as_ref(), Some(Pending::Compare(_))) {
             let mut job = match self.pending.take() {
                 Some(Pending::Compare(job)) => job,
-                _ => unreachable!(),
+                _ => return Err(Error::internal("scaled decimal comparison is missing")),
             };
             match job.step_with(meter)? {
                 Progress::Continue => self.pending = Some(Pending::Compare(job)),
@@ -249,8 +253,8 @@ impl ScaledDecimalJob {
                         self.phase = Phase::Increment;
                     } else {
                         self.pending = Some(Pending::Compare(CompareJob::new(
-                            Value::BigInt(self.doubled.unwrap()),
-                            Value::BigInt(self.denominator.unwrap()),
+                            Value::BigInt(required_handle(self.doubled)?),
+                            Value::BigInt(required_handle(self.denominator)?),
                             CompareOp::Less,
                             meter,
                         )?));
@@ -260,7 +264,9 @@ impl ScaledDecimalJob {
                 Progress::Done(less) => {
                     self.round_up = !less
                         && meter
-                            .bigint(self.quotient.unwrap())?
+                            .bigint(self.quotient.ok_or_else(|| {
+                                Error::internal("scaled decimal quotient is missing")
+                            })?)?
                             .limbs
                             .first()
                             .is_some_and(|limb| limb & 1 == 1);
@@ -275,7 +281,11 @@ impl ScaledDecimalJob {
                 Pending::Shift(job) => job.step_with(meter),
                 Pending::Divide(job) => job.step_with(meter),
                 Pending::Add(job) => job.step_with(meter),
-                Pending::Compare(_) => unreachable!(),
+                Pending::Compare(_) => {
+                    return Err(Error::internal(
+                        "scaled decimal pending comparison is inconsistent",
+                    ));
+                }
             };
             if let Progress::Done(output) = result? {
                 if self.phase == Phase::Divide
@@ -300,14 +310,14 @@ impl ScaledDecimalJob {
                         Self::release(&mut self.power, meter)?;
                         if self.binary_shift < 0 {
                             self.start_shift(
-                                self.denominator.unwrap(),
+                                required_handle(self.denominator)?,
                                 true,
                                 Phase::ShiftDenominator,
                                 meter,
                             )?;
                         } else {
                             self.start_shift(
-                                self.numerator.unwrap(),
+                                required_handle(self.numerator)?,
                                 true,
                                 Phase::ShiftNumerator,
                                 meter,
@@ -318,7 +328,7 @@ impl ScaledDecimalJob {
                         Self::replace(&mut self.numerator, output, meter)?;
                         if self.binary_shift < 0 {
                             self.start_shift(
-                                self.denominator.unwrap(),
+                                required_handle(self.denominator)?,
                                 true,
                                 Phase::ShiftDenominator,
                                 meter,
@@ -339,7 +349,9 @@ impl ScaledDecimalJob {
                         self.quotient = Some(output);
                         self.phase = Phase::DoubleRemainder;
                         self.pending = Some(Pending::Shift(BigIntShiftJob::new(
-                            self.remainder.unwrap(),
+                            self.remainder.ok_or_else(|| {
+                                Error::internal("scaled decimal remainder is missing")
+                            })?,
                             1,
                             true,
                             meter,
@@ -349,14 +361,17 @@ impl ScaledDecimalJob {
                         Self::replace(&mut self.doubled, output, meter)?;
                         self.phase = Phase::CompareGreater;
                         self.pending = Some(Pending::Compare(CompareJob::new(
-                            Value::BigInt(self.doubled.unwrap()),
-                            Value::BigInt(self.denominator.unwrap()),
+                            Value::BigInt(required_handle(self.doubled)?),
+                            Value::BigInt(required_handle(self.denominator)?),
                             CompareOp::Greater,
                             meter,
                         )?));
                     }
-                    Phase::CompareGreater => unreachable!(),
-                    Phase::CompareLess => unreachable!(),
+                    Phase::CompareGreater | Phase::CompareLess => {
+                        return Err(Error::internal(
+                            "scaled decimal comparison phase is inconsistent",
+                        ));
+                    }
                     Phase::Increment => {
                         Self::release(&mut self.quotient, meter)?;
                         self.quotient = Some(output);
@@ -370,8 +385,11 @@ impl ScaledDecimalJob {
         match self.phase {
             Phase::Power => {
                 if self.power_remaining != 0 {
-                    let job =
-                        BigIntMultiplyJob::new(self.power.unwrap(), self.base.unwrap(), meter)?;
+                    let job = BigIntMultiplyJob::new(
+                        required_handle(self.power)?,
+                        required_handle(self.base)?,
+                        meter,
+                    )?;
                     self.pending = Some(Pending::Multiply(job));
                     return Ok(Progress::Continue);
                 }
@@ -381,25 +399,29 @@ impl ScaledDecimalJob {
                         self.numerator = self.initial.take();
                     }
                     let job = BigIntMultiplyJob::new(
-                        self.numerator.unwrap(),
-                        self.power.unwrap(),
+                        required_handle(self.numerator)?,
+                        required_handle(self.power)?,
                         meter,
                     )?;
                     self.pending = Some(Pending::Multiply(job));
                     self.phase = Phase::MultiplyNumerator;
                 } else {
                     self.numerator = self.initial.take();
-                    Self::replace(&mut self.denominator, self.power.take().unwrap(), meter)?;
+                    Self::replace(
+                        &mut self.denominator,
+                        required_handle(self.power.take())?,
+                        meter,
+                    )?;
                     if self.binary_shift < 0 {
                         self.start_shift(
-                            self.denominator.unwrap(),
+                            required_handle(self.denominator)?,
                             true,
                             Phase::ShiftDenominator,
                             meter,
                         )?;
                     } else {
                         self.start_shift(
-                            self.numerator.unwrap(),
+                            required_handle(self.numerator)?,
                             true,
                             Phase::ShiftNumerator,
                             meter,
@@ -409,7 +431,7 @@ impl ScaledDecimalJob {
                 Ok(Progress::Continue)
             }
             Phase::Copy => {
-                let output = self.initial.take().unwrap();
+                let output = required_handle(self.initial.take())?;
                 meter.bigint_mut(output)?.negative = false;
                 self.initial = Some(output);
                 self.phase = Phase::Power;
@@ -420,31 +442,41 @@ impl ScaledDecimalJob {
                 Self::release(&mut self.power, meter)?;
                 if self.binary_shift < 0 {
                     self.start_shift(
-                        self.denominator.unwrap(),
+                        required_handle(self.denominator)?,
                         true,
                         Phase::ShiftDenominator,
                         meter,
                     )?;
                     Ok(Progress::Continue)
                 } else {
-                    self.start_shift(self.numerator.unwrap(), true, Phase::ShiftNumerator, meter)
-                        .map(|_| Progress::Continue)
+                    self.start_shift(
+                        required_handle(self.numerator)?,
+                        true,
+                        Phase::ShiftNumerator,
+                        meter,
+                    )
+                    .map(|_| Progress::Continue)
                 }
             }
             Phase::ShiftNumerator => self
-                .start_shift(self.numerator.unwrap(), true, Phase::ShiftNumerator, meter)
+                .start_shift(
+                    required_handle(self.numerator)?,
+                    true,
+                    Phase::ShiftNumerator,
+                    meter,
+                )
                 .map(|_| Progress::Continue),
             Phase::ShiftDenominator => self
                 .start_shift(
-                    self.denominator.unwrap(),
+                    required_handle(self.denominator)?,
                     true,
                     Phase::ShiftDenominator,
                     meter,
                 )
                 .map(|_| Progress::Continue),
             Phase::Divide => {
-                let numerator = self.numerator.unwrap();
-                let denominator = self.denominator.unwrap();
+                let numerator = required_handle(self.numerator)?;
+                let denominator = required_handle(self.denominator)?;
                 self.pending = Some(Pending::Divide(BigIntDivModJob::with_remainder(
                     numerator,
                     denominator,
@@ -454,7 +486,8 @@ impl ScaledDecimalJob {
             }
             Phase::DoubleRemainder => {
                 self.pending = Some(Pending::Shift(BigIntShiftJob::new(
-                    self.remainder.unwrap(),
+                    self.remainder
+                        .ok_or_else(|| Error::internal("scaled decimal remainder is missing"))?,
                     1,
                     true,
                     meter,
@@ -465,8 +498,8 @@ impl ScaledDecimalJob {
                 let mut job = match self.pending.take() {
                     Some(Pending::Compare(job)) => job,
                     None => CompareJob::new(
-                        Value::BigInt(self.doubled.unwrap()),
-                        Value::BigInt(self.denominator.unwrap()),
+                        Value::BigInt(required_handle(self.doubled)?),
+                        Value::BigInt(required_handle(self.denominator)?),
                         CompareOp::Greater,
                         meter,
                     )?,
@@ -482,8 +515,8 @@ impl ScaledDecimalJob {
                             self.phase = Phase::Increment;
                         } else {
                             self.pending = Some(Pending::Compare(CompareJob::new(
-                                Value::BigInt(self.doubled.unwrap()),
-                                Value::BigInt(self.denominator.unwrap()),
+                                Value::BigInt(required_handle(self.doubled)?),
+                                Value::BigInt(required_handle(self.denominator)?),
                                 CompareOp::Less,
                                 meter,
                             )?));
@@ -497,8 +530,8 @@ impl ScaledDecimalJob {
                 let mut job = match self.pending.take() {
                     Some(Pending::Compare(job)) => job,
                     None => CompareJob::new(
-                        Value::BigInt(self.doubled.unwrap()),
-                        Value::BigInt(self.denominator.unwrap()),
+                        Value::BigInt(required_handle(self.doubled)?),
+                        Value::BigInt(required_handle(self.denominator)?),
                         CompareOp::Less,
                         meter,
                     )?,
@@ -511,7 +544,9 @@ impl ScaledDecimalJob {
                     Progress::Done(less) => {
                         self.round_up = !less
                             && meter
-                                .bigint(self.quotient.unwrap())?
+                                .bigint(self.quotient.ok_or_else(|| {
+                                    Error::internal("scaled decimal quotient is missing")
+                                })?)?
                                 .limbs
                                 .first()
                                 .is_some_and(|limb| limb & 1 == 1);
@@ -531,7 +566,12 @@ impl ScaledDecimalJob {
                             handle
                         }
                     };
-                    let job = BigIntAddJob::new(self.quotient.unwrap(), one, meter)?;
+                    let job = BigIntAddJob::new(
+                        self.quotient
+                            .ok_or_else(|| Error::internal("scaled decimal quotient is missing"))?,
+                        one,
+                        meter,
+                    )?;
                     self.pending = Some(Pending::Add(job));
                 } else {
                     self.phase = Phase::Done;
@@ -581,13 +621,32 @@ impl Trace for ScaledDecimalJob {
 
 #[cfg(test)]
 mod tests {
-    use super::ScaledDecimalJob;
+    use super::{Phase, ScaledDecimalJob};
     use crate::Kernel;
     use crate::accounting::ResourceLimits;
     use crate::compiler::CompileLimits;
-    use crate::error::ResourceKind;
+    use crate::error::{ErrorKind, ResourceKind};
     use crate::job::Progress;
+    use crate::value::Value;
     use crate::vm::RegisterVm;
+
+    #[test]
+    fn missing_remainder_is_an_internal_error_and_aborts_cleanly() {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut job =
+            ScaledDecimalJob::new(Value::Float(1.0_f64.to_bits()), 0, &mut meter).unwrap();
+        job.pending = None;
+        job.phase = Phase::DoubleRemainder;
+
+        let error = job.step(&mut meter).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InternalError);
+        assert_eq!(error.message, "scaled decimal remainder is missing");
+        job.abort(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    }
 
     #[test]
     fn denied_scaling_resumes_without_repeating_completed_transitions() {

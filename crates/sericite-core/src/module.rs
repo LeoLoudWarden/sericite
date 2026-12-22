@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::accounting::{AllocationReceipt, Meter, ScratchContext};
 use crate::compiler::CompiledProgram;
-use crate::error::{Error, ResourceKind};
+use crate::error::{Error, ResourceKind, with_cleanup};
 use crate::isa::CodeUnit;
 use crate::program::ProgramId;
 use crate::trace::Trace;
@@ -145,7 +145,10 @@ impl ModuleEnvironment {
         let requested = (name_slots as u64 * size_of::<String>() as u64)
             .saturating_add(binding_slots as u64 * size_of::<Option<Value>>() as u64);
         self.grow_storage(requested, meter)?;
-        let names = self.names.as_mut().unwrap();
+        let names = self
+            .names
+            .as_mut()
+            .ok_or_else(|| Error::internal("named module storage is missing"))?;
         let old_name_capacity = names.capacity();
         let old_binding_capacity = self.bindings.capacity();
         let names_result = names.try_reserve(1);
@@ -153,13 +156,16 @@ impl ModuleEnvironment {
         if names_result.is_err() || bindings_result.is_err() {
             names.shrink_to(old_name_capacity);
             self.bindings.shrink_to(old_binding_capacity);
-            let storage = self.storage.as_mut().unwrap();
-            meter.release_scratch_bytes(storage, requested);
-            return Err(Error::resource(
+            let storage = self
+                .storage
+                .as_mut()
+                .ok_or_else(|| Error::internal("module scratch storage is missing"))?;
+            let error = Error::resource(
                 ResourceKind::LiveHeapBytes,
                 meter.current_account(),
                 "module environment allocation failed",
-            ));
+            );
+            return with_cleanup(Err(error), meter.release_scratch_bytes(storage, requested));
         }
         let actual = ((names.capacity() - old_name_capacity) as u64 * size_of::<String>() as u64)
             .saturating_add(
@@ -167,14 +173,20 @@ impl ModuleEnvironment {
                     * size_of::<Option<Value>>() as u64,
             );
         if actual > requested
-            && let Err(error) =
-                meter.grow_scratch(self.storage.as_mut().unwrap(), actual - requested)
+            && let Err(error) = meter.grow_scratch(
+                self.storage
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("module scratch storage is missing"))?,
+                actual - requested,
+            )
         {
             names.shrink_to(old_name_capacity);
             self.bindings.shrink_to(old_binding_capacity);
-            let storage = self.storage.as_mut().unwrap();
-            meter.release_scratch_bytes(storage, requested);
-            return Err(error);
+            let storage = self
+                .storage
+                .as_mut()
+                .ok_or_else(|| Error::internal("module scratch storage is missing"))?;
+            return with_cleanup(Err(error), meter.release_scratch_bytes(storage, requested));
         }
         Ok(())
     }
@@ -191,7 +203,12 @@ impl ModuleEnvironment {
         if self.storage.is_none() {
             self.storage = Some(meter.allocate_scratch(0)?);
         }
-        meter.grow_scratch(self.storage.as_mut().unwrap(), additional)
+        meter.grow_scratch(
+            self.storage
+                .as_mut()
+                .ok_or_else(|| Error::internal("module scratch storage is missing"))?,
+            additional,
+        )
     }
 
     fn reserve_named_storage(

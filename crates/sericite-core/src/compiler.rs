@@ -1,15 +1,3 @@
-#![cfg_attr(
-    not(test),
-    deny(
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::panic,
-        clippy::unreachable,
-        clippy::todo,
-        clippy::unimplemented
-    )
-)]
-
 use crate::Kernel;
 
 use crate::accounting::{
@@ -481,7 +469,11 @@ impl PrimitiveContext for CompileSession<'_> {
         self.meter.grow_scratch(receipt, additional)
     }
 
-    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64) {
+    fn release_scratch_bytes(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        bytes: u64,
+    ) -> Result<(), Error> {
         self.meter.release_scratch_bytes(receipt, bytes)
     }
 

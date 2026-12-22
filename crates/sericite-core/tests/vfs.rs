@@ -75,7 +75,7 @@ fn every_vm_has_a_distinct_workspace_before_first_run() {
     vm.run(&program, &mut meter).unwrap();
     let child = vm.register(&program, "vm").and_then(Value::as_vm).unwrap();
     let child_workspace = meter.vm(child).unwrap().workspace().unwrap();
-    assert_ne!(vm.workspace(), child_workspace);
+    assert_ne!(vm.workspace().unwrap(), child_workspace);
     assert!(meter.vm(child).unwrap().child_account().is_some());
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();

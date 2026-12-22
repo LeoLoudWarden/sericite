@@ -15,6 +15,7 @@ English readers: this project's development workflow is currently documented in 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
 cargo test --workspace --locked
 python scripts/build_wasm.py
 uv run --locked ruff check .

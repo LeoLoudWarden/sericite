@@ -150,31 +150,35 @@ impl MakeDirJob {
             .components
             .len();
         if self.prefix < prefix_count {
-            let prefix_len = self
+            let path = self
                 .path
                 .as_ref()
-                .unwrap()
+                .ok_or_else(|| Error::internal("normalized workspace path is missing"))?;
+            let prefix_len = path
                 .components
                 .get(self.prefix + 1)
                 .copied()
-                .unwrap_or(self.path.as_ref().unwrap().bytes.len());
+                .unwrap_or(path.bytes.len());
             if let Some(pending) = &mut self.pending {
                 if self.copy_position < prefix_len {
-                    let byte = self.path.as_ref().unwrap().bytes[self.copy_position];
+                    let byte = path.bytes[self.copy_position];
                     meter.work(1)?;
                     pending.path.push(byte);
                     self.copy_position += 1;
                     return Ok(Progress::Continue);
                 }
                 meter.work(1)?;
-                let pending = self.pending.take().unwrap();
+                let pending = self
+                    .pending
+                    .take()
+                    .ok_or_else(|| Error::internal("pending workspace directory is missing"))?;
                 self.projected_storage = self
                     .projected_storage
                     .checked_add(pending.storage_octets())
                     .ok_or_else(|| Error::internal("workspace directory storage overflow"))?;
                 self.prepared
                     .as_mut()
-                    .unwrap()
+                    .ok_or_else(|| Error::internal("prepared workspace directories are missing"))?
                     .batch
                     .directories
                     .push(pending);
@@ -182,11 +186,9 @@ impl MakeDirJob {
                 self.classifier = PathClassifier::default();
                 return Ok(Progress::Continue);
             }
-            let relation = self.classifier.step(
-                &self.path.as_ref().unwrap().bytes[..prefix_len],
-                workspace,
-                meter,
-            )?;
+            let relation = self
+                .classifier
+                .step(&path.bytes[..prefix_len], workspace, meter)?;
             let Progress::Done(relation) = relation else {
                 return Ok(Progress::Continue);
             };
@@ -224,7 +226,11 @@ impl MakeDirJob {
                     self.projected_storage,
                 )?;
             }
-            let receipt = &mut self.prepared.as_mut().unwrap().receipt;
+            let receipt = &mut self
+                .prepared
+                .as_mut()
+                .ok_or_else(|| Error::internal("prepared workspace directories are missing"))?
+                .receipt;
             self.reserved_capacity =
                 Some(meter.reserve_workspace_directory_slot(workspace, receipt)?);
             Ok(Progress::Continue)
@@ -830,7 +836,7 @@ mod tests {
             let mut meter = root_meter(&mut kernel);
             let mut steps = 0;
             while meter
-                .workspace(vm.workspace())
+                .workspace(vm.workspace().unwrap())
                 .unwrap()
                 .directory_batches
                 .is_empty()
@@ -852,7 +858,7 @@ mod tests {
             }
             assert!(
                 meter
-                    .workspace(vm.workspace())
+                    .workspace(vm.workspace().unwrap())
                     .unwrap()
                     .directory_batches
                     .is_empty()

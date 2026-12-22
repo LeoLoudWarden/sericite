@@ -39,77 +39,80 @@ impl CompareJob {
         context: &mut C,
     ) -> Result<Self, Error> {
         context.work(1)?;
-        let phase =
-            match (left, right) {
-                (Value::BigInt(left_handle), Value::BigInt(right_handle)) => {
-                    let left_value = context.bigint(left_handle)?;
-                    let right_value = context.bigint(right_handle)?;
-                    if left_value.negative != right_value.negative {
-                        let ordering = if left_value.negative {
-                            Ordering::Less
-                        } else {
-                            Ordering::Greater
-                        };
-                        ComparePhase::Ready(Self::apply_ordering(op, ordering))
+        let phase = match (left, right) {
+            (Value::BigInt(left_handle), Value::BigInt(right_handle)) => {
+                let left_value = context.bigint(left_handle)?;
+                let right_value = context.bigint(right_handle)?;
+                if left_value.negative != right_value.negative {
+                    let ordering = if left_value.negative {
+                        Ordering::Less
                     } else {
-                        let width = left_value.limbs.len().max(right_value.limbs.len());
-                        if width == 0 {
-                            ComparePhase::Ready(Self::apply_ordering(op, Ordering::Equal))
-                        } else {
-                            ComparePhase::BigInt { index: width }
-                        }
-                    }
-                }
-                (Value::Float(left), Value::Float(right)) => ComparePhase::Ready(
-                    Self::float_result(op, f64::from_bits(left), f64::from_bits(right)),
-                ),
-                (Value::BigInt(integer), Value::Float(float)) => {
-                    Self::mixed_phase(context.bigint(integer)?, float, true, op)
-                }
-                (Value::Float(float), Value::BigInt(integer)) => {
-                    Self::mixed_phase(context.bigint(integer)?, float, false, op)
-                }
-                (Value::String(left_handle), Value::String(right_handle)) => {
-                    let left_empty = context.string(left_handle)?.is_empty();
-                    let right_empty = context.string(right_handle)?.is_empty();
-                    if left_empty || right_empty {
-                        let ordering = match (left_empty, right_empty) {
-                            (true, true) => Ordering::Equal,
-                            (true, false) => Ordering::Less,
-                            (false, true) => Ordering::Greater,
-                            (false, false) => unreachable!(),
-                        };
-                        ComparePhase::Ready(Self::apply_ordering(op, ordering))
-                    } else {
-                        ComparePhase::String {
-                            left_position: 0,
-                            right_position: 0,
-                        }
-                    }
-                }
-                _ if op.is_equality() => {
-                    let equal = match (left, right) {
-                        (Value::None, Value::None) => true,
-                        (Value::Bool(left), Value::Bool(right)) => left == right,
-                        (Value::Vm(left), Value::Vm(right)) => left == right,
-                        (Value::Module(left), Value::Module(right)) => left == right,
-                        (Value::Vfs(left), Value::Vfs(right)) => left == right,
-                        (Value::Function(left), Value::Function(right)) => left == right,
-                        (Value::Schema(left), Value::Schema(right))
-                        | (Value::Record(left), Value::Record(right)) => left == right,
-                        (Value::List(left), Value::List(right))
-                        | (Value::Tuple(left), Value::Tuple(right))
-                        | (Value::Dict(left), Value::Dict(right)) => left == right,
-                        _ => false,
+                        Ordering::Greater
                     };
-                    ComparePhase::Ready(op.equality(equal))
+                    ComparePhase::Ready(Self::apply_ordering(op, ordering))
+                } else {
+                    let width = left_value.limbs.len().max(right_value.limbs.len());
+                    if width == 0 {
+                        ComparePhase::Ready(Self::apply_ordering(op, Ordering::Equal))
+                    } else {
+                        ComparePhase::BigInt { index: width }
+                    }
                 }
-                _ => {
-                    return Err(Error::type_error(
-                        "ordering is only supported between numbers",
-                    ));
+            }
+            (Value::Float(left), Value::Float(right)) => ComparePhase::Ready(Self::float_result(
+                op,
+                f64::from_bits(left),
+                f64::from_bits(right),
+            )),
+            (Value::BigInt(integer), Value::Float(float)) => {
+                Self::mixed_phase(context.bigint(integer)?, float, true, op)
+            }
+            (Value::Float(float), Value::BigInt(integer)) => {
+                Self::mixed_phase(context.bigint(integer)?, float, false, op)
+            }
+            (Value::String(left_handle), Value::String(right_handle)) => {
+                let left_empty = context.string(left_handle)?.is_empty();
+                let right_empty = context.string(right_handle)?.is_empty();
+                if left_empty || right_empty {
+                    let ordering = match (left_empty, right_empty) {
+                        (true, true) => Ordering::Equal,
+                        (true, false) => Ordering::Less,
+                        (false, true) => Ordering::Greater,
+                        (false, false) => {
+                            return Err(Error::internal("empty string comparison is inconsistent"));
+                        }
+                    };
+                    ComparePhase::Ready(Self::apply_ordering(op, ordering))
+                } else {
+                    ComparePhase::String {
+                        left_position: 0,
+                        right_position: 0,
+                    }
                 }
-            };
+            }
+            _ if op.is_equality() => {
+                let equal = match (left, right) {
+                    (Value::None, Value::None) => true,
+                    (Value::Bool(left), Value::Bool(right)) => left == right,
+                    (Value::Vm(left), Value::Vm(right)) => left == right,
+                    (Value::Module(left), Value::Module(right)) => left == right,
+                    (Value::Vfs(left), Value::Vfs(right)) => left == right,
+                    (Value::Function(left), Value::Function(right)) => left == right,
+                    (Value::Schema(left), Value::Schema(right))
+                    | (Value::Record(left), Value::Record(right)) => left == right,
+                    (Value::List(left), Value::List(right))
+                    | (Value::Tuple(left), Value::Tuple(right))
+                    | (Value::Dict(left), Value::Dict(right)) => left == right,
+                    _ => false,
+                };
+                ComparePhase::Ready(op.equality(equal))
+            }
+            _ => {
+                return Err(Error::type_error(
+                    "ordering is only supported between numbers",
+                ));
+            }
+        };
         Ok(Self {
             left,
             right,
@@ -396,7 +399,11 @@ impl CompareJob {
                         (true, true) => Ordering::Equal,
                         (true, false) => Ordering::Less,
                         (false, true) => Ordering::Greater,
-                        (false, false) => unreachable!(),
+                        (false, false) => {
+                            return Err(Error::internal(
+                                "string comparison positions are inconsistent",
+                            ));
+                        }
                     };
                     Self::apply_ordering(self.op, ordering)
                 }

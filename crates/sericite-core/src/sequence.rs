@@ -324,7 +324,7 @@ impl SequenceJob {
                 job.byte_position = 0;
                 Ok(job)
             }
-            _ => unreachable!(),
+            _ => Err(Error::internal("slice source is invalid")),
         }
     }
 
@@ -886,11 +886,10 @@ pub fn set_index(
     meter: &mut Meter<'_>,
 ) -> Result<(), Error> {
     meter.work(1)?;
-    let handle = target
+    let (handle, kind) = target
         .as_sequence()
-        .map(|(handle, _)| handle)
         .ok_or_else(|| Error::type_error("value does not support indexed assignment"))?;
-    if target.as_sequence().unwrap().1 != SequenceKind::List {
+    if kind != SequenceKind::List {
         return Err(Error::type_error(
             "tuple does not support indexed assignment",
         ));

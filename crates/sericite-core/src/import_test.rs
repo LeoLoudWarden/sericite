@@ -68,13 +68,13 @@ fn write_file(
 }
 
 fn write_source_file(vm: &RegisterVm, path: &str, text: &str, meter: &mut Meter<'_>) {
-    let home = meter.heap.home(vm.home_handle()).unwrap().state();
+    let home = meter.heap.home(vm.home_handle().unwrap()).unwrap().state();
     let workspace = home.borrow().workspace.unwrap();
     write_file(workspace, path, text, meter).unwrap();
 }
 
 fn assert_no_loading(vm: &RegisterVm, name: &str, meter: &mut Meter<'_>) {
-    let home = meter.heap.home(vm.home_handle()).unwrap().state();
+    let home = meter.heap.home(vm.home_handle().unwrap()).unwrap().state();
     let registered = home.borrow().module_named(name);
     assert!(
         registered.is_none(),
@@ -205,7 +205,7 @@ fn loading_module_is_visible_until_successful_return_only() {
         vm.step(&program, &mut meter).unwrap();
     }
     assert_eq!(vm.stdout().bytes(), b"42\n");
-    let home = meter.heap.home(vm.home_handle()).unwrap().state();
+    let home = meter.heap.home(vm.home_handle().unwrap()).unwrap().state();
     assert_eq!(
         home.borrow()
             .module_named("util")

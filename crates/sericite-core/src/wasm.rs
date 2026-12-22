@@ -396,18 +396,27 @@ fn input_strings(input_len: u32) -> Result<Vec<String>, Error> {
     let mut result = Vec::new();
     let mut position = 0;
     while position < input.len() {
-        if position + 4 > input.len() {
+        let header_end = position
+            .checked_add(4)
+            .ok_or_else(|| Error::type_error("text list header length overflow"))?;
+        if header_end > input.len() {
             return Err(Error::type_error("truncated text list header"));
         }
-        let length = u32::from_le_bytes(input[position..position + 4].try_into().unwrap()) as usize;
-        position += 4;
-        if position + length > input.len() {
+        let header: [u8; 4] = input[position..header_end]
+            .try_into()
+            .map_err(|_| Error::internal("text list header length is inconsistent"))?;
+        let length = u32::from_le_bytes(header) as usize;
+        position = header_end;
+        let end = position
+            .checked_add(length)
+            .ok_or_else(|| Error::type_error("text list item length overflow"))?;
+        if end > input.len() {
             return Err(Error::type_error("truncated text list item"));
         }
-        let text = std::str::from_utf8(&input[position..position + length])
+        let text = std::str::from_utf8(&input[position..end])
             .map_err(|_| Error::type_error("text list item is not valid UTF-8"))?;
         result.push(text.to_owned());
-        position += length;
+        position = end;
     }
     Ok(result)
 }
@@ -1066,8 +1075,10 @@ fn request_bytes<'a>(
 }
 
 fn request_u32(input: &[u8], position: &mut usize) -> Result<u32, Error> {
-    let bytes = request_bytes(input, position, 4)?;
-    Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
+    let bytes: [u8; 4] = request_bytes(input, position, 4)?
+        .try_into()
+        .map_err(|_| Error::internal("u32 request width is inconsistent"))?;
+    Ok(u32::from_le_bytes(bytes))
 }
 
 fn request_text<'a>(input: &'a [u8], position: &mut usize) -> Result<&'a str, Error> {
@@ -1077,13 +1088,17 @@ fn request_text<'a>(input: &'a [u8], position: &mut usize) -> Result<&'a str, Er
 }
 
 fn request_u64(input: &[u8], position: &mut usize) -> Result<u64, Error> {
-    let bytes = request_bytes(input, position, 8)?;
-    Ok(u64::from_le_bytes(bytes.try_into().unwrap()))
+    let bytes: [u8; 8] = request_bytes(input, position, 8)?
+        .try_into()
+        .map_err(|_| Error::internal("u64 request width is inconsistent"))?;
+    Ok(u64::from_le_bytes(bytes))
 }
 
 fn request_i64(input: &[u8], position: &mut usize) -> Result<i64, Error> {
-    let bytes = request_bytes(input, position, 8)?;
-    Ok(i64::from_le_bytes(bytes.try_into().unwrap()))
+    let bytes: [u8; 8] = request_bytes(input, position, 8)?
+        .try_into()
+        .map_err(|_| Error::internal("i64 request width is inconsistent"))?;
+    Ok(i64::from_le_bytes(bytes))
 }
 
 fn request_cumulative(input: &[u8], position: &mut usize) -> Result<Option<u64>, Error> {
@@ -1175,7 +1190,7 @@ pub extern "C" fn sericite_session_open_workspace(
         if position != input.len() {
             return Err(Error::type_error("workspace request has trailing data"));
         }
-        Ok(HostSession::new_with_files(
+        HostSession::new_with_files(
             source,
             entry_file,
             &files,
@@ -1186,7 +1201,7 @@ pub extern "C" fn sericite_session_open_workspace(
                 ..CompileLimits::default()
             },
             debug_result != 0,
-        )?)
+        )
     })();
     install_session(request)
 }

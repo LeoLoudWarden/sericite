@@ -94,7 +94,7 @@ fn normalize_debug_path(
         loop {
             match job.step(meter)? {
                 Progress::Continue => {}
-                Progress::Done(normalized) => return Ok(Some(normalized.into_string(meter))),
+                Progress::Done(normalized) => return Ok(Some(normalized.into_string(meter)?)),
             }
         }
     })();
@@ -102,8 +102,7 @@ fn normalize_debug_path(
         job.abort(meter);
     }
     let released = meter.release(handle);
-    released?;
-    result
+    with_cleanup(result, released)
 }
 
 fn seed_file(
@@ -172,7 +171,15 @@ fn read_entry_file(
     let normalized = loop {
         match normalizer.step(meter) {
             Ok(Progress::Continue) => {}
-            Ok(Progress::Done(normalized)) => break normalized.into_string(meter),
+            Ok(Progress::Done(normalized)) => match normalized.into_string(meter) {
+                Ok(normalized) => break normalized,
+                Err(mut error) => {
+                    if let Err(cleanup) = meter.release(path) {
+                        error = error.after_cleanup(cleanup);
+                    }
+                    return Err(error);
+                }
+            },
             Err(error) => {
                 normalizer.abort(meter);
                 meter.release(path)?;
@@ -350,7 +357,9 @@ impl HostSession {
                 match entry_file {
                     Some(path) => read_entry_file(workspace, path, &mut meter),
                     None => Ok((
-                        source.expect("source presence was checked").to_owned(),
+                        source
+                            .ok_or_else(|| Error::internal("session source is missing"))?
+                            .to_owned(),
                         ModuleMetadata::default(),
                     )),
                 }
@@ -435,7 +444,9 @@ impl HostSession {
                 match entry_file {
                     Some(path) => read_entry_file(workspace, path, &mut meter),
                     None => Ok((
-                        source.expect("source presence was checked").to_owned(),
+                        source
+                            .ok_or_else(|| Error::internal("session source is missing"))?
+                            .to_owned(),
                         ModuleMetadata::default(),
                     )),
                 }
@@ -547,7 +558,9 @@ impl HostSession {
                 match entry_file {
                     Some(path) => read_entry_file(workspace, path, &mut meter),
                     None => Ok((
-                        source.expect("source presence was checked").to_owned(),
+                        source
+                            .ok_or_else(|| Error::internal("session source is missing"))?
+                            .to_owned(),
                         ModuleMetadata::default(),
                     )),
                 }

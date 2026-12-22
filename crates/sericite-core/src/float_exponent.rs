@@ -198,10 +198,14 @@ impl FloatDecimalThresholdJob {
         match self.phase {
             ThresholdPhase::Power => {
                 if self.power_remaining != 0 {
+                    let power = self
+                        .power
+                        .ok_or_else(|| Error::internal("decimal threshold power is missing"))?;
+                    let five = self
+                        .five
+                        .ok_or_else(|| Error::internal("decimal threshold five is missing"))?;
                     self.pending = Some(Pending::Multiply(BigIntMultiplyJob::new(
-                        self.power.unwrap(),
-                        self.five.unwrap(),
-                        meter,
+                        power, five, meter,
                     )?));
                 } else {
                     Self::release(&mut self.five, meter)?;
@@ -216,18 +220,23 @@ impl FloatDecimalThresholdJob {
                 }
             }
             ThresholdPhase::MultiplyNumerator => {
+                let mantissa = self
+                    .mantissa
+                    .ok_or_else(|| Error::internal("decimal threshold mantissa is missing"))?;
+                let power = self
+                    .power
+                    .ok_or_else(|| Error::internal("decimal threshold power is missing"))?;
                 self.pending = Some(Pending::Multiply(BigIntMultiplyJob::new(
-                    self.mantissa.unwrap(),
-                    self.power.unwrap(),
-                    meter,
+                    mantissa, power, meter,
                 )?));
             }
             ThresholdPhase::Shift => {
                 let input = if self.binary_shift >= 0 {
-                    self.numerator.unwrap()
+                    self.numerator
                 } else {
-                    self.denominator.unwrap()
-                };
+                    self.denominator
+                }
+                .ok_or_else(|| Error::internal("decimal threshold shift input is missing"))?;
                 self.pending = Some(Pending::Shift(BigIntShiftJob::new(
                     input,
                     self.binary_shift.unsigned_abs(),
@@ -236,9 +245,15 @@ impl FloatDecimalThresholdJob {
                 )?));
             }
             ThresholdPhase::Compare => {
+                let numerator = self
+                    .numerator
+                    .ok_or_else(|| Error::internal("decimal threshold numerator is missing"))?;
+                let denominator = self
+                    .denominator
+                    .ok_or_else(|| Error::internal("decimal threshold denominator is missing"))?;
                 self.pending = Some(Pending::Compare(CompareJob::new(
-                    Value::BigInt(self.numerator.unwrap()),
-                    Value::BigInt(self.denominator.unwrap()),
+                    Value::BigInt(numerator),
+                    Value::BigInt(denominator),
                     CompareOp::GreaterEqual,
                     meter,
                 )?));

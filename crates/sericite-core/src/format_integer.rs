@@ -160,7 +160,10 @@ impl IntegerFormatJob {
             b'x' | b'X' => bigint.bit_length().div_ceil(4).max(1) as u64,
             b'c' => 1,
             _ => {
-                let text = self.text.as_ref().unwrap();
+                let text = self
+                    .text
+                    .as_ref()
+                    .ok_or_else(|| Error::internal("integer decimal text is missing"))?;
                 let high = text.chunks[text.chunks.len() - 1];
                 let mut high_digits = 1;
                 let mut divisor = 10;
@@ -214,7 +217,13 @@ impl IntegerFormatJob {
         if !matches!(presentation, 0 | b'd') {
             self.phase = Phase::FirstPad;
         } else {
-            self.chunk = self.text.as_ref().unwrap().chunks.len() - 1;
+            self.chunk = self
+                .text
+                .as_ref()
+                .ok_or_else(|| Error::internal("integer decimal text is missing"))?
+                .chunks
+                .len()
+                - 1;
             self.begin_decimal_chunk()?;
         }
         Ok(())

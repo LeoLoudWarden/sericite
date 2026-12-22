@@ -210,7 +210,9 @@ impl<'a> FloatParseJob<'a> {
         if self.after_decimal {
             self.fractional_digits = self.fractional_digits.saturating_add(1);
         }
-        let number = self.number.unwrap();
+        let number = self
+            .number
+            .ok_or_else(|| Error::internal("float parse number is missing"))?;
         if context.bigint(number)?.is_zero() {
             let bits = {
                 let value = context.bigint_mut(number)?;
@@ -297,7 +299,9 @@ impl<'a> FloatParseJob<'a> {
     }
 
     fn finish<C: PrimitiveContext>(&mut self, context: &mut C) -> Result<u64, Error> {
-        let quotient = self.quotient.unwrap();
+        let quotient = self
+            .quotient
+            .ok_or_else(|| Error::internal("float parse quotient is missing"))?;
         let mut significand = {
             let value = context.bigint(quotient)?;
             u64::from(value.limbs.first().copied().unwrap_or(0))
@@ -540,7 +544,9 @@ impl<'a> FloatParseJob<'a> {
             }
             ParsePhase::MultiplyDigit { carry, limb } => {
                 context.work(1)?;
-                let number = self.number.unwrap();
+                let number = self
+                    .number
+                    .ok_or_else(|| Error::internal("float parse number is missing"))?;
                 let bigint = context.bigint_mut(number)?;
                 let product = u64::from(bigint.limbs[*limb]) * 10 + *carry;
                 bigint.limbs[*limb] = product as u32;
@@ -566,7 +572,12 @@ impl<'a> FloatParseJob<'a> {
                     .explicit_exponent
                     .saturating_sub(self.fractional_digits);
                 let order = self.digits.saturating_add(self.scale);
-                let zero = context.bigint(self.number.unwrap())?.is_zero();
+                let zero = context
+                    .bigint(
+                        self.number
+                            .ok_or_else(|| Error::internal("float parse number is missing"))?,
+                    )?
+                    .is_zero();
                 if zero || order < -400 {
                     return self.complete_fast(make(self.negative, 0, 0), context);
                 }
@@ -587,14 +598,20 @@ impl<'a> FloatParseJob<'a> {
                         context.release(handle)?;
                     }
                     if self.scale > 0 {
-                        let number = self.number.unwrap();
+                        let number = self
+                            .number
+                            .ok_or_else(|| Error::internal("float parse number is missing"))?;
                         self.auxiliary = Some(power);
                         let job = BigIntMultiplyJob::new(number, power, context)?;
                         self.phase = ParsePhase::MultiplyPower(job);
                     } else {
                         self.denominator = Some(power);
-                        let number = self.number.unwrap();
-                        let denominator = self.denominator.unwrap();
+                        let number = self
+                            .number
+                            .ok_or_else(|| Error::internal("float parse number is missing"))?;
+                        let denominator = self
+                            .denominator
+                            .ok_or_else(|| Error::internal("float parse denominator is missing"))?;
                         let candidate = context.bigint(number)?.bit_length() as i32
                             - context.bigint(denominator)?.bit_length() as i32;
                         self.candidate_exponent = candidate;
@@ -613,12 +630,20 @@ impl<'a> FloatParseJob<'a> {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(product) => {
                     self.phase = ParsePhase::Finish;
-                    context.release(self.number.take().unwrap())?;
+                    context.release(
+                        self.number
+                            .take()
+                            .ok_or_else(|| Error::internal("float parse number is missing"))?,
+                    )?;
                     self.number = Some(product);
                     self.release_auxiliary(context)?;
                     self.denominator = Some(Self::allocate_constant(1, context)?);
-                    let number = self.number.unwrap();
-                    let denominator = self.denominator.unwrap();
+                    let number = self
+                        .number
+                        .ok_or_else(|| Error::internal("float parse number is missing"))?;
+                    let denominator = self
+                        .denominator
+                        .ok_or_else(|| Error::internal("float parse denominator is missing"))?;
                     let candidate = context.bigint(number)?.bit_length() as i32
                         - context.bigint(denominator)?.bit_length() as i32;
                     self.candidate_exponent = candidate;
@@ -638,9 +663,18 @@ impl<'a> FloatParseJob<'a> {
                     self.phase = ParsePhase::Finish;
                     self.shifted = Some(shifted);
                     let (left, right) = if self.candidate_exponent >= 0 {
-                        (self.number.unwrap(), shifted)
+                        (
+                            self.number
+                                .ok_or_else(|| Error::internal("float parse number is missing"))?,
+                            shifted,
+                        )
                     } else {
-                        (shifted, self.denominator.unwrap())
+                        (
+                            shifted,
+                            self.denominator.ok_or_else(|| {
+                                Error::internal("float parse denominator is missing")
+                            })?,
+                        )
                     };
                     let job = CompareJob::new(
                         Value::BigInt(left),
@@ -675,9 +709,17 @@ impl<'a> FloatParseJob<'a> {
                 };
                 self.shifted_number = shift >= 0;
                 let (input, amount) = if self.shifted_number {
-                    (self.number.unwrap(), shift as u32)
+                    (
+                        self.number
+                            .ok_or_else(|| Error::internal("float parse number is missing"))?,
+                        shift as u32,
+                    )
                 } else {
-                    (self.denominator.unwrap(), shift.unsigned_abs())
+                    (
+                        self.denominator
+                            .ok_or_else(|| Error::internal("float parse denominator is missing"))?,
+                        shift.unsigned_abs(),
+                    )
                 };
                 let job = BigIntShiftJob::new(input, amount, true, context)?;
                 self.phase = ParsePhase::ScaleShift(job);
@@ -688,15 +730,23 @@ impl<'a> FloatParseJob<'a> {
                 Progress::Done(shifted) => {
                     self.phase = ParsePhase::Finish;
                     if self.shifted_number {
-                        context.release(self.number.take().unwrap())?;
+                        context.release(
+                            self.number
+                                .take()
+                                .ok_or_else(|| Error::internal("float parse number is missing"))?,
+                        )?;
                         self.number = Some(shifted);
                     } else {
-                        context.release(self.denominator.take().unwrap())?;
+                        context.release(self.denominator.take().ok_or_else(|| {
+                            Error::internal("float parse denominator is missing")
+                        })?)?;
                         self.denominator = Some(shifted);
                     }
                     let job = BigIntDivModJob::with_remainder(
-                        self.number.unwrap(),
-                        self.denominator.unwrap(),
+                        self.number
+                            .ok_or_else(|| Error::internal("float parse number is missing"))?,
+                        self.denominator
+                            .ok_or_else(|| Error::internal("float parse denominator is missing"))?,
                         context,
                     )?;
                     self.phase = ParsePhase::Divide(job);
@@ -724,7 +774,9 @@ impl<'a> FloatParseJob<'a> {
                     self.shifted = Some(shifted);
                     let job = CompareJob::new(
                         Value::BigInt(shifted),
-                        Value::BigInt(self.denominator.unwrap()),
+                        Value::BigInt(self.denominator.ok_or_else(|| {
+                            Error::internal("float parse denominator is missing")
+                        })?),
                         CompareOp::Greater,
                         context,
                     )?;
@@ -747,12 +799,17 @@ impl<'a> FloatParseJob<'a> {
                 }
             },
             ParsePhase::PrepareRoundLess => {
-                let job = CompareJob::new(
-                    Value::BigInt(self.shifted.unwrap()),
-                    Value::BigInt(self.denominator.unwrap()),
-                    CompareOp::Less,
-                    context,
-                )?;
+                let job =
+                    CompareJob::new(
+                        Value::BigInt(self.shifted.ok_or_else(|| {
+                            Error::internal("float parse shifted value is missing")
+                        })?),
+                        Value::BigInt(self.denominator.ok_or_else(|| {
+                            Error::internal("float parse denominator is missing")
+                        })?),
+                        CompareOp::Less,
+                        context,
+                    )?;
                 self.phase = ParsePhase::RoundLess(job);
                 Ok(Progress::Continue)
             }
@@ -762,7 +819,9 @@ impl<'a> FloatParseJob<'a> {
                     self.phase = ParsePhase::Finish;
                     self.round_up = !less
                         && context
-                            .bigint(self.quotient.unwrap())?
+                            .bigint(self.quotient.ok_or_else(|| {
+                                Error::internal("float parse quotient is missing")
+                            })?)?
                             .limbs
                             .first()
                             .is_some_and(|limb| limb & 1 != 0);
@@ -778,7 +837,12 @@ impl<'a> FloatParseJob<'a> {
             ParsePhase::PrepareRoundIncrement => {
                 let one = Self::allocate_constant(1, context)?;
                 self.auxiliary = Some(one);
-                let job = BigIntAddJob::new(self.quotient.unwrap(), one, context)?;
+                let job = BigIntAddJob::new(
+                    self.quotient
+                        .ok_or_else(|| Error::internal("float parse quotient is missing"))?,
+                    one,
+                    context,
+                )?;
                 self.phase = ParsePhase::RoundIncrement(job);
                 Ok(Progress::Continue)
             }
@@ -786,7 +850,11 @@ impl<'a> FloatParseJob<'a> {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(quotient) => {
                     self.phase = ParsePhase::Finish;
-                    context.release(self.quotient.take().unwrap())?;
+                    context.release(
+                        self.quotient
+                            .take()
+                            .ok_or_else(|| Error::internal("float parse quotient is missing"))?,
+                    )?;
                     self.quotient = Some(quotient);
                     self.release_auxiliary(context)?;
                     self.phase = ParsePhase::Finish;
@@ -855,5 +923,28 @@ impl crate::trace::Trace for FloatParseJob<'_> {
             | ParsePhase::PrepareRoundIncrement
             | ParsePhase::Finish => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FloatParseJob, ParsePhase};
+    use crate::Kernel;
+    use crate::error::ErrorKind;
+
+    #[test]
+    fn finish_without_a_quotient_is_an_internal_error_and_aborts_cleanly() {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut job = FloatParseJob::new("1", &mut meter).unwrap();
+        job.phase = ParsePhase::Finish;
+
+        let error = job.step_with(&mut meter).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InternalError);
+        assert_eq!(error.message, "float parse quotient is missing");
+        job.abort(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
     }
 }

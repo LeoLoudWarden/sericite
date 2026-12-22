@@ -119,7 +119,10 @@ impl FileTransferJob {
                         self.projected_storage,
                     )?;
                 }
-                self.new_path.as_mut().unwrap().release_components(meter);
+                self.new_path
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("transfer destination path is missing"))?
+                    .release_components(meter)?;
                 self.finish_old_path(meter);
             }
             FileTransferKind::Copy => {
@@ -139,8 +142,14 @@ impl FileTransferJob {
                         self.projected_storage,
                     )?;
                 }
-                let mut path = self.new_path.take().unwrap();
-                path.release_components(meter);
+                let mut path = self
+                    .new_path
+                    .take()
+                    .ok_or_else(|| Error::internal("transfer destination path is missing"))?;
+                if let Err(error) = path.release_components(meter) {
+                    self.new_path = Some(path);
+                    return Err(error);
+                }
                 let receipt = path
                     .receipt
                     .take()
@@ -153,16 +162,12 @@ impl FileTransferJob {
                     receipt,
                 });
                 let requested = size_of::<WorkspaceFile>() as u64 + text_len as u64;
-                let receipt = &mut self.prepared.as_mut().unwrap().receipt;
-                meter.grow_scratch(receipt, requested)?;
-                let reserved = self
+                let prepared = self
                     .prepared
                     .as_mut()
-                    .unwrap()
-                    .file
-                    .text
-                    .bytes
-                    .try_reserve_exact(text_len);
+                    .ok_or_else(|| Error::internal("prepared workspace file is missing"))?;
+                meter.grow_scratch(&mut prepared.receipt, requested)?;
+                let reserved = prepared.file.text.bytes.try_reserve_exact(text_len);
                 if reserved.is_err() {
                     return Err(Error::resource(
                         ResourceKind::LiveHeapBytes,
@@ -170,10 +175,9 @@ impl FileTransferJob {
                         "workspace copy content allocation failed",
                     ));
                 }
-                let actual = self.prepared.as_ref().unwrap().file.text.bytes.capacity() as u64;
+                let actual = prepared.file.text.bytes.capacity() as u64;
                 if actual > text_len as u64 {
-                    let receipt = &mut self.prepared.as_mut().unwrap().receipt;
-                    meter.grow_scratch(receipt, actual - text_len as u64)?;
+                    meter.grow_scratch(&mut prepared.receipt, actual - text_len as u64)?;
                 }
                 self.file_len = text_len;
             }
@@ -206,19 +210,23 @@ impl FileTransferJob {
             return Ok(Progress::Continue);
         }
         if self.source.is_none() {
-            if self.old_path.as_ref().unwrap().bytes == b"/"
-                || self.new_path.as_ref().unwrap().bytes == b"/"
-            {
+            let old_path = self
+                .old_path
+                .as_ref()
+                .ok_or_else(|| Error::internal("transfer source path is missing"))?;
+            let new_path = self
+                .new_path
+                .as_ref()
+                .ok_or_else(|| Error::internal("transfer destination path is missing"))?;
+            if old_path.bytes == b"/" || new_path.bytes == b"/" {
                 return Err(Error::new(
                     ErrorKind::IsDirectory,
                     "cannot transfer a directory as a file",
                 ));
             }
-            let relation = self.source_classifier.step(
-                &self.old_path.as_ref().unwrap().bytes,
-                workspace,
-                meter,
-            )?;
+            let relation = self
+                .source_classifier
+                .step(&old_path.bytes, workspace, meter)?;
             match relation {
                 Progress::Continue => return Ok(Progress::Continue),
                 Progress::Done(PathRelation::File(index)) => self.source = Some(index),
@@ -235,11 +243,13 @@ impl FileTransferJob {
             return Ok(Progress::Continue);
         }
         if !self.destination_checked {
-            let relation = self.destination_classifier.step(
-                &self.new_path.as_ref().unwrap().bytes,
-                workspace,
-                meter,
-            )?;
+            let new_path = self
+                .new_path
+                .as_ref()
+                .ok_or_else(|| Error::internal("transfer destination path is missing"))?;
+            let relation = self
+                .destination_classifier
+                .step(&new_path.bytes, workspace, meter)?;
             match relation {
                 Progress::Continue => return Ok(Progress::Continue),
                 Progress::Done(PathRelation::File(_)) => {
@@ -270,12 +280,15 @@ impl FileTransferJob {
             self.prepare(meter)?;
             return Ok(Progress::Continue);
         }
+        let source = self
+            .source
+            .ok_or_else(|| Error::internal("transfer source file is missing"))?;
         match self.kind {
             FileTransferKind::Rename => {
                 meter.work(1)?;
                 meter.rename_workspace_file(
                     workspace,
-                    self.source.unwrap(),
+                    source,
                     &mut self.new_path,
                     self.projected_storage,
                 )?;
@@ -283,11 +296,13 @@ impl FileTransferJob {
             }
             FileTransferKind::Copy => {
                 if self.position < self.file_len {
-                    let byte = meter.workspace(workspace)?.files[self.source.unwrap()]
-                        .text
-                        .bytes[self.position];
+                    let byte = meter.workspace(workspace)?.files[source].text.bytes[self.position];
                     meter.work(1)?;
-                    let file = &mut self.prepared.as_mut().unwrap().file;
+                    let file = &mut self
+                        .prepared
+                        .as_mut()
+                        .ok_or_else(|| Error::internal("prepared workspace file is missing"))?
+                        .file;
                     if byte & 0xc0 != 0x80 {
                         file.text.codepoints += 1;
                     }
@@ -296,7 +311,11 @@ impl FileTransferJob {
                     return Ok(Progress::Continue);
                 }
                 if self.reserved_capacity.is_none() {
-                    let receipt = &mut self.prepared.as_mut().unwrap().receipt;
+                    let receipt = &mut self
+                        .prepared
+                        .as_mut()
+                        .ok_or_else(|| Error::internal("prepared workspace file is missing"))?
+                        .receipt;
                     self.reserved_capacity =
                         Some(meter.reserve_workspace_file_slot(workspace, receipt)?);
                     return Ok(Progress::Continue);
@@ -392,7 +411,12 @@ mod tests {
                 session("write_file('/old', 'source')\nrename_file('/old', '/new/long/path')\n");
             let root = kernel.root();
             let mut meter = root_meter(&mut kernel);
-            while meter.workspace(vm.workspace()).unwrap().files.is_empty() {
+            while meter
+                .workspace(vm.workspace().unwrap())
+                .unwrap()
+                .files
+                .is_empty()
+            {
                 vm.step(&program, &mut meter).unwrap();
             }
             let before = meter.account_work(root).unwrap();
@@ -405,7 +429,7 @@ mod tests {
             );
             let error = vm.run(&program, &mut meter).unwrap_err();
             assert_eq!(error.kind, ErrorKind::ResourceExhausted);
-            let workspace = meter.workspace(vm.workspace()).unwrap();
+            let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
             assert_eq!(workspace.files.len(), 1);
             assert_eq!(workspace.files[0].path, b"/old");
             assert_eq!(workspace.files[0].text.bytes, b"source");
@@ -423,7 +447,12 @@ mod tests {
             );
             let root = kernel.root();
             let mut meter = root_meter(&mut kernel);
-            while meter.workspace(vm.workspace()).unwrap().files.is_empty() {
+            while meter
+                .workspace(vm.workspace().unwrap())
+                .unwrap()
+                .files
+                .is_empty()
+            {
                 vm.step(&program, &mut meter).unwrap();
             }
             let before = meter.account_work(root).unwrap();
@@ -436,7 +465,7 @@ mod tests {
             );
             let error = vm.run(&program, &mut meter).unwrap_err();
             assert_eq!(error.kind, ErrorKind::ResourceExhausted);
-            let workspace = meter.workspace(vm.workspace()).unwrap();
+            let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
             assert_eq!(workspace.files.len(), 1);
             assert_eq!(workspace.files[0].path, b"/source");
             assert_eq!(workspace.files[0].text.bytes, b"source text");
@@ -469,7 +498,7 @@ mod tests {
                 break;
             }
         }
-        let workspace = meter.workspace(vm.workspace()).unwrap();
+        let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
         assert_eq!(workspace.files.len(), 2);
         assert!(workspace.files.iter().any(|file| file.path == b"/new"));
         assert!(workspace.files.iter().any(|file| file.path == b"/copy"));
@@ -485,18 +514,23 @@ mod tests {
         );
         let root = kernel.root();
         let mut meter = root_meter(&mut kernel);
-        while meter.workspace(vm.workspace()).unwrap().files.is_empty() {
+        while meter
+            .workspace(vm.workspace().unwrap())
+            .unwrap()
+            .files
+            .is_empty()
+        {
             vm.step(&program, &mut meter).unwrap();
         }
         let before = meter.live_heap_bytes(root).unwrap();
-        let old_capacity = meter.workspace(vm.workspace()).unwrap().files[0]
+        let old_capacity = meter.workspace(vm.workspace().unwrap()).unwrap().files[0]
             .path
             .capacity();
-        while meter.workspace(vm.workspace()).unwrap().files[0].path != b"/x" {
+        while meter.workspace(vm.workspace().unwrap()).unwrap().files[0].path != b"/x" {
             vm.step(&program, &mut meter).unwrap();
         }
         let after = meter.live_heap_bytes(root).unwrap();
-        let new_capacity = meter.workspace(vm.workspace()).unwrap().files[0]
+        let new_capacity = meter.workspace(vm.workspace().unwrap()).unwrap().files[0]
             .path
             .capacity();
         assert_eq!(before - after, (old_capacity - new_capacity) as u64);

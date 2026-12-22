@@ -130,9 +130,11 @@ impl FloatFormatJob {
         let source = if special.is_some() || !needs_source {
             None
         } else if default_shortest {
+            let bits = value
+                .as_float()
+                .ok_or_else(|| Error::internal("shortest float source is missing"))?;
             Some(SourceJob::Float(Box::new(FloatRenderJob::new(
-                value.as_float().unwrap(),
-                meter,
+                bits, meter,
             )?)))
         } else {
             match value {
@@ -142,7 +144,7 @@ impl FloatFormatJob {
                 Value::BigInt(handle) => {
                     Some(SourceJob::Decimal(DecimalRenderJob::new(handle, meter)?))
                 }
-                _ => unreachable!(),
+                _ => return Err(Error::internal("float format source is invalid")),
             }
         };
         let mut result = Self {
@@ -224,32 +226,45 @@ impl FloatFormatJob {
 
     fn start_digits(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         self.phase = Phase::Digits;
-        self.digits_job = Some(DecimalRenderJob::new(self.rounded.unwrap(), meter)?);
+        let rounded = self
+            .rounded
+            .ok_or_else(|| Error::internal("rounded decimal value is missing"))?;
+        self.digits_job = Some(DecimalRenderJob::new(rounded, meter)?);
         Ok(())
     }
 
-    fn decimal_digits(&self) -> usize {
-        let text = self.text.as_ref().unwrap();
-        let high = text.chunks[text.chunks.len() - 1];
+    fn text(&self) -> Result<&DecimalText, Error> {
+        self.text
+            .as_ref()
+            .ok_or_else(|| Error::internal("float format decimal text is missing"))
+    }
+
+    fn decimal_digits(&self) -> Result<usize, Error> {
+        let text = self.text()?;
+        let high = text
+            .chunks
+            .last()
+            .copied()
+            .ok_or_else(|| Error::internal("float format decimal text is empty"))?;
         let mut digits = 1;
         let mut divisor = 10;
         while high >= divisor && digits < 9 {
             digits += 1;
             divisor *= 10;
         }
-        (text.chunks.len() - 1) * 9 + digits
+        Ok((text.chunks.len() - 1) * 9 + digits)
     }
 
-    fn decimal_digit(&self, position: usize) -> u8 {
-        let text = self.text.as_ref().unwrap();
-        let high_digits = self.decimal_digits() - (text.chunks.len() - 1) * 9;
+    fn decimal_digit(&self, position: usize) -> Result<u8, Error> {
+        let text = self.text()?;
+        let high_digits = self.decimal_digits()? - (text.chunks.len() - 1) * 9;
         if position < high_digits {
             let value = text.chunks[text.chunks.len() - 1];
             let mut divisor = 1;
             for _ in 0..high_digits - position - 1 {
                 divisor *= 10;
             }
-            return ((value / divisor) % 10) as u8;
+            return Ok(((value / divisor) % 10) as u8);
         }
         let position = position - high_digits;
         let chunk = text.chunks.len() - 2 - position / 9;
@@ -258,7 +273,7 @@ impl FloatFormatJob {
         for _ in 0..8 - within {
             divisor *= 10;
         }
-        ((text.chunks[chunk] / divisor) % 10) as u8
+        Ok(((text.chunks[chunk] / divisor) % 10) as u8)
     }
 
     fn push(&mut self, byte: u8, meter: &mut Meter<'_>) -> Result<(), Error> {
@@ -331,7 +346,10 @@ impl FloatFormatJob {
         }
         match &text {
             SourceText::Float(text) => {
-                let bits = self.value.as_float().unwrap();
+                let bits = self
+                    .value
+                    .as_float()
+                    .ok_or_else(|| Error::internal("float exponent source is missing"))?;
                 if !is_zero(bits) {
                     let candidate = Self::float_exponent(text.as_bytes());
                     self.exponent_job = Some(FloatExponentJob::new(bits, candidate));
@@ -363,7 +381,9 @@ impl FloatFormatJob {
     }
 
     fn build_special(&mut self, meter: &mut Meter<'_>) -> Result<bool, Error> {
-        let bytes = self.special.unwrap();
+        let bytes = self
+            .special
+            .ok_or_else(|| Error::internal("special float text is missing"))?;
         if self.build_position < bytes.len() {
             let byte = bytes[self.build_position];
             self.push_build(byte, meter)?;
@@ -378,7 +398,11 @@ impl FloatFormatJob {
     }
 
     fn build_default(&mut self, meter: &mut Meter<'_>) -> Result<bool, Error> {
-        let text = self.source_text.as_ref().unwrap().bytes();
+        let text = self
+            .source_text
+            .as_ref()
+            .ok_or_else(|| Error::internal("shortest float text is missing"))?
+            .bytes();
         if self.build_position < text.len() {
             let byte = text[self.build_position];
             if matches!(byte, b'e' | b'E') && self.spec.alternate && !self.default_has_point {
@@ -409,7 +433,7 @@ impl FloatFormatJob {
 
     fn build_fixed(&mut self, meter: &mut Meter<'_>) -> Result<bool, Error> {
         let precision = self.precision() as usize;
-        let digits = self.decimal_digits();
+        let digits = self.decimal_digits()?;
         let scale = precision;
         let integer_count = digits.saturating_sub(scale).max(1);
         self.integer_count = integer_count;
@@ -417,7 +441,7 @@ impl FloatFormatJob {
         let fraction_end = integer_count + usize::from(point) + precision;
         if self.build_position < integer_count {
             let digit = if digits > scale {
-                self.decimal_digit(self.build_position)
+                self.decimal_digit(self.build_position)?
             } else {
                 0
             };
@@ -435,7 +459,7 @@ impl FloatFormatJob {
             let digit = if fraction < leading {
                 0
             } else {
-                self.decimal_digit(source + fraction - leading)
+                self.decimal_digit(source + fraction - leading)?
             };
             self.push_build(b'0' + digit, meter)?;
             return Ok(false);
@@ -457,7 +481,7 @@ impl FloatFormatJob {
         let fraction_end = integer_count + usize::from(has_point) + fraction_count;
         if self.build_position < integer_count {
             let digit = if point > 0 && self.build_position < self.significant {
-                self.decimal_digit(self.build_position)
+                self.decimal_digit(self.build_position)?
             } else {
                 0
             };
@@ -474,8 +498,8 @@ impl FloatFormatJob {
                 0
             } else {
                 let position = point.max(0) as usize + fraction - leading;
-                if position < self.decimal_digits() {
-                    self.decimal_digit(position)
+                if position < self.decimal_digits()? {
+                    self.decimal_digit(position)?
                 } else {
                     0
                 }
@@ -516,8 +540,8 @@ impl FloatFormatJob {
                 return Ok(false);
             }
             let position = self.build_position.saturating_sub(1);
-            let digit = if position < self.decimal_digits() {
-                self.decimal_digit(position)
+            let digit = if position < self.decimal_digits()? {
+                self.decimal_digit(position)?
             } else {
                 0
             };
@@ -680,7 +704,10 @@ impl FloatFormatJob {
                     self.start_scale(self.scale.into(), meter)?;
                     return Ok(Progress::Continue);
                 }
-                let job = self.scale_job.as_mut().unwrap();
+                let job = self
+                    .scale_job
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("float scale job is missing"))?;
                 if let Progress::Done(handle) = job.step(meter)? {
                     self.scale_job = None;
                     self.rounded = Some(handle);
@@ -693,21 +720,26 @@ impl FloatFormatJob {
                     self.start_digits(meter)?;
                     return Ok(Progress::Continue);
                 }
-                let job = self.digits_job.as_mut().unwrap();
+                let job = self
+                    .digits_job
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("decimal digits job is missing"))?;
                 if let Progress::Done(text) = job.step_with(meter)? {
                     self.digits_job = None;
                     self.text = Some(text);
-                    let digits = self.decimal_digits();
+                    let digits = self.decimal_digits()?;
                     if matches!(self.spec.presentation, b'g' | b'G' | b'e' | b'E' | 0)
                         && digits > self.significant
                     {
                         self.exponent += 1;
                     }
-                    if self.spec.negative_zero
-                        && self.sign == Some(b'-')
-                        && meter.bigint(self.rounded.unwrap())?.is_zero()
-                    {
-                        self.sign = None;
+                    if self.spec.negative_zero && self.sign == Some(b'-') {
+                        let rounded = self
+                            .rounded
+                            .ok_or_else(|| Error::internal("rounded decimal value is missing"))?;
+                        if meter.bigint(rounded)?.is_zero() {
+                            self.sign = None;
+                        }
                     }
                     if let Some(rounded) = self.rounded.take() {
                         meter.release(rounded)?;
@@ -732,7 +764,7 @@ impl FloatFormatJob {
                         self.build_scientific(meter)?
                     }
                 } else {
-                    if self.decimal_digits() == 1 && self.text.as_ref().unwrap().chunks == [0] {
+                    if self.decimal_digits()? == 1 && self.text()?.chunks == [0] {
                         self.exponent = 0;
                     }
                     self.build_scientific(meter)?
@@ -863,9 +895,9 @@ mod tests {
         )
         .unwrap();
         job.text = Some(text);
-        assert_eq!(job.decimal_digit(0), 3);
-        assert_eq!(job.decimal_digit(1), 1);
-        assert_eq!(job.decimal_digit(2), 4);
+        assert_eq!(job.decimal_digit(0).unwrap(), 3);
+        assert_eq!(job.decimal_digit(1).unwrap(), 1);
+        assert_eq!(job.decimal_digit(2).unwrap(), 4);
         job.abort(&mut meter).unwrap();
         vm.dispose(&mut meter).unwrap();
         program.dispose(&mut meter).unwrap();

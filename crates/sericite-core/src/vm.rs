@@ -80,7 +80,10 @@ fn own_handle(
     if owned.is_none() {
         *owned = Some(CreatedBatch::with_capacity(0, meter)?);
     }
-    owned.as_mut().unwrap().push(handle, meter)
+    owned
+        .as_mut()
+        .ok_or_else(|| Error::internal("owned handle batch is missing"))?
+        .push(handle, meter)
 }
 
 fn reserve_owned(
@@ -88,11 +91,12 @@ fn reserve_owned(
     additional: usize,
     meter: &mut Meter<'_>,
 ) -> Result<(), Error> {
-    if owned.is_none() {
+    if let Some(owned) = owned.as_mut() {
+        owned.try_reserve(additional, meter)
+    } else {
         *owned = Some(CreatedBatch::with_capacity(additional, meter)?);
-        return Ok(());
+        Ok(())
     }
-    owned.as_mut().unwrap().try_reserve(additional, meter)
 }
 
 fn disown_owned(owned: &mut Option<Box<CreatedBatch>>, handle: Handle) -> bool {
@@ -674,7 +678,7 @@ impl RegisterVm {
         context: Option<&ProgramContext<'_>>,
         meter: &Meter<'_>,
     ) -> Result<Option<u32>, Error> {
-        if self.done || self.terminal_error.is_some() || self.foreign() {
+        if self.done || self.terminal_error.is_some() || self.foreign()? {
             return Ok(None);
         }
         let program = resolve_program(self.code.home(), fallback, context, meter.programs)?;
@@ -716,7 +720,7 @@ impl RegisterVm {
         } else {
             SnapshotState::Ready
         };
-        let foreign = self.foreign();
+        let foreign = self.foreign()?;
         let next_line = if !foreign
             && matches!(
                 state,
@@ -746,7 +750,7 @@ impl RegisterVm {
                 meter.work(1)?;
                 let register_index = register as usize;
                 let value = if self.done {
-                    self.home().state.borrow().module.binding(register)
+                    self.home()?.state.borrow().module.binding(register)
                 } else if let Some(cell) = self.cells.get(register_index).copied() {
                     meter.cell(cell)?.value
                 } else {
@@ -918,10 +922,10 @@ impl RegisterVm {
         self.waiting_input
     }
 
-    fn home(&self) -> &HomeReference {
+    fn home(&self) -> Result<&HomeReference, Error> {
         self.home
             .as_ref()
-            .expect("live register VM always has a home")
+            .ok_or_else(|| Error::internal("register VM home is missing"))
     }
 
     fn session(&self) -> &HomeReference {
@@ -939,8 +943,8 @@ impl RegisterVm {
         self.session_home.trace_handles(visitor);
     }
 
-    pub fn home_handle(&self) -> Handle {
-        self.home().handle
+    pub fn home_handle(&self) -> Result<Handle, Error> {
+        Ok(self.home()?.handle)
     }
 
     pub fn session_home_handle(&self) -> Handle {
@@ -968,12 +972,12 @@ impl RegisterVm {
         Ref::map(self.session().state.borrow(), |home| &home.stdout)
     }
 
-    pub fn workspace(&self) -> Handle {
+    pub fn workspace(&self) -> Result<Handle, Error> {
         self.session()
             .state
             .borrow()
             .workspace
-            .expect("live register VM always has a workspace")
+            .ok_or_else(|| Error::internal("register VM workspace is missing"))
     }
 
     pub(crate) fn take_workspace(&mut self) -> Option<Handle> {
@@ -1024,16 +1028,17 @@ impl RegisterVm {
         Ok(())
     }
 
-    pub(crate) fn install_exec_module(&mut self, module: ModuleEnvironment) {
+    pub(crate) fn install_exec_module(&mut self, module: ModuleEnvironment) -> Result<(), Error> {
         for (index, slot) in self.registers.iter_mut().enumerate() {
             if index >= module.bindings().len() {
                 break;
             }
             *slot = module.binding(index as u32);
         }
-        let mut home = self.home().state.borrow_mut();
+        let mut home = self.home()?.state.borrow_mut();
         debug_assert_eq!(home.code, module.code());
         home.module = module;
+        Ok(())
     }
 
     pub(crate) fn prepare_exec_module(
@@ -1085,7 +1090,7 @@ impl RegisterVm {
                 meter.release(prepared_home.handle)?;
             }
         } else {
-            let mut home = self.home().state.borrow_mut();
+            let mut home = self.home()?.state.borrow_mut();
             home.input = input;
             home.workspace = Some(workspace);
         }
@@ -1097,28 +1102,28 @@ impl RegisterVm {
         program: &CompiledProgram,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        if self.home_handle() != self.session_home_handle() {
+        if self.home_handle()? != self.session_home_handle() {
             return Ok(());
         }
-        if !self.home().state.borrow().module_dirty {
+        if !self.home()?.state.borrow().module_dirty {
             return Ok(());
         }
         for (index, name) in program.code.variables.iter().enumerate() {
             let value = self
-                .home()
+                .home()?
                 .state
                 .borrow()
                 .module
                 .named_binding_metered(name, meter)?;
             self.root_registers_mut()[index] = value;
         }
-        self.home().state.borrow_mut().module_dirty = false;
+        self.home()?.state.borrow_mut().module_dirty = false;
         Ok(())
     }
 
     fn root_registers(&self) -> Result<RootRegisters<'_>, Error> {
         if self.done {
-            let home = self.home().state.borrow();
+            let home = self.home()?.state.borrow();
             if home.code == self.code.home() {
                 return Ok(RootRegisters::Home(home));
             }
@@ -1338,7 +1343,13 @@ impl RegisterVm {
                 .get(index as usize)
                 .copied()
                 .flatten(),
-            None => self.home().state.borrow().module.named_binding(name),
+            None => self
+                .home
+                .as_ref()?
+                .state
+                .borrow()
+                .module
+                .named_binding(name),
         }
     }
 
@@ -1353,7 +1364,7 @@ impl RegisterVm {
         if self.done {
             if remaining < code.variable_registers.len() {
                 let register = code.variable_registers[remaining];
-                return Some(self.home().state.borrow().module.binding(register));
+                return Some(self.home.as_ref()?.state.borrow().module.binding(register));
             }
             return None;
         }
@@ -1435,7 +1446,7 @@ impl RegisterVm {
         programs: &ProgramStore,
         index: usize,
     ) -> Option<Option<Value>> {
-        let home = self.home().state.borrow();
+        let home = self.home.as_ref()?.state.borrow();
         let code = self.code.home();
         match Self::is_home_module(&home, code, programs) {
             Ok(true) => home.module.gc_binding(index),
@@ -1609,7 +1620,7 @@ impl RegisterVm {
             return Ok(None);
         }
         let circular = self
-            .home()
+            .home()?
             .state
             .borrow()
             .module_named(name)
@@ -1675,8 +1686,8 @@ impl RegisterVm {
         Ok(None)
     }
 
-    fn foreign(&self) -> bool {
-        DiagnosticView::new(self.session_home_handle()).hides_definition(self.home_handle())
+    fn foreign(&self) -> Result<bool, Error> {
+        Ok(DiagnosticView::new(self.session_home_handle()).hides_definition(self.home_handle()?))
     }
 
     fn is_home_module(
@@ -1750,7 +1761,7 @@ impl RegisterVm {
         dirty: bool,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        let home = self.home().state.clone();
+        let home = self.home()?.state.clone();
         if !Self::set_named_global_binding(&home, code, name, value, meter)? {
             return Err(Error::internal("persistent global binding is missing"));
         }
@@ -1767,26 +1778,36 @@ impl RegisterVm {
         source: u32,
         meter: &mut Meter<'_>,
     ) -> Result<Value, Error> {
-        let shared = self.home().state.borrow().module_shared
+        let shared = self.home()?.state.borrow().module_shared
             || !Self::is_home_module(
-                &self.home().state.borrow(),
+                &self.home()?.state.borrow(),
                 active.identity(),
                 meter.programs,
             )?;
-        if shared && self.foreign() {
+        if shared && self.foreign()? {
             let name = Self::global_name(active, source)?;
-            return Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
-                .ok_or_else(|| Error::name("undefined global name at runtime"));
+            return Self::named_global_binding(
+                &self.home()?.state,
+                active.identity(),
+                name,
+                meter,
+            )?
+            .ok_or_else(|| Error::name("undefined global name at runtime"));
         }
         if !Self::is_home_module(
-            &self.home().state.borrow(),
+            &self.home()?.state.borrow(),
             active.identity(),
             meter.programs,
         )? && !matches!(self.code, FrameCode::Root(_))
         {
             let name = Self::global_name(active, source)?;
-            return Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
-                .ok_or_else(|| Error::name("undefined global name at runtime"));
+            return Self::named_global_binding(
+                &self.home()?.state,
+                active.identity(),
+                name,
+                meter,
+            )?
+            .ok_or_else(|| Error::name("undefined global name at runtime"));
         }
         if active.identity() == current.identity() {
             if let Some(value) = self
@@ -1798,13 +1819,23 @@ impl RegisterVm {
                 return Ok(value);
             }
             let name = Self::global_name(active, source)?;
-            return Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
-                .ok_or_else(|| Error::name("undefined global name at runtime"));
+            return Self::named_global_binding(
+                &self.home()?.state,
+                active.identity(),
+                name,
+                meter,
+            )?
+            .ok_or_else(|| Error::name("undefined global name at runtime"));
         }
         let name = Self::global_name(active, source)?;
         if self.done {
-            return Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
-                .ok_or_else(|| Error::name("undefined global name at runtime"));
+            return Self::named_global_binding(
+                &self.home()?.state,
+                active.identity(),
+                name,
+                meter,
+            )?
+            .ok_or_else(|| Error::name("undefined global name at runtime"));
         }
         if let Some(register) = Self::current_global_register(current, name, meter)?
             && let Some(value) = self
@@ -1815,7 +1846,7 @@ impl RegisterVm {
         {
             return Ok(value);
         }
-        Self::named_global_binding(&self.home().state, active.identity(), name, meter)?
+        Self::named_global_binding(&self.home()?.state, active.identity(), name, meter)?
             .ok_or_else(|| Error::name("undefined global name at runtime"))
     }
 
@@ -1827,13 +1858,13 @@ impl RegisterVm {
         value: Value,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        let shared = self.home().state.borrow().module_shared
+        let shared = self.home()?.state.borrow().module_shared
             || !Self::is_home_module(
-                &self.home().state.borrow(),
+                &self.home()?.state.borrow(),
                 active.identity(),
                 meter.programs,
             )?;
-        if shared && self.foreign() {
+        if shared && self.foreign()? {
             let name = Self::global_name(active, target)?;
             return self.store_home_global(active.identity(), name, value, true, meter);
         }
@@ -1867,7 +1898,7 @@ impl RegisterVm {
             return self.store_home_global(active.identity(), name, value, false, meter);
         }
         if Self::set_named_global_binding(
-            &self.home().state,
+            &self.home()?.state,
             active.identity(),
             name,
             value,
@@ -1887,14 +1918,14 @@ impl RegisterVm {
     fn emit_output(&self, text: Option<Handle>, meter: &mut Meter<'_>) -> Result<(), Error> {
         let bytes = match text {
             Some(handle) => {
-                self.home().state.borrow_mut().stdout.take_output_event();
+                self.home()?.state.borrow_mut().stdout.take_output_event();
                 meter.string(handle)?.bytes.clone()
             }
-            None => self.home().state.borrow_mut().stdout.take_output_event(),
+            None => self.home()?.state.borrow_mut().stdout.take_output_event(),
         };
         let text = String::from_utf8(bytes)
             .map_err(|_| Error::internal("output event is not valid UTF-8"))?;
-        let account = self.home().state.borrow().account;
+        let account = self.home()?.state.borrow().account;
         let parent = meter.ledger.account(account)?.parent();
         let depth = meter.ledger.account(account)?.nesting_level();
         meter.heap.observation.push(crate::observation::HostEvent {
@@ -1917,14 +1948,14 @@ impl RegisterVm {
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
         let writer = self
-            .home()
+            .home()?
             .state
             .borrow()
             .output_writer
             .ok_or_else(|| Error::internal("output writer configuration is missing"))?;
         let writer_home = meter.function(writer.function)?.home_ref.clone();
         let spec = FunctionCallSpec {
-            caller_home: self.home_handle(),
+            caller_home: self.home_handle()?,
             session_home: self.session_home_handle(),
             continuation,
             diagnostic_label: None,
@@ -2037,7 +2068,10 @@ impl RegisterVm {
         match completion {
             Progress::Continue => Ok(()),
             Progress::Done(CallCompletion::Frame(prepared)) => {
-                let state = self.output_writer.as_deref_mut().unwrap();
+                let state = self
+                    .output_writer
+                    .as_deref_mut()
+                    .ok_or_else(|| Error::internal("output writer state is missing"))?;
                 state.call = None;
                 adopt_created(
                     &mut self.owned,
@@ -2050,7 +2084,10 @@ impl RegisterVm {
                 self.push_frame(*prepared.frame, meter)
             }
             Progress::Done(CallCompletion::Payload { created, .. }) => {
-                let state = self.output_writer.as_deref_mut().unwrap();
+                let state = self
+                    .output_writer
+                    .as_deref_mut()
+                    .ok_or_else(|| Error::internal("output writer state is missing"))?;
                 state.call = None;
                 adopt_created(
                     &mut self.owned,
@@ -2470,7 +2507,7 @@ impl RegisterVm {
         owns_value: bool,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        let home = std::rc::Rc::clone(&self.home().state);
+        let home = std::rc::Rc::clone(&self.home()?.state);
         let next = match outcome {
             ReturnPayload::Value(value) => {
                 Self::write_register_to(
@@ -2804,7 +2841,7 @@ impl RegisterVm {
         active: &CompiledProgram,
         meter: &Meter<'_>,
     ) -> Result<bool, Error> {
-        if self.pending.is_some() || self.unwinding.is_some() || self.foreign() {
+        if self.pending.is_some() || self.unwinding.is_some() || self.foreign()? {
             return Ok(false);
         }
         let unit = self.active_code(active)?;
@@ -2814,7 +2851,7 @@ impl RegisterVm {
         let Some(line) = unit.statement_line(self.pc) else {
             return Ok(false);
         };
-        let main = self.home().state.borrow().program;
+        let main = self.home()?.state.borrow().program;
         let skipped = self.skip_breakpoint_once.take();
         let Some(position) = meter.debug_hit(
             self.debug_target,
@@ -2845,7 +2882,7 @@ impl RegisterVm {
         if self.paused() {
             return Ok(Progress::Continue);
         }
-        if !self.home().state.borrow().alive {
+        if !self.home()?.state.borrow().alive {
             return Err(Error::new(
                 ErrorKind::RuntimeError,
                 "VM home has been disposed",
@@ -2907,8 +2944,8 @@ impl RegisterVm {
             return Err(Error::internal("frame home program is unavailable"));
         }
         let active_program = active;
-        let workspace = self.home().state.borrow().workspace;
-        let home = std::rc::Rc::clone(&self.home().state);
+        let workspace = self.home()?.state.borrow().workspace;
+        let home = std::rc::Rc::clone(&self.home()?.state);
         macro_rules! write_register {
             ($destination:expr, $value:expr) => {
                 Self::write_register_to(
@@ -2938,7 +2975,7 @@ impl RegisterVm {
             };
             let continuation = job.continuation();
             let prepared = (|| {
-                let calling_home = self.home().clone();
+                let calling_home = self.home()?.clone();
                 let root = self.root_registers()?;
                 job.prepare_expanded_native(&calling_home, current, &root, meter)?;
                 drop(root);
@@ -3339,7 +3376,7 @@ impl RegisterVm {
                     match job.step_with(active, context, meter)? {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(payload) => {
-                            let continuation = job.continuation();
+                            let continuation = job.continuation()?;
                             self.pending = None;
                             self.instructions_retired += 1;
                             if self.output_writer_boundary() {
@@ -3511,7 +3548,7 @@ impl RegisterVm {
                     .and_then(|value| value.as_string())
                     .ok_or_else(|| Error::internal("addon import name is not a string"))?;
                 let exported = {
-                    let home = self.home().state.borrow();
+                    let home = self.home()?.state.borrow();
                     let mut exported = None;
                     for (candidate, value) in home.addons.iter() {
                         meter.work(1)?;
@@ -3554,12 +3591,12 @@ impl RegisterVm {
                 let name = resolve_module_name(active.metadata(), &name, level, meter)?;
                 let circular_chain = self.circular_import_chain(&name, allow_loading, meter)?;
                 let workspace =
-                    self.home().state.borrow().workspace.ok_or_else(|| {
+                    self.home()?.state.borrow().workspace.ok_or_else(|| {
                         Error::new(ErrorKind::RuntimeError, "VM has no attached VFS")
                     })?;
                 let job = ModuleImportJob::new(
                     name,
-                    self.home_handle(),
+                    self.home_handle()?,
                     workspace,
                     continuation,
                     allow_loading,
@@ -3612,14 +3649,14 @@ impl RegisterVm {
                         )
                         .with_diagnostic(format!("cannot import name '{name}'")));
                     }
-                    let workspace = self.home().state.borrow().workspace.ok_or_else(|| {
+                    let workspace = self.home()?.state.borrow().workspace.ok_or_else(|| {
                         Error::new(ErrorKind::RuntimeError, "VM has no attached VFS")
                     })?;
                     let child_name = format!("{full_name}.{name}");
                     let circular_chain = self.circular_import_chain(&child_name, false, meter)?;
                     let job = ModuleImportJob::new(
                         child_name,
-                        self.home_handle(),
+                        self.home_handle()?,
                         workspace,
                         continuation,
                         false,
@@ -3658,7 +3695,7 @@ impl RegisterVm {
             } => {
                 let job = FunctionBuildJob::new(
                     self.code.home(),
-                    self.home().clone(),
+                    self.home()?.clone(),
                     definition,
                     FunctionOperands {
                         defaults_start,
@@ -3704,7 +3741,7 @@ impl RegisterVm {
                     continuation,
                     value,
                     contract,
-                    label: if self.foreign() { None } else { operand.label },
+                    label: if self.foreign()? { None } else { operand.label },
                 }));
             }
             Instruction::GetAttribute {
@@ -3738,7 +3775,7 @@ impl RegisterVm {
                     let method = NativeMethod::resolve(target, name)
                         .ok_or_else(|| Error::attribute("unknown native method"))?;
                     let (function, cell) =
-                        meter.allocate_native_method(self.home().clone(), method, target)?;
+                        meter.allocate_native_method(self.home()?.clone(), method, target)?;
                     own_handle(&mut self.owned, function, meter)?;
                     own_handle(&mut self.owned, cell, meter)?;
                     write_register!(dst, Value::Function(function));
@@ -3746,7 +3783,7 @@ impl RegisterVm {
                     self.instructions_retired += 1;
                     return Ok(Progress::Continue);
                 }
-                let diagnostic_label = if self.foreign() {
+                let diagnostic_label = if self.foreign()? {
                     None
                 } else {
                     diagnostic_label
@@ -3772,7 +3809,7 @@ impl RegisterVm {
                 if target.as_module().is_some() {
                     return Err(Error::attribute("module attributes are read-only"));
                 }
-                let diagnostic_label = if self.foreign() {
+                let diagnostic_label = if self.foreign()? {
                     None
                 } else {
                     diagnostic_label
@@ -3819,7 +3856,7 @@ impl RegisterVm {
                     .call_keywords
                     .get(name as usize)
                     .ok_or_else(|| Error::internal("dynamic name index is out of bounds"))?;
-                let home = self.home().state.clone();
+                let home = self.home()?.state.clone();
                 let value =
                     Self::named_global_binding(&home, active_program.identity(), global, meter)?
                         .ok_or_else(|| Error::name("undefined global name at runtime"))?;
@@ -4213,12 +4250,12 @@ impl RegisterVm {
                 diagnostic_label,
             } => {
                 let arguments = Self::native_arguments(code, arguments_start, arguments_len)?;
-                let diagnostic_label = if self.foreign() {
+                let diagnostic_label = if self.foreign()? {
                     None
                 } else {
                     diagnostic_label
                 };
-                let calling_home = self.home().clone();
+                let calling_home = self.home()?.clone();
                 let root = self.root_registers()?;
                 let job = NativeCallJob::call_with_home(
                     function,
@@ -4243,7 +4280,7 @@ impl RegisterVm {
                 operands_len,
                 diagnostic_label,
             } => {
-                let diagnostic_label = if self.foreign() {
+                let diagnostic_label = if self.foreign()? {
                     None
                 } else {
                     diagnostic_label
@@ -4251,7 +4288,7 @@ impl RegisterVm {
                 let job = FunctionCallJob::new_native(
                     function,
                     FunctionCallSpec {
-                        caller_home: self.home_handle(),
+                        caller_home: self.home_handle()?,
                         session_home: self.session_home_handle(),
                         continuation,
                         diagnostic_label,
@@ -4276,7 +4313,7 @@ impl RegisterVm {
                 let job = FunctionCallJob::new(
                     target,
                     FunctionCallSpec {
-                        caller_home: self.home_handle(),
+                        caller_home: self.home_handle()?,
                         session_home: self.session_home_handle(),
                         continuation,
                         diagnostic_label,
@@ -4429,7 +4466,7 @@ impl RegisterVm {
                 self.pending = Some(PendingOperation::FrameReturn(job));
             }
             Instruction::Stop => {
-                let home = std::rc::Rc::clone(&self.home().state);
+                let home = std::rc::Rc::clone(&self.home()?.state);
                 if let Some(module) = home.borrow().module(self.code.home()) {
                     let is_pending_import = self
                         .module_import
@@ -4556,8 +4593,7 @@ impl RegisterVm {
         if self.drive_stack.is_empty() && self.drive_stack.has_receipt() {
             return self.drive_stack.take_receipt();
         }
-        if self.owned.as_ref().is_some_and(|batch| batch.is_empty()) {
-            let batch = self.owned.take().unwrap();
+        if let Some(batch) = self.owned.take_if(|batch| batch.is_empty()) {
             let (_, receipt, next) = batch.into_parts();
             self.owned = next;
             return Some(receipt);
@@ -4807,6 +4843,27 @@ mod ownership_tests {
     }
 
     #[test]
+    fn required_home_and_workspace_report_missing_state() {
+        let (mut kernel, program, mut vm) = session("x = 1\n");
+        let root = kernel.root();
+        let mut meter = root_meter(&mut kernel);
+
+        let workspace = vm.take_workspace().unwrap();
+        let error = vm.workspace().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InternalError);
+        vm.session().state.borrow_mut().workspace = Some(workspace);
+
+        let home = vm.home.take().unwrap();
+        let error = vm.home_handle().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InternalError);
+        vm.home = Some(home);
+
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    }
+
+    #[test]
     fn adopted_sequence_preserves_the_created_buffer_and_receipt() {
         let (mut kernel, program, mut vm) = session("values = list('abcdef')\n");
         let root = kernel.root();
@@ -4922,7 +4979,8 @@ mod ownership_tests {
                 .execution
                 .as_ref()
                 .unwrap()
-                .workspace(),
+                .workspace()
+                .unwrap(),
             meter.vm(target).unwrap().workspace().unwrap()
         );
         meter.ledger.set_limits_for_test(
@@ -5011,7 +5069,7 @@ mod ownership_tests {
                 .register(&program, "child")
                 .and_then(Value::as_vm)
                 .unwrap();
-            let parent_home = vm.home_handle();
+            let parent_home = vm.home_handle().unwrap();
             let child_home = meter.vm(target).unwrap().home_handle().unwrap();
             loop {
                 let frame = {

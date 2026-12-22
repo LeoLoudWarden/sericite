@@ -10,6 +10,10 @@ use crate::value::Value;
 
 const TEXT_BYTES: u64 = 32;
 
+fn required_handle(handle: Option<Handle>) -> Result<Handle, Error> {
+    handle.ok_or_else(|| Error::internal("float render operand is missing"))
+}
+
 #[derive(Debug)]
 pub struct FloatText {
     bytes: Vec<u8>,
@@ -202,6 +206,24 @@ impl FloatRenderJob {
         CompareJob::new(Value::BigInt(left), Value::BigInt(right), op, context)
     }
 
+    fn digits(&self) -> Result<&FloatText, Error> {
+        self.digits
+            .as_ref()
+            .ok_or_else(|| Error::internal("float render digits are missing"))
+    }
+
+    fn digits_mut(&mut self) -> Result<&mut FloatText, Error> {
+        self.digits
+            .as_mut()
+            .ok_or_else(|| Error::internal("float render digits are missing"))
+    }
+
+    fn output_mut(&mut self) -> Result<&mut FloatText, Error> {
+        self.output
+            .as_mut()
+            .ok_or_else(|| Error::internal("float render output is missing"))
+    }
+
     fn replace<C: PrimitiveContext>(
         slot: &mut Option<Handle>,
         value: Handle,
@@ -224,11 +246,19 @@ impl FloatRenderJob {
     }
 
     fn start_digit<C: PrimitiveContext>(&mut self, context: &mut C) -> Result<(), Error> {
-        if self.digits.as_ref().unwrap().bytes.is_empty() {
-            let job = BigIntDivModJob::with_remainder(self.r.unwrap(), self.s.unwrap(), context)?;
+        if self.digits()?.bytes.is_empty() {
+            let job = BigIntDivModJob::with_remainder(
+                required_handle(self.r)?,
+                required_handle(self.s)?,
+                context,
+            )?;
             self.phase = RenderPhase::DigitDivide(job);
         } else {
-            let job = BigIntMultiplyJob::new(self.r.unwrap(), self.ten.unwrap(), context)?;
+            let job = BigIntMultiplyJob::new(
+                required_handle(self.r)?,
+                required_handle(self.ten)?,
+                context,
+            )?;
             self.phase = RenderPhase::DigitMultiply(job);
         }
         Ok(())
@@ -236,18 +266,20 @@ impl FloatRenderJob {
 
     fn append_digit<C: PrimitiveContext>(&mut self, context: &mut C) -> Result<(), Error> {
         context.work(1)?;
-        self.digits.as_mut().unwrap().bytes.push(self.digit);
+        let digit = self.digit;
+        self.digits_mut()?.bytes.push(digit);
         Ok(())
     }
 
-    fn begin_format(&mut self) {
+    fn begin_format(&mut self) -> Result<(), Error> {
         self.decimal_exponent = -self.decimal_adjustment + i32::from(self.carry_out);
         if self.carry_out {
-            let digits = &mut self.digits.as_mut().unwrap().bytes;
+            let digits = &mut self.digits_mut()?.bytes;
             digits.truncate(1);
             digits[0] = 1;
         }
         self.phase = RenderPhase::Format { position: 0 };
+        Ok(())
     }
 
     fn special_bytes(&self) -> &'static [u8] {
@@ -262,11 +294,11 @@ impl FloatRenderJob {
         }
     }
 
-    fn format_len(&self) -> usize {
+    fn format_len(&self) -> Result<usize, Error> {
         let sign = usize::from(self.negative);
-        let digits = self.digits.as_ref().unwrap().bytes.len();
+        let digits = self.digits()?.bytes.len();
         let exponent = self.decimal_exponent;
-        if (-4..16).contains(&exponent) {
+        let length = if (-4..16).contains(&exponent) {
             if exponent >= 0 {
                 let integer = exponent as usize + 1;
                 sign + integer + 1 + (digits.saturating_sub(integer)).max(1)
@@ -276,19 +308,20 @@ impl FloatRenderJob {
         } else {
             let absolute = exponent.unsigned_abs();
             sign + 1 + if digits > 1 { digits } else { 0 } + 2 + if absolute >= 100 { 3 } else { 2 }
-        }
+        };
+        Ok(length)
     }
 
-    fn format_byte(&self, position: usize) -> u8 {
+    fn format_byte(&self, position: usize) -> Result<u8, Error> {
         let sign = usize::from(self.negative);
         if self.negative && position == 0 {
-            return b'-';
+            return Ok(b'-');
         }
         let position = position - sign;
-        let digits = &self.digits.as_ref().unwrap().bytes;
+        let digits = &self.digits()?.bytes;
         let digit = |index: usize| digits.get(index).copied().unwrap_or(0) + b'0';
         let exponent = self.decimal_exponent;
-        if (-4..16).contains(&exponent) {
+        let byte = if (-4..16).contains(&exponent) {
             if exponent >= 0 {
                 let integer = exponent as usize + 1;
                 if position < integer {
@@ -329,7 +362,8 @@ impl FloatRenderJob {
                 };
                 b'0' + ((absolute / divisor) % 10) as u8
             }
-        }
+        };
+        Ok(byte)
     }
 
     pub fn abort<C: PrimitiveContext>(mut self, context: &mut C) -> Result<(), Error> {
@@ -498,7 +532,8 @@ impl FloatRenderJob {
                 if self.ten.is_none() {
                     self.ten = Some(Self::constant(10, context)?);
                 }
-                let job = BigIntShiftJob::new(self.source_r.unwrap(), shift_r, true, context)?;
+                let job =
+                    BigIntShiftJob::new(required_handle(self.source_r)?, shift_r, true, context)?;
                 self.phase = RenderPhase::SetupR(job);
                 Ok(Progress::Continue)
             }
@@ -512,7 +547,12 @@ impl FloatRenderJob {
                 }
             },
             RenderPhase::PrepareSetupS => {
-                let job = BigIntShiftJob::new(self.source_s.unwrap(), self.shift_s, true, context)?;
+                let job = BigIntShiftJob::new(
+                    required_handle(self.source_s)?,
+                    self.shift_s,
+                    true,
+                    context,
+                )?;
                 self.phase = RenderPhase::SetupS(job);
                 Ok(Progress::Continue)
             }
@@ -527,7 +567,7 @@ impl FloatRenderJob {
             },
             RenderPhase::PrepareSetupMinus => {
                 let job = BigIntShiftJob::new(
-                    self.source_minus.unwrap(),
+                    required_handle(self.source_minus)?,
                     self.shift_minus,
                     true,
                     context,
@@ -545,8 +585,12 @@ impl FloatRenderJob {
                 }
             },
             RenderPhase::PrepareSetupPlus => {
-                let job =
-                    BigIntShiftJob::new(self.source_plus.unwrap(), self.shift_plus, true, context)?;
+                let job = BigIntShiftJob::new(
+                    required_handle(self.source_plus)?,
+                    self.shift_plus,
+                    true,
+                    context,
+                )?;
                 self.phase = RenderPhase::SetupPlus(job);
                 Ok(Progress::Continue)
             }
@@ -569,10 +613,18 @@ impl FloatRenderJob {
             RenderPhase::NormalizeDecision { less } => {
                 let less = *less;
                 if less {
-                    let job = BigIntMultiplyJob::new(self.r.unwrap(), self.ten.unwrap(), context)?;
+                    let job = BigIntMultiplyJob::new(
+                        required_handle(self.r)?,
+                        required_handle(self.ten)?,
+                        context,
+                    )?;
                     self.phase = RenderPhase::NormalizeR(job);
                 } else {
-                    let job = BigIntMultiplyJob::new(self.s.unwrap(), self.ten.unwrap(), context)?;
+                    let job = BigIntMultiplyJob::new(
+                        required_handle(self.s)?,
+                        required_handle(self.ten)?,
+                        context,
+                    )?;
                     self.phase = RenderPhase::NormalizeHighMultiply(job);
                 }
                 Ok(Progress::Continue)
@@ -586,7 +638,11 @@ impl FloatRenderJob {
                 }
             },
             RenderPhase::PrepareNormalizeMinus => {
-                let job = BigIntMultiplyJob::new(self.minus.unwrap(), self.ten.unwrap(), context)?;
+                let job = BigIntMultiplyJob::new(
+                    required_handle(self.minus)?,
+                    required_handle(self.ten)?,
+                    context,
+                )?;
                 self.phase = RenderPhase::NormalizeMinus(job);
                 Ok(Progress::Continue)
             }
@@ -599,7 +655,11 @@ impl FloatRenderJob {
                 }
             },
             RenderPhase::PrepareNormalizePlus => {
-                let job = BigIntMultiplyJob::new(self.plus.unwrap(), self.ten.unwrap(), context)?;
+                let job = BigIntMultiplyJob::new(
+                    required_handle(self.plus)?,
+                    required_handle(self.ten)?,
+                    context,
+                )?;
                 self.phase = RenderPhase::NormalizePlus(job);
                 Ok(Progress::Continue)
             }
@@ -622,8 +682,8 @@ impl FloatRenderJob {
             },
             RenderPhase::PrepareNormalizeHighCompare => {
                 let job = Self::compare(
-                    self.r.unwrap(),
-                    self.auxiliary.unwrap(),
+                    required_handle(self.r)?,
+                    required_handle(self.auxiliary)?,
                     CompareOp::GreaterEqual,
                     context,
                 )?;
@@ -635,7 +695,10 @@ impl FloatRenderJob {
                 Progress::Done(high) => {
                     self.phase = RenderPhase::Done;
                     if high {
-                        let value = self.auxiliary.take().unwrap();
+                        let value = self
+                            .auxiliary
+                            .take()
+                            .ok_or_else(|| Error::internal("float render operand is missing"))?;
                         Self::replace(&mut self.s, value, context)?;
                         self.decimal_adjustment -= 1;
                         self.phase = RenderPhase::NormalizeRestart;
@@ -647,8 +710,12 @@ impl FloatRenderJob {
                 }
             },
             RenderPhase::NormalizeRestart => {
-                let job =
-                    Self::compare(self.r.unwrap(), self.s.unwrap(), CompareOp::Less, context)?;
+                let job = Self::compare(
+                    required_handle(self.r)?,
+                    required_handle(self.s)?,
+                    CompareOp::Less,
+                    context,
+                )?;
                 self.phase = RenderPhase::NormalizeLess(job);
                 Ok(Progress::Continue)
             }
@@ -666,8 +733,8 @@ impl FloatRenderJob {
             },
             RenderPhase::PrepareDigitDivide => {
                 let job = BigIntDivModJob::with_remainder(
-                    self.auxiliary.unwrap(),
-                    self.s.unwrap(),
+                    required_handle(self.auxiliary)?,
+                    required_handle(self.s)?,
                     context,
                 )?;
                 self.phase = RenderPhase::DigitDivide(job);
@@ -676,7 +743,9 @@ impl FloatRenderJob {
             RenderPhase::DigitDivide(job) => match job.step_with(context)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(quotient) => {
-                    let remainder = job.take_remainder().unwrap();
+                    let remainder = job
+                        .take_remainder()
+                        .ok_or_else(|| Error::internal("float render remainder is missing"))?;
                     self.digit = context
                         .bigint(quotient)?
                         .limbs
@@ -696,7 +765,12 @@ impl FloatRenderJob {
                 } else {
                     CompareOp::Less
                 };
-                let job = Self::compare(self.r.unwrap(), self.minus.unwrap(), op, context)?;
+                let job = Self::compare(
+                    required_handle(self.r)?,
+                    required_handle(self.minus)?,
+                    op,
+                    context,
+                )?;
                 self.phase = RenderPhase::DigitLow(job);
                 Ok(Progress::Continue)
             }
@@ -710,7 +784,11 @@ impl FloatRenderJob {
                 }
             },
             RenderPhase::PrepareHighAdd => {
-                let job = BigIntAddJob::new(self.r.unwrap(), self.plus.unwrap(), context)?;
+                let job = BigIntAddJob::new(
+                    required_handle(self.r)?,
+                    required_handle(self.plus)?,
+                    context,
+                )?;
                 self.phase = RenderPhase::DigitHighAdd(job);
                 Ok(Progress::Continue)
             }
@@ -728,7 +806,12 @@ impl FloatRenderJob {
                 } else {
                     CompareOp::Greater
                 };
-                let job = Self::compare(self.auxiliary.unwrap(), self.s.unwrap(), op, context)?;
+                let job = Self::compare(
+                    required_handle(self.auxiliary)?,
+                    required_handle(self.s)?,
+                    op,
+                    context,
+                )?;
                 self.phase = RenderPhase::DigitHighCompare(job);
                 Ok(Progress::Continue)
             }
@@ -750,7 +833,7 @@ impl FloatRenderJob {
                 }
             },
             RenderPhase::PrepareMidShift => {
-                let job = BigIntShiftJob::new(self.r.unwrap(), 1, true, context)?;
+                let job = BigIntShiftJob::new(required_handle(self.r)?, 1, true, context)?;
                 self.phase = RenderPhase::DigitMidShift(job);
                 Ok(Progress::Continue)
             }
@@ -764,8 +847,8 @@ impl FloatRenderJob {
             },
             RenderPhase::PrepareDigitMidGreater => {
                 let job = Self::compare(
-                    self.auxiliary.unwrap(),
-                    self.s.unwrap(),
+                    required_handle(self.auxiliary)?,
+                    required_handle(self.s)?,
                     CompareOp::Greater,
                     context,
                 )?;
@@ -788,8 +871,8 @@ impl FloatRenderJob {
             },
             RenderPhase::PrepareMidLess => {
                 let job = Self::compare(
-                    self.auxiliary.unwrap(),
-                    self.s.unwrap(),
+                    required_handle(self.auxiliary)?,
+                    required_handle(self.s)?,
                     CompareOp::Less,
                     context,
                 )?;
@@ -815,7 +898,11 @@ impl FloatRenderJob {
                 }
             },
             RenderPhase::PrepareDigitScalePlus => {
-                let job = BigIntMultiplyJob::new(self.plus.unwrap(), self.ten.unwrap(), context)?;
+                let job = BigIntMultiplyJob::new(
+                    required_handle(self.plus)?,
+                    required_handle(self.ten)?,
+                    context,
+                )?;
                 self.phase = RenderPhase::DigitScalePlus(job);
                 Ok(Progress::Continue)
             }
@@ -836,32 +923,33 @@ impl FloatRenderJob {
                 if overflow {
                     self.digit = 0;
                 }
-                self.digits.as_mut().unwrap().bytes.push(self.digit);
+                let digit = self.digit;
+                self.digits_mut()?.bytes.push(digit);
                 if overflow {
-                    if self.digits.as_ref().unwrap().bytes.len() == 1 {
+                    if self.digits()?.bytes.len() == 1 {
                         self.carry_out = true;
-                        self.begin_format();
+                        self.begin_format()?;
                     } else {
-                        self.carry_index = self.digits.as_ref().unwrap().bytes.len() - 2;
+                        self.carry_index = self.digits()?.bytes.len() - 2;
                         self.phase = RenderPhase::CarryExisting;
                     }
                 } else {
-                    self.begin_format();
+                    self.begin_format()?;
                 }
                 Ok(Progress::Continue)
             }
             RenderPhase::CarryExisting => {
                 context.work(1)?;
-                let digits = &mut self.digits.as_mut().unwrap().bytes;
                 let index = self.carry_index;
+                let digits = &mut self.digits_mut()?.bytes;
                 if digits[index] < 9 {
                     digits[index] += 1;
-                    self.begin_format();
+                    self.begin_format()?;
                 } else {
                     digits[index] = 0;
                     if index == 0 {
                         self.carry_out = true;
-                        self.begin_format();
+                        self.begin_format()?;
                     } else {
                         self.carry_index -= 1;
                     }
@@ -874,13 +962,17 @@ impl FloatRenderJob {
                 Ok(Progress::Continue)
             }
             RenderPhase::StartDigit => {
-                let job = BigIntMultiplyJob::new(self.minus.unwrap(), self.ten.unwrap(), context)?;
+                let job = BigIntMultiplyJob::new(
+                    required_handle(self.minus)?,
+                    required_handle(self.ten)?,
+                    context,
+                )?;
                 self.phase = RenderPhase::DigitScaleMinus(job);
                 Ok(Progress::Continue)
             }
             RenderPhase::Format { position } => {
                 let position = *position;
-                if position == self.format_len() {
+                if position == self.format_len()? {
                     for slot in [
                         &mut self.r,
                         &mut self.s,
@@ -896,13 +988,16 @@ impl FloatRenderJob {
                     ] {
                         Self::release(slot, context)?;
                     }
-                    self.digits.take().unwrap().dispose_with(context);
+                    self.digits
+                        .take()
+                        .ok_or_else(|| Error::internal("float render digits are missing"))?
+                        .dispose_with(context);
                     self.phase = RenderPhase::Done;
                     return Ok(Progress::Continue);
                 }
                 context.work(1)?;
-                let byte = self.format_byte(position);
-                self.output.as_mut().unwrap().bytes.push(byte);
+                let byte = self.format_byte(position)?;
+                self.output_mut()?.bytes.push(byte);
                 self.phase = RenderPhase::Format {
                     position: position + 1,
                 };
@@ -912,20 +1007,27 @@ impl FloatRenderJob {
                 let position = *position;
                 let bytes = self.special_bytes();
                 if position == bytes.len() {
-                    self.digits.take().unwrap().dispose_with(context);
+                    self.digits
+                        .take()
+                        .ok_or_else(|| Error::internal("float render digits are missing"))?
+                        .dispose_with(context);
                     self.phase = RenderPhase::Done;
                     return Ok(Progress::Continue);
                 }
                 context.work(1)?;
-                self.output.as_mut().unwrap().bytes.push(bytes[position]);
+                self.output_mut()?.bytes.push(bytes[position]);
                 self.phase = RenderPhase::Special {
                     position: position + 1,
                 };
                 Ok(Progress::Continue)
             }
             RenderPhase::Done => {
+                let output = self
+                    .output
+                    .take()
+                    .ok_or_else(|| Error::internal("float render output is missing"))?;
                 self.finished = true;
-                Ok(Progress::Done(self.output.take().unwrap()))
+                Ok(Progress::Done(output))
             }
         }
     }

@@ -269,12 +269,12 @@ impl RangeJob {
                 }
             },
             RangePhase::Generate => {
+                let output = self
+                    .output
+                    .ok_or_else(|| Error::internal("range output is missing"))?;
                 if self.position == self.length {
                     self.release_defaults(meter)?;
                     self.finished = true;
-                    let output = self
-                        .output
-                        .ok_or_else(|| Error::internal("range output is missing"))?;
                     return Ok(Progress::Done(Value::List(output)));
                 }
                 if self.position == 0 {
@@ -284,7 +284,7 @@ impl RangeJob {
                         self.defaults[0] = None;
                     }
                     meter
-                        .sequence_mut(self.output.unwrap())?
+                        .sequence_mut(output)?
                         .elements
                         .push(Value::BigInt(self.start));
                     self.position = 1;
@@ -294,7 +294,10 @@ impl RangeJob {
                     self.addition = Some(BigIntAddJob::new(self.current, self.step, meter)?);
                     return Ok(Progress::Continue);
                 }
-                let addition = self.addition.as_mut().unwrap();
+                let addition = self
+                    .addition
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("range addition job is missing"))?;
                 match addition.step(meter)? {
                     Progress::Continue => Ok(Progress::Continue),
                     Progress::Done(next) => {
@@ -302,7 +305,7 @@ impl RangeJob {
                         self.created.push(next, meter)?;
                         self.addition = None;
                         meter
-                            .sequence_mut(self.output.unwrap())?
+                            .sequence_mut(output)?
                             .elements
                             .push(Value::BigInt(next));
                         self.current = next;

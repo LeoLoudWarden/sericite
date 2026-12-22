@@ -129,7 +129,7 @@ fn collection_preserves_home_and_its_session_resources() {
     let route = kernel.route(&[root]).unwrap();
     let mut meter = kernel.meter(route);
     let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
-    let home = vm.home_handle();
+    let home = vm.home_handle().unwrap();
     loop {
         let progress = vm.step(&program, &mut meter).unwrap();
         drop(meter);

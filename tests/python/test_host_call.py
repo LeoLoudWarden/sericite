@@ -472,6 +472,19 @@ class HostCallDriverTests(unittest.TestCase):
                 self.assertEqual(failed.status, 24, failed)
                 self.assertEqual(host.close_session().status, 0)
 
+    def test_overflowing_argv_item_is_controlled_and_does_not_poison_host(self) -> None:
+        host = self.open_host("", {})
+        request = b"\xff\xff\xff\xff"
+        input_pointer = host.exports["sericite_input_resize"](host.store, len(request))
+        host.memory.write(host.store, request, input_pointer)
+
+        result = host._result(host._call("sericite_session_install_argv", len(request)))
+        self.assertEqual(result.status, 7, result)
+        self.assertEqual(result.text, "text list item length overflow")
+        self.assertFalse(host._poisoned)
+        self.assertEqual(host.install_argv(["ok"]).status, 0)
+        self.assertEqual(host.close_session().status, 0)
+
     def test_overflowing_fail_input_lengths_are_a_controlled_error(self) -> None:
         host = self.open_host("x = input()\n", {})
         host._write_input("x")

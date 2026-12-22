@@ -45,7 +45,7 @@ fn module_registry_separates_globals_without_copying_session_resources() {
     let mut meter = kernel.meter(route);
     let mut vm = RegisterVm::new(&main, &mut meter).unwrap();
     vm.run(&main, &mut meter).unwrap();
-    let home = vm.home_handle();
+    let home = vm.home_handle().unwrap();
     let imported_program = meter.insert_program(imported);
     let imported_program_data = meter.take_program(imported_program).unwrap();
     let environment = prepare_environment(&imported_program_data, &mut meter);
@@ -138,7 +138,7 @@ fn loading_and_loaded_modules_survive_roots_and_dispose_incrementally() {
     let route = kernel.route(&[root]).unwrap();
     let mut meter = kernel.meter(route);
     let vm = RegisterVm::new(&main, &mut meter).unwrap();
-    let home = vm.home_handle();
+    let home = vm.home_handle().unwrap();
     let parent_program = meter.insert_program(parent);
     let child_program = meter.insert_program(child);
     let parent_module = meter

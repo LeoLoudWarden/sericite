@@ -107,21 +107,18 @@ impl VirtualStdout {
         if !self.buffer_output {
             return;
         }
-        if self
-            .newest
-            .as_ref()
-            .is_none_or(|chunk| chunk.len == OUTPUT_CHUNK_BYTES)
-        {
-            self.newest = Some(Box::new(OutputChunk {
+        let mut chunk = match self.newest.take() {
+            Some(chunk) if chunk.len < OUTPUT_CHUNK_BYTES => chunk,
+            previous => Box::new(OutputChunk {
                 bytes: [0; OUTPUT_CHUNK_BYTES],
                 len: 0,
-                previous: self.newest.take(),
-            }));
-        }
-        let chunk = self.newest.as_mut().expect("stdout chunk was just created");
+                previous,
+            }),
+        };
         chunk.bytes[chunk.len] = byte;
         chunk.len += 1;
         self.len += 1;
+        self.newest = Some(chunk);
     }
 }
 
@@ -139,20 +136,23 @@ pub(crate) struct StdoutReader {
 }
 
 impl StdoutReader {
-    pub(crate) fn new(stdout: VirtualStdout, offset: usize) -> Self {
-        debug_assert!(offset <= stdout.len);
-        let buffer_output = stdout.buffer_output;
-        Self {
+    pub(crate) fn new(stdout: &mut VirtualStdout, offset: usize) -> Result<Self, Error> {
+        let len = stdout
+            .len
+            .checked_sub(offset)
+            .ok_or_else(|| Error::internal("stdout offset exceeds buffered output"))?;
+        let stdout = std::mem::take(stdout);
+        Ok(Self {
             pending: stdout.newest,
             ordered: None,
             consumed: None,
-            len: stdout.len - offset,
+            len,
             restore_len: stdout.len,
-            buffer_output,
+            buffer_output: stdout.buffer_output,
             output_event: stdout.output_event,
             skip: offset,
             chunk_position: 0,
-        }
+        })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -169,25 +169,28 @@ impl StdoutReader {
         true
     }
 
-    pub(crate) fn skip_step(&mut self) -> bool {
+    pub(crate) fn skip_step(&mut self) -> Result<bool, Error> {
         if self.skip == 0 {
-            return false;
+            return Ok(false);
         }
         let chunk = self
             .ordered
             .as_ref()
-            .expect("stdout offset must leave a chunk to skip");
+            .ok_or_else(|| Error::internal("stdout offset has no chunk to skip"))?;
         if self.skip < chunk.len {
             self.chunk_position = self.skip;
             self.skip = 0;
-            return true;
+            return Ok(true);
         }
         self.skip -= chunk.len;
-        let mut chunk = self.ordered.take().unwrap();
+        let mut chunk = self
+            .ordered
+            .take()
+            .ok_or_else(|| Error::internal("stdout chunk disappeared while skipping"))?;
         self.ordered = chunk.previous.take();
         chunk.previous = self.consumed.take();
         self.consumed = Some(chunk);
-        true
+        Ok(true)
     }
 
     pub(crate) fn read_byte(&mut self) -> Option<u8> {
@@ -212,8 +215,8 @@ impl StdoutReader {
             return older;
         };
         let mut tail = &mut head;
-        while tail.previous.is_some() {
-            tail = tail.previous.as_mut().unwrap();
+        while let Some(ref mut previous) = tail.previous {
+            tail = previous;
         }
         tail.previous = older;
         Some(head)
@@ -550,9 +553,17 @@ impl FloatPrintJob {
                 }
             },
             FloatPrintPhase::Write { text, position } => {
-                let length = text.as_ref().unwrap().as_bytes().len();
+                let length = text
+                    .as_ref()
+                    .ok_or_else(|| Error::internal("float print text is missing"))?
+                    .as_bytes()
+                    .len();
                 if *position < length {
-                    let byte = text.as_ref().unwrap().as_bytes()[*position];
+                    let byte = text
+                        .as_ref()
+                        .and_then(|text| text.as_bytes().get(*position))
+                        .copied()
+                        .ok_or_else(|| Error::internal("float print position is out of bounds"))?;
                     stdout.write(meter, byte)?;
                     *position += 1;
                 } else if *position == length {
@@ -561,7 +572,9 @@ impl FloatPrintJob {
                     }
                     *position += 1;
                 } else {
-                    text.take().unwrap().dispose(meter);
+                    text.take()
+                        .ok_or_else(|| Error::internal("float print text is missing"))?
+                        .dispose(meter);
                     self.finished = true;
                     return Ok(Progress::Done(()));
                 }
@@ -1070,16 +1083,31 @@ impl PrintJob {
                     trailing_newline,
                     ascii_only,
                 )?)),
-                Value::Function(_) | Value::Vm(_) | Value::Vfs(_) | Value::Module(_) => {
+                Value::Function(_) => {
                     meter.work(1)?;
                     ValuePrintPhase::Scalar {
-                        bytes: match value {
-                            Value::Function(_) => b"<function>",
-                            Value::Vm(_) => b"<VM>",
-                            Value::Vfs(_) => b"<VFS>",
-                            Value::Module(_) => b"<module>",
-                            _ => unreachable!(),
-                        },
+                        bytes: b"<function>",
+                        position: 0,
+                    }
+                }
+                Value::Vm(_) => {
+                    meter.work(1)?;
+                    ValuePrintPhase::Scalar {
+                        bytes: b"<VM>",
+                        position: 0,
+                    }
+                }
+                Value::Vfs(_) => {
+                    meter.work(1)?;
+                    ValuePrintPhase::Scalar {
+                        bytes: b"<VFS>",
+                        position: 0,
+                    }
+                }
+                Value::Module(_) => {
+                    meter.work(1)?;
+                    ValuePrintPhase::Scalar {
+                        bytes: b"<module>",
                         position: 0,
                     }
                 }
@@ -1159,6 +1187,14 @@ impl PrintJob {
                 let string = meter.string(*handle)?;
                 if *position < string.bytes.len() {
                     let byte = string.bytes[*position];
+                    let escaped = match byte {
+                        b'\n' => Some(b'n'),
+                        b'\r' => Some(b'r'),
+                        b'\t' => Some(b't'),
+                        b'\\' => Some(b'\\'),
+                        b'\'' => Some(b'\''),
+                        _ => None,
+                    };
                     if self.ascii_only && byte >= 0x80 {
                         let (codepoint, width) = decode_codepoint(&string.bytes, *position)
                             .ok_or_else(|| Error::internal("invalid UTF-8 in ASCII rendering"))?;
@@ -1166,16 +1202,8 @@ impl PrintJob {
                         *position += width;
                         *ascii_escape = Some((codepoint, 1));
                     } else if self.repr_strings
-                        && matches!(byte, b'\n' | b'\r' | b'\t' | b'\\' | b'\'')
+                        && let Some(escaped) = escaped
                     {
-                        let escaped = match byte {
-                            b'\n' => b'n',
-                            b'\r' => b'r',
-                            b'\t' => b't',
-                            b'\\' => b'\\',
-                            b'\'' => b'\'',
-                            _ => unreachable!(),
-                        };
                         stdout.write(meter, b'\\')?;
                         *position += 1;
                         *escape = Some(escaped);
@@ -1491,7 +1519,9 @@ impl PrintCallJob {
             return Ok(Progress::Continue);
         }
         match self.phase {
-            CallPrintPhase::Collect => unreachable!(),
+            CallPrintPhase::Collect => {
+                Err(Error::internal("print collection phase is inconsistent"))
+            }
             CallPrintPhase::Value
                 if (self.index as usize)
                     < meter.sequence(self.arguments.positionals)?.elements.len() =>
@@ -1634,10 +1664,34 @@ mod tests {
     use crate::Kernel;
     use crate::accounting::ResourceLimits;
     use crate::compiler::CompileLimits;
-    use crate::error::ResourceKind;
+    use crate::error::{ErrorKind, ResourceKind};
     use crate::job::Progress;
-    use crate::output::{PrintJob, TextRenderSink};
+    use crate::output::{PrintJob, StdoutReader, TextRenderSink, VirtualStdout};
     use crate::vm::RegisterVm;
+
+    #[test]
+    fn stdout_reader_rejects_an_invalid_offset_without_consuming_output() {
+        let mut stdout = VirtualStdout::default();
+        for &byte in b"abc" {
+            stdout.write_byte(byte);
+        }
+
+        let error = StdoutReader::new(&mut stdout, 4).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InternalError);
+        assert_eq!(stdout.bytes(), b"abc");
+        assert_eq!(stdout.output_event, b"abc");
+
+        let mut reader = StdoutReader::new(&mut stdout, 1).unwrap();
+        assert_eq!(reader.len(), 2);
+        while reader.reverse_step() {}
+        while reader.skip_step().unwrap() {}
+        assert_eq!(reader.read_byte(), Some(b'b'));
+        assert_eq!(reader.read_byte(), Some(b'c'));
+        assert_eq!(reader.read_byte(), None);
+        let restored = reader.restore();
+        assert_eq!(restored.bytes(), b"abc");
+        assert_eq!(restored.output_event, b"abc");
+    }
 
     #[test]
     fn denied_repr_bytes_resume_without_losing_escape_positions() {

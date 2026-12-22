@@ -406,12 +406,16 @@ impl AttributeJob {
                         program.diagnostic_name(
                             program.diagnostic_field_label(self.label, &self.name),
                         ),
-                        self.value.unwrap(),
+                        self.value.ok_or_else(|| {
+                            Error::internal("attribute assignment value is missing")
+                        })?,
                         meter,
                     )?);
                 }
                 Progress::Done(true) => {
-                    meter.record_mut(self.target)?.fields[candidate] = self.value.unwrap();
+                    meter.record_mut(self.target)?.fields[candidate] = self
+                        .value
+                        .ok_or_else(|| Error::internal("attribute assignment value is missing"))?;
                     self.phase = AttributePhase::Done;
                     return Ok(Progress::Done(Value::None));
                 }

@@ -87,6 +87,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - f. 调用栈捕获、快照与脚本 record 物化均纳入计量。
   - g. 诊断构造中耗尽配额时：普通错误可转为当前 VM 的 `resource_exhausted`；已有 `resource_exhausted`、`internal_error` 或 `host_error` 时保留原错误并以空调用栈降级，不得递归替换。
   - h. 内部故障按 `CoreError` 的 Language/Internal/Host 分类。可达的非法内部状态应返回错误而非裸 panic；主错误与清理错误按统一优先级合并。WASM Trap 在 Python 边界脱敏为 `internal_error`，当前 host 标为 poisoned，不继续驱动可能损坏的会话。poisoned 后不得把旧响应投影为 `ready`；依赖核心现场的入口报告首次故障，`dispose()` 只在宿主本地幂等放弃，不再调用 WASM 或伪造 disposed 事件。没有本次响应的有效 SessionView 时必须按协议故障处理。
+  - i. `sericite-core` 在 crate root 通过 `cfg_attr(not(test), deny(...))` 对全部生产模块统一拒绝 `unwrap_used`、`expect_used`、`panic`、`unreachable`、`todo` 和 `unimplemented`，生产模块不得设置局部豁免，新增或拆分模块自动继承同一约束。`cfg(test)` 单元测试构建和 integration test 自身的测试代码豁免；CI 同时检查主机与 wasm32 目标，integration test 依赖的生产库仍按非测试构建检查。
 8. **新增能力的实现审查。** 新增能力时同步考虑隔离、资源记账、生命周期和调试语义，不只做语法可运行。所有脚本侧动态消耗进入统一 Meter 与 AccountRoute；子 VM 的消耗计入相关祖先。
 9. **引擎定义值语义。** Sericite 值语义由引擎自身实现定义，不直接继承宿主语言的隐式行为（如 bool 不参与算术）。
 10. **资源错误传播与可捕获性。**

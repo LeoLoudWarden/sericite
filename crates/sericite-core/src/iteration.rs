@@ -65,12 +65,17 @@ impl NextJob {
     pub fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<ReturnPayload>, Error> {
         self.created = None;
         if let NextPhase::CopyDict { next_entry } = self.phase {
-            let source = self.source.as_dict().unwrap();
+            let source = self
+                .source
+                .as_dict()
+                .ok_or_else(|| Error::internal("dictionary iterator source is missing"))?;
             let length = meter.dict(source)?.entries.len();
             if next_entry < length {
                 meter.work(1)?;
                 let key = meter.dict(source)?.entries[next_entry].key;
-                let snapshot = self.snapshot.unwrap();
+                let snapshot = self
+                    .snapshot
+                    .ok_or_else(|| Error::internal("dictionary iterator snapshot is missing"))?;
                 meter.sequence_mut(snapshot)?.elements.push(key);
                 self.phase = NextPhase::CopyDict {
                     next_entry: next_entry + 1,
@@ -91,7 +96,9 @@ impl NextJob {
                 Ok(Progress::Done(ReturnPayload::Value(item)))
             }
             Value::Dict(_) => {
-                let snapshot = self.snapshot.unwrap();
+                let snapshot = self
+                    .snapshot
+                    .ok_or_else(|| Error::internal("dictionary iterator snapshot is missing"))?;
                 let item = Self::sequence_item(snapshot, self.position, meter)?;
                 let Some(item) = item else {
                     return Ok(Progress::Done(ReturnPayload::Vacuum));

@@ -1,12 +1,3 @@
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::todo,
-    clippy::unimplemented
-)]
-
 use crate::accounting::Meter;
 use crate::dict::DictAccessJob;
 use crate::error::{Error, ErrorKind};

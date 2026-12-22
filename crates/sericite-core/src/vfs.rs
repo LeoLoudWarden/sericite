@@ -174,17 +174,18 @@ impl NormalizedPath {
         &self.bytes
     }
 
-    fn release_components(&mut self, meter: &mut Meter<'_>) {
+    fn release_components(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
         if self.components.capacity() == 0 {
-            return;
+            return Ok(());
         }
         let bytes = self.components.capacity() as u64 * size_of::<usize>() as u64;
         let receipt = self
             .receipt
             .as_mut()
-            .expect("normalized path components require a receipt");
-        meter.release_scratch_bytes(receipt, bytes);
+            .ok_or_else(|| Error::internal("normalized path components require a receipt"))?;
+        meter.release_scratch_bytes(receipt, bytes)?;
         self.components = Vec::new();
+        Ok(())
     }
 
     fn release(&mut self, meter: &mut Meter<'_>) {
@@ -193,10 +194,14 @@ impl NormalizedPath {
         }
     }
 
-    pub(crate) fn into_string(mut self, meter: &mut Meter<'_>) -> String {
-        self.release_components(meter);
+    pub(crate) fn into_string(mut self, meter: &mut Meter<'_>) -> Result<String, Error> {
+        if let Err(error) = self.release_components(meter) {
+            self.release(meter);
+            return Err(error);
+        }
         self.release(meter);
-        String::from_utf8(self.bytes).expect("normalized workspace paths remain valid UTF-8")
+        String::from_utf8(self.bytes)
+            .map_err(|_| Error::internal("normalized workspace path is not valid UTF-8"))
     }
 }
 
@@ -586,7 +591,7 @@ mod tests {
         let route = kernel.route(&[root]).unwrap();
         let mut meter = kernel.meter(route);
         meter
-            .seed_workspace_file(vm.workspace(), "/notes/draft.txt", "绢🙂\n")
+            .seed_workspace_file(vm.workspace().unwrap(), "/notes/draft.txt", "绢🙂\n")
             .unwrap();
         vm.run(&program, &mut meter).unwrap();
         assert_eq!(
@@ -607,10 +612,10 @@ mod tests {
         let route = kernel.route(&[root]).unwrap();
         let mut meter = kernel.meter(route);
         meter
-            .seed_workspace_file(vm.workspace(), "/config.txt", "parent")
+            .seed_workspace_file(vm.workspace().unwrap(), "/config.txt", "parent")
             .unwrap();
         meter
-            .seed_workspace_file(vm.workspace(), "/parent.txt", "parent only")
+            .seed_workspace_file(vm.workspace().unwrap(), "/parent.txt", "parent only")
             .unwrap();
         while vm.register(&program, "vm").is_none() {
             vm.step(&program, &mut meter).unwrap();
@@ -642,7 +647,7 @@ mod tests {
         let route = kernel.route(&[root]).unwrap();
         let mut meter = kernel.meter(route);
         meter
-            .seed_workspace_file(vm.workspace(), "/a/b/c.txt", &"x".repeat(80))
+            .seed_workspace_file(vm.workspace().unwrap(), "/a/b/c.txt", &"x".repeat(80))
             .unwrap();
         loop {
             let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
@@ -686,11 +691,11 @@ mod tests {
                 },
             );
             let error = meter
-                .seed_workspace_file(vm.workspace(), "/a", text)
+                .seed_workspace_file(vm.workspace().unwrap(), "/a", text)
                 .unwrap_err();
             assert_eq!(error.kind, ErrorKind::FileLimitError);
             assert_eq!(meter.live_heap_bytes(root).unwrap(), baseline);
-            let workspace = meter.workspace(vm.workspace()).unwrap();
+            let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
             assert_eq!(workspace.file_count(), 0);
             assert_eq!(workspace.storage_octets(), 0);
         }
@@ -709,7 +714,7 @@ mod tests {
         for index in 0..8 {
             meter
                 .seed_workspace_file(
-                    vm.workspace(),
+                    vm.workspace().unwrap(),
                     &format!("/directory/subdirectory/file-{index}.txt"),
                     "contents",
                 )
@@ -717,7 +722,7 @@ mod tests {
         }
         meter
             .seed_workspace_file(
-                vm.workspace(),
+                vm.workspace().unwrap(),
                 "/directory/subdirectory/target.txt",
                 &"z".repeat(40),
             )
@@ -748,7 +753,11 @@ mod tests {
             let route = kernel.route(&[root]).unwrap();
             let mut meter = kernel.meter(route);
             meter
-                .seed_workspace_file(vm.workspace(), "/directory/file.txt", &"y".repeat(32))
+                .seed_workspace_file(
+                    vm.workspace().unwrap(),
+                    "/directory/file.txt",
+                    &"y".repeat(32),
+                )
                 .unwrap();
             vm.run(&program, &mut meter).unwrap();
             let work = meter.account_work(root).unwrap();
@@ -766,7 +775,11 @@ mod tests {
             let mut meter = kernel.meter(route);
             let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
             meter
-                .seed_workspace_file(vm.workspace(), "/directory/file.txt", &"y".repeat(32))
+                .seed_workspace_file(
+                    vm.workspace().unwrap(),
+                    "/directory/file.txt",
+                    &"y".repeat(32),
+                )
                 .unwrap();
             meter.ledger.set_limits_for_test(
                 root,
