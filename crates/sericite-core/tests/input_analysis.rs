@@ -13,6 +13,31 @@ fn analyze(source: &str) -> InputAnalysis {
     result
 }
 
+fn assert_continuation(source: &str, continuation: InputContinuation) {
+    let result = analyze(source);
+    assert_eq!(result.status, InputStatus::Continue, "source {source:?}");
+    assert_eq!(result.continuation, Some(continuation), "source {source:?}");
+}
+
+fn assert_invalid(source: &str) {
+    assert_eq!(
+        analyze(source).status,
+        InputStatus::Invalid,
+        "source {source:?}"
+    );
+}
+
+fn assert_compiles(source: &str) {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    program.dispose(&mut kernel.meter(route)).unwrap();
+    assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+}
+
 #[test]
 fn input_analysis_distinguishes_continuation_from_permanent_errors() {
     let cases = [
@@ -57,6 +82,114 @@ fn input_analysis_distinguishes_continuation_from_permanent_errors() {
         let result = analyze(source);
         assert_eq!(result.status, status, "source {source:?}");
         assert_eq!(result.continuation, continuation, "source {source:?}");
+    }
+}
+
+#[test]
+fn try_bodies_and_clause_headers_continue_at_input_end() {
+    for source in [
+        "try:\n    pass",
+        "def f():\n    try:\n        pass",
+        "if True:\n    try:\n        pass",
+        "while True:\n    try:\n        pass",
+        "def f():\n    if True:\n        while True:\n            try:\n                pass",
+    ] {
+        assert_continuation(source, InputContinuation::OpenBlock);
+    }
+
+    for source in [
+        "try:\n    pass\nexcept ...:",
+        "try:\n    pass\nfinally:",
+        "try:\n    pass\nexcept zero_division:\n    pass\nexcept ...:",
+        "try:\n    pass\nexcept ...:\n    pass\nelse:",
+        "try:\n    pass\nexcept ...:\n    pass\nfinally:",
+        "try:\n    pass\nexcept ...:\n    pass\nelse:\n    pass\nfinally:",
+    ] {
+        assert_continuation(source, InputContinuation::BlockHeader);
+    }
+
+    for source in [
+        "try:\n    pass\nexcept ...:\n    pass",
+        "try:\n    pass\nfinally:\n    pass",
+        "try:\n    1 / 0\nexcept zero_division:\n    pass\nexcept ...:\n    pass",
+        "try:\n    pass\nexcept ...:\n    pass\nelse:\n    pass",
+        "try:\n    pass\nexcept ...:\n    pass\nelse:\n    pass\nfinally:\n    pass",
+    ] {
+        assert_continuation(source, InputContinuation::OpenBlock);
+    }
+}
+
+#[test]
+fn completed_try_statements_compile_and_a_terminal_blank_finalizes_them() {
+    for source in [
+        "try:\n    pass\nexcept ...:\n    pass\n",
+        "try:\n    pass\nfinally:\n    pass\n",
+        "try:\n    1 / 0\nexcept zero_division:\n    pass\nexcept ...:\n    pass\nelse:\n    pass\nfinally:\n    pass\n",
+    ] {
+        assert_compiles(source);
+        assert_eq!(
+            analyze(source).status,
+            InputStatus::Complete,
+            "source {source:?}"
+        );
+    }
+}
+
+#[test]
+fn try_without_a_clause_is_invalid_when_an_actual_statement_follows() {
+    for source in [
+        "try:\n    pass\nvalue = 1",
+        "try:\n    pass\nif True:\n    pass",
+        "def f():\n    try:\n        pass\n    value = 1",
+        "def f():\n    try:\n        pass\nvalue = 1",
+        "while True:\n    try:\n        pass\n    value = 1",
+    ] {
+        assert_invalid(source);
+    }
+}
+
+#[test]
+fn permanent_block_and_decorator_errors_remain_invalid() {
+    for source in [
+        "def f():\npass",
+        "def f(): value = 1",
+        "def f():\n    if True:\npass",
+        "schema Point:\nvalue = 1",
+        "@decorator\nvalue = 1",
+        "@decorator\nif True:\n    pass",
+        "@decorator\n@other\nvalue = 1",
+        "@decorator +",
+        "def f():\n    @decorator\n    value = 1",
+        "def f():\n    @decorator\nvalue = 1",
+    ] {
+        assert_invalid(source);
+    }
+}
+
+#[test]
+fn try_continuation_supports_lf_cr_and_crlf() {
+    for newline in ["\n", "\r", "\r\n"] {
+        let body = format!("try:{newline}    pass");
+        assert_continuation(&body, InputContinuation::OpenBlock);
+        let finally_header = format!("try:{newline}    pass{newline}finally:");
+        assert_continuation(&finally_header, InputContinuation::BlockHeader);
+        let except_body = format!("try:{newline}    pass{newline}except ...:{newline}    pass");
+        assert_continuation(&except_body, InputContinuation::OpenBlock);
+        let nested = format!("def f():{newline}    try:{newline}        pass");
+        assert_continuation(&nested, InputContinuation::OpenBlock);
+    }
+}
+
+#[test]
+fn terminal_blank_still_submits_incomplete_constructs() {
+    for source in [
+        "try:\n    pass\n",
+        "try:\n    pass\n   ",
+        "try:\n    pass\nexcept ...:\n",
+        "@decorator\n",
+        "def f():\n",
+    ] {
+        assert_invalid(source);
     }
 }
 

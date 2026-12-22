@@ -105,6 +105,13 @@ impl ErrorKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyntaxContinuation {
+    BlockHeader,
+    OpenBlock,
+    Decorator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceKind {
     Work,
     LiveHeapBytes,
@@ -166,6 +173,7 @@ pub struct Error {
     pub message: &'static str,
     pub diagnostic: Option<DiagnosticData>,
     diagnostics: Option<Box<ErrorDiagnostics>>,
+    syntax_continuation: Option<SyntaxContinuation>,
     pub account: Option<AccountId>,
     pub resource: Option<ResourceKind>,
     pub frames: Rc<Vec<ErrorFrame>>,
@@ -179,6 +187,7 @@ impl Error {
             message,
             diagnostic: None,
             diagnostics: None,
+            syntax_continuation: None,
             account: None,
             resource: None,
             frames: Rc::new(Vec::new()),
@@ -192,6 +201,7 @@ impl Error {
             message,
             diagnostic: None,
             diagnostics: None,
+            syntax_continuation: None,
             account: Some(account),
             resource: Some(resource),
             frames: Rc::new(Vec::new()),
@@ -209,6 +219,7 @@ impl Error {
             message,
             diagnostic: None,
             diagnostics: None,
+            syntax_continuation: None,
             account: None,
             resource: Some(resource),
             frames: Rc::new(Vec::new()),
@@ -218,6 +229,19 @@ impl Error {
 
     pub fn syntax(message: &'static str) -> Self {
         Self::new(ErrorKind::SyntaxError, message)
+    }
+
+    pub(crate) fn syntax_incomplete(
+        message: &'static str,
+        continuation: SyntaxContinuation,
+    ) -> Self {
+        let mut error = Self::syntax(message);
+        error.syntax_continuation = Some(continuation);
+        error
+    }
+
+    pub(crate) fn syntax_continuation(&self) -> Option<SyntaxContinuation> {
+        self.syntax_continuation
     }
 
     pub fn name(message: &'static str) -> Self {

@@ -16,7 +16,7 @@ use crate::accounting::{
     AccountId, AccountRoute, AllocationReceipt, Meter, PrimitiveContext, ResourceLimits,
 };
 use crate::decimal::DecimalParseJob;
-use crate::error::{Error, ErrorKind, ResourceKind};
+use crate::error::{Error, ErrorKind, ResourceKind, SyntaxContinuation};
 use crate::float_parse::FloatParseJob;
 use crate::fstring::{self, Conversion, OriginMap, RawPart, SourceRegion};
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
@@ -1645,18 +1645,6 @@ impl Kernel {
                 first_text,
                 "def" | "schema" | "class" | "if" | "while" | "for" | "try"
             );
-        let decorator = first.kind == TokenKind::At;
-        let has_def =
-            analysis.tokens.iter().filter(significant).any(|token| {
-                token.kind == TokenKind::Name && &source[token.start..token.end] == "def"
-            });
-        let last = analysis
-            .tokens
-            .iter()
-            .rev()
-            .find(|token| significant(token))
-            .copied();
-        let block_header = compound && last.is_some_and(|token| token.kind == TokenKind::Colon);
         let terminal_blank = source.contains('\n')
             && source
                 .rsplit('\n')
@@ -1726,17 +1714,18 @@ impl Kernel {
         }
         match self.compile_root(account, source, limits) {
             Err(error) if error.kind == ErrorKind::SyntaxError => {
-                if !terminal_blank
-                    && block_header
-                    && matches!(
-                        error.text(),
-                        "an indented block is required" | "an indented schema body is required"
-                    )
-                {
-                    return Ok(InputAnalysis::continuing(InputContinuation::BlockHeader));
-                }
-                if !terminal_blank && decorator && !has_def {
-                    return Ok(InputAnalysis::continuing(InputContinuation::Decorator));
+                if !terminal_blank {
+                    let continuation = match error.syntax_continuation() {
+                        Some(SyntaxContinuation::BlockHeader) => {
+                            Some(InputContinuation::BlockHeader)
+                        }
+                        Some(SyntaxContinuation::OpenBlock) => Some(InputContinuation::OpenBlock),
+                        Some(SyntaxContinuation::Decorator) => Some(InputContinuation::Decorator),
+                        None => None,
+                    };
+                    if let Some(continuation) = continuation {
+                        return Ok(InputAnalysis::continuing(continuation));
+                    }
                 }
                 Ok(InputAnalysis::invalid())
             }

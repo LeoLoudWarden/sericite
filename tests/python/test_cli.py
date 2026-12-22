@@ -408,6 +408,71 @@ class CliTests(unittest.TestCase):
         )
         self.assertEqual(result.stderr, "")
 
+    def test_repl_waits_for_complete_try_clauses_and_preserves_state(self):
+        result = self.run_cli(
+            stdin=(
+                "events = []\n"
+                "try:\n"
+                "    1 / 0\n"
+                "except zero_division:\n"
+                "    events.append('except')\n"
+                "\n"
+                "try:\n"
+                "    events.append('try')\n"
+                "finally:\n"
+                "    events.append('finally')\n"
+                "\n"
+                "try:\n"
+                "    1 / 0\n"
+                "except conversion_error:\n"
+                "    events.append('wrong')\n"
+                "except zero_division:\n"
+                "    events.append('multi-except')\n"
+                "\n"
+                "events\n"
+            )
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            (
+                ">>> >>> "
+                "... ... ... ... >>> "
+                "... ... ... ... >>> "
+                "... ... ... ... ... ... >>> "
+                "['except', 'try', 'finally', 'multi-except']\n>>> "
+            ),
+        )
+        self.assertEqual(result.stderr, "")
+
+    def test_repl_executes_try_nested_in_function(self):
+        result = self.run_cli(
+            stdin=(
+                "events = []\n"
+                "def run():\n"
+                "    try:\n"
+                "        1 / 0\n"
+                "    except zero_division:\n"
+                "        events.append('caught')\n"
+                "        return 'done'\n"
+                "    finally:\n"
+                "        events.append('finally')\n"
+                "\n"
+                "run()\n"
+                "events\n"
+            )
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            (
+                ">>> >>> "
+                "... ... ... ... ... ... ... ... >>> "
+                "'done'\n>>> ['caught', 'finally']\n>>> "
+            ),
+        )
+        self.assertEqual(result.stderr, "")
+
     def test_repl_analysis_failure_is_controlled(self):
         result = self.run_cli(stdin="x" * (64 * 1024 + 1))
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -65,6 +65,14 @@ enum StatementTask {
 }
 
 impl Parser<'_, '_, '_, '_> {
+    fn required_block_error(&self, message: &'static str) -> Error {
+        if self.at_input_end() {
+            Error::syntax_incomplete(message, SyntaxContinuation::BlockHeader)
+        } else {
+            Error::syntax(message)
+        }
+    }
+
     fn finish_statement(&self) -> Result<(), Error> {
         if matches!(
             self.token().kind,
@@ -286,9 +294,12 @@ impl Parser<'_, '_, '_, '_> {
             self.allocate_node(0)?;
         }
         if !self.keyword("def") {
-            return Err(Error::syntax(
-                "decorators must precede a function definition",
-            ));
+            let message = "decorators must precede a function definition";
+            return Err(if self.at_input_end() {
+                Error::syntax_incomplete(message, SyntaxContinuation::Decorator)
+            } else {
+                Error::syntax(message)
+            });
         }
         self.parse_def(decorators)
     }
@@ -311,13 +322,13 @@ impl Parser<'_, '_, '_, '_> {
         }
         self.advance();
         if self.token().kind != TokenKind::Newline {
-            return Err(Error::syntax("an indented schema body is required"));
+            return Err(self.required_block_error("an indented schema body is required"));
         }
         while self.token().kind == TokenKind::Newline {
             self.advance();
         }
         if self.token().kind != TokenKind::Indent {
-            return Err(Error::syntax("an indented schema body is required"));
+            return Err(self.required_block_error("an indented schema body is required"));
         }
         self.advance();
         let mut fields: Vec<SchemaFieldNode> = Vec::new();
@@ -858,13 +869,13 @@ impl Parser<'_, '_, '_, '_> {
         }
         self.advance();
         if self.token().kind != TokenKind::Newline {
-            return Err(Error::syntax("an indented block is required"));
+            return Err(self.required_block_error("an indented block is required"));
         }
         while self.token().kind == TokenKind::Newline {
             self.advance();
         }
         if self.token().kind != TokenKind::Indent {
-            return Err(Error::syntax("an indented block is required"));
+            return Err(self.required_block_error("an indented block is required"));
         }
         self.advance();
         self.enter_delimiter()?;
@@ -1180,7 +1191,12 @@ impl Parser<'_, '_, '_, '_> {
                     )?;
                 } else {
                     if handlers.is_empty() {
-                        return Err(Error::syntax("try requires except or finally"));
+                        let message = "try requires except or finally";
+                        return Err(if self.at_input_end() {
+                            Error::syntax_incomplete(message, SyntaxContinuation::OpenBlock)
+                        } else {
+                            Error::syntax(message)
+                        });
                     }
                     self.append_parsed_statement(
                         blocks,

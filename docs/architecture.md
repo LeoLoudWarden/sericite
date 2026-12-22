@@ -74,6 +74,7 @@ This section organizes invariants by implementation subsystem. Numbers provide s
   - a. Embedded source uses checked regions. Derived regions must preserve ordering, UTF-8 boundaries, and root-source mapping; empty regions are valid. User source must never depend on raw host slicing or panics for syntax validation.
   - b. F-string field boundaries, top-level `:`, debug `=`, and conversion `!` share one structural layout. Comments, strings, and nested fields must not be reinterpreted by a later scanner. Embedded expressions continue to use the main lexer/parser, and diagnostics retain root-source positions.
   - c. Assignment, `for`, and comprehension targets reuse the ordinary expression grammar for parentheses and commas, then lower uniformly to a `Place` or a name `Pattern`. Independent pre-scans must not reinterpret target syntax. The valid leaf sets for unpacking, augmented assignment, and chained assignment are constrained by the unified target types.
+  - d. Input completeness is driven by structured continuation markers from the lexer and parser. Core input analysis maps those markers, while the REPL only consumes the analysis result; neither layer may match diagnostic text to guess whether input can continue.
 
 ### 3.2 Error diagnostics and runtime governance
 
