@@ -1,6 +1,7 @@
 use crate::Kernel;
 use crate::disposal::DisposalJob;
 use crate::engine::{EngineError, EngineRoots, EngineScratchReceipt};
+use crate::error::Error;
 use crate::heap::{Handle, Object};
 use crate::job::Progress;
 use crate::trace::Trace;
@@ -235,6 +236,18 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
         Ok(())
     }
 
+    fn current(&self) -> Result<ObjectCursor, EngineError> {
+        self.current.ok_or_else(|| {
+            EngineError::InvalidGraph(Error::internal("collection object cursor is missing"))
+        })
+    }
+
+    fn current_mut(&mut self) -> Result<&mut ObjectCursor, EngineError> {
+        self.current.as_mut().ok_or_else(|| {
+            EngineError::InvalidGraph(Error::internal("collection object cursor is missing"))
+        })
+    }
+
     pub fn step(&mut self, kernel: &mut Kernel) -> Result<Progress<CollectionReport>, EngineError> {
         match self.stage {
             CollectionStage::Initialize => match self.init_part {
@@ -409,7 +422,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                     }
                     return Ok(Progress::Continue);
                 }
-                let current = self.current.unwrap();
+                let current = self.current()?;
                 if matches!(kernel.heap.object(current.handle), Ok(Object::Sequence(_))) {
                     let value = kernel
                         .heap
@@ -420,7 +433,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         .copied();
                     if let Some(value) = value {
                         kernel.engine.work(1)?;
-                        self.current.as_mut().unwrap().cursor += 1;
+                        self.current_mut()?.cursor += 1;
                         self.mark_value(kernel, value)?;
                     } else {
                         self.current = None;
@@ -438,10 +451,10 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                     if let Some((key, value)) = entry {
                         kernel.engine.work(1)?;
                         if current.part == 0 {
-                            self.current.as_mut().unwrap().part = 1;
+                            self.current_mut()?.part = 1;
                             self.mark_value(kernel, key)?;
                         } else {
-                            let current = self.current.as_mut().unwrap();
+                            let current = self.current_mut()?;
                             current.part = 0;
                             current.cursor += 1;
                             self.mark_value(kernel, value)?;
@@ -462,11 +475,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                     if let Some(field) = field {
                         kernel.engine.work(1)?;
                         if current.part == 0 {
-                            self.current.as_mut().unwrap().part = 1;
+                            self.current_mut()?.part = 1;
                             self.mark(kernel, field.name)?;
                         } else {
-                            self.current.as_mut().unwrap().part = 0;
-                            self.current.as_mut().unwrap().cursor += 1;
+                            self.current_mut()?.part = 0;
+                            self.current_mut()?.cursor += 1;
                             if let crate::value::Contract::Schema(contract) = field.contract {
                                 self.mark(kernel, contract)?;
                             }
@@ -484,7 +497,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             .map_err(EngineError::InvalidGraph)?
                             .schema;
                         kernel.engine.work(1)?;
-                        self.current.as_mut().unwrap().part = 1;
+                        self.current_mut()?.part = 1;
                         self.mark(kernel, schema)?;
                     } else {
                         let value = kernel
@@ -496,7 +509,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             .copied();
                         if let Some(value) = value {
                             kernel.engine.work(1)?;
-                            self.current.as_mut().unwrap().cursor += 1;
+                            self.current_mut()?.cursor += 1;
                             self.mark_value(kernel, value)?;
                         } else {
                             self.current = None;
@@ -515,11 +528,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             .copied();
                         if let Some(value) = value {
                             kernel.engine.work(1)?;
-                            self.current.as_mut().unwrap().cursor += 1;
+                            self.current_mut()?.cursor += 1;
                             self.mark_value(kernel, value)?;
                         } else {
-                            self.current.as_mut().unwrap().part = 1;
-                            self.current.as_mut().unwrap().cursor = 0;
+                            self.current_mut()?.part = 1;
+                            self.current_mut()?.cursor = 0;
                         }
                     } else {
                         match current.part {
@@ -533,11 +546,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                     .copied();
                                 if let Some(capture) = capture {
                                     kernel.engine.work(1)?;
-                                    self.current.as_mut().unwrap().cursor += 1;
+                                    self.current_mut()?.cursor += 1;
                                     self.mark(kernel, capture)?;
                                 } else {
-                                    self.current.as_mut().unwrap().part = 2;
-                                    self.current.as_mut().unwrap().cursor = 0;
+                                    self.current_mut()?.part = 2;
+                                    self.current_mut()?.cursor = 0;
                                 }
                             }
                             2 => {
@@ -551,7 +564,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                     .flatten();
                                 if let Some(contract) = contract {
                                     kernel.engine.work(1)?;
-                                    self.current.as_mut().unwrap().cursor += 1;
+                                    self.current_mut()?.cursor += 1;
                                     if let crate::value::Contract::Schema(handle) = contract {
                                         self.mark(kernel, handle)?;
                                     }
@@ -563,9 +576,9 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                         .parameter_contracts
                                         .len()
                                 {
-                                    self.current.as_mut().unwrap().cursor += 1;
+                                    self.current_mut()?.cursor += 1;
                                 } else {
-                                    self.current.as_mut().unwrap().part = 3;
+                                    self.current_mut()?.part = 3;
                                 }
                             }
                             3 => {
@@ -582,7 +595,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 if let Some(name) = granted_name {
                                     self.mark(kernel, name)?;
                                 }
-                                self.current.as_mut().unwrap().part = 4;
+                                self.current_mut()?.part = 4;
                             }
                             _ => {
                                 kernel.engine.work(1)?;
@@ -625,13 +638,13 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             let value = home.module.gc_binding(current.cursor);
                             if let Some(value) = value {
                                 kernel.engine.work(1)?;
-                                self.current.as_mut().unwrap().cursor += 1;
+                                self.current_mut()?.cursor += 1;
                                 if let Some(value) = value {
                                     self.mark_value(kernel, value)?;
                                 }
                             } else {
-                                self.current.as_mut().unwrap().part = 1;
-                                self.current.as_mut().unwrap().cursor = 0;
+                                self.current_mut()?.part = 1;
+                                self.current_mut()?.cursor = 0;
                             }
                         }
                         1 => {
@@ -648,11 +661,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             });
                             if let Some(value) = value {
                                 kernel.engine.work(1)?;
-                                self.current.as_mut().unwrap().cursor += 1;
+                                self.current_mut()?.cursor += 1;
                                 self.mark_value(kernel, value)?;
                             } else {
-                                self.current.as_mut().unwrap().part = 2;
-                                self.current.as_mut().unwrap().cursor = 0;
+                                self.current_mut()?.part = 2;
+                                self.current_mut()?.cursor = 0;
                             }
                         }
                         2 => {
@@ -665,11 +678,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             });
                             if let Some(value) = entry {
                                 kernel.engine.work(1)?;
-                                self.current.as_mut().unwrap().cursor += 1;
+                                self.current_mut()?.cursor += 1;
                                 self.mark_value(kernel, value)?;
                             } else {
-                                self.current.as_mut().unwrap().part = 3;
-                                self.current.as_mut().unwrap().cursor = 0;
+                                self.current_mut()?.part = 3;
+                                self.current_mut()?.cursor = 0;
                             }
                         }
                         3 => {
@@ -684,11 +697,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 && let Some(value) = value
                             {
                                 kernel.engine.work(1)?;
-                                self.current.as_mut().unwrap().cursor += 1;
+                                self.current_mut()?.cursor += 1;
                                 self.mark(kernel, value)?;
                             } else {
-                                self.current.as_mut().unwrap().part = 4;
-                                self.current.as_mut().unwrap().cursor = 0;
+                                self.current_mut()?.part = 4;
+                                self.current_mut()?.cursor = 0;
                             }
                         }
                         4 => {
@@ -696,20 +709,20 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 home.owned_functions.get(current.cursor).copied()
                             {
                                 kernel.engine.work(1)?;
-                                self.current.as_mut().unwrap().cursor += 1;
+                                self.current_mut()?.cursor += 1;
                                 self.mark(kernel, function)?;
                             } else {
-                                self.current.as_mut().unwrap().part = 5;
-                                self.current.as_mut().unwrap().cursor = 0;
+                                self.current_mut()?.part = 5;
+                                self.current_mut()?.cursor = 0;
                             }
                         }
                         5 => {
                             if let Some(module) = home.modules.get(current.cursor) {
                                 kernel.engine.work(1)?;
-                                self.current.as_mut().unwrap().cursor += 1;
+                                self.current_mut()?.cursor += 1;
                                 self.mark(kernel, module.handle)?;
                             } else {
-                                self.current.as_mut().unwrap().part = 6;
+                                self.current_mut()?.part = 6;
                             }
                         }
                         _ => {
@@ -734,13 +747,13 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             let value = module.environment.gc_binding(current.cursor);
                             if let Some(value) = value {
                                 kernel.engine.work(1)?;
-                                self.current.as_mut().unwrap().cursor += 1;
+                                self.current_mut()?.cursor += 1;
                                 if let Some(value) = value {
                                     self.mark_value(kernel, value)?;
                                 }
                             } else {
-                                self.current.as_mut().unwrap().part = 1;
-                                self.current.as_mut().unwrap().cursor = 0;
+                                self.current_mut()?.part = 1;
+                                self.current_mut()?.cursor = 0;
                             }
                         }
                         1 => {
@@ -757,10 +770,10 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             });
                             if let Some(value) = value {
                                 kernel.engine.work(1)?;
-                                self.current.as_mut().unwrap().cursor += 1;
+                                self.current_mut()?.cursor += 1;
                                 self.mark_value(kernel, value)?;
                             } else {
-                                self.current.as_mut().unwrap().part = 2;
+                                self.current_mut()?.part = 2;
                             }
                         }
                         _ => {
@@ -792,11 +805,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         });
                         if let Some(value) = value {
                             kernel.engine.work(1)?;
-                            self.current.as_mut().unwrap().cursor += 1;
+                            self.current_mut()?.cursor += 1;
                             self.mark_value(kernel, value)?;
                         } else {
-                            self.current.as_mut().unwrap().part = 1;
-                            self.current.as_mut().unwrap().cursor = 0;
+                            self.current_mut()?.part = 1;
+                            self.current_mut()?.cursor = 0;
                         }
                     }
                     1 => {
@@ -810,13 +823,13 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             });
                         if let Some(value) = value {
                             kernel.engine.work(1)?;
-                            self.current.as_mut().unwrap().cursor += 1;
+                            self.current_mut()?.cursor += 1;
                             if let Some(value) = value {
                                 self.mark_value(kernel, value)?;
                             }
                         } else {
-                            self.current.as_mut().unwrap().part = 2;
-                            self.current.as_mut().unwrap().cursor = 0;
+                            self.current_mut()?.part = 2;
+                            self.current_mut()?.cursor = 0;
                         }
                     }
                     2 => {
@@ -834,13 +847,13 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             });
                         if let Some((live, value)) = slot {
                             kernel.engine.work(1)?;
-                            self.current.as_mut().unwrap().cursor += 1;
+                            self.current_mut()?.cursor += 1;
                             if live && let Some(value) = value {
                                 self.mark_value(kernel, value)?;
                             }
                         } else {
-                            self.current.as_mut().unwrap().part = 3;
-                            self.current.as_mut().unwrap().cursor = 0;
+                            self.current_mut()?.part = 3;
+                            self.current_mut()?.cursor = 0;
                         }
                     }
                     3 => {
@@ -851,7 +864,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             .execution
                             .as_deref();
                         self.step_pending(heap, &kernel.programs, &mut kernel.engine, execution)?;
-                        self.current.as_mut().unwrap().part = 4;
+                        self.current_mut()?.part = 4;
                     }
                     4 => {
                         let value = vm.execution.as_deref().and_then(|execution| {
@@ -859,13 +872,13 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         });
                         if let Some(value) = value {
                             kernel.engine.work(1)?;
-                            self.current.as_mut().unwrap().cursor += 1;
+                            self.current_mut()?.cursor += 1;
                             if let Some(value) = value {
                                 self.mark_value(kernel, value)?;
                             }
                         } else {
-                            self.current.as_mut().unwrap().part = 5;
-                            self.current.as_mut().unwrap().cursor = 0;
+                            self.current_mut()?.part = 5;
+                            self.current_mut()?.cursor = 0;
                         }
                     }
                     5 => {
@@ -878,11 +891,11 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         });
                         if let Some(value) = entry {
                             kernel.engine.work(1)?;
-                            self.current.as_mut().unwrap().cursor += 1;
+                            self.current_mut()?.cursor += 1;
                             self.mark_value(kernel, value)?;
                         } else {
-                            self.current.as_mut().unwrap().part = 6;
-                            self.current.as_mut().unwrap().cursor = 0;
+                            self.current_mut()?.part = 6;
+                            self.current_mut()?.cursor = 0;
                         }
                     }
                     6 => {
@@ -897,10 +910,10 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             && let Some(value) = value
                         {
                             kernel.engine.work(1)?;
-                            self.current.as_mut().unwrap().cursor += 1;
+                            self.current_mut()?.cursor += 1;
                             self.mark(kernel, value)?;
                         } else {
-                            self.current.as_mut().unwrap().part = 7;
+                            self.current_mut()?.part = 7;
                         }
                     }
                     7 => {
@@ -1029,5 +1042,22 @@ impl Kernel {
         } else {
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_object_cursor_is_an_invalid_graph_error() {
+        let mut kernel = Kernel::default();
+        let roots = EngineRoots::default();
+        let job = kernel.begin_collection(&roots);
+        let error = job.current().unwrap_err();
+        assert_eq!(
+            error,
+            EngineError::InvalidGraph(Error::internal("collection object cursor is missing"))
+        );
     }
 }

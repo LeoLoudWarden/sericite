@@ -1054,7 +1054,10 @@ impl JoinJob {
                 self.part = Some(part);
             }
         }
-        let part = self.part.as_mut().unwrap();
+        let part = self
+            .part
+            .as_mut()
+            .ok_or_else(|| Error::internal("join copy part is missing"))?;
         if part.step(output, meter)? {
             self.part = None;
         }

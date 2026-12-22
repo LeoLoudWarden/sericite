@@ -357,7 +357,7 @@ fn foreign_terminal_session_homes_survive_full_and_incremental_collection() {
             .register(&program, "child")
             .and_then(Value::as_vm)
             .unwrap();
-        let parent_home = vm.home_handle();
+        let parent_home = vm.home_handle().unwrap();
         let child_home = meter.vm(target).unwrap().home_handle().unwrap();
         drop(meter);
         let roots = roots(&program, &vm);

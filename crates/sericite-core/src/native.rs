@@ -1,12 +1,3 @@
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::todo,
-    clippy::unimplemented
-)]
-
 use crate::accounting::{
     AccountRoute, AllocationReceipt, Meter, ResourceLimits, ScratchMeter, VmGrants, VmLimitRequest,
 };
@@ -54,12 +45,22 @@ pub(crate) struct VmStdoutJob {
 
 impl VmStdoutJob {
     fn new(target: Handle, meter: &mut Meter<'_>) -> Result<Self, Error> {
-        let stdout = meter.take_vm_stdout(target)?;
-        let reader = StdoutReader::new(stdout, 0);
+        let mut stdout = meter.take_vm_stdout(target)?;
+        let reader = match StdoutReader::new(&mut stdout, 0) {
+            Ok(reader) => reader,
+            Err(mut error) => {
+                if let Err(cleanup) = meter.restore_vm_stdout(target, stdout) {
+                    error = error.after_cleanup(cleanup);
+                }
+                return Err(error);
+            }
+        };
         let output = match meter.allocate_string(reader.len()) {
             Ok(output) => output,
-            Err(error) => {
-                meter.restore_vm_stdout(target, reader.restore())?;
+            Err(mut error) => {
+                if let Err(cleanup) = meter.restore_vm_stdout(target, reader.restore()) {
+                    error = error.after_cleanup(cleanup);
+                }
                 return Err(error);
             }
         };
@@ -71,7 +72,7 @@ impl VmStdoutJob {
     }
 
     fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
-        let result = (|| {
+        let result: Result<Progress<Value>, Error> = (|| {
             let output = self
                 .output
                 .ok_or_else(|| Error::internal("VM stdout output is missing"))?;
@@ -117,12 +118,17 @@ impl VmStdoutJob {
                 .ok_or_else(|| Error::internal("VM stdout output is missing"))?;
             Ok(Progress::Done(Value::String(output)))
         })();
-        if let Err(error) = result {
-            if let Some(output) = self.output.take() {
-                meter.release(output)?;
-            }
-            if let Some(reader) = self.reader.take() {
-                meter.restore_vm_stdout(self.target, reader.restore())?;
+        if let Err(mut error) = result {
+            let released = match self.output.take() {
+                Some(output) => meter.release(output),
+                None => Ok(()),
+            };
+            let restored = match self.reader.take() {
+                Some(reader) => meter.restore_vm_stdout(self.target, reader.restore()),
+                None => Ok(()),
+            };
+            if let Err(cleanup) = released.and(restored) {
+                error = error.after_cleanup(cleanup);
             }
             return Err(error);
         }
@@ -130,13 +136,15 @@ impl VmStdoutJob {
     }
 
     fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        if let Some(output) = self.output.take() {
-            meter.release(output)?;
-        }
-        if let Some(reader) = self.reader.take() {
-            meter.restore_vm_stdout(self.target, reader.restore())?;
-        }
-        Ok(())
+        let released = match self.output.take() {
+            Some(output) => meter.release(output),
+            None => Ok(()),
+        };
+        let restored = match self.reader.take() {
+            Some(reader) => meter.restore_vm_stdout(self.target, reader.restore()),
+            None => Ok(()),
+        };
+        released.and(restored)
     }
 }
 
@@ -369,7 +377,7 @@ impl BreakpointEditJob {
     fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
         if let Some(normalizer) = &mut self.normalize {
             if let Progress::Done(normalized) = normalizer.step(meter)? {
-                let position = DebugPosition::new(self.line, Some(normalized.into_string(meter)));
+                let position = DebugPosition::new(self.line, Some(normalized.into_string(meter)?));
                 let target = meter.vm_debug_target(self.target)?;
                 match self.kind {
                     BreakpointEditKind::Add => meter.add_breakpoint(target, position)?,
@@ -577,7 +585,7 @@ impl VmExecJob {
                     return Err(error);
                 }
             };
-            execution.install_exec_module(environment);
+            execution.install_exec_module(environment)?;
             Ok(Box::new(execution))
         })();
         meter.swap_route(&mut route);
@@ -2886,7 +2894,7 @@ impl NativeCallJob {
             } => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(normalized) => {
-                    let metadata = ModuleMetadata::entry_file(normalized.into_string(meter));
+                    let metadata = ModuleMetadata::entry_file(normalized.into_string(meter)?);
                     let job = WorkspaceQueryJob::new(WorkspaceQueryKind::ReadFile, path, meter)?;
                     self.phase = NativePhase::ReadVmEntry {
                         job,

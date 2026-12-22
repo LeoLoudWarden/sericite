@@ -1,5 +1,5 @@
 use crate::accounting::{AccountRoute, AllocationReceipt, PrimitiveContext};
-use crate::error::{Error, ResourceKind};
+use crate::error::{Error, ResourceKind, with_cleanup};
 use crate::heap::Handle;
 
 pub const CREATED_BATCH_OVERHEAD_BYTES: u64 = 64;
@@ -67,24 +67,26 @@ impl<T> MeteredVec<T> {
             self.receipt = Some(meter.allocate_scratch(0)?);
         }
         let requested = additional as u64 * size_of::<T>() as u64;
-        let receipt = self.receipt.as_mut().unwrap();
+        let receipt = self
+            .receipt
+            .as_mut()
+            .ok_or_else(|| Error::internal("metered vector receipt is missing"))?;
         meter.grow_scratch(receipt, requested)?;
         let old_capacity = self.values.capacity();
         if self.values.try_reserve_exact(additional).is_err() {
-            meter.release_scratch_bytes(receipt, requested);
-            return Err(Error::resource(
+            let error = Error::resource(
                 ResourceKind::LiveHeapBytes,
                 meter.current_account(),
                 "metered vector allocation failed",
-            ));
+            );
+            return with_cleanup(Err(error), meter.release_scratch_bytes(receipt, requested));
         }
         let actual = (self.values.capacity() - old_capacity) as u64 * size_of::<T>() as u64;
         if actual > requested
             && let Err(error) = meter.grow_scratch(receipt, actual - requested)
         {
             self.values.shrink_to(old_capacity);
-            meter.release_scratch_bytes(receipt, requested);
-            return Err(error);
+            return with_cleanup(Err(error), meter.release_scratch_bytes(receipt, requested));
         }
         Ok(())
     }
@@ -246,20 +248,25 @@ impl CreatedBatch {
         let requested = additional as u64 * size_of::<Handle>() as u64;
         meter.grow_scratch(&mut self.receipt, requested)?;
         if self.handles.try_reserve_exact(additional).is_err() {
-            meter.release_scratch_bytes(&mut self.receipt, requested);
-            return Err(Error::resource(
+            let error = Error::resource(
                 ResourceKind::LiveHeapBytes,
                 meter.current_account(),
                 "owned handle allocation failed",
-            ));
+            );
+            return with_cleanup(
+                Err(error),
+                meter.release_scratch_bytes(&mut self.receipt, requested),
+            );
         }
         let actual = (self.handles.capacity() - old_capacity) as u64 * size_of::<Handle>() as u64;
         if actual > requested
             && let Err(error) = meter.grow_scratch(&mut self.receipt, actual - requested)
         {
             self.handles.shrink_to(old_capacity);
-            meter.release_scratch_bytes(&mut self.receipt, requested);
-            return Err(error);
+            return with_cleanup(
+                Err(error),
+                meter.release_scratch_bytes(&mut self.receipt, requested),
+            );
         }
         Ok(())
     }

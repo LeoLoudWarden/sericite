@@ -155,7 +155,8 @@ impl FormatJob {
             return Ok(());
         }
         Self::validate_string(self.parsed)?;
-        let string = meter.string(string.unwrap())?;
+        let string = meter
+            .string(string.ok_or_else(|| Error::internal("format string value is missing"))?)?;
         let content = self
             .parsed
             .precision

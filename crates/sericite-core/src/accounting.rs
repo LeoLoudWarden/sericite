@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::compiler::CompileLimits;
 use crate::debug::{DebugPosition, DebugRegistry};
 use crate::disposal::{DisposalJob, DisposalQueue};
-use crate::error::{Error, ErrorKind, ResourceKind};
+use crate::error::{Error, ErrorKind, ResourceKind, with_cleanup};
 use crate::heap::{
     BIGINT_OVERHEAD_BYTES, BigInt, CELL_OVERHEAD_BYTES, CellValue, DICT_ENTRY_BYTES,
     DICT_OVERHEAD_BYTES, DICT_SLOT_BYTES, DictEntry, DictMigration, DictValue,
@@ -1012,7 +1012,11 @@ pub(crate) trait ScratchContext {
         receipt: &mut AllocationReceipt,
         additional: u64,
     ) -> Result<(), Error>;
-    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64);
+    fn release_scratch_bytes(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        bytes: u64,
+    ) -> Result<(), Error>;
     fn release_scratch(&mut self, receipt: AllocationReceipt);
 }
 
@@ -1061,12 +1065,16 @@ impl ScratchContext for ScratchMeter<'_> {
         Ok(())
     }
 
-    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64) {
-        receipt.bytes = receipt
-            .bytes
-            .checked_sub(bytes)
-            .expect("scratch receipt is smaller than the released allocation");
+    fn release_scratch_bytes(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        bytes: u64,
+    ) -> Result<(), Error> {
+        receipt.bytes = receipt.bytes.checked_sub(bytes).ok_or_else(|| {
+            Error::internal("scratch receipt is smaller than the released allocation")
+        })?;
         self.ledger.release_bytes(&receipt.route, bytes);
+        Ok(())
     }
 
     fn release_scratch(&mut self, receipt: AllocationReceipt) {
@@ -2514,12 +2522,12 @@ impl<'a> Meter<'a> {
             .files
             .try_reserve_exact(1);
         if reserved.is_err() {
-            self.release_scratch_bytes(receipt, requested);
-            return Err(Error::resource(
+            let error = Error::resource(
                 ResourceKind::LiveHeapBytes,
                 self.current_account(),
                 "workspace file table allocation failed",
-            ));
+            );
+            return with_cleanup(Err(error), self.release_scratch_bytes(receipt, requested));
         }
         let new_capacity = self.heap.vfs(handle)?.files.capacity();
         let actual = (new_capacity - old_capacity) as u64 * requested;
@@ -2531,8 +2539,7 @@ impl<'a> Meter<'a> {
                 .0
                 .files
                 .shrink_to(old_capacity);
-            self.release_scratch_bytes(receipt, requested);
-            return Err(error);
+            return with_cleanup(Err(error), self.release_scratch_bytes(receipt, requested));
         }
         Ok(old_capacity)
     }
@@ -2595,7 +2602,7 @@ impl<'a> Meter<'a> {
             target_receipt.bytes = new_bytes;
             let PreparedWorkspaceFile { file, .. } = prepared
                 .take()
-                .expect("prepared workspace file was checked above");
+                .ok_or_else(|| Error::internal("prepared workspace file is missing"))?;
             let old = match index {
                 Some(index) => Some(std::mem::replace(&mut workspace.files[index], file)),
                 None => {
@@ -2646,7 +2653,7 @@ impl<'a> Meter<'a> {
         receipt.bytes = new_bytes;
         let mut path = path
             .take()
-            .expect("rename destination path was checked above");
+            .ok_or_else(|| Error::internal("rename destination path is missing"))?;
         let new_path = std::mem::take(&mut path.bytes);
         path.receipt.take();
         workspace.files[index].path = new_path;
@@ -2700,12 +2707,12 @@ impl<'a> Meter<'a> {
             .directory_batches
             .try_reserve_exact(1);
         if reserved.is_err() {
-            self.release_scratch_bytes(receipt, requested);
-            return Err(Error::resource(
+            let error = Error::resource(
                 ResourceKind::LiveHeapBytes,
                 self.current_account(),
                 "workspace directory table allocation failed",
-            ));
+            );
+            return with_cleanup(Err(error), self.release_scratch_bytes(receipt, requested));
         }
         let new_capacity = self.heap.vfs(handle)?.directory_batches.capacity();
         let actual = (new_capacity - old_capacity) as u64 * requested;
@@ -2717,8 +2724,7 @@ impl<'a> Meter<'a> {
                 .0
                 .directory_batches
                 .shrink_to(old_capacity);
-            self.release_scratch_bytes(receipt, requested);
-            return Err(error);
+            return with_cleanup(Err(error), self.release_scratch_bytes(receipt, requested));
         }
         Ok(old_capacity)
     }
@@ -2759,7 +2765,7 @@ impl<'a> Meter<'a> {
         receipt.bytes = new_bytes;
         let prepared = prepared
             .take()
-            .expect("prepared workspace directories were checked above");
+            .ok_or_else(|| Error::internal("prepared workspace directories are missing"))?;
         workspace.directory_batches.push(prepared.batch);
         workspace.storage_octets = storage_octets;
         Ok(())
@@ -2790,7 +2796,7 @@ impl<'a> Meter<'a> {
         receipt.bytes = new_bytes;
         let mut prepared = prepared
             .take()
-            .expect("prepared workspace tree was checked above");
+            .ok_or_else(|| Error::internal("prepared workspace tree is missing"))?;
         std::mem::swap(&mut workspace.files, &mut prepared.files);
         std::mem::swap(
             &mut workspace.directory_batches,
@@ -3492,14 +3498,14 @@ impl<'a> Meter<'a> {
         let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         let program = vm
             .program
-            .take()
-            .expect("validated VM program must remain present during run commit");
-        let execution = vm.execution.take();
-        let input = std::mem::take(&mut vm.input);
+            .ok_or_else(|| Error::internal("VM program disappeared during run commit"))?;
         let workspace = vm
             .workspace
-            .take()
-            .expect("validated VM workspace must remain present during run commit");
+            .ok_or_else(|| Error::internal("VM workspace disappeared during run commit"))?;
+        let execution = vm.execution.take();
+        let input = std::mem::take(&mut vm.input);
+        vm.program = None;
+        vm.workspace = None;
         vm.state = VmState::Running;
         let buffer_output = vm.buffer_output;
         let addons = std::mem::take(&mut vm.addons);
@@ -3650,19 +3656,13 @@ impl<'a> Meter<'a> {
             old_receipt.objects,
             0,
         )?;
-        let (vm, _) = self
-            .heap
-            .vm_with_receipt_mut(handle)
-            .expect("validated VM must remain present during workspace commit");
+        let (vm, _) = self.heap.vm_with_receipt_mut(handle)?;
         vm.workspace = None;
         if let Some(execution) = vm.execution.as_mut() {
             let taken = execution.take_workspace();
             debug_assert_eq!(taken, Some(workspace));
         }
-        let (vfs, receipt) = self
-            .heap
-            .vfs_with_receipt_mut(workspace)
-            .expect("validated workspace must remain present during workspace commit");
+        let (vfs, receipt) = self.heap.vfs_with_receipt_mut(workspace)?;
         vfs.detach();
         receipt.route = target_route;
         Ok(workspace)
@@ -3806,13 +3806,21 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
-    pub(crate) fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64) {
-        debug_assert!(self.deferred.is_none());
-        receipt.bytes = receipt
-            .bytes
-            .checked_sub(bytes)
-            .expect("scratch receipt is smaller than the released allocation");
+    pub(crate) fn release_scratch_bytes(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        bytes: u64,
+    ) -> Result<(), Error> {
+        if self.deferred.is_some() {
+            return Err(Error::internal(
+                "partial scratch release is unavailable during deferred disposal",
+            ));
+        }
+        receipt.bytes = receipt.bytes.checked_sub(bytes).ok_or_else(|| {
+            Error::internal("scratch receipt is smaller than the released allocation")
+        })?;
         self.ledger.release_bytes(&receipt.route, bytes);
+        Ok(())
     }
 
     pub fn release_scratch(&mut self, receipt: AllocationReceipt) {
@@ -3895,8 +3903,12 @@ impl ScratchContext for Meter<'_> {
         Meter::grow_scratch(self, receipt, additional)
     }
 
-    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64) {
-        Meter::release_scratch_bytes(self, receipt, bytes);
+    fn release_scratch_bytes(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        bytes: u64,
+    ) -> Result<(), Error> {
+        Meter::release_scratch_bytes(self, receipt, bytes)
     }
 
     fn release_scratch(&mut self, receipt: AllocationReceipt) {
@@ -3928,7 +3940,11 @@ pub trait PrimitiveContext {
         receipt: &mut AllocationReceipt,
         additional: u64,
     ) -> Result<(), Error>;
-    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64);
+    fn release_scratch_bytes(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        bytes: u64,
+    ) -> Result<(), Error>;
     fn release_scratch(&mut self, receipt: AllocationReceipt);
 }
 
@@ -4035,7 +4051,11 @@ impl PrimitiveContext for Meter<'_> {
         Meter::grow_scratch(self, receipt, additional)
     }
 
-    fn release_scratch_bytes(&mut self, receipt: &mut AllocationReceipt, bytes: u64) {
+    fn release_scratch_bytes(
+        &mut self,
+        receipt: &mut AllocationReceipt,
+        bytes: u64,
+    ) -> Result<(), Error> {
         Meter::release_scratch_bytes(self, receipt, bytes)
     }
 
@@ -4101,6 +4121,24 @@ impl Meter<'_> {
 mod tests {
     use super::*;
     use crate::Kernel;
+
+    #[test]
+    fn invalid_partial_scratch_release_preserves_the_receipt_and_ledger() {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut receipt = meter.allocate_scratch(16).unwrap();
+        let before = meter.live_heap_bytes(root).unwrap();
+
+        let error = meter.release_scratch_bytes(&mut receipt, 17).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InternalError);
+        assert_eq!(receipt.bytes, 16);
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), before);
+
+        meter.release_scratch(receipt);
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), before - 16);
+    }
 
     #[test]
     fn nested_program_checkout_restores_the_outer_program_on_inner_failure() {

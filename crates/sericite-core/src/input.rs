@@ -323,10 +323,13 @@ impl FeedBatchJob {
                 self.start_line(source, meter)?;
                 return Ok(Progress::Continue);
             }
-            let current = self.current.as_mut().unwrap();
+            let current = self
+                .current
+                .as_mut()
+                .ok_or_else(|| Error::internal("pending input line is missing"))?;
             let source = meter.sequence(self.source)?.elements[self.index]
                 .as_string()
-                .unwrap();
+                .ok_or_else(|| Error::internal("input line source is not a string"))?;
             if current.position < meter.string(source)?.bytes.len() {
                 let byte = meter.string(source)?.bytes[current.position];
                 meter.work(1)?;
@@ -334,7 +337,10 @@ impl FeedBatchJob {
                 current.position += 1;
                 return Ok(Progress::Continue);
             }
-            let current = self.current.take().unwrap();
+            let current = self
+                .current
+                .take()
+                .ok_or_else(|| Error::internal("pending input line is missing"))?;
             self.prepared.push(current.line, meter)?;
             self.index += 1;
             return Ok(Progress::Continue);
@@ -595,7 +601,7 @@ mod allocation_tests {
         let error = loop {
             let root_before = meter.account_work(root).unwrap();
             let child_before = meter.account_work(child).unwrap();
-            match step(&mut job, &program, vm.workspace(), &mut meter) {
+            match step(&mut job, &program, vm.workspace().unwrap(), &mut meter) {
                 Ok(Progress::Continue) => {
                     assert!(meter.account_work(root).unwrap() - root_before <= 1);
                     assert!(meter.account_work(child).unwrap() - child_before <= 1);

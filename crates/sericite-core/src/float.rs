@@ -443,7 +443,7 @@ impl NumericJob {
                     NumericPhase::Ready
                 }
             }
-            _ => unreachable!(),
+            _ => return Err(Error::internal("numeric operand is invalid")),
         };
         Ok(Self {
             right,
@@ -603,7 +603,9 @@ impl NumericJob {
             NumericOperation::Multiply => left * right,
             NumericOperation::Divide => left / right,
             NumericOperation::FloorDivide => (left / right).floor(),
-            NumericOperation::Modulo => unreachable!(),
+            NumericOperation::Modulo => {
+                return Err(Error::internal("modulo computation phase is inconsistent"));
+            }
             NumericOperation::Power => {
                 self.start_power()?;
                 return Ok(0);

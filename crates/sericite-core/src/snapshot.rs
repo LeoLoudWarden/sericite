@@ -739,7 +739,10 @@ impl SnapshotJob {
         if self.current.is_none() {
             self.current = Some(SafeValueJob::new(self.locals[self.index].1));
         }
-        let current = self.current.as_mut().unwrap();
+        let current = self
+            .current
+            .as_mut()
+            .ok_or_else(|| Error::internal("snapshot value job is missing"))?;
         if let Progress::Done(value) = current.step(meter)? {
             self.values.push(value);
             self.index += 1;

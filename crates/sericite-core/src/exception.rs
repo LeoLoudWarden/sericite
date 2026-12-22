@@ -178,7 +178,10 @@ impl ExceptionRecordJob {
     }
 
     fn copy_step(&mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        let copy = self.copy.as_ref().unwrap();
+        let copy = self
+            .copy
+            .as_ref()
+            .ok_or_else(|| Error::internal("exception text copy is missing"))?;
         let bytes = match copy.source {
             TextSource::Static(text) => text.as_bytes(),
             TextSource::Kind => self.error.kind.as_str().as_bytes(),
@@ -201,7 +204,10 @@ impl ExceptionRecordJob {
             string.codepoints += 1;
         }
         string.bytes.push(byte);
-        self.copy.as_mut().unwrap().position += 1;
+        self.copy
+            .as_mut()
+            .ok_or_else(|| Error::internal("exception text copy is missing"))?
+            .position += 1;
         Ok(())
     }
 
@@ -211,7 +217,10 @@ impl ExceptionRecordJob {
         contract: Contract,
         meter: &mut Meter<'_>,
     ) -> Result<(), Error> {
-        let name = self.completed.take().unwrap();
+        let name = self
+            .completed
+            .take()
+            .ok_or_else(|| Error::internal("completed exception text is missing"))?;
         meter.work(1)?;
         meter
             .schema_mut(schema)?
@@ -241,7 +250,8 @@ impl ExceptionRecordJob {
                 let contract = [ContractTag::Str, ContractTag::Str, ContractTag::List][index];
                 if self.completed.is_some() {
                     self.add_schema_field(
-                        self.error_schema.unwrap(),
+                        self.error_schema
+                            .ok_or_else(|| Error::internal("exception error schema is missing"))?,
                         Contract::Tag(contract),
                         meter,
                     )?;
@@ -276,7 +286,8 @@ impl ExceptionRecordJob {
                 let contract = [ContractTag::Str, ContractTag::Any][field];
                 if self.completed.is_some() {
                     self.add_schema_field(
-                        self.frame_schema.unwrap(),
+                        self.frame_schema
+                            .ok_or_else(|| Error::internal("exception frame schema is missing"))?,
                         Contract::Tag(contract),
                         meter,
                     )?;
@@ -286,7 +297,11 @@ impl ExceptionRecordJob {
                 }
             }
             RecordPhase::FrameRecord(index) => {
-                let record = meter.allocate_record(self.frame_schema.unwrap(), 2)?;
+                let record = meter.allocate_record(
+                    self.frame_schema
+                        .ok_or_else(|| Error::internal("exception frame schema is missing"))?,
+                    2,
+                )?;
                 self.created.push(record);
                 self.frame_record = Some(record);
                 self.phase = RecordPhase::FrameFunction(index);
@@ -296,10 +311,17 @@ impl ExceptionRecordJob {
                     let length = self.error.frames[index].function.len();
                     self.allocate_string(TextSource::Function(index), length, meter)?;
                 } else {
-                    let function = self.completed.take().unwrap();
+                    let function = self
+                        .completed
+                        .take()
+                        .ok_or_else(|| Error::internal("completed exception text is missing"))?;
                     meter.work(1)?;
                     meter
-                        .record_mut(self.frame_record.unwrap())?
+                        .record_mut(
+                            self.frame_record.ok_or_else(|| {
+                                Error::internal("exception frame record is missing")
+                            })?,
+                        )?
                         .fields
                         .push(Value::String(function));
                     self.phase = RecordPhase::FrameLine(index);
@@ -313,12 +335,20 @@ impl ExceptionRecordJob {
                     self.created.push(value);
                     meter.bigint_mut(value)?.limbs.push(line);
                     meter
-                        .record_mut(self.frame_record.unwrap())?
+                        .record_mut(
+                            self.frame_record.ok_or_else(|| {
+                                Error::internal("exception frame record is missing")
+                            })?,
+                        )?
                         .fields
                         .push(Value::BigInt(value));
                 } else {
                     meter
-                        .record_mut(self.frame_record.unwrap())?
+                        .record_mut(
+                            self.frame_record.ok_or_else(|| {
+                                Error::internal("exception frame record is missing")
+                            })?,
+                        )?
                         .fields
                         .push(Value::None);
                 }
@@ -326,9 +356,15 @@ impl ExceptionRecordJob {
             }
             RecordPhase::FrameAppend(index) => {
                 meter.work(1)?;
-                let record = self.frame_record.take().unwrap();
+                let record = self
+                    .frame_record
+                    .take()
+                    .ok_or_else(|| Error::internal("exception frame record is missing"))?;
                 meter
-                    .sequence_mut(self.frames.unwrap())?
+                    .sequence_mut(
+                        self.frames
+                            .ok_or_else(|| Error::internal("exception frame list is missing"))?,
+                    )?
                     .elements
                     .push(Value::Record(record));
                 self.frame_schema = None;
@@ -356,23 +392,39 @@ impl ExceptionRecordJob {
                 }
             }
             RecordPhase::ErrorRecord => {
-                let record = meter.allocate_record(self.error_schema.unwrap(), 3)?;
+                let record = meter.allocate_record(
+                    self.error_schema
+                        .ok_or_else(|| Error::internal("exception error schema is missing"))?,
+                    3,
+                )?;
                 self.created.push(record);
                 self.output = Some(record);
                 self.phase = RecordPhase::ErrorField(0);
             }
             RecordPhase::ErrorField(index) => {
+                let output = self
+                    .output
+                    .ok_or_else(|| Error::internal("exception output record is missing"))?;
                 if index == 3 {
                     self.phase = RecordPhase::Done;
-                    return Ok(Progress::Done(self.output.unwrap()));
+                    return Ok(Progress::Done(output));
                 }
                 meter.work(1)?;
                 let value = [
-                    Value::String(self.kind.unwrap()),
-                    Value::String(self.message.unwrap()),
-                    Value::List(self.frames.unwrap()),
+                    Value::String(
+                        self.kind
+                            .ok_or_else(|| Error::internal("exception kind text is missing"))?,
+                    ),
+                    Value::String(
+                        self.message
+                            .ok_or_else(|| Error::internal("exception message text is missing"))?,
+                    ),
+                    Value::List(
+                        self.frames
+                            .ok_or_else(|| Error::internal("exception frame list is missing"))?,
+                    ),
                 ][index];
-                meter.record_mut(self.output.unwrap())?.fields.push(value);
+                meter.record_mut(output)?.fields.push(value);
                 self.phase = RecordPhase::ErrorField(index + 1);
             }
             RecordPhase::Done => {

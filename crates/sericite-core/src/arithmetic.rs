@@ -957,7 +957,10 @@ impl BigIntPowerJob {
                 .as_mut()
                 .ok_or_else(|| Error::internal("power multiplication is missing"))?;
             if let Progress::Done(output) = pending.job.step_with(context)? {
-                let pending = self.pending.take().unwrap();
+                let pending = self
+                    .pending
+                    .take()
+                    .ok_or_else(|| Error::internal("power multiplication is missing"))?;
                 context.release(self.result)?;
                 self.result = output;
                 if pending.square && pending.bit == 1 {
@@ -1007,7 +1010,9 @@ impl BigIntPowerJob {
                 self.phase = PowerPhase::Multiply;
                 Ok(Progress::Continue)
             }
-            PowerPhase::Multiply | PowerPhase::RetryMultiply { .. } => unreachable!(),
+            PowerPhase::Multiply | PowerPhase::RetryMultiply { .. } => Err(Error::internal(
+                "power multiplication phase is inconsistent",
+            )),
             PowerPhase::Done => {
                 self.finished = true;
                 Ok(Progress::Done(self.result))

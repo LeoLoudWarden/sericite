@@ -121,7 +121,10 @@ impl WorkspaceMutationJob {
             .path
             .take()
             .ok_or_else(|| Error::internal("normalized workspace path is missing"))?;
-        path.release_components(meter);
+        if let Err(error) = path.release_components(meter) {
+            self.path = Some(path);
+            return Err(error);
+        }
         let receipt = path
             .receipt
             .take()
@@ -134,20 +137,12 @@ impl WorkspaceMutationJob {
             },
             receipt,
         });
-        let receipt = &mut self
+        let prepared = self
             .prepared
             .as_mut()
-            .expect("prepared workspace file was just installed")
-            .receipt;
-        meter.grow_scratch(receipt, requested)?;
-        let reserved = self
-            .prepared
-            .as_mut()
-            .expect("prepared workspace file was just installed")
-            .file
-            .text
-            .bytes
-            .try_reserve_exact(text_len);
+            .ok_or_else(|| Error::internal("prepared workspace file is missing"))?;
+        meter.grow_scratch(&mut prepared.receipt, requested)?;
+        let reserved = prepared.file.text.bytes.try_reserve_exact(text_len);
         if reserved.is_err() {
             return Err(Error::resource(
                 ResourceKind::LiveHeapBytes,
@@ -155,21 +150,9 @@ impl WorkspaceMutationJob {
                 "workspace file content allocation failed",
             ));
         }
-        let actual = self
-            .prepared
-            .as_ref()
-            .expect("prepared workspace file was just installed")
-            .file
-            .text
-            .bytes
-            .capacity() as u64;
+        let actual = prepared.file.text.bytes.capacity() as u64;
         if actual > text_len as u64 {
-            let receipt = &mut self
-                .prepared
-                .as_mut()
-                .expect("prepared workspace file was just installed")
-                .receipt;
-            meter.grow_scratch(receipt, actual - text_len as u64)?;
+            meter.grow_scratch(&mut prepared.receipt, actual - text_len as u64)?;
         }
         self.file_len = text_len;
         Ok(())
@@ -383,7 +366,7 @@ mod tests {
                 break;
             }
         }
-        let workspace = meter.workspace(vm.workspace()).unwrap();
+        let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
         assert_eq!(workspace.files.len(), 1);
         assert_eq!(workspace.files[0].path, b"/a/b.txt");
         assert_eq!(workspace.files[0].text.bytes, "绢🙂".as_bytes());
@@ -398,17 +381,27 @@ mod tests {
             session("write_file('/a/b', 'contents')\ndelete_file('/a/b')\n");
         let root = kernel.root();
         let mut meter = root_meter(&mut kernel);
-        while meter.workspace(vm.workspace()).unwrap().files.is_empty() {
+        while meter
+            .workspace(vm.workspace().unwrap())
+            .unwrap()
+            .files
+            .is_empty()
+        {
             vm.step(&program, &mut meter).unwrap();
         }
         let before = meter.live_heap_bytes(root).unwrap();
-        let file_bytes = meter.workspace(vm.workspace()).unwrap().files[0].heap_bytes();
-        while !meter.workspace(vm.workspace()).unwrap().files.is_empty() {
+        let file_bytes = meter.workspace(vm.workspace().unwrap()).unwrap().files[0].heap_bytes();
+        while !meter
+            .workspace(vm.workspace().unwrap())
+            .unwrap()
+            .files
+            .is_empty()
+        {
             vm.step(&program, &mut meter).unwrap();
         }
         let after = meter.live_heap_bytes(root).unwrap();
         assert_eq!(before - after, file_bytes);
-        let workspace = meter.workspace(vm.workspace()).unwrap();
+        let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
         assert_eq!(workspace.storage_octets, 0);
         assert!(workspace.files.capacity() > 0);
         vm.dispose(&mut meter).unwrap();
@@ -423,7 +416,12 @@ mod tests {
             let (mut kernel, program, mut vm) = session(source);
             let root = kernel.root();
             let mut meter = root_meter(&mut kernel);
-            while meter.workspace(vm.workspace()).unwrap().files.is_empty() {
+            while meter
+                .workspace(vm.workspace().unwrap())
+                .unwrap()
+                .files
+                .is_empty()
+            {
                 vm.step(&program, &mut meter).unwrap();
             }
             let before = meter.account_work(root).unwrap();
@@ -436,7 +434,7 @@ mod tests {
             );
             let error = vm.run(&program, &mut meter).unwrap_err();
             assert_eq!(error.kind, ErrorKind::ResourceExhausted);
-            let workspace = meter.workspace(vm.workspace()).unwrap();
+            let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
             assert_eq!(workspace.files.len(), 1);
             assert_eq!(workspace.files[0].text.bytes, b"old");
             vm.dispose(&mut meter).unwrap();
@@ -451,7 +449,12 @@ mod tests {
             session("write_file('/a', 'old')\nwrite_file('/a', 'a much longer replacement')\n");
         let root = kernel.root();
         let mut meter = root_meter(&mut kernel);
-        while meter.workspace(vm.workspace()).unwrap().files.is_empty() {
+        while meter
+            .workspace(vm.workspace().unwrap())
+            .unwrap()
+            .files
+            .is_empty()
+        {
             vm.step(&program, &mut meter).unwrap();
         }
         let live = meter.live_heap_bytes(root).unwrap();
@@ -464,7 +467,7 @@ mod tests {
         );
         let error = vm.run(&program, &mut meter).unwrap_err();
         assert_eq!(error.kind, ErrorKind::ResourceExhausted);
-        let workspace = meter.workspace(vm.workspace()).unwrap();
+        let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
         assert_eq!(workspace.files.len(), 1);
         assert_eq!(workspace.files[0].text.bytes, b"old");
         vm.dispose(&mut meter).unwrap();
@@ -479,7 +482,7 @@ mod tests {
         let mut meter = root_meter(&mut kernel);
         loop {
             vm.step(&program, &mut meter).unwrap();
-            let workspace = meter.workspace(vm.workspace()).unwrap();
+            let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
             if workspace.files.is_empty() && workspace.files.capacity() != 0 {
                 break;
             }
@@ -494,7 +497,7 @@ mod tests {
         );
         let error = vm.run(&program, &mut meter).unwrap_err();
         assert_eq!(error.kind, ErrorKind::ResourceExhausted);
-        let workspace = meter.workspace(vm.workspace()).unwrap();
+        let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
         assert!(workspace.files.is_empty());
         assert!(workspace.files.capacity() > 0);
         assert_eq!(workspace.storage_octets, 0);
@@ -543,7 +546,7 @@ mod tests {
         let root = kernel.root();
         let mut meter = root_meter(&mut kernel);
         meter
-            .seed_workspace_file(vm.workspace(), "/a", "old")
+            .seed_workspace_file(vm.workspace().unwrap(), "/a", "old")
             .unwrap();
         meter.ledger.set_limits_for_test(
             root,
@@ -555,7 +558,7 @@ mod tests {
         );
         let error = vm.run(&program, &mut meter).unwrap_err();
         assert_eq!(error.kind, ErrorKind::FileLimitError);
-        let workspace = meter.workspace(vm.workspace()).unwrap();
+        let workspace = meter.workspace(vm.workspace().unwrap()).unwrap();
         assert!(workspace.files[0].text.bytes.is_empty());
         vm.dispose(&mut meter).unwrap();
         program.dispose(&mut meter).unwrap();
@@ -565,7 +568,7 @@ mod tests {
         let root = kernel.root();
         let mut meter = root_meter(&mut kernel);
         meter
-            .seed_workspace_file(vm.workspace(), "/a", "old")
+            .seed_workspace_file(vm.workspace().unwrap(), "/a", "old")
             .unwrap();
         meter.ledger.set_limits_for_test(
             root,
@@ -576,7 +579,13 @@ mod tests {
             },
         );
         vm.run(&program, &mut meter).unwrap();
-        assert!(meter.workspace(vm.workspace()).unwrap().files.is_empty());
+        assert!(
+            meter
+                .workspace(vm.workspace().unwrap())
+                .unwrap()
+                .files
+                .is_empty()
+        );
         vm.dispose(&mut meter).unwrap();
         program.dispose(&mut meter).unwrap();
         assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);

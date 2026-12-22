@@ -271,7 +271,13 @@ impl DeepCompareJob {
                         self.current = DeepTask::CycleCheck { left, right, scan };
                         return Err(error);
                     }
-                    if pair == (left.as_handle().unwrap(), right.as_handle().unwrap()) {
+                    let left_handle = left
+                        .as_handle()
+                        .ok_or_else(|| Error::internal("left deep cycle handle is missing"))?;
+                    let right_handle = right
+                        .as_handle()
+                        .ok_or_else(|| Error::internal("right deep cycle handle is missing"))?;
+                    if pair == (left_handle, right_handle) {
                         return Ok(self.complete_true(meter));
                     }
                     self.current = DeepTask::CycleCheck {
@@ -356,8 +362,14 @@ impl DeepCompareJob {
                 }
             },
             DeepTask::Sequence { left, right, index } => {
-                let left_handle = left.as_sequence().unwrap().0;
-                let right_handle = right.as_sequence().unwrap().0;
+                let left_handle = left
+                    .as_sequence()
+                    .map(|(handle, _)| handle)
+                    .ok_or_else(|| Error::internal("left deep sequence is missing"))?;
+                let right_handle = right
+                    .as_sequence()
+                    .map(|(handle, _)| handle)
+                    .ok_or_else(|| Error::internal("right deep sequence is missing"))?;
                 if index == meter.sequence(left_handle)?.elements.len() {
                     return Ok(self.complete_true(meter));
                 }
@@ -377,8 +389,12 @@ impl DeepCompareJob {
                 self.current = DeepTask::Node(left_child, right_child);
             }
             DeepTask::Dict { left, right, index } => {
-                let left_handle = left.as_dict().unwrap();
-                let right_handle = right.as_dict().unwrap();
+                let left_handle = left
+                    .as_dict()
+                    .ok_or_else(|| Error::internal("left deep dict is missing"))?;
+                let right_handle = right
+                    .as_dict()
+                    .ok_or_else(|| Error::internal("right deep dict is missing"))?;
                 if index == meter.dict(left_handle)?.len() {
                     return Ok(self.complete_true(meter));
                 }
@@ -439,7 +455,13 @@ impl DeepCompareJob {
                 index,
                 right_value,
             } => {
-                let left_value = meter.dict(left.as_dict().unwrap())?.entries[index].value;
+                let left_value = meter
+                    .dict(
+                        left.as_dict()
+                            .ok_or_else(|| Error::internal("left deep dict is missing"))?,
+                    )?
+                    .entries[index]
+                    .value;
                 if let Err(error) = self.push(
                     DeepTask::Dict {
                         left,
@@ -554,8 +576,19 @@ impl DeepCompareJob {
                 index,
                 candidate,
             } => {
-                let left_schema = meter.record(left.as_record().unwrap())?.schema;
-                let right_schema = meter.record(right.as_record().unwrap())?.schema;
+                let left_schema = meter
+                    .record(
+                        left.as_record()
+                            .ok_or_else(|| Error::internal("left deep record is missing"))?,
+                    )?
+                    .schema;
+                let right_schema = meter
+                    .record(
+                        right
+                            .as_record()
+                            .ok_or_else(|| Error::internal("right deep record is missing"))?,
+                    )?
+                    .schema;
                 if index == meter.schema(left_schema)?.fields.len() {
                     return Ok(self.complete_true(meter));
                 }
@@ -602,8 +635,19 @@ impl DeepCompareJob {
                     };
                 }
                 Progress::Done(true) => {
-                    let left_value = meter.record(left.as_record().unwrap())?.fields[index];
-                    let right_value = meter.record(right.as_record().unwrap())?.fields[candidate];
+                    let left_value = meter
+                        .record(
+                            left.as_record()
+                                .ok_or_else(|| Error::internal("left deep record is missing"))?,
+                        )?
+                        .fields[index];
+                    let right_value = meter
+                        .record(
+                            right
+                                .as_record()
+                                .ok_or_else(|| Error::internal("right deep record is missing"))?,
+                        )?
+                        .fields[candidate];
                     self.push(
                         DeepTask::Record {
                             left,

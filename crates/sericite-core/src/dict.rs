@@ -390,7 +390,11 @@ impl DictAccessJob {
                     let dict = meter.dict(self.target)?;
                     (
                         dict.entries[next].hash,
-                        dict.migration.as_ref().unwrap().table.len(),
+                        dict.migration
+                            .as_ref()
+                            .ok_or_else(|| Error::internal("dict migration is missing"))?
+                            .table
+                            .len(),
                     )
                 };
                 if let Err(error) = meter.work(1) {
@@ -407,7 +411,10 @@ impl DictAccessJob {
                     return Err(error);
                 }
                 let dict = meter.dict_mut(self.target)?;
-                let migration = dict.migration.as_mut().unwrap();
+                let migration = dict
+                    .migration
+                    .as_mut()
+                    .ok_or_else(|| Error::internal("dict migration is missing"))?;
                 if migration.table[slot].is_some() {
                     self.phase = AccessPhase::MigrateProbe {
                         slot: (slot + 1) & (migration.table.len() - 1),
@@ -519,7 +526,9 @@ impl DictAccessJob {
                 self.phase = AccessPhase::Done;
                 return Ok(Progress::Done(Value::None));
             }
-            AccessPhase::Hash(_) | AccessPhase::Done => unreachable!(),
+            AccessPhase::Hash(_) | AccessPhase::Done => {
+                return Err(Error::internal("dict access phase is inconsistent"));
+            }
         }
         Ok(Progress::Continue)
     }
@@ -642,7 +651,12 @@ impl DictBuildJob {
             )?);
             return Ok(Progress::Continue);
         }
-        if let Progress::Done(_) = self.active.as_mut().unwrap().step(meter)? {
+        if let Progress::Done(_) = self
+            .active
+            .as_mut()
+            .ok_or_else(|| Error::internal("dict build access job is missing"))?
+            .step(meter)?
+        {
             self.active = None;
             self.position += 1;
         }
@@ -892,18 +906,15 @@ impl DictViewJob {
         }
         let entry = meter.dict(self.source)?.entries[self.position];
         meter.work(1)?;
+        let output = self
+            .output
+            .ok_or_else(|| Error::internal("dict view output is missing"))?;
         match self.kind {
             DictViewKind::Keys => {
-                meter
-                    .sequence_mut(self.output.unwrap())?
-                    .elements
-                    .push(entry.key);
+                meter.sequence_mut(output)?.elements.push(entry.key);
             }
             DictViewKind::Values => {
-                meter
-                    .sequence_mut(self.output.unwrap())?
-                    .elements
-                    .push(entry.value);
+                meter.sequence_mut(output)?.elements.push(entry.value);
             }
             DictViewKind::Items => {
                 let tuple = meter.allocate_sequence(SequenceKind::Tuple, 2)?;
@@ -914,7 +925,7 @@ impl DictViewJob {
                 append_sequence_element(meter, tuple, entry.key)?;
                 append_sequence_element(meter, tuple, entry.value)?;
                 meter
-                    .sequence_mut(self.output.unwrap())?
+                    .sequence_mut(output)?
                     .elements
                     .push(Value::Tuple(tuple));
             }
