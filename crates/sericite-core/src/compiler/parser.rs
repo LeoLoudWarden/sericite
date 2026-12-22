@@ -118,6 +118,21 @@ impl Parser<'_, '_, '_, '_> {
         token.kind == TokenKind::Name && self.text(token) == keyword
     }
 
+    fn at_input_end(&self) -> bool {
+        if !self.embedded.is_empty() {
+            return false;
+        }
+        let mut offset = 0;
+        while self
+            .peek(offset)
+            .is_some_and(|token| token.kind == TokenKind::Dedent)
+        {
+            offset += 1;
+        }
+        self.peek(offset)
+            .is_some_and(|token| token.kind == TokenKind::End)
+    }
+
     fn token_origin(&self, token: Token) -> OriginMap {
         if let Some(context) = self.embedded.last() {
             context.origin.slice(token.start)
