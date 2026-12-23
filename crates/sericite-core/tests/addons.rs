@@ -39,6 +39,16 @@ fn addon_retains_shared_definition_environment() {
 }
 
 #[test]
+fn result_else_observes_vacuum_and_none_across_authorized_vm_calls() {
+    let child = "from __addon__ import vacuum, none\ndef local():\n    return\nprint(vacuum() else 42)\nprint(none() else local())\nprint(local() else 9)\nvalue = 'keep'\nvalue = vacuum() else:\n    print('suite')\nprint(value)\n";
+    let source = format!(
+        "def vacuum():\n    return\ndef none():\n    return None\nvm = VM({child:?}, addons={{'vacuum': vacuum, 'none': none}})\nprint(vm.run(), end='')\n"
+    );
+    let view = execute(&source).unwrap();
+    assert_eq!(view.stdout, b"42\nNone\n9\nsuite\nkeep\n");
+}
+
+#[test]
 fn closures_and_regranting_keep_original_home() {
     let direct = execute("base = 10\ndef make(x):\n    def add(y):\n        return base + x + y\n    return add\nf = make(5)\nprint(f(2))\n").unwrap();
     assert_eq!(direct.stdout, b"17\n");

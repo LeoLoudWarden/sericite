@@ -417,3 +417,146 @@ fn conditional_expressions_run_inside_nested_vms() {
     .unwrap();
     assert_eq!(stdout, "7\n9\n");
 }
+
+#[test]
+fn result_else_suites_commit_only_normal_values_and_keep_vacuum_targets_untouched() {
+    let stdout = execute(
+        "def vacuum():\n    print('vacuum')\n    return\ndef none():\n    print('none')\n    return None\nvalue = 'keep'\nvalue = none() else:\n    print('wrong')\n    value = 'changed'\nprint(value)\nvalue = 'keep'\nvalue = vacuum() else:\n    print('selected')\nprint(value)\nmissing = vacuum() else:\n    print('missing')\ntry:\n    print(missing)\nexcept name_error:\n    print('unbound')\nvalue = 'keep'\nvalue = vacuum() else none() else vacuum() else:\n    print('wrong')\nprint(value)\nvalue = 'keep'\nvalue = vacuum() else vacuum() else:\n    print('all vacuum')\nprint(value)\nvalue = len([]) else:\n    print('wrong')\nprint(value)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "none\nNone\nvacuum\nselected\nkeep\nvacuum\nmissing\nunbound\nvacuum\nnone\nNone\nvacuum\nvacuum\nall vacuum\nkeep\n0\n"
+    );
+}
+
+#[test]
+fn result_else_suites_preserve_unpacking_and_place_evaluation_order() {
+    let stdout = execute(
+        "def vacuum():\n    print('vacuum')\n    return\ndef pair():\n    print('pair')\n    return (1, 2)\n(first, second) = (8, 9)\n(first, second) = vacuum() else:\n    print('tuple vacuum')\nprint((first, second))\n(first, second) = pair() else:\n    print('wrong')\nprint((first, second))\nvalues = [10]\ndef container():\n    print('container')\n    return values\ndef index():\n    print('index')\n    return 0\ndef number():\n    print('number')\n    return 20\ncontainer()[index()] = vacuum() else:\n    print('index vacuum')\nprint(values)\ncontainer()[index()] = number() else:\n    print('wrong')\nprint(values)\nschema Box:\n    value: int\nbox = Box(5)\ndef record():\n    print('record')\n    return box\nrecord().value = vacuum() else:\n    print('attribute vacuum')\nprint(box.value)\nrecord().value = number() else:\n    print('wrong')\nprint(box.value)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "vacuum\ntuple vacuum\n(8, 9)\npair\n(1, 2)\ncontainer\nindex\nvacuum\nindex vacuum\n[10]\ncontainer\nindex\nnumber\n[20]\nrecord\nvacuum\nattribute vacuum\n5\nrecord\nnumber\n20\n"
+    );
+}
+
+#[test]
+fn result_else_errors_skip_the_suite_and_preserve_the_target() {
+    let stdout = execute(
+        "def boom():\n    raise 'selected'\nvalue = 'keep'\ntry:\n    value = boom() else:\n        print('wrong')\nexcept raise_error as error:\n    print(error.message)\nprint(value)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "selected\nkeep\n");
+}
+
+#[test]
+fn result_else_and_conditional_expressions_have_consistent_precedence() {
+    let stdout = execute(
+        "def vacuum():\n    print('vacuum')\n    return\ndef value():\n    print('value')\n    return 7\nprint(vacuum() else 1 if True else 2)\nprint(vacuum() else 1 if False else 2)\nprint(3 if True else vacuum() else 4)\nprint(3 if False else vacuum() else 4)\nprint(vacuum() else value() if False else 9)\nprint(value() if True else vacuum() else 9)\nprint(vacuum() else (value() if True else 9))\nprint(vacuum() else 1 + 2)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "vacuum\n1\nvacuum\n2\n3\nvacuum\n4\nvacuum\n9\nvalue\n7\nvacuum\nvalue\n7\nvacuum\n3\n"
+    );
+}
+
+#[test]
+fn invalid_result_else_forms_are_rejected_without_leaks() {
+    for source in [
+        "value = 1 else 2\n",
+        "value = 1 else:\n    pass\n",
+        "value = 1 + 2 else 3\n",
+        "value = 0 or int() else 3\n",
+        "value = int() else\n",
+        "value = int() else 1 else:\n    pass\n",
+        "value = (int() else 1) else:\n    pass\n",
+        "first = second = int() else:\n    pass\n",
+        "value: int = int() else:\n    pass\n",
+        "int() else:\n    pass\n",
+        "value = int() else: pass\n",
+        "value = int() else:\n",
+        "value = int() else int():\n    pass\n",
+    ] {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let error = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::SyntaxError, "source {source:?}");
+        assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+    }
+}
+
+#[test]
+fn result_else_suite_scope_nested_functions_and_ast_height_are_structural() {
+    let stdout = execute(
+        "count = 0\ndef vacuum():\n    return\ndef run():\n    result = vacuum() else:\n        global count\n        def nested():\n            return 12\n        count = 1\n    return nested()\nprint(run())\nprint(count)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "12\n1\n");
+
+    let source = "value = f() else g() else h() else 42\n";
+    let mut accepted = Kernel::default();
+    let root = accepted.root();
+    let program = accepted
+        .compile_root(
+            root,
+            source,
+            CompileLimits {
+                max_syntax_nesting: 5,
+                ..CompileLimits::default()
+            },
+        )
+        .unwrap();
+    let mut meter = accepted.meter(accepted.route(&[root]).unwrap());
+    program.dispose(&mut meter).unwrap();
+    let mut denied = Kernel::default();
+    let error = denied
+        .compile_root(
+            root,
+            source,
+            CompileLimits {
+                max_syntax_nesting: 4,
+                ..CompileLimits::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::CompileResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::SyntaxNesting));
+    assert_eq!(denied.account(root).unwrap().live_heap_bytes(), 0);
+}
+
+#[test]
+fn result_else_pending_values_and_place_addresses_survive_collection() {
+    let source = "def vacuum():\n    return\ndef make():\n    return {'new': [10 ** 40]}\nbox = {'key': ['old']}\ndef container():\n    return box\ndef key():\n    print('key')\n    return 'key'\ncontainer()[key()] = vacuum() else make() else:\n    print('wrong')\nprint(box)\nselected = vacuum() else make()\nprint(selected)\nselected = make() else vacuum()\nprint(selected)\ncontainer()[key()] = vacuum() else:\n    print('vacuum')\nprint(box)\n";
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_work: None,
+        ..ResourceLimits::default()
+    });
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    loop {
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        drop(meter);
+        kernel.run_collection(&roots(&program, &vm)).unwrap();
+        assert_eq!(kernel.engine_scratch_used(), 0);
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        String::from_utf8(vm.stdout().bytes()).unwrap(),
+        "key\n{'key': {'new': [10000000000000000000000000000000000000000]}}\n{'new': [10000000000000000000000000000000000000000]}\n{'new': [10000000000000000000000000000000000000000]}\nkey\nvacuum\n{'key': {'new': [10000000000000000000000000000000000000000]}}\n"
+    );
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}

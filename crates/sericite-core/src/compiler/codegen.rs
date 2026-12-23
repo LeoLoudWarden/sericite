@@ -1,5 +1,10 @@
 use super::*;
 
+pub(super) struct GeneratedExpression {
+    pub(super) register: u32,
+    pub(super) terminal_call: Option<usize>,
+}
+
 #[derive(Clone, Copy)]
 enum ListItem {
     Expression(ExpressionId),
@@ -60,6 +65,17 @@ struct ComprehensionFrame {
 
 enum Task {
     Visit(ExpressionId),
+    VisitTerminal(ExpressionId),
+    TerminalCall,
+    ResultElseLeft {
+        fallback: ExpressionId,
+        dst: u32,
+        terminal: bool,
+    },
+    ResultElseFallback {
+        dst: u32,
+        call: usize,
+    },
     List(ListFrame),
     ListValue(ListFrame),
     CallTarget(CallFrame),
@@ -614,13 +630,47 @@ impl CodeGenerator<'_, '_, '_> {
         self.value(values, frame.result)
     }
 
-    pub(super) fn codegen_expression(&mut self, expression: ExpressionId) -> Result<u32, Error> {
+    fn codegen_expression_mode(
+        &mut self,
+        expression: ExpressionId,
+        terminal: bool,
+    ) -> Result<GeneratedExpression, Error> {
         let mut tasks = Vec::new();
         let mut values = Vec::new();
         let mut fstrings = Vec::new();
-        self.task(&mut tasks, Task::Visit(expression))?;
+        let mut terminal_call = None;
+        if terminal {
+            self.task(&mut tasks, Task::VisitTerminal(expression))?;
+        } else {
+            self.task(&mut tasks, Task::Visit(expression))?;
+        }
         while let Some(task) = tasks.pop() {
             match task {
+                Task::VisitTerminal(id) => match self.syntax.expression(id) {
+                    Expression::ResultElse { value, fallback } => {
+                        let dst = self.temporary()?;
+                        self.task(
+                            &mut tasks,
+                            Task::ResultElseLeft {
+                                fallback: *fallback,
+                                dst,
+                                terminal: true,
+                            },
+                        )?;
+                        self.task(&mut tasks, Task::Visit(*value))?;
+                    }
+                    Expression::Call { .. }
+                    | Expression::NativeCall { .. }
+                    | Expression::Print { .. } => {
+                        self.task(&mut tasks, Task::TerminalCall)?;
+                        self.task(&mut tasks, Task::Visit(id))?;
+                    }
+                    _ => {
+                        return Err(Error::internal(
+                            "terminal result-else expression is not a call chain",
+                        ));
+                    }
+                },
                 Task::Visit(id) => match self.syntax.expression(id) {
                     Expression::None => {
                         let value = self.scalar(Value::None)?;
@@ -771,6 +821,18 @@ impl CodeGenerator<'_, '_, '_> {
                         )?;
                         self.task(&mut tasks, Task::Visit(*condition))?;
                     }
+                    Expression::ResultElse { value, fallback } => {
+                        let dst = self.temporary()?;
+                        self.task(
+                            &mut tasks,
+                            Task::ResultElseLeft {
+                                fallback: *fallback,
+                                dst,
+                                terminal: false,
+                            },
+                        )?;
+                        self.task(&mut tasks, Task::Visit(*value))?;
+                    }
                     Expression::Call { target, .. } => {
                         let label = self.expression_label(*target)?;
                         self.task(
@@ -851,6 +913,58 @@ impl CodeGenerator<'_, '_, '_> {
                         self.task(&mut tasks, Task::Visit(first.iterable))?;
                     }
                 },
+                Task::TerminalCall => {
+                    let call = self
+                        .code
+                        .instructions
+                        .len()
+                        .checked_sub(1)
+                        .ok_or_else(|| Error::internal("terminal result call is missing"))?;
+                    if terminal_call.replace(call).is_some() {
+                        return Err(Error::internal(
+                            "multiple terminal result calls were emitted",
+                        ));
+                    }
+                    self.update_call_continuation(call, |continuation| {
+                        continuation.on_vacuum = VacuumAction::Branch { next: 0 };
+                    })?;
+                }
+                Task::ResultElseLeft {
+                    fallback,
+                    dst,
+                    terminal,
+                } => {
+                    Self::pop_value(&mut values)?;
+                    let call = self
+                        .code
+                        .instructions
+                        .len()
+                        .checked_sub(1)
+                        .ok_or_else(|| Error::internal("result-else call is missing"))?;
+                    let fallback_target = self.current_target()?;
+                    self.update_call_continuation(call, |continuation| {
+                        continuation.on_value.destination = dst;
+                        continuation.on_value.next = 0;
+                        continuation.on_vacuum = VacuumAction::Branch {
+                            next: fallback_target,
+                        };
+                    })?;
+                    self.task(&mut tasks, Task::ResultElseFallback { dst, call })?;
+                    if terminal {
+                        self.task(&mut tasks, Task::VisitTerminal(fallback))?;
+                    } else {
+                        self.task(&mut tasks, Task::Visit(fallback))?;
+                    }
+                }
+                Task::ResultElseFallback { dst, call } => {
+                    let fallback = Self::pop_value(&mut values)?;
+                    self.emit(Instruction::Move { dst, src: fallback })?;
+                    let exit = self.current_target()?;
+                    self.update_call_continuation(call, |continuation| {
+                        continuation.on_value.next = exit;
+                    })?;
+                    self.value(&mut values, dst)?;
+                }
                 Task::List(mut frame) => {
                     if frame.index == frame.items.len() {
                         let value = self.finish_list(frame)?;
@@ -1307,7 +1421,25 @@ impl CodeGenerator<'_, '_, '_> {
                 "expression codegen frames are inconsistent",
             ));
         }
-        Self::pop_value(&mut values)
+        let register = Self::pop_value(&mut values)?;
+        if terminal && terminal_call.is_none() {
+            return Err(Error::internal("terminal result call was not emitted"));
+        }
+        Ok(GeneratedExpression {
+            register,
+            terminal_call,
+        })
+    }
+
+    pub(super) fn codegen_expression(&mut self, expression: ExpressionId) -> Result<u32, Error> {
+        Ok(self.codegen_expression_mode(expression, false)?.register)
+    }
+
+    pub(super) fn codegen_result_else(
+        &mut self,
+        expression: ExpressionId,
+    ) -> Result<GeneratedExpression, Error> {
+        self.codegen_expression_mode(expression, true)
     }
 }
 

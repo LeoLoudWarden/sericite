@@ -267,3 +267,41 @@ fn lossless_analysis_treats_cr_lf_and_crlf_as_single_newlines() {
         assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
     }
 }
+
+#[test]
+fn result_else_suites_use_structured_block_input_analysis() {
+    for source in ["value = f() else:", "value = f() else g() else:"] {
+        assert_continuation(source, InputContinuation::BlockHeader);
+    }
+    for source in [
+        "value = f() else:\n    pass",
+        "value = f() else g() else:\n    pass",
+        "def f():\n    value = g() else:\n        pass",
+    ] {
+        assert_continuation(source, InputContinuation::OpenBlock);
+    }
+    for newline in ["\n", "\r", "\r\n"] {
+        let source = format!("value = f() else:{newline}    pass{newline}");
+        assert_compiles(&source);
+        assert_eq!(analyze(&source).status, InputStatus::Complete);
+        let whitespace = format!("value = f() else:{newline}    pass{newline}   ");
+        assert_eq!(analyze(&whitespace).status, InputStatus::Complete);
+    }
+}
+
+#[test]
+fn result_else_default_expressions_and_invalid_suites_have_stable_input_status() {
+    let result = analyze("f() else 42");
+    assert_eq!(result.status, InputStatus::Complete);
+    assert!(result.expression);
+    let result = analyze("value = f() else 42");
+    assert_eq!(result.status, InputStatus::Complete);
+    assert!(!result.expression);
+    for source in [
+        "value = f() else:\n",
+        "value = f() else 1 else:\n    pass\n",
+        "first = second = f() else:\n    pass\n",
+    ] {
+        assert_invalid(source);
+    }
+}

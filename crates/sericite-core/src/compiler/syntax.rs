@@ -150,6 +150,10 @@ pub(crate) enum Expression {
         target: ExpressionId,
         arguments: Vec<Argument>,
     },
+    ResultElse {
+        value: ExpressionId,
+        fallback: ExpressionId,
+    },
     Not(ExpressionId),
     And(ExpressionId, ExpressionId),
     Or(ExpressionId, ExpressionId),
@@ -203,6 +207,7 @@ pub(crate) enum StatementKind {
     Assignment {
         target: AssignmentTarget,
         value: ExpressionId,
+        else_body: Option<Vec<StatementId>>,
     },
     ChainAssignment {
         targets: Vec<TargetId>,
@@ -295,6 +300,7 @@ pub(crate) struct ParsedModule {
     pub(crate) syntax: Syntax,
     pub(crate) statements: Vec<StatementId>,
     pub(crate) nodes: usize,
+    pub(crate) compound: bool,
 }
 
 fn nesting_error() -> Error {
@@ -442,6 +448,10 @@ impl Syntax {
                     include!(argument.value);
                 }
             }
+            Expression::ResultElse { value, fallback } => {
+                include!(*value);
+                include!(*fallback);
+            }
             Expression::And(left, right)
             | Expression::Or(left, right)
             | Expression::Add(left, right)
@@ -563,9 +573,16 @@ impl Syntax {
             | StatementKind::Continue
             | StatementKind::Return(None)
             | StatementKind::Raise(None) => height = 1,
-            StatementKind::Assignment { target, value } => {
+            StatementKind::Assignment {
+                target,
+                value,
+                else_body,
+            } => {
                 include_expression(&mut height, *value);
                 height = height.max(self.assignment_target_height(target));
+                if let Some(body) = else_body {
+                    height = height.max(self.body_height(body).saturating_add(1));
+                }
             }
             StatementKind::ChainAssignment { targets, value } => {
                 include_expression(&mut height, *value);

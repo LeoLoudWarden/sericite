@@ -93,6 +93,10 @@ enum ExpressionTask {
         value: ExpressionId,
         condition: ExpressionId,
     },
+    ResultElse {
+        min_bp: u8,
+        value: ExpressionId,
+    },
     GroupAfter(u8),
     TupleRest {
         min_bp: u8,
@@ -190,6 +194,31 @@ impl Parser<'_, '_, '_, '_> {
     ) -> Result<(), Error> {
         self.value(values, expression)?;
         self.task(tasks, ExpressionTask::Loop(min_bp, false))
+    }
+
+    pub(super) fn is_result_else_call(expression: &Expression) -> bool {
+        matches!(
+            expression,
+            Expression::Call { .. } | Expression::NativeCall { .. } | Expression::Print { .. }
+        )
+    }
+
+    fn lower_result_else_call(&mut self, value: ExpressionId) -> Result<ExpressionId, Error> {
+        let argument = match self.syntax.expression(value) {
+            expression if Self::is_result_else_call(expression) => return Ok(value),
+            Expression::Len(argument) => *argument,
+            _ => return Err(Error::syntax("result-else requires a call on its left")),
+        };
+        let mut arguments = Vec::new();
+        self.session.push_temporary(
+            &mut arguments,
+            Argument {
+                value: argument,
+                kind: ArgumentKind::Positional,
+            },
+        )?;
+        let name = Self::temporary_string(self.session, "len")?;
+        self.expression_node(Expression::NativeCall { name, arguments }, 0)
     }
 
     fn simple_atom(&mut self) -> Result<Option<Expression>, Error> {
@@ -738,6 +767,27 @@ impl Parser<'_, '_, '_, '_> {
                         }
                         continue;
                     }
+                    if self.keyword("else") && min_bp <= 1 {
+                        if self.peek(1).map(|token| token.kind) == Some(TokenKind::Colon) {
+                            let value = *values.last().ok_or_else(|| {
+                                Error::internal("expression value stack is empty")
+                            })?;
+                            if matches!(self.syntax.expression(value), Expression::Len(_)) {
+                                Self::pop_value(&mut values)?;
+                                let value = self.lower_result_else_call(value)?;
+                                self.value(&mut values, value)?;
+                            }
+                            value_compared = compared;
+                            continue;
+                        }
+                        let value = Self::pop_value(&mut values)?;
+                        let value = self.lower_result_else_call(value)?;
+                        self.advance();
+                        self.allocate_node(0)?;
+                        self.task(&mut tasks, ExpressionTask::ResultElse { min_bp, value })?;
+                        self.task(&mut tasks, ExpressionTask::Parse(1))?;
+                        continue;
+                    }
                     if self.keyword("if") && min_bp <= 1 {
                         let value = Self::pop_value(&mut values)?;
                         self.advance();
@@ -899,6 +949,14 @@ impl Parser<'_, '_, '_, '_> {
                         condition,
                         fallback,
                     })?;
+                    self.value(&mut values, id)?;
+                    self.task(&mut tasks, ExpressionTask::Loop(min_bp, compared))?;
+                }
+                ExpressionTask::ResultElse { min_bp, value } => {
+                    let fallback = Self::pop_value(&mut values)?;
+                    let compared = value_compared;
+                    let id =
+                        self.expression_without_node(Expression::ResultElse { value, fallback })?;
                     self.value(&mut values, id)?;
                     self.task(&mut tasks, ExpressionTask::Loop(min_bp, compared))?;
                 }

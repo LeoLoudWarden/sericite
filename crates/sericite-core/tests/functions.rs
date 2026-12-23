@@ -624,3 +624,47 @@ fn emitted_instruction_limit_covers_all_function_code_units() {
     assert_eq!(error.resource, Some(ResourceKind::EmittedInstructions));
     assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
 }
+
+#[test]
+fn result_else_distinguishes_vacuum_from_none_and_stops_at_the_first_value() {
+    let stdout = execute(
+        "def vacuum():\n    print('vacuum')\n    return\ndef none():\n    print('none')\n    return None\ndef value():\n    print('value')\n    return 8\nprint(vacuum() else 42)\nprint(none() else value())\nprint(vacuum() else none() else value() else 42)\nprint(vacuum() else vacuum() else value() else 42)\nprint(value() else vacuum())\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "vacuum\n42\nnone\nNone\nvacuum\nnone\nNone\nvacuum\nvacuum\nvalue\n8\nvalue\n8\n"
+    );
+}
+
+#[test]
+fn result_else_fallbacks_are_lazy_and_the_terminal_call_materializes_none() {
+    let stdout = execute(
+        "def vacuum():\n    print('vacuum')\n    return\ndef wrong():\n    print('wrong')\n    return 99\nprint(vacuum() else vacuum())\nprint(int() else wrong())\nprint(str() else wrong())\nprint(print('print') else wrong())\nprint(len([]) else wrong())\nprint((len([1, 2])) else wrong())\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "vacuum\nvacuum\nNone\n0\n\nprint\nNone\n0\n2\n");
+}
+
+#[test]
+fn ordinary_return_materializes_vacuum_before_an_outer_result_else() {
+    let stdout = execute(
+        "def vacuum():\n    return\ndef forward():\n    return vacuum()\nprint(forward() else 42)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "None\n");
+}
+
+#[test]
+fn result_else_does_not_intercept_errors_or_return_contract_checks() {
+    let error = execute(
+        "def boom():\n    raise 'selected'\ndef wrong():\n    print('wrong')\n    return 42\nboom() else wrong()\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::RaiseError);
+    let error = execute(
+        "def contracted() -> int:\n    return\ndef wrong():\n    print('wrong')\n    return 42\ncontracted() else wrong()\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ContractError);
+}
