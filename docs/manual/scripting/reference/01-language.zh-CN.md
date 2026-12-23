@@ -209,6 +209,7 @@ result = yes_value if condition else no_value
 - 两种 `for` 的目标都可以是名字或固定长度名字解构。
 - 遍历列表使用活视图，循环中的修改会影响后续遍历；遍历字典使用开始时的键快照。
 - `pass` 是空语句。
+- 套件必须以换行和缩进开始；不支持 `if x: pass`、`while True: pass` 这样的单行套件。
 - 不支持 `with`、`match`、`async`、`await`、`yield`、`lambda`、`assert`、`del` 和生成器语法。
 
 ### `for ... by ...`：函数迭代

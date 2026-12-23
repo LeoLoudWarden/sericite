@@ -1,2 +1,3 @@
-child = VM("while True: pass", max_work=-1)
+child = VM("""while True:
+    pass""", max_work=-1)
 child.run()
