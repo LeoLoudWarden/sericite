@@ -37,6 +37,11 @@
       "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}
     },
     {
+      "name": "fstring_integer_minus_sign_only_marks_negative_values",
+      "source": "print(f\"{1:-d}|{0:-d}|{-1:-d}\")\nprint(f\"{5:-x}|{5:-b}|{5:-o}\")\n",
+      "expected": {"state": "done", "stdout": "1|0|-1\n5|101|5\n"}
+    },
+    {
       "name": "fstring_integer_z_is_invalid",
       "source": "result = f\"{1:z+04d}\"\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "conversion_error"}

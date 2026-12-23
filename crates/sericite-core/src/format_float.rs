@@ -110,7 +110,7 @@ impl FloatFormatJob {
             Value::BigInt(handle) => meter.bigint(handle)?.negative,
             _ => return Err(Error::internal("float format requires a numeric value")),
         };
-        let sign = if negative { Some(b'-') } else { spec.sign };
+        let sign = spec.rendered_sign(negative);
         let presentation = spec.presentation;
         let special = match value {
             Value::Float(bits) if is_nan(bits) || is_infinite(bits) => {
@@ -738,7 +738,7 @@ impl FloatFormatJob {
                             .rounded
                             .ok_or_else(|| Error::internal("rounded decimal value is missing"))?;
                         if meter.bigint(rounded)?.is_zero() {
-                            self.sign = None;
+                            self.sign = self.spec.rendered_sign(false);
                         }
                     }
                     if let Some(rounded) = self.rounded.take() {

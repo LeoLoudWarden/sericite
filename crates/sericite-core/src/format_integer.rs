@@ -179,11 +179,7 @@ impl IntegerFormatJob {
             Some(b'_') if matches!(presentation, b'b' | b'o' | b'x' | b'X') => 4,
             _ => 0,
         };
-        self.sign = if bigint.negative {
-            Some(b'-')
-        } else {
-            self.spec.sign
-        };
+        self.sign = self.spec.rendered_sign(bigint.negative);
         self.prefix = if self.spec.alternate {
             match presentation {
                 b'b' => b"0b",

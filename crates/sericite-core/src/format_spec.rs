@@ -17,6 +17,16 @@ pub struct FormatSpec {
     pub presentation: u8,
 }
 
+impl FormatSpec {
+    pub fn rendered_sign(&self, negative: bool) -> Option<u8> {
+        if negative {
+            Some(b'-')
+        } else {
+            self.sign.filter(|sign| *sign != b'-')
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Align,

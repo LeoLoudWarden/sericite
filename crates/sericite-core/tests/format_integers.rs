@@ -96,6 +96,16 @@ fn character_format_rejects_surrogates_and_out_of_range_values() {
 }
 
 #[test]
+fn minus_sign_option_keeps_nonnegative_integers_unsigned() {
+    let source = concat!(
+        "print(f\"{1:-d}|{0:-d}|{-1:-d}\")\n",
+        "print(f\"{5:-x}|{5:-b}|{5:-o}\")\n",
+        "print(f\"{1:+d}|{1: d}|{1:-d}\")\n",
+    );
+    assert_eq!(execute(source), "1|0|-1\n5|101|5\n+1| 1|1\n");
+}
+
+#[test]
 fn numeric_zeroes_join_grouping_and_width_remains_a_minimum() {
     let source = concat!(
         "print(f\"{1234:08,}|{1234:08_}\")\n",

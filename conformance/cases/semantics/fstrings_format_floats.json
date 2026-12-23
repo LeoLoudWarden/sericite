@@ -27,6 +27,11 @@
       "expected": {"state": "done", "stdout": "-0.00\n0.00\n+000001.00\n-0000000.0\n-0.00|0.00\n-0.00%|0.00%\n"}
     },
     {
+      "name": "fstring_float_minus_sign_and_z_preserve_explicit_signs",
+      "source": "print(f\"{1:-.1f}|{0:-.1f}|{-1:-.1f}\")\nprint(f\"{-0.005:+z.1f}|{-0.005: z.1f}|{-0.005:-z.1f}\")\nprint(f\"{-0.00001:+z.2%}|{-0.00001: z.2%}\")\n",
+      "expected": {"state": "done", "stdout": "1.0|0.0|-1.0\n+0.0| 0.0|0.0\n+0.00%| 0.00%\n"}
+    },
+    {
       "name": "fstring_general_alternate_preserves_decimal_and_zeroes",
       "source": "print(f\"{1.0:#.0g}|{1.0:#.3g}|{1.25:#.3g}\")\nprint(f\"{0.00123:.0g}|{1234.5:.0g}\")\nprint(f\"{1.25:#.0f}|{1.25:#.0e}\")\nprint(f\"{0.0:.3g}|{0.0:#.3g}\")\nprint(f\"{1.5:.0}|{1.5:.0g}|{0.00123:.0}|{0.00123:.0g}\")\nprint(f\"{1e100:#}|{1e-7:#}|{1.0:#}|{1.5:#}\")\nprint(f\"{float('inf'):#_}|{float('nan'):#_}\")\n",
       "expected": {"state": "done", "stdout": "1.|1.00|1.25\n0.001|1e+03\n1.|1.e+00\n0|0.00\n2|2|0.001|0.001\n1.e+100|1.e-07|1.0|1.5\ninf|nan\n"}
