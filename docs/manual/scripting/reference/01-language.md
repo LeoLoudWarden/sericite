@@ -209,6 +209,7 @@ result = yes_value if condition else no_value
 - Either `for` form accepts a name or fixed-length name destructuring as its target.
 - Iterating a list uses a live view; modifications inside the loop affect later iteration. Iterating a dict uses a snapshot of its keys from the start.
 - `pass` is the empty statement.
+- A suite must begin on a new indented line; one-line suites such as `if x: pass` or `while True: pass` are not supported.
 - `with`, `match`, `async`, `await`, `yield`, `lambda`, `assert`, `del`, and generator syntax are not supported.
 
 ### `for ... by ...`: function iteration

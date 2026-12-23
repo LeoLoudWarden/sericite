@@ -23,6 +23,7 @@
     {"name": "negative_conflicting_global_declaration_is_rejected", "source": "def value(x):\n    global x\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_newline_without_open_delimiter_is_rejected", "source": "value = 1 +\n    2\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_legacy_class_has_schema_migration_diagnostic", "source": "class Value:\n    field: int\n", "expected": {"error_kind": "syntax_error", "error_message_contains": ["use 'schema'"], "stdout": ""}},
-    {"name": "negative_schema_name_is_reserved", "source": "schema = 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}}
+    {"name": "negative_schema_name_is_reserved", "source": "schema = 1\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_single_line_suite_is_rejected", "source": "while True: pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}}
   ]
 }
