@@ -593,7 +593,7 @@ impl CodeGenerator<'_, '_, '_> {
             },
         })?;
         let item_target = self.current_target()?;
-        self.patch_iter_value(next, item_target)?;
+        self.patch_loop_value(next, item_target)?;
         if matches!(self.syntax.target(clause.target), Target::Tuple(_)) {
             self.bind_comprehension_target(clause.target, destination)?;
         }
@@ -616,7 +616,7 @@ impl CodeGenerator<'_, '_, '_> {
                 target: context.start,
             })?;
             let normal_exit = self.current_target()?;
-            self.patch_iter_no_value(context.next, normal_exit)?;
+            self.patch_loop_no_value(context.next, normal_exit)?;
             for jump in context.condition_jumps.iter().copied() {
                 self.patch_jump(jump, context.start)?;
             }

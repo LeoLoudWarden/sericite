@@ -49,6 +49,16 @@ fn result_else_observes_vacuum_and_none_across_authorized_vm_calls() {
 }
 
 #[test]
+fn for_by_uses_authorized_function_with_its_original_home() {
+    let child = "from __addon__ import producer\nfor item by producer:\n    print(item)\nelse:\n    print('done')\n";
+    let source = format!(
+        "base = 10\ndef make():\n    value = 0\n    def produce():\n        nonlocal value\n        if value == 2:\n            return\n        value += 1\n        if value == 2:\n            return None\n        return base + value\n    return produce\nproducer = make()\nvm = VM({child:?}, addons={{'producer': producer}})\nprint(vm.run(), end='')\n"
+    );
+    let view = execute(&source).unwrap();
+    assert_eq!(view.stdout, b"11\nNone\ndone\n");
+}
+
+#[test]
 fn closures_and_regranting_keep_original_home() {
     let direct = execute("base = 10\ndef make(x):\n    def add(y):\n        return base + x + y\n    return add\nf = make(5)\nprint(f(2))\n").unwrap();
     assert_eq!(direct.stdout, b"17\n");

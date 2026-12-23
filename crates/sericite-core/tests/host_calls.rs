@@ -190,3 +190,25 @@ fn host_addon_none_is_a_normal_result_else_value() {
     assert_eq!(session.view().unwrap().stdout, b"None\n");
     assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
+
+#[test]
+fn for_by_host_call_resumes_and_none_is_an_element() {
+    let mut session = HostSession::new(
+        "from __addon__ import produce\nfor item by produce:\n    print(item)\n    break\nelse:\n    print('wrong')\n",
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.install_host_addon("produce", 11).unwrap();
+    session.resume().unwrap();
+    let call = session.view().unwrap().host_call.unwrap();
+    assert_eq!(call.callback_id, 11);
+    assert!(session.waiting_host_call());
+    session
+        .complete_host_call(call.call_id, &response_none())
+        .unwrap();
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, b"None\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}

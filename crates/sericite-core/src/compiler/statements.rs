@@ -521,7 +521,7 @@ impl CodeGenerator<'_, '_, '_> {
                     target: state.start,
                 })?;
                 let normal_exit = self.current_target()?;
-                self.patch_iter_no_value(state.exit, normal_exit)?;
+                self.patch_loop_no_value(state.exit, normal_exit)?;
                 self.labels = Self::copy_labels(self.session, &state.head_labels)?;
                 let else_body = {
                     let StatementKind::For { else_body, .. } =
@@ -838,25 +838,44 @@ impl CodeGenerator<'_, '_, '_> {
         self.statement_context(statement);
         let StatementKind::For {
             target,
-            iterable,
+            source,
             body,
             ..
         } = &self.syntax.statement(statement).kind
         else {
             return Err(Error::internal("for statement is invalid"));
         };
+        let source = *source;
+        let diagnostic_label = match source {
+            ForSource::In(_) => None,
+            ForSource::By(expression) => self.expression_label(expression)?,
+        };
         let entry_labels = Self::copy_labels(self.session, &self.labels)?;
         self.clear_target_labels(*target)?;
         self.clear_assigned_labels(body)?;
         let head_labels = Self::copy_labels(self.session, &self.labels)?;
-        let source = self.expression(*iterable)?;
-        let iterator = self.code.iterator_count;
-        self.code.iterator_count = self
-            .code
-            .iterator_count
-            .checked_add(1)
-            .ok_or_else(|| Error::internal("iterator index overflow"))?;
-        self.emit(Instruction::IterReset { iterator })?;
+        let evaluated = self.expression(source.expression())?;
+        let (source, iterator) = match source {
+            ForSource::In(_) => {
+                let iterator = self.code.iterator_count;
+                self.code.iterator_count = self
+                    .code
+                    .iterator_count
+                    .checked_add(1)
+                    .ok_or_else(|| Error::internal("iterator index overflow"))?;
+                self.emit(Instruction::IterReset { iterator })?;
+                (evaluated, Some(iterator))
+            }
+            ForSource::By(_) => {
+                let producer = self.temporary()?;
+                self.emit(Instruction::Move {
+                    dst: producer,
+                    src: evaluated,
+                })?;
+                self.emit(Instruction::CheckProducer { source: producer })?;
+                (producer, None)
+            }
+        };
         let start = self.current_target()?;
         let destination = match self.syntax.target(*target) {
             Target::Name(name) if !self.in_function => match self.variable(name)? {
@@ -865,19 +884,33 @@ impl CodeGenerator<'_, '_, '_> {
             },
             Target::Name(_) | Target::Tuple(_) => self.temporary()?,
         };
-        let next = self.emit(Instruction::IterNext {
-            iterator,
-            source,
-            continuation: CallContinuation {
-                on_value: ValueRoute {
-                    destination,
-                    next: 0,
-                },
-                on_vacuum: VacuumAction::Branch { next: 0 },
+        let continuation = CallContinuation {
+            on_value: ValueRoute {
+                destination,
+                next: 0,
             },
-        })?;
+            on_vacuum: VacuumAction::Branch { next: 0 },
+        };
+        let next = match iterator {
+            Some(iterator) => self.emit(Instruction::IterNext {
+                iterator,
+                source,
+                continuation,
+            })?,
+            None => {
+                let arguments_start = u32::try_from(self.code.call_operands.len())
+                    .map_err(|_| Error::internal("producer argument index overflow"))?;
+                self.emit(Instruction::Call {
+                    continuation,
+                    target: source,
+                    arguments_start,
+                    arguments_len: 0,
+                    diagnostic_label,
+                })?
+            }
+        };
         let item_target = self.current_target()?;
-        self.patch_iter_value(next, item_target)?;
+        self.patch_loop_value(next, item_target)?;
         if self.in_function || matches!(self.syntax.target(*target), Target::Tuple(_)) {
             self.bind_target(*target, destination)?;
         }
@@ -895,7 +928,7 @@ impl CodeGenerator<'_, '_, '_> {
                 head_labels,
                 start,
                 exit: next,
-                iterator: Some(iterator),
+                iterator,
             }),
             self.session,
         )?;

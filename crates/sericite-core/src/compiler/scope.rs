@@ -557,7 +557,7 @@ impl CodeGenerator<'_, '_, '_> {
                         }
                         StatementKind::For {
                             target,
-                            iterable,
+                            source,
                             body,
                             else_body,
                         } => {
@@ -577,7 +577,7 @@ impl CodeGenerator<'_, '_, '_> {
                                 .push_temporary(&mut tasks, DeclarationTask::Target(*target))?;
                             self.session.push_temporary(
                                 &mut tasks,
-                                DeclarationTask::Expression(*iterable),
+                                DeclarationTask::Expression(source.expression()),
                             )?;
                         }
                         StatementKind::Try {

@@ -47,6 +47,7 @@ pub(super) fn for_each_read(
         | Instruction::Negate { src, .. }
         | Instruction::Not { src, .. }
         | Instruction::Len { src, .. }
+        | Instruction::CheckProducer { source: src }
         | Instruction::JumpIfFalse { src, .. }
         | Instruction::JumpIfTrue { src, .. } => visit(*src)?,
         Instruction::Print {
@@ -290,6 +291,7 @@ pub(super) fn for_each_definition(
         | Instruction::Jump { .. }
         | Instruction::JumpIfFalse { .. }
         | Instruction::JumpIfTrue { .. }
+        | Instruction::CheckProducer { .. }
         | Instruction::IterReset { .. }
         | Instruction::IterDrop { .. }
         | Instruction::Raise { .. }
