@@ -402,6 +402,18 @@ fn dict_get_and_pop_support_defaults_and_saved_bound_methods() {
 }
 
 #[test]
+fn dict_get_preserves_missing_as_vacuum_until_call_consumption() {
+    let stdout = execute(
+        "data = {'none': None, 'value': 7}\nprint(data.get('missing'))\nprint(data.get('missing') else 42)\nprint(data.get('none') else 42)\nprint(data.get('value') else 42)\nprint(data.get('missing', None) else 42)\nprint(data.get('missing', 9) else 42)\nvalue = 'keep'\nvalue = data.get('missing') else:\n    print('missing')\nprint(value)\nget = data.get\nprint(get('missing') else 43)\nprint(data.pop('other', None) else 44)\nvalues = []\nprint(values.append(1) else 45)\ndef leak():\n    return get\nchild = VM(\"from __addon__ import leak\\nchild_get = leak()\\nprint(child_get('missing') else 46)\", addons={'leak': leak})\nprint(child.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "None\n42\nNone\n7\nNone\n9\nmissing\nkeep\n43\nNone\nNone\n46\n"
+    );
+}
+
+#[test]
 fn dict_pop_preserves_collision_chains_and_boolean_integer_keys() {
     let stdout = execute(
         "values = {0: 'zero', 4: 'four', 8: 'eight', 12: 'twelve'}\nprint(values.pop(0))\nprint(values[4], values[8], values[12])\nprint(values.pop(4))\nprint(values[8], values[12])\nvalues[0] = 'new'\nprint(values)\nother = {1: 'integer', True: 'bool'}\nprint(other.pop(1))\nprint(other)\n",
