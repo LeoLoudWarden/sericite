@@ -32,12 +32,12 @@ enum StatementTask {
     For {
         line: u32,
         target: TargetId,
-        iterable: ExpressionId,
+        source: ForSource,
     },
     ForElse {
         line: u32,
         target: TargetId,
-        iterable: ExpressionId,
+        source: ForSource,
         body: Vec<StatementId>,
     },
     Function {
@@ -1118,7 +1118,7 @@ impl Parser<'_, '_, '_, '_> {
             StatementTask::For {
                 line,
                 target,
-                iterable,
+                source,
             } => {
                 self.loop_depth = self.loop_depth.saturating_sub(1);
                 if self.keyword("else") {
@@ -1129,7 +1129,7 @@ impl Parser<'_, '_, '_, '_> {
                         StatementTask::ForElse {
                             line,
                             target,
-                            iterable,
+                            source,
                             body: completed,
                         },
                     )?;
@@ -1138,7 +1138,7 @@ impl Parser<'_, '_, '_, '_> {
                         blocks,
                         StatementKind::For {
                             target,
-                            iterable,
+                            source,
                             body: completed,
                             else_body: Vec::new(),
                         },
@@ -1149,14 +1149,14 @@ impl Parser<'_, '_, '_, '_> {
             StatementTask::ForElse {
                 line,
                 target,
-                iterable,
+                source,
                 body,
             } => {
                 self.append_parsed_statement(
                     blocks,
                     StatementKind::For {
                         target,
-                        iterable,
+                        source,
                         body,
                         else_body: completed,
                     },
@@ -1405,11 +1405,15 @@ impl Parser<'_, '_, '_, '_> {
                     self.advance();
                     self.allocate_node(0)?;
                     let target = self.parse_target_list()?;
-                    if !self.keyword("in") {
-                        return Err(Error::syntax("expected 'in' after a for target"));
-                    }
-                    self.advance();
-                    let iterable = self.parse_expression_list()?;
+                    let source = if self.keyword("in") {
+                        self.advance();
+                        ForSource::In(self.parse_expression_list()?)
+                    } else if self.keyword("by") {
+                        self.advance();
+                        ForSource::By(self.parse_expression_list()?)
+                    } else {
+                        return Err(Error::syntax("expected 'in' or 'by' after a for target"));
+                    };
                     self.loop_depth += 1;
                     self.start_deferred_block(
                         &mut tasks,
@@ -1417,7 +1421,7 @@ impl Parser<'_, '_, '_, '_> {
                         StatementTask::For {
                             line,
                             target,
-                            iterable,
+                            source,
                         },
                     )?;
                 } else if self.keyword("try") {

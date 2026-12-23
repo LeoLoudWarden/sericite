@@ -191,6 +191,20 @@ pub(crate) struct ExceptClause {
     pub(crate) body: Vec<StatementId>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ForSource {
+    In(ExpressionId),
+    By(ExpressionId),
+}
+
+impl ForSource {
+    pub(crate) fn expression(self) -> ExpressionId {
+        match self {
+            Self::In(expression) | Self::By(expression) => expression,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum StatementKind {
     ImportAddon(Vec<(String, String)>),
@@ -254,7 +268,7 @@ pub(crate) enum StatementKind {
     },
     For {
         target: TargetId,
-        iterable: ExpressionId,
+        source: ForSource,
         body: Vec<StatementId>,
         else_body: Vec<StatementId>,
     },
@@ -635,12 +649,12 @@ impl Syntax {
             }
             StatementKind::For {
                 target,
-                iterable,
+                source,
                 body,
                 else_body,
             } => {
                 height = height.max(self.target_height(*target));
-                include_expression(&mut height, *iterable);
+                include_expression(&mut height, source.expression());
                 height = height.max(self.body_height(body).saturating_add(1));
                 height = height.max(self.body_height(else_body).saturating_add(1));
             }

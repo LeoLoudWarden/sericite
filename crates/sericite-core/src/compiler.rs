@@ -676,30 +676,30 @@ impl CodeGenerator<'_, '_, '_> {
         Ok(())
     }
 
-    fn patch_iter_value(&mut self, index: usize, target: u32) -> Result<(), Error> {
+    fn patch_loop_value(&mut self, index: usize, target: u32) -> Result<(), Error> {
         self.session.work(1)?;
         match &mut self.code.instructions[index] {
-            Instruction::IterNext { continuation, .. } => {
+            Instruction::Call { continuation, .. } | Instruction::IterNext { continuation, .. } => {
                 continuation.on_value.next = target;
             }
             _ => {
                 return Err(Error::internal(
-                    "attempted to patch a non-iterator instruction",
+                    "attempted to patch a non-loop continuation",
                 ));
             }
         }
         Ok(())
     }
 
-    fn patch_iter_no_value(&mut self, index: usize, target: u32) -> Result<(), Error> {
+    fn patch_loop_no_value(&mut self, index: usize, target: u32) -> Result<(), Error> {
         self.session.work(1)?;
         match &mut self.code.instructions[index] {
-            Instruction::IterNext { continuation, .. } => {
+            Instruction::Call { continuation, .. } | Instruction::IterNext { continuation, .. } => {
                 continuation.on_vacuum = VacuumAction::Branch { next: target };
             }
             _ => {
                 return Err(Error::internal(
-                    "attempted to patch a non-iterator instruction",
+                    "attempted to patch a non-loop continuation",
                 ));
             }
         }

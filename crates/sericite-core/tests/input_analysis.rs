@@ -305,3 +305,20 @@ fn result_else_default_expressions_and_invalid_suites_have_stable_input_status()
         assert_invalid(source);
     }
 }
+
+#[test]
+fn for_by_uses_existing_compound_input_analysis() {
+    assert_continuation("for item by producer:", InputContinuation::BlockHeader);
+    assert_continuation(
+        "for item by producer:\n    pass",
+        InputContinuation::OpenBlock,
+    );
+    for newline in ["\n", "\r", "\r\n"] {
+        let source = format!("for item by producer:{newline}    pass{newline}");
+        assert_compiles(&source);
+        assert_eq!(analyze(&source).status, InputStatus::Complete);
+    }
+    assert_compiles("for by in [1]:\n    pass\n");
+    assert_invalid("[item for item by producer]\n");
+    assert_invalid("for item from producer:\n    pass\n");
+}

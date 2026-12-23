@@ -3,6 +3,7 @@ use sericite_core::accounting::ResourceLimits;
 use sericite_core::compiler::CompileLimits;
 use sericite_core::engine::EngineRoots;
 use sericite_core::error::{Error, ErrorKind, ResourceKind};
+use sericite_core::isa::{Instruction, VacuumAction};
 use sericite_core::job::Progress;
 use sericite_core::vm::RegisterVm;
 
@@ -229,4 +230,233 @@ fn disposing_during_dict_iteration_releases_pending_snapshot() {
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();
     assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn for_by_calls_closure_producers_until_vacuum_and_preserves_none() {
+    let stdout = execute(
+        "def make():\n    print('make')\n    value = 0\n    def produce():\n        nonlocal value\n        if value == 3:\n            return\n        value += 1\n        if value == 2:\n            return None\n        return value\n    return produce\nfor item by make():\n    print(item)\nelse:\n    print('done')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "make\n1\nNone\n3\ndone\n");
+}
+
+#[test]
+fn for_by_uses_zero_arguments_defaults_and_evaluates_source_once() {
+    let stdout = execute(
+        "calls = 0\ndef factory():\n    global calls\n    calls += 1\n    active = True\n    def produce(value=11):\n        nonlocal active\n        if active:\n            active = False\n            return value\n        return\n    return produce\nfor item by factory():\n    print(item)\nelse:\n    print('done')\nprint(calls)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "11\ndone\n1\n");
+}
+
+#[test]
+fn for_by_else_break_continue_empty_and_bound_native_producers() {
+    let stdout = execute(
+        "def make(values):\n    index = 0\n    def produce():\n        nonlocal index\n        if index == len(values):\n            return\n        value = values[index]\n        index += 1\n        return value\n    return produce\nfor item by make([1, 2, 3, 4]):\n    if item == 2:\n        continue\n    if item == 4:\n        break\n    print(item)\nelse:\n    print('wrong')\nfor item by make([]):\n    print('wrong')\nelse:\n    print('empty')\ndata = {'a': 1}\nfor keys by data.keys:\n    print(keys)\n    break\nelse:\n    print('wrong')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "1\n3\nempty\n['a']\n");
+}
+
+#[test]
+fn for_by_supports_nested_loops_and_fixed_length_unpacking() {
+    let stdout = execute(
+        "def make(values):\n    index = 0\n    def produce():\n        nonlocal index\n        if index == len(values):\n            return\n        value = values[index]\n        index += 1\n        return value\n    return produce\nfor x, (y, z) by make([(1, (2, 3)), (4, (5, 6))]):\n    print(x, y, z)\nfor outer by make([1, 2]):\n    for inner by make(['a']):\n        print(outer, inner)\nelse:\n    print('done')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "1 2 3\n4 5 6\n1 a\n2 a\ndone\n");
+}
+
+#[test]
+fn for_by_errors_and_entry_type_validation_are_not_exhaustion() {
+    let stdout = execute(
+        "def boom():\n    raise 'selected'\ntry:\n    for item by boom:\n        print('wrong')\n    else:\n        print('wrong')\nexcept raise_error as error:\n    print(error.message)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "selected\n");
+    let error = execute(
+        "def required(value):\n    return value\nfor item by required:\n    print('wrong')\nelse:\n    print('wrong')\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ArityError);
+    for source in [
+        "for item by [1, 2]:\n    pass\nelse:\n    print('wrong')\n",
+        "for item by range(2):\n    pass\n",
+        "for item by 1:\n    pass\n",
+        "schema Factory:\n    value: int\nfor item by Factory:\n    pass\nelse:\n    print('wrong')\n",
+    ] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TypeError, "{source:?}");
+    }
+}
+
+#[test]
+fn for_by_keeps_by_contextual_and_comprehensions_in_only() {
+    let stdout = execute(
+        "by = 'name'\nfor by in [by]:\n    print(by)\ndef make():\n    active = True\n    def produce():\n        nonlocal active\n        if active:\n            active = False\n            return 8\n        return\n    return produce\nby = make()\nfor by by by:\n    print(by)\nelse:\n    print('done')\nprint(by)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "name\n8\ndone\n8\n");
+    let error = execute("[item for item by make]\n").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SyntaxError);
+}
+
+#[test]
+fn for_by_emits_checked_zero_argument_calls_without_iterator_slots() {
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(
+            root,
+            "def empty():\n    return\nfor item by empty:\n    pass\n",
+            CompileLimits::default(),
+        )
+        .unwrap();
+    assert_eq!(program.code.iterator_count, 0);
+    assert_eq!(
+        program
+            .code
+            .instructions
+            .iter()
+            .filter(|instruction| matches!(instruction, Instruction::CheckProducer { .. }))
+            .count(),
+        1
+    );
+    let (call, producer, item_target, exit) = program
+        .code
+        .instructions
+        .iter()
+        .enumerate()
+        .find_map(|(index, instruction)| {
+            let Instruction::Call {
+                continuation,
+                target,
+                arguments_len: 0,
+                ..
+            } = instruction
+            else {
+                return None;
+            };
+            let VacuumAction::Branch { next: exit } = continuation.on_vacuum else {
+                return None;
+            };
+            Some((
+                index,
+                *target,
+                continuation.on_value.next as usize,
+                exit as usize,
+            ))
+        })
+        .unwrap();
+    let words = program.code.live_words as usize;
+    let producer_live = |pc: usize| {
+        let index = pc * words + producer as usize / 64;
+        program.code.live_registers[index] & (1_u64 << (producer % 64)) != 0
+    };
+    assert!(producer_live(call));
+    assert!(producer_live(item_target));
+    assert!(!producer_live(exit));
+    assert!(!program.code.instructions.iter().any(|instruction| {
+        matches!(
+            instruction,
+            Instruction::IterReset { .. }
+                | Instruction::IterNext { .. }
+                | Instruction::IterDrop { .. }
+        )
+    }));
+    let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn for_by_composes_with_dict_get_vacuum_in_a_script_wrapper() {
+    let stdout = execute(
+        "data = {'first': 1, 'none': None}\nkeys = ['first', 'none', 'missing']\nindex = 0\ndef produce():\n    global index\n    key = keys[index]\n    index += 1\n    value = data.get(key) else:\n        return\n    return value\nfor item by produce:\n    print(item)\nelse:\n    print('done')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "1\nNone\ndone\n");
+}
+
+#[test]
+fn for_by_has_exact_runtime_work_boundaries() {
+    for source in [
+        "def empty():\n    return\nfor item by empty:\n    print('wrong')\nelse:\n    print('done')\n",
+        "def make():\n    value = 0\n    def produce(default=3):\n        nonlocal value\n        if value == default:\n            return\n        value += 1\n        return value\n    return produce\nfor item by make():\n    print(item)\nelse:\n    print('done')\n",
+    ] {
+        let (_, required) = execute_with_limits(source, limits()).unwrap();
+        let error = execute_with_limits(
+            source,
+            ResourceLimits {
+                max_work: Some(required - 1),
+                ..limits()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.resource, Some(ResourceKind::Work), "{source:?}");
+        let (_, accepted) = execute_with_limits(
+            source,
+            ResourceLimits {
+                max_work: Some(required),
+                ..limits()
+            },
+        )
+        .unwrap();
+        assert_eq!(accepted, required, "{source:?}");
+    }
+}
+
+#[test]
+fn collection_between_for_by_slices_preserves_producer_and_pending_values() {
+    let source = "def factory():\n    payload = [{'value': [10 ** 40]}, None]\n    index = 0\n    def produce():\n        nonlocal index\n        if index == len(payload):\n            return\n        value = payload[index]\n        index += 1\n        return value\n    return produce\nfor item by factory():\n    print(item)\nelse:\n    print('done')\n";
+    let mut kernel = Kernel::new(limits());
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    loop {
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        drop(meter);
+        let mut roots = EngineRoots::default();
+        roots.add_session(&program, &vm);
+        kernel.run_collection(&roots).unwrap();
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        String::from_utf8(vm.stdout().bytes()).unwrap(),
+        "{'value': [10000000000000000000000000000000000000000]}\nNone\ndone\n"
+    );
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+}
+
+#[test]
+fn disposing_during_for_by_calls_releases_producer_and_pending_frames() {
+    let source = "def factory():\n    payload = [['a'], ['b'], ['c']]\n    index = 0\n    def produce():\n        nonlocal index\n        if index == len(payload):\n            return\n        value = payload[index]\n        index += 1\n        return value\n    return produce\nfor item by factory():\n    print(item)\n";
+    for steps in 0..100 {
+        let mut kernel = Kernel::new(limits());
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        for _ in 0..steps {
+            if vm.step(&program, &mut meter).unwrap() == Progress::Done(()) {
+                break;
+            }
+        }
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0, "steps={steps}");
+    }
 }

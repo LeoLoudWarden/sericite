@@ -540,6 +540,9 @@ pub enum Instruction {
         target: u32,
         src: u32,
     },
+    CheckProducer {
+        source: u32,
+    },
     IterReset {
         iterator: u32,
     },

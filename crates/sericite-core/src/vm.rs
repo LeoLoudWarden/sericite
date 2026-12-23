@@ -4327,6 +4327,13 @@ impl RegisterVm {
                 )?;
                 self.pending = Some(PendingOperation::Call(Box::new(job)));
             }
+            Instruction::CheckProducer { source } => {
+                if !matches!(self.operand(source)?, Value::Function(_)) {
+                    return Err(Error::type_error("for producer must be a function"));
+                }
+                self.pc += 1;
+                self.instructions_retired += 1;
+            }
             Instruction::IterReset { iterator } | Instruction::IterDrop { iterator } => {
                 if let Some(job) = self
                     .iterators
