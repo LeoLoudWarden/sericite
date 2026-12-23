@@ -14,6 +14,8 @@ def _configure_stdio() -> None:
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "buffer") and not stream.isatty():
             stream.reconfigure(newline="")
+    if _uses_default_utf8_pipe(sys.stdin):
+        sys.stdin.reconfigure(encoding="utf-8", errors="strict")
 
 
 def _uses_default_utf8_pipe(stream: TextIO) -> bool:
@@ -26,8 +28,6 @@ def _uses_default_utf8_pipe(stream: TextIO) -> bool:
 
 def _readline() -> str:
     try:
-        if _uses_default_utf8_pipe(sys.stdin):
-            return sys.stdin.buffer.readline().decode("utf-8")
         return sys.stdin.readline()
     except UnicodeError:
         raise SericiteError("invalid stdin encoding", kind="input_error") from None
@@ -36,7 +36,7 @@ def _readline() -> str:
 def _read_stdin() -> str:
     value = _readline()
     if value:
-        return value
+        return value.rstrip("\r\n")
     raise SericiteError("input required", kind="input_error")
 
 

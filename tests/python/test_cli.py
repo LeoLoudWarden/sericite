@@ -142,6 +142,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "['a', 'b']\n")
 
+    def test_stdin_accepts_universal_newlines(self):
+        result = self.run_cli_bytes(
+            "-c",
+            "lines = []\nwhile True:\n    try:\n        lines.append(input())\n    except input_error:\n        break\nprint(lines)",
+            stdin=b"a\rb\r\nc\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"['a', 'b', 'c']\n")
+        self.assertEqual(result.stderr, b"")
+
     def test_undecodable_stdin_is_a_catchable_input_error(self):
         result = subprocess.run(
             [
@@ -378,13 +388,34 @@ class CliTests(unittest.TestCase):
         )
         self.assertIn("<stdin>:1: zero_division", result.stderr)
 
-    def test_repl_accepts_crlf_input(self):
-        result = self.run_cli_bytes(
-            stdin=b"def one():\r\n    return 1\r\n\r\none()\r\n"
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, b">>> ... ... >>> 1\n>>> ")
-        self.assertEqual(result.stderr, b"")
+    def test_repl_accepts_universal_newline_input(self):
+        for newline in (b"\n", b"\r", b"\r\n"):
+            with self.subTest(newline=newline):
+                result = self.run_cli_bytes(
+                    stdin=(
+                        b"x = 1"
+                        + newline
+                        + b"x + 2"
+                        + newline
+                        + b"1 + 2"
+                        + newline
+                        + b"3 + 4"
+                        + newline
+                        + b"def one():"
+                        + newline
+                        + b"    return 1"
+                        + newline
+                        + newline
+                        + b"one()"
+                        + newline
+                    )
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    result.stdout,
+                    b">>> >>> 3\n>>> 3\n>>> 7\n>>> ... ... >>> 1\n>>> ",
+                )
+                self.assertEqual(result.stderr, b"")
 
     def test_repl_executes_multiline_schema(self):
         result = self.run_cli(
