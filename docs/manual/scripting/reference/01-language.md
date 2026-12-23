@@ -196,15 +196,53 @@ for item in iterable:
 else:
     pass
 
+for item by producer:
+    pass
+else:
+    pass
+
 result = yes_value if condition else no_value
 ```
 
 - The `else` of `while`/`else` and `for`/`else` runs only when the loop did not exit via `break`.
-- `for` can iterate over `list`, `tuple`, `dict`, `str`, and the list returned by `range()`.
-- A `for` target can be a name or fixed-length name destructuring.
+- `for ... in ...` can iterate over `list`, `tuple`, `dict`, `str`, and the list returned by `range()`.
+- Either `for` form accepts a name or fixed-length name destructuring as its target.
 - Iterating a list uses a live view; modifications inside the loop affect later iteration. Iterating a dict uses a snapshot of its keys from the start.
 - `pass` is the empty statement.
 - `with`, `match`, `async`, `await`, `yield`, `lambda`, `assert`, `del`, and generator syntax are not supported.
+
+### `for ... by ...`: function iteration
+
+`by` means that a function produces the elements one call at a time:
+
+```sericite
+def make_counter(n):
+    current = 0
+
+    def next_value():
+        nonlocal current
+        if current >= n:
+            return
+        current += 1
+        return current
+
+    return next_value
+
+for value by make_counter(3):
+    print(value)
+else:
+    print("done")
+```
+
+The output is `1`, `2`, `3`, and `done`, one per line. The rules are:
+
+- The producer expression is evaluated once on loop entry and must produce a `function`; otherwise the loop raises `type_error`.
+- Each iteration calls the producer with zero explicit arguments. Defaults and ordinary argument binding still apply.
+- Every normal return value is an element, including `None`; Vacuum from a bare `return` means normal exhaustion.
+- Ordinary errors propagate. They are not exhaustion and do not enter `for/else`.
+- Normal exhaustion enters `for/else`; `break` skips `else`, and `continue` starts the next call directly.
+- `by` is a contextual separator after a `for` target, not a globally reserved name. Comprehensions still support only `for ... in ...`.
+- `range()` still returns a complete list. For lazy production, define a closure that returns a producer function and use `by`.
 
 ### Comprehensions
 
@@ -261,7 +299,49 @@ Error rules:
 - wrong `*`/`**` expansion value type: `type_error`;
 - parameter or return contract not satisfied: `contract_error`.
 
-`return` without a value returns `None`; a function falling off the end also returns `None`. Recursion is legal, and call-frame count is limited by `max_frames`.
+A bare `return` and falling off the end of a function produce Vacuum; `return None` produces the normal value `None`. An ordinary call materializes Vacuum as `None`, preserving ordinary result-handling code. Recursion is legal, and call-frame count is limited by `max_frames`.
+
+### Vacuum and result-else
+
+Vacuum means that a call completed normally without a result value. It is not a value and cannot be stored, compared, or passed across VMs. An ordinary call immediately materializes it as `None`; only result-else and function iteration can observe it explicitly.
+
+```sericite
+def no_result():
+    return
+
+def none_result():
+    return None
+
+print(no_result())            # None
+print(none_result())          # None
+print(no_result() else 42)    # 42
+print(none_result() else 42)  # None
+
+value = "keep"
+value = no_result() else:
+    print("no result")
+print(value)                  # keep
+```
+
+The default-value form is `call() else fallback`. Its left side must syntactically be a call; the fallback can be any expression. The fallback is evaluated only after Vacuum. Any normal value, including `None`, stops further processing immediately.
+
+A chain is processed left to right and associates to the right:
+
+```sericite
+value = first() else second() else third() else 42
+```
+
+Once a call returns a normal value, no later call or fallback runs. If the final call also produces Vacuum and there is no further result-else, the surrounding ordinary expression ultimately materializes it as `None`.
+
+The control-flow form belongs to an ordinary simple assignment. Its suite runs only when the entire call chain produces Vacuum; the target keeps its previous value or remains unbound. A normal value commits the assignment once and skips the suite. The target can use the names, fixed-length destructuring, subscripts, and record fields supported by simple assignment. The address portion of a subscript or field target is still evaluated once before the call chain, but only the normal-value path writes. Chained and annotated assignments do not provide this `else:` suite.
+
+Result-else has the same low precedence as a conditional expression, and its right side is parsed recursively as a complete expression. Thus the fallback in `f() else a if condition else b` is the entire conditional expression. Parentheses can clarify complex combinations.
+
+Errors and suspension are orthogonal to Vacuum: a call error propagates and skips the fallback/suite, while resumption continues at the same point in the call chain. A return contract checks a bare return as `None` but preserves Vacuum afterward, so a bare return under `-> int` raises `contract_error`.
+
+In `return f()`, the inner `f()` is an ordinary call and is materialized as `None` first; Vacuum is not implicitly forwarded to the outer call. To forward it explicitly, receive the result through result-else, use a bare `return` in the Vacuum suite, and return the received value on the normal path.
+
+Initially, only a specifically defined native operation produces Vacuum: `dict.get` on a missing key with no default. `print`, `list.append`, and similar operations still return the normal value `None`, as do Python addons returning `None`.
 
 ### Lexical scope and closures
 
@@ -394,7 +474,7 @@ The format specifier is, in order:
 ```
 
 - Alignment: `<`, `>`, `^`, `=`; `=` applies only to numbers.
-- Sign: `+`, `-`, space; `z` controls floating-point negative zero; `#` is the alternate form.
+- Sign: `+` explicitly writes `+` for nonnegative values, a space writes one space for nonnegative values, and `-` writes a sign only for negative values, which is the default behavior. Negative values always write `-`. `z` controls floating-point negative zero; `#` is the alternate form.
 - Grouping: decimal integers and the integer parts of floats accept both `,` and `_`, grouped in threes from the right; `b`, `o`, `x`, and `X` integers accept `_`, grouped in fours.
 - String types: empty or `s`, which can use width and precision truncation but not number-only options.
 - Integer types: empty, `b`, `c`, `d`, `o`, `x`, `X`; integers using these integer forms cannot have a precision. Integers can also use float types.
@@ -413,7 +493,7 @@ Float presentation types follow these rules:
 
 - An empty type without a precision uses the shortest round-trip representation. With a precision, its significant digits, fixed/scientific switching, trailing-zero removal, and `#` rules are the same as `g` (`G` only uppercases letters). Thus `{1.5:.0}` and `{1.5:.0g}` both produce `2`.
 - `#` forces a decimal point and preserves the zeroes required by the selected style, including for shortest representations without a precision. An existing decimal point is not duplicated; `nan` and `inf` do not gain one. For example, `{1e100:#}` produces `1.e+100`, and `{1e-7:#}` produces `1.e-07`.
-- `%` applies decimal `scale + 2` to the exact original `int` or `float` value, rounds once at the requested precision, and appends `%`. It does not multiply binary64 by 100 first, so a finite float cannot become `inf` through an intermediate formatting multiplication. For example, `{0.005:.0%}` produces `1%`; `z` handles negative zero after rounding.
+- `%` applies decimal `scale + 2` to the exact original `int` or `float` value, rounds once at the requested precision, and appends `%`. It does not multiply binary64 by 100 first, so a finite float cannot become `inf` through an intermediate formatting multiplication. For example, `{0.005:.0%}` produces `1%`; `z` handles negative zero after rounding and preserves an explicit `+` or space when removing the negative sign.
 - Scientific exponents have at least two digits, with no three-digit maximum. Arbitrary-precision integers are rounded directly in decimal without passing through binary64; for example, `{10 ** 1000:.2e}` produces `1.00e+1000`.
 
 Error kinds follow these boundaries:

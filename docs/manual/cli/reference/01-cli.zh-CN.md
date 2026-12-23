@@ -121,6 +121,8 @@ REPL 不提供历史记录、自动补全、复杂行编辑或调试命令。
 
 交互控制台使用系统控制台的 Unicode 能力；管道和重定向的 stdin、stdout、stderr 默认使用 UTF-8。显式 `PYTHONIOENCODING` 可以覆盖数据流的编码，但源码输入不受覆盖影响：源文件与 `sericite -` 的重定向字节始终严格按 UTF-8 读取。旧 PowerShell 的生产者与消费者应同步选择 UTF-8。
 
+REPL 与脚本 `input()` 的文本输入接受 CR、LF、CRLF 作为行结束符；管道和重定向也按同一规则逐行读取。
+
 - 脚本 `input()` 从 stdin 逐行读取并去掉行尾换行符；EOF 或输入无法按所选数据流编码解码时抛出可捕获的 `input_error`。输出无法按显式覆盖编码表示时使用受控 `conversion_error`，不静默替换业务输出；诊断可使用安全的转义降级。
 - `sericite -` 先消费全部 stdin 作为源码，再开始执行，因此源码中的 `input()` 无法继续从同一 stdin 读取数据。
 - REPL 命令与脚本 `input()` 共用 stdin。一条命令调用 `input()` 后，接下来的一行先作为脚本数据。

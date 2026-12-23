@@ -170,7 +170,19 @@ dict.get(key) -> any | None
 dict.get(key, default) -> any
 ```
 
-键存在时返回对应值；不存在时返回 `default`，未提供默认值则返回 `None`。不修改字典。非法键类型报 `type_error`。
+键存在时返回对应值；不存在且提供 `default` 时返回该默认值。未提供默认值的缺键调用在内部产生真空，普通调用仍把它物化为 `None`，而 [result-else](01-language.zh-CN.md#真空与-result-else) 可以区分缺键与命中 `None`。本方法不修改字典，非法键类型报 `type_error`。
+
+| 调用情况 | 调用完成时的结果 |
+|---|---|
+| 命中，存储值是 `None` | 正常值 `None` |
+| 未命中，未提供默认值 | 真空 |
+| 未命中，提供了非 `None` 默认值 | 正常值 `default` |
+| 未命中，显式提供 `None` 默认值 | 正常值 `None` |
+
+```sericite
+value = data.get(key) else:
+    print("missing")
+```
 
 ### `dict.pop`
 
