@@ -730,6 +730,28 @@ impl CodeGenerator<'_, '_, '_> {
         })
     }
 
+    fn update_call_continuation(
+        &mut self,
+        index: usize,
+        update: impl FnOnce(&mut CallContinuation),
+    ) -> Result<(), Error> {
+        self.session.work(1)?;
+        let instruction = self
+            .code
+            .instructions
+            .get_mut(index)
+            .ok_or_else(|| Error::internal("call continuation index is out of bounds"))?;
+        let continuation = match instruction {
+            Instruction::Call { continuation, .. }
+            | Instruction::NativeCall { continuation, .. }
+            | Instruction::ExpandedNativeCall { continuation, .. }
+            | Instruction::Print { continuation, .. } => continuation,
+            _ => return Err(Error::internal("result-else target is not a call")),
+        };
+        update(continuation);
+        Ok(())
+    }
+
     fn variable(&mut self, name: &str) -> Result<Option<u32>, Error> {
         for scope in self.comprehension_scopes.iter().rev() {
             for (candidate, register) in &scope.variables {
@@ -941,14 +963,24 @@ impl CodeGenerator<'_, '_, '_> {
                 ClearTask::Statement(statement) => statement,
             };
             match &self.syntax.statement(statement).kind {
-                StatementKind::Assignment { target, .. } => match target {
-                    AssignmentTarget::Pattern(target) => self.clear_target_labels(*target)?,
-                    AssignmentTarget::Place(Place::Name(name)) => {
-                        let name = name.clone();
-                        self.set_label(&name, None)?;
+                StatementKind::Assignment {
+                    target, else_body, ..
+                } => {
+                    match target {
+                        AssignmentTarget::Pattern(target) => self.clear_target_labels(*target)?,
+                        AssignmentTarget::Place(Place::Name(name)) => {
+                            let name = name.clone();
+                            self.set_label(&name, None)?;
+                        }
+                        AssignmentTarget::Place(Place::Index { .. } | Place::Attribute { .. }) => {}
                     }
-                    AssignmentTarget::Place(Place::Index { .. } | Place::Attribute { .. }) => {}
-                },
+                    if let Some(body) = else_body {
+                        for child in body.iter().rev().copied() {
+                            self.session
+                                .push_temporary(&mut tasks, ClearTask::Statement(child))?;
+                        }
+                    }
+                }
                 StatementKind::ChainAssignment { targets, .. } => {
                     for target in targets {
                         self.clear_target_labels(target)?;
@@ -1054,6 +1086,7 @@ pub struct DiagnosticLabel {
 pub struct CompiledProgram {
     identity: CodeIdentity,
     metadata: ModuleMetadata,
+    compound: bool,
     pub code: CodeUnit,
     pub functions: Vec<FunctionDefinition>,
     diagnostic_names: Vec<DiagnosticLabel>,
@@ -1392,6 +1425,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
         syntax,
         statements,
         nodes,
+        compound,
     } = match parser.parse() {
         Ok(parsed) => parsed,
         Err(error) => return Err(parser.session.locate_error(source, error)),
@@ -1464,6 +1498,7 @@ fn compile_inner(source: &str, session: &mut CompileSession<'_>) -> Result<Compi
     Ok(CompiledProgram {
         identity: generator.session.identity,
         metadata: std::mem::take(&mut generator.session.metadata),
+        compound,
         code: generator.code,
         functions: std::mem::take(&mut generator.session.functions),
         diagnostic_names: std::mem::take(&mut generator.session.diagnostic_names),
@@ -1632,14 +1667,9 @@ impl Kernel {
             return Ok(InputAnalysis::complete(false));
         };
         let first_text = &source[first.start..first.end];
-        let compound = first.kind == TokenKind::At
-            || matches!(
-                first_text,
-                "def" | "schema" | "class" | "if" | "while" | "for" | "try"
-            );
-        let terminal_blank = source.contains('\n')
+        let terminal_blank = source.bytes().any(|byte| matches!(byte, b'\r' | b'\n'))
             && source
-                .rsplit('\n')
+                .rsplit(['\r', '\n'])
                 .next()
                 .is_some_and(|line| line.trim().is_empty());
         let mut delimiters = Vec::new();
@@ -1723,6 +1753,7 @@ impl Kernel {
             }
             Err(error) => Err(error),
             Ok(program) => {
+                let compound = program.compound;
                 let route = self.route(&[account])?;
                 program.dispose(&mut self.meter(route))?;
                 if compound && !terminal_blank {

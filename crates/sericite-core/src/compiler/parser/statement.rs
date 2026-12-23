@@ -6,6 +6,11 @@ struct BlockBuilder {
 }
 
 enum StatementTask {
+    Assignment {
+        line: u32,
+        target: AssignmentTarget,
+        value: ExpressionId,
+    },
     If {
         line: u32,
         test: ExpressionId,
@@ -89,6 +94,16 @@ impl Parser<'_, '_, '_, '_> {
             .push_statement(Statement { kind, line }, self.session)
     }
 
+    fn is_result_else_chain(&mut self, mut expression: ExpressionId) -> Result<bool, Error> {
+        loop {
+            self.session.work(1)?;
+            match self.syntax.expression(expression) {
+                Expression::ResultElse { fallback, .. } => expression = *fallback,
+                expression => return Ok(Self::is_result_else_call(expression)),
+            }
+        }
+    }
+
     fn parse_assignment_statement(&mut self, first: ExpressionId) -> Result<StatementKind, Error> {
         let first_target = self.lower_assignment_target(first)?;
         self.advance();
@@ -100,12 +115,30 @@ impl Parser<'_, '_, '_, '_> {
             self.advance();
             value = self.parse_expression_list()?;
         }
+        if self.keyword("else") && self.peek(1).map(|token| token.kind) == Some(TokenKind::Colon) {
+            if !targets.is_empty() {
+                return Err(Error::syntax(
+                    "result-else suites require a simple assignment",
+                ));
+            }
+            if !self.is_result_else_chain(value)? {
+                return Err(Error::syntax("result-else suites require a call chain"));
+            }
+            self.advance();
+            self.allocate_node(0)?;
+            return Ok(StatementKind::Assignment {
+                target: first_target,
+                value,
+                else_body: Some(Vec::new()),
+            });
+        }
         self.finish_statement()?;
         self.allocate_node(0)?;
         if targets.is_empty() {
             return Ok(StatementKind::Assignment {
                 target: first_target,
                 value,
+                else_body: None,
             });
         }
         let AssignmentTarget::Pattern(first) = first_target else {
@@ -540,7 +573,7 @@ impl Parser<'_, '_, '_, '_> {
         Ok(StatementKind::Scope { global, names })
     }
 
-    fn parse_statement(&mut self, simple_only: bool) -> Result<StatementId, Error> {
+    fn parse_statement(&mut self, simple_only: bool) -> Result<(StatementKind, u32), Error> {
         if simple_only
             && (self.token().kind == TokenKind::At
                 || self.keyword("def")
@@ -554,7 +587,7 @@ impl Parser<'_, '_, '_, '_> {
         }
         let line = self.token().line;
         let kind = self.parse_statement_kind()?;
-        self.statement_id(kind, line)
+        Ok((kind, line))
     }
 
     fn parse_module_path(&mut self) -> Result<String, Error> {
@@ -915,6 +948,14 @@ impl Parser<'_, '_, '_, '_> {
                         .checked_add(*body_nodes)
                         .ok_or_else(|| Error::internal("function node count overflow"))?;
                 }
+                StatementKind::Assignment {
+                    else_body: Some(body),
+                    ..
+                } => {
+                    for child in body.iter().rev().copied() {
+                        self.session.push_temporary(&mut tasks, child)?;
+                    }
+                }
                 StatementKind::If {
                     branches,
                     else_body,
@@ -976,6 +1017,21 @@ impl Parser<'_, '_, '_, '_> {
         blocks: &mut Vec<BlockBuilder>,
     ) -> Result<(), Error> {
         match task {
+            StatementTask::Assignment {
+                line,
+                target,
+                value,
+            } => {
+                self.append_parsed_statement(
+                    blocks,
+                    StatementKind::Assignment {
+                        target,
+                        value,
+                        else_body: Some(completed),
+                    },
+                    line,
+                )?;
+            }
             StatementTask::If {
                 line,
                 test,
@@ -1415,7 +1471,28 @@ impl Parser<'_, '_, '_, '_> {
                 }
                 continue;
             }
-            let statement = self.parse_statement(simple_only)?;
+            let (kind, line) = self.parse_statement(simple_only)?;
+            if let StatementKind::Assignment {
+                target,
+                value,
+                else_body: Some(body),
+            } = kind
+            {
+                if simple_only || !body.is_empty() {
+                    return Err(Error::syntax("expected a simple statement after ';'"));
+                }
+                self.start_deferred_block(
+                    &mut tasks,
+                    &mut blocks,
+                    StatementTask::Assignment {
+                        line,
+                        target,
+                        value,
+                    },
+                )?;
+                continue;
+            }
+            let statement = self.statement_id(kind, line)?;
             let block = blocks
                 .last_mut()
                 .ok_or_else(|| Error::internal("statement block is missing"))?;
@@ -1433,10 +1510,25 @@ impl Parser<'_, '_, '_, '_> {
             .pop()
             .ok_or_else(|| Error::internal("root statement block is missing"))?
             .statements;
+        let compound = statements.first().is_some_and(|statement| {
+            matches!(
+                &self.syntax.statement(*statement).kind,
+                StatementKind::Assignment {
+                    else_body: Some(_),
+                    ..
+                } | StatementKind::Schema { .. }
+                    | StatementKind::Function { .. }
+                    | StatementKind::If { .. }
+                    | StatementKind::While { .. }
+                    | StatementKind::For { .. }
+                    | StatementKind::Try { .. }
+            )
+        });
         Ok(ParsedModule {
             syntax: std::mem::take(&mut self.syntax),
             statements,
             nodes: self.nodes,
+            compound,
         })
     }
 }

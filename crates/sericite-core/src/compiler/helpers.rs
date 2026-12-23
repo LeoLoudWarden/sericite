@@ -796,7 +796,11 @@ impl CodeGenerator<'_, '_, '_> {
                     self.store_name(local, value, false)?;
                 }
             }
-            StatementKind::Assignment { target, value } => {
+            StatementKind::Assignment {
+                target,
+                value,
+                else_body: None,
+            } => {
                 let label = self.expression_label(*value)?;
                 match target {
                     AssignmentTarget::Pattern(target) => {
@@ -989,7 +993,10 @@ impl CodeGenerator<'_, '_, '_> {
                     action: ExitAction::Continue { target },
                 })?;
             }
-            StatementKind::Function { .. }
+            StatementKind::Assignment {
+                else_body: Some(_), ..
+            }
+            | StatementKind::Function { .. }
             | StatementKind::If { .. }
             | StatementKind::While { .. }
             | StatementKind::For { .. }

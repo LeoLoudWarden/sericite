@@ -28,6 +28,20 @@ struct LoopState {
     iterator: Option<u32>,
 }
 
+enum PreparedAssignment {
+    Pattern(TargetId),
+    Name(String),
+    Index {
+        target: u32,
+        index: u32,
+    },
+    Attribute {
+        target: u32,
+        attribute: u32,
+        diagnostic_label: Option<u32>,
+    },
+}
+
 struct TryState {
     statement: StatementId,
     entry_labels: Vec<Option<u32>>,
@@ -45,6 +59,7 @@ struct TryState {
 }
 
 enum StatementTask {
+    AssignmentElse(IfState),
     IfBody(IfState, usize),
     IfElse(IfState),
     WhileBody(LoopState),
@@ -427,6 +442,7 @@ impl CodeGenerator<'_, '_, '_> {
 
     fn complete_body(&mut self, driver: &mut Driver, task: StatementTask) -> Result<(), Error> {
         match task {
+            StatementTask::AssignmentElse(state) => self.finish_if(state),
             StatementTask::IfBody(mut state, next_branch) => {
                 let outcome = Self::copy_labels(self.session, &self.labels)?;
                 self.session.push_temporary(&mut state.outcomes, outcome)?;
@@ -670,6 +686,105 @@ impl CodeGenerator<'_, '_, '_> {
                 self.finish_try(state)
             }
         }
+    }
+
+    fn start_result_else_assignment(
+        &mut self,
+        driver: &mut Driver,
+        statement: StatementId,
+    ) -> Result<(), Error> {
+        self.statement_context(statement);
+        let (target, value, else_body) = {
+            let StatementKind::Assignment {
+                target,
+                value,
+                else_body: Some(body),
+            } = &self.syntax.statement(statement).kind
+            else {
+                return Err(Error::internal("result-else assignment is invalid"));
+            };
+            (target, *value, body)
+        };
+        let label = self.expression_label(value)?;
+        let entry_labels = Self::copy_labels(self.session, &self.labels)?;
+        let prepared = match target {
+            AssignmentTarget::Pattern(target) => PreparedAssignment::Pattern(*target),
+            AssignmentTarget::Place(Place::Name(name)) => {
+                PreparedAssignment::Name(Self::copy_string(self.session, name)?)
+            }
+            AssignmentTarget::Place(Place::Index { target, index }) => {
+                let target = self.expression(*target)?;
+                let index = self.expression(*index)?;
+                PreparedAssignment::Index { target, index }
+            }
+            AssignmentTarget::Place(Place::Attribute { target, name }) => {
+                let diagnostic_label = self.expression_label(*target)?;
+                let target = self.expression(*target)?;
+                let attribute = self.call_keyword(name)?;
+                PreparedAssignment::Attribute {
+                    target,
+                    attribute,
+                    diagnostic_label,
+                }
+            }
+        };
+        let generated = self.codegen_result_else(value)?;
+        let value = generated.register;
+        match prepared {
+            PreparedAssignment::Pattern(target) => {
+                self.bind_target(target, value)?;
+                if let Target::Name(name) = self.syntax.target(target) {
+                    self.set_label(name, label)?;
+                }
+            }
+            PreparedAssignment::Name(name) => {
+                self.store_name(&name, value, false)?;
+                self.set_label(&name, label)?;
+            }
+            PreparedAssignment::Index { target, index } => {
+                self.emit(Instruction::SetIndex {
+                    target,
+                    index,
+                    value,
+                })?;
+            }
+            PreparedAssignment::Attribute {
+                target,
+                attribute,
+                diagnostic_label,
+            } => {
+                self.emit(Instruction::SetAttribute {
+                    target,
+                    attribute,
+                    value,
+                    diagnostic_label,
+                })?;
+            }
+        }
+        let normal_labels = Self::copy_labels(self.session, &self.labels)?;
+        let normal_exit = self.emit_synthetic(Instruction::Jump { target: 0 })?;
+        let vacuum_target = self.current_target()?;
+        let terminal_call = generated
+            .terminal_call
+            .ok_or_else(|| Error::internal("terminal result call is missing"))?;
+        self.update_call_continuation(terminal_call, |continuation| {
+            continuation.on_vacuum = VacuumAction::Branch {
+                next: vacuum_target,
+            };
+        })?;
+        let mut state = IfState {
+            statement,
+            branch: 0,
+            entry_labels,
+            outcomes: Vec::new(),
+            exits: Vec::new(),
+        };
+        self.session
+            .push_temporary(&mut state.outcomes, normal_labels)?;
+        self.session.push_temporary(&mut state.exits, normal_exit)?;
+        self.labels = Self::copy_labels(self.session, &state.entry_labels)?;
+        driver.task(StatementTask::AssignmentElse(state), self.session)?;
+        driver.push_body(else_body, self.session)
     }
 
     fn start_if(&mut self, driver: &mut Driver, statement: StatementId) -> Result<(), Error> {
@@ -1236,6 +1351,9 @@ impl CodeGenerator<'_, '_, '_> {
             loop {
                 if let Some(statement) = driver.next_statement()? {
                     match &self.syntax.statement(statement).kind {
+                        StatementKind::Assignment {
+                            else_body: Some(_), ..
+                        } => self.start_result_else_assignment(&mut driver, statement)?,
                         StatementKind::If { .. } => self.start_if(&mut driver, statement)?,
                         StatementKind::While { .. } => self.start_while(&mut driver, statement)?,
                         StatementKind::For { .. } => self.start_for(&mut driver, statement)?,

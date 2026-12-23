@@ -241,6 +241,12 @@ impl CodeGenerator<'_, '_, '_> {
                     self.session
                         .push_temporary(&mut tasks, ScopeExpressionTask::Expression(*target))?;
                 }
+                Expression::ResultElse { value, fallback } => {
+                    self.session
+                        .push_temporary(&mut tasks, ScopeExpressionTask::Expression(*fallback))?;
+                    self.session
+                        .push_temporary(&mut tasks, ScopeExpressionTask::Expression(*value))?;
+                }
                 Expression::Conditional {
                     value,
                     condition,
@@ -388,9 +394,21 @@ impl CodeGenerator<'_, '_, '_> {
                                 self.scope_write(usage, local)?;
                             }
                         }
-                        StatementKind::Assignment { target, value } => {
+                        StatementKind::Assignment {
+                            target,
+                            value,
+                            else_body,
+                        } => {
                             self.scope_expression(usage, value)?;
                             self.scope_assignment_target(usage, target)?;
+                            if let Some(body) = else_body {
+                                for child in body.iter().rev().copied() {
+                                    self.session.push_temporary(
+                                        &mut tasks,
+                                        DeclarationTask::Statement(child),
+                                    )?;
+                                }
+                            }
                         }
                         StatementKind::ChainAssignment { targets, value } => {
                             self.scope_expression(usage, value)?;
@@ -659,6 +677,14 @@ impl CodeGenerator<'_, '_, '_> {
                         }
                     }
                 }
+                StatementKind::Assignment {
+                    else_body: Some(body),
+                    ..
+                } => {
+                    for child in body.iter().rev().copied() {
+                        self.session.push_temporary(&mut tasks, child)?;
+                    }
+                }
                 StatementKind::If {
                     branches,
                     else_body,
@@ -731,6 +757,14 @@ impl CodeGenerator<'_, '_, '_> {
                     }
                 }
                 StatementKind::Function { body, .. } => {
+                    for child in body.iter().rev().copied() {
+                        self.session.push_temporary(&mut tasks, child)?;
+                    }
+                }
+                StatementKind::Assignment {
+                    else_body: Some(body),
+                    ..
+                } => {
                     for child in body.iter().rev().copied() {
                         self.session.push_temporary(&mut tasks, child)?;
                     }
@@ -821,8 +855,16 @@ impl CodeGenerator<'_, '_, '_> {
                         self.declare_variable(local)?;
                     }
                 }
-                StatementKind::Assignment { target, .. } => {
+                StatementKind::Assignment {
+                    target, else_body, ..
+                } => {
                     self.predeclare_assignment_target(target)?;
+                    if let Some(body) = else_body {
+                        for child in body.iter().rev().copied() {
+                            self.session
+                                .push_temporary(&mut tasks, Task::Statement(child))?;
+                        }
+                    }
                 }
                 StatementKind::ChainAssignment { targets, .. } => {
                     for target in targets {

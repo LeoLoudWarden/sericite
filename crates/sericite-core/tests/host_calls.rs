@@ -18,6 +18,13 @@ fn response_bigint(value: u32) -> Vec<u8> {
     response
 }
 
+fn response_none() -> Vec<u8> {
+    let mut response = MAGIC.to_vec();
+    response.push(0);
+    response.push(0);
+    response
+}
+
 #[test]
 fn bigint_codec_round_trip_is_incremental() {
     let mut kernel = Kernel::default();
@@ -140,5 +147,46 @@ fn host_exec_host_call_can_resume_without_completion_value_leaks() {
         .unwrap();
     session.resume().unwrap();
     assert_eq!(session.view().unwrap().stdout, b"before\n42\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn result_else_resumes_at_the_same_chain_position_after_a_host_call() {
+    let mut session = HostSession::new(
+        "from __addon__ import suspend\ndef vacuum():\n    suspend()\n    return\ndef fallback():\n    print('fallback')\n    return 42\nresult = vacuum() else fallback()\nprint(result)\n",
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.install_host_addon("suspend", 9).unwrap();
+    session.resume().unwrap();
+    let call = session.view().unwrap().host_call.unwrap();
+    assert_eq!(call.callback_id, 9);
+    session
+        .complete_host_call(call.call_id, &response_bigint(0))
+        .unwrap();
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, b"fallback\n42\n");
+    assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
+}
+
+#[test]
+fn host_addon_none_is_a_normal_result_else_value() {
+    let mut session = HostSession::new(
+        "from __addon__ import nothing\ndef wrong():\n    print('wrong')\n    return 42\nprint(nothing() else wrong())\n",
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        false,
+    )
+    .unwrap();
+    session.install_host_addon("nothing", 10).unwrap();
+    session.resume().unwrap();
+    let call = session.view().unwrap().host_call.unwrap();
+    session
+        .complete_host_call(call.call_id, &response_none())
+        .unwrap();
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, b"None\n");
     assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
