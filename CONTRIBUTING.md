@@ -66,6 +66,7 @@ python scripts/check_distribution.py
 
 ```bash
 uv sync --project docs/site --locked
+uv run --project docs/site --locked python -m unittest discover -s docs/site/tests -p 'test_*.py'
 uv run --project docs/site --locked mkdocs build -f docs/site/mkdocs.yml --strict
 ```
 

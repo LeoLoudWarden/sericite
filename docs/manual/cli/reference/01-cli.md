@@ -122,6 +122,8 @@ The REPL provides no history, completion, advanced line editing, or debugging co
 
 Interactive consoles use the system console's Unicode facilities; piped or redirected stdin, stdout, and stderr default to UTF-8. An explicit `PYTHONIOENCODING` may override data-stream encoding, but never changes source decoding: source files and redirected bytes consumed by `sericite -` are always strict UTF-8. Producers and consumers in older PowerShell environments should select UTF-8 together.
 
+Text input for the REPL and script `input()` accepts CR, LF, and CRLF as line endings; pipes and redirections use the same line boundaries.
+
 - Script `input()` reads stdin line by line and strips the trailing newline; EOF or input that cannot be decoded with the selected data-stream encoding raises a catchable `input_error`. Output that cannot be represented by an explicitly overridden encoding produces a controlled `conversion_error`; business output is never silently replaced, while diagnostics may use a safe escaped fallback.
 - `sericite -` first consumes all of stdin as source and only then starts executing, so `input()` in that source cannot continue reading data from the same stdin.
 - REPL commands and script `input()` share stdin. After one command calls `input()`, the next line is first consumed as script data.

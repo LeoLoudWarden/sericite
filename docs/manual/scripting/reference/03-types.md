@@ -170,7 +170,19 @@ dict.get(key) -> any | None
 dict.get(key, default) -> any
 ```
 
-Returns the corresponding value when the key exists; otherwise returns `default`, or `None` when no default is given. Does not modify the dict. An illegal key type raises `type_error`.
+Returns the corresponding value when the key exists, or the supplied `default` when it does not. A miss with no default internally produces Vacuum. An ordinary call still materializes it as `None`, while [result-else](01-language.md#vacuum-and-result-else) distinguishes the miss from a present key whose value is `None`. The dict is not modified. An illegal key type raises `type_error`.
+
+| Call situation | Result at call completion |
+|---|---|
+| Hit, with a stored value of `None` | Normal value `None` |
+| Miss, with no default | Vacuum |
+| Miss, with a non-`None` default | Normal value `default` |
+| Miss, with an explicit `None` default | Normal value `None` |
+
+```sericite
+value = data.get(key) else:
+    print("missing")
+```
 
 ### `dict.pop`
 

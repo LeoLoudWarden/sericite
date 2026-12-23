@@ -196,15 +196,53 @@ for item in iterable:
 else:
     pass
 
+for item by producer:
+    pass
+else:
+    pass
+
 result = yes_value if condition else no_value
 ```
 
 - `while`/`else` 和 `for`/`else` 的 `else` 只在循环没有由 `break` 退出时执行。
-- `for` 可遍历 `list`、`tuple`、`dict`、`str` 和 `range()` 返回的列表。
-- `for` 目标可以是名字或固定长度名字解构。
+- `for ... in ...` 可遍历 `list`、`tuple`、`dict`、`str` 和 `range()` 返回的列表。
+- 两种 `for` 的目标都可以是名字或固定长度名字解构。
 - 遍历列表使用活视图，循环中的修改会影响后续遍历；遍历字典使用开始时的键快照。
 - `pass` 是空语句。
 - 不支持 `with`、`match`、`async`、`await`、`yield`、`lambda`、`assert`、`del` 和生成器语法。
+
+### `for ... by ...`：函数迭代
+
+`by` 表示元素由函数逐次生产：
+
+```sericite
+def make_counter(n):
+    current = 0
+
+    def next_value():
+        nonlocal current
+        if current >= n:
+            return
+        current += 1
+        return current
+
+    return next_value
+
+for value by make_counter(3):
+    print(value)
+else:
+    print("done")
+```
+
+输出为 `1`、`2`、`3`、`done`，各占一行。规则如下：
+
+- 生产者表达式在循环开始时求值一次，结果必须是 `function`，否则报 `type_error`。
+- 每轮以零显式实参调用生产者；默认参数和普通实参绑定规则照常适用。
+- 任何正常返回值都是本轮元素，包括 `None`；裸 `return` 产生的真空表示正常耗尽。
+- 普通错误直接传播，不视为耗尽，也不进入 `for/else`。
+- 正常耗尽进入 `for/else`，`break` 跳过 `else`，`continue` 直接开始下一次调用。
+- `by` 只在 `for` 目标后作为上下文分隔符，不是全局保留名；推导式仍只支持 `for ... in ...`。
+- `range()` 仍返回完整列表。需要惰性生产时，可以定义返回生产函数的闭包并使用 `by`。
 
 ### 推导式
 
@@ -261,7 +299,49 @@ print(collect(1, *[2, 3], x=4))
 - `*`/`**` 展开值类型错误：`type_error`；
 - 参数或返回契约不满足：`contract_error`。
 
-`return` 不带值时返回 `None`；函数自然结束也返回 `None`。递归合法，调用帧数受 `max_frames` 限制。
+裸 `return` 和函数自然结束产生真空；`return None` 产生正常值 `None`。普通调用把真空物化为 `None`，所以不改变普通接收调用的写法。递归合法，调用帧数受 `max_frames` 限制。
+
+### 真空与 result-else
+
+真空表示一次调用正常完成但没有结果值。它不是值，不能存储、比较或跨 VM 传递；普通调用立即把它物化为 `None`。只有 result-else 和函数迭代能显式观察真空。
+
+```sericite
+def no_result():
+    return
+
+def none_result():
+    return None
+
+print(no_result())          # None
+print(none_result())        # None
+print(no_result() else 42)  # 42
+print(none_result() else 42)  # None
+
+value = "keep"
+value = no_result() else:
+    print("no result")
+print(value)                # keep
+```
+
+默认值形式为 `call() else fallback`。左侧必须是语法上的调用，fallback 可以是任意表达式；只有观察到真空时才求值 fallback，任何正常值，包括 `None`，都会立即停止后续处理。
+
+连续形式从左到右、向右结合：
+
+```sericite
+value = first() else second() else third() else 42
+```
+
+任一调用返回正常值时，后续调用和 fallback 都不执行。若链尾调用仍产生真空，且后面没有新的 result-else，普通表达式上下文最终仍把它物化为 `None`。
+
+控制流形式用于普通简单赋值。只有整条调用链都产生真空时才执行套件，目标保持原值或仍未绑定；得到正常值时只提交一次赋值并跳过套件。目标可复用简单赋值已有的名字、固定长度解构、下标和 record 字段形式。下标或字段目标的地址部分仍在调用前只求值一次，只有正常值路径执行写入。链式赋值和带注解赋值不提供这种 `else:` 套件。
+
+result-else 与条件表达式处于同一低优先级，右侧按完整表达式递归解析。因此 `f() else a if condition else b` 的 fallback 是整个条件表达式；复杂混写可以使用括号明确意图。
+
+错误和暂停与真空正交：调用错误照常传播并跳过 fallback/套件，暂停恢复后继续原来的调用链。返回契约遇到裸返回时按 `None` 检查，但检查后仍保留真空，因此 `-> int` 的裸返回报 `contract_error`。
+
+`return f()` 中的 `f()` 是普通调用，会先物化为 `None`，不会把真空隐式转发给外层调用。需要显式转发时，用 result-else 接收结果，在真空套件中裸 `return`，并在正常路径返回接收到的值。
+
+首版只有明确规定的 native 操作能产生真空，即无默认值的 `dict.get` 缺键。`print`、`list.append` 等仍返回正常值 `None`；Python addon 返回的 `None` 也始终是正常值。
 
 ### 词法作用域与闭包
 
@@ -394,7 +474,7 @@ print(f"{value:{width}.{precision}f}")
 ```
 
 - 对齐：`<`、`>`、`^`、`=`；`=` 只适用于数值。
-- 符号：`+`、`-`、空格；`z` 控制浮点负零；`#` 为备用形式。
+- 符号：`+` 对非负值显式输出 `+`，空格对非负值输出一个空格，`-` 仅让负数输出负号，也就是默认行为；负数始终输出 `-`。`z` 控制浮点负零；`#` 为备用形式。
 - 分组：十进制整数和浮点数的整数部分都接受 `,` 和 `_`，两者均从右侧每三位分组；`b`、`o`、`x`、`X` 整数接受 `_`，每四位分组。
 - 字符串类型：空或 `s`，可用宽度和精度截断，但不能使用数值专用选项。
 - 整数类型：空、`b`、`c`、`d`、`o`、`x`、`X`；整数使用这些整数形式时不能有精度。整数也可用浮点类型。
@@ -413,7 +493,7 @@ print(f"{value:{width}.{precision}f}")
 
 - 空类型未指定精度时使用最短往返表示；指定精度时，有效数字、定点与科学计数的切换、末尾去零和 `#` 规则均与 `g` 相同（`G` 仅将字母大写）。因此 `{1.5:.0}` 和 `{1.5:.0g}` 都输出 `2`。
 - `#` 强制保留小数点以及当前样式要求的零，也适用于没有精度的最短表示。已有小数点不会重复；`nan` 和 `inf` 不添加小数点。例如，`{1e100:#}` 输出 `1.e+100`，`{1e-7:#}` 输出 `1.e-07`。
-- `%` 对 `int` 或 `float` 的原始精确数值执行十进制 `scale + 2`，再按精度做一次舍入并附加 `%`。它不会先执行 binary64 乘 100，因此有限 float 不会因格式化的中间乘法变成 `inf`。例如，`{0.005:.0%}` 输出 `1%`；`z` 在舍入后处理负零。
+- `%` 对 `int` 或 `float` 的原始精确数值执行十进制 `scale + 2`，再按精度做一次舍入并附加 `%`。它不会先执行 binary64 乘 100，因此有限 float 不会因格式化的中间乘法变成 `inf`。例如，`{0.005:.0%}` 输出 `1%`；`z` 在舍入后处理负零，清除负号时仍保留显式 `+` 或空格。
 - 科学计数指数的绝对值不足两位时前补零，位数不设三位的上限。任意精度整数直接执行十进制舍入，不经过 binary64；例如，`{10 ** 1000:.2e}` 输出 `1.00e+1000`。
 
 错误 kind 按以下边界区分：

@@ -31,6 +31,8 @@ Import aliases, retention across `exec()`, and further re-granting by the script
 
 A Python callback can receive positional arguments, keyword arguments, and variadic arguments expanded by the script; the actual call forms it accepts are up to that Python callable. The engine copies and validates the arguments first and only then calls the callback; an argument boundary failure does not call it.
 
+The current addon protocol cannot express Vacuum. When a Python callback returns `None`, the script receives the normal value `None`; this does not take the Vacuum branch of [result-else](../../scripting/reference/01-language.md#vacuum-and-result-else).
+
 ## Data boundary
 
 Arguments and return values are deep-copied in both directions. Only the following built-in types themselves and their recursive combinations are allowed; same-named subclasses or arbitrary Python objects are not automatically whitelisted:

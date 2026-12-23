@@ -31,6 +31,8 @@ from __addon__ import public_name
 
 Python 回调可以接收位置参数、关键字参数以及脚本展开的可变参数，实际能接受的调用形式由该 Python callable 自己决定。引擎先复制并验证参数，再调用回调；参数边界失败时不会调用它。
 
+当前 addon 协议不能表达真空。Python 回调返回 `None` 时，脚本看到的是正常值 `None`，不会触发 [result-else](../../scripting/reference/01-language.zh-CN.md#真空与-result-else) 的真空分支。
+
 ## 数据边界
 
 参数和返回值双向深拷贝。只允许以下内建类型本身及其递归组合，不把同名子类或任意 Python 对象自动纳入白名单：

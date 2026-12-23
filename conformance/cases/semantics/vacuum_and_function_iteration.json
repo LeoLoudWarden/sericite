@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "vacuum_result_else_defaults_chain_and_forwarding",
+      "source": "def vacuum():\n    return\ndef none():\n    return None\ndef value():\n    return 7\nprint(vacuum())\nprint(vacuum() else 42)\nprint(none() else 42)\nprint(vacuum() else none() else value() else 42)\nprint(vacuum() else vacuum())\ndef forward():\n    return vacuum()\nprint(forward() else 99)\n",
+      "expected": {"state": "done", "stdout": "None\n42\nNone\nNone\nNone\nNone\n"}
+    },
+    {
+      "name": "vacuum_result_else_suite_commits_only_normal_values",
+      "source": "def vacuum():\n    return\ndef none():\n    return None\nvalue = 'keep'\nvalue = vacuum() else:\n    print('missing')\nprint(value)\nvalue = none() else:\n    print('wrong')\nprint(value)\nmissing = vacuum() else:\n    print('unbound')\ntry:\n    print(missing)\nexcept name_error:\n    print('unbound')\n",
+      "expected": {"state": "done", "stdout": "missing\nkeep\nNone\nunbound\nunbound\n"}
+    },
+    {
+      "name": "vacuum_dict_get_distinguishes_miss_and_explicit_none",
+      "source": "data = {'none': None}\nprint(data.get('missing'))\nprint(data.get('missing') else 42)\nprint(data.get('none') else 42)\nprint(data.get('missing', None) else 42)\nprint(data.get('missing', 9) else 42)\nvalue = 'keep'\nvalue = data.get('missing') else:\n    print('absent')\nprint(value)\n",
+      "expected": {"state": "done", "stdout": "None\n42\nNone\nNone\n9\nabsent\nkeep\n"}
+    },
+    {
+      "name": "vacuum_result_else_requires_a_call",
+      "source": "value = 1 else 42\n",
+      "expected": {"stdout": "", "error_kind": "syntax_error"}
+    },
+    {
+      "name": "function_iteration_produces_values_none_and_vacuum_end",
+      "source": "calls = 0\ndef factory():\n    global calls\n    calls += 1\n    current = 0\n    def next_value():\n        nonlocal current\n        if current == 3:\n            return\n        current += 1\n        if current == 2:\n            return None\n        return current\n    return next_value\nfor item by factory():\n    print(item)\nelse:\n    print('done')\nprint(calls)\n",
+      "expected": {"state": "done", "stdout": "1\nNone\n3\ndone\n1\n"}
+    },
+    {
+      "name": "function_iteration_else_continue_and_break",
+      "source": "def make(values):\n    index = 0\n    def produce():\n        nonlocal index\n        if index == len(values):\n            return\n        value = values[index]\n        index += 1\n        return value\n    return produce\nfor item by make([]):\n    print('wrong')\nelse:\n    print('empty')\nfor item by make([1, 2, 3, 4]):\n    if item == 2:\n        continue\n    if item == 4:\n        break\n    print(item)\nelse:\n    print('wrong')\n",
+      "expected": {"state": "done", "stdout": "empty\n1\n3\n"}
+    },
+    {
+      "name": "function_iteration_by_is_contextual",
+      "source": "def make():\n    active = True\n    def produce():\n        nonlocal active\n        if active:\n            active = False\n            return 8\n        return\n    return produce\nby = make()\nfor by by by:\n    print(by)\nelse:\n    print('done')\nprint(by)\nfor by in [9]:\n    print(by)\n",
+      "expected": {"state": "done", "stdout": "8\ndone\n8\n9\n"}
+    },
+    {
+      "name": "function_iteration_rejects_non_function_source",
+      "source": "for item by range(2):\n    print(item)\nelse:\n    print('wrong')\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
+      "name": "function_iteration_error_is_not_exhaustion",
+      "source": "def boom():\n    raise 'stop'\nfor item by boom:\n    print('wrong')\nelse:\n    print('wrong')\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "raise_error"}
+    }
+  ]
+}
