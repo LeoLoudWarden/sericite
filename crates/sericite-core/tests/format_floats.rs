@@ -237,6 +237,29 @@ fn empty_float_presentation_matches_general_and_alternate_shortest_has_a_point()
 }
 
 #[test]
+fn minus_sign_option_and_z_restore_the_requested_nonnegative_sign() {
+    let source = concat!(
+        "print(f\"{1:-.1f}|{0:-.1f}|{-1:-.1f}\")\n",
+        "print(f\"{float('inf'):-f}|{float('nan'):-f}\")\n",
+        "print(f\"{-0.005:z.1f}|{-0.005:-z.1f}\")\n",
+        "print(f\"{-0.005:+z.1f}|{-0.005: z.1f}\")\n",
+        "print(f\"{-0.0:+zf}|{-0.0: zf}|{-0.0:-zf}\")\n",
+        "print(f\"{-0.00001:+z.2%}|{-0.00001: z.2%}\")\n",
+    );
+    assert_eq!(
+        execute(source),
+        concat!(
+            "1.0|0.0|-1.0\n",
+            "inf|nan\n",
+            "0.0|0.0\n",
+            "+0.0| 0.0\n",
+            "+0.000000| 0.000000|0.000000\n",
+            "+0.00%| 0.00%\n",
+        )
+    );
+}
+
+#[test]
 fn percent_scales_the_exact_value_once_before_rounding_and_then_applies_z() {
     let source = concat!(
         "print(f\"{0.005:.0%}|{0.015:.0%}|{0.125:.1%}\")\n",
