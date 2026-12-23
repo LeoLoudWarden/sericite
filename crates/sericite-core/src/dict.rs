@@ -7,7 +7,7 @@ use crate::key::KeyHashJob;
 use crate::metered::{CreatedObjects, MeteredVec};
 use crate::sequence::append_sequence_element;
 use crate::trace::Trace;
-use crate::value::{SequenceKind, Value};
+use crate::value::{ReturnPayload, SequenceKind, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AccessKind {
@@ -179,6 +179,17 @@ impl DictAccessJob {
 
     pub fn matched(&self) -> Option<bool> {
         self.matched
+    }
+
+    pub fn return_payload(&self, value: Value) -> ReturnPayload {
+        if self.kind == AccessKind::GetDefault
+            && self.value.is_none()
+            && self.matched == Some(false)
+        {
+            ReturnPayload::Vacuum
+        } else {
+            ReturnPayload::Value(value)
+        }
     }
 
     fn table_start(&self, meter: &Meter<'_>) -> Result<usize, Error> {

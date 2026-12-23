@@ -3146,7 +3146,7 @@ impl NativeCallJob {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
-                    Ok(Progress::Done(ReturnPayload::Value(value)))
+                    Ok(Progress::Done(job.return_payload(value)))
                 }
             },
             NativePhase::Text(ref mut job) => match job.step(meter)? {
