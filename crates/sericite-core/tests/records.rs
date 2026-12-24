@@ -2,7 +2,7 @@ use sericite_core::Kernel;
 use sericite_core::accounting::ResourceLimits;
 use sericite_core::compiler::CompileLimits;
 use sericite_core::engine::EngineRoots;
-use sericite_core::error::{Error, ErrorKind};
+use sericite_core::error::{Error, ErrorKind, ResourceKind};
 use sericite_core::job::Progress;
 use sericite_core::value::Value;
 use sericite_core::vm::RegisterVm;
@@ -213,6 +213,87 @@ fn wrap_is_exact_and_unwrap_is_a_shallow_copy() {
 }
 
 #[test]
+fn via_factories_use_ordinary_binding_defaults_and_empty_schemas() {
+    let stdout = execute(
+        "schema Box via make_box:\n    a: int\n    b: int = 2\nprint(make_box(1))\nprint(make_box(1, 4))\nprint(make_box(a=5, b=6))\nprint(make_box(7, b=8))\nprint(make_box(*[9], **{'b': 10}))\nschema Empty via make_empty:\n    pass\nprint(make_empty())\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "record(a=1, b=2)\nrecord(a=1, b=4)\nrecord(a=5, b=6)\nrecord(a=7, b=8)\nrecord(a=9, b=10)\nrecord()\n"
+    );
+}
+
+#[test]
+fn via_defaults_evaluate_once_in_order_and_share_only_within_one_declaration() {
+    let stdout = execute(
+        "events = []\ndef mark(value):\n    events.append(value)\n    return value\ndef declare():\n    schema Box via make_box:\n        first = mark([1])\n        second = mark(2)\n    return make_box\nfirst_factory = declare()\nprint(events)\nfirst = first_factory()\nsecond = first_factory()\nprint(events)\nfirst.first.append(3)\nprint(second.first)\nsecond_factory = declare()\nprint(events)\nprint(second_factory().first)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "[[1], 2]\n[[1], 2]\n[1, 3]\n[[1, 3], 2, [1], 2]\n[1]\n"
+    );
+}
+
+#[test]
+fn via_declaration_capture_survives_rebinding_loops_conditions_and_scope_exit() {
+    let stdout = execute(
+        "schema Box via make_box:\n    value = 'module'\noriginal = make_box\nfactories = []\nfor i in range(3):\n    schema Box via make_box:\n        value = i\n    factories.append(make_box)\nBox = None\nprint([factory().value for factory in factories])\nprint(original().value)\nconditional = []\nfor i in range(2):\n    if i == 0:\n        schema Branch via build:\n            value = i\n    else:\n        schema Branch via build:\n            value = i\n    conditional.append(build)\nBranch = None\nprint([factory().value for factory in conditional])\ndef make(value):\n    schema Local via build:\n        value: int = value\n    return build\nfirst = make(10)\nsecond = make(20)\nprint(first().value, second().value)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "[0, 1, 2]\nmodule\n[0, 1]\n10 20\n");
+}
+
+#[test]
+fn via_defaults_follow_existing_first_and_repeat_lexical_binding_rules() {
+    let stdout = execute(
+        "def cycle():\n    Box = 'schema seed'\n    make_box = 'factory seed'\n    schema Box via make_box:\n        a = Box\n        b = make_box\n    first = make_box()\n    schema Box via make_box:\n        a = Box\n        b = make_box\n    second = make_box()\n    return first, second\nfirst, second = cycle()\nprint(first.a, first.b)\nprint(schema.from_record(first) == second.a)\nprint(second.b().a)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "schema seed factory seed\nTrue\nschema seed\n");
+    for name in ["Box", "make_box"] {
+        let source = format!(
+            "def make():\n    schema Box via make_box:\n        value = {name}\n    return make_box\nmake()\n"
+        );
+        let error = execute(&source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NameError, "{source:?}");
+    }
+}
+
+#[test]
+fn via_default_failure_precedes_both_public_name_commits() {
+    let stdout = execute(
+        "Box = 'old schema'\nmake_box = 'old factory'\nevents = []\ndef fail(value):\n    events.append(value)\n    raise 'stop'\ntry:\n    schema Box via make_box:\n        value = fail(1)\nexcept raise_error:\n    pass\nprint(Box, make_box, events)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "old schema old factory [1]\n");
+}
+
+#[test]
+fn via_factory_labels_errors_and_legacy_schema_calls_keep_their_boundaries() {
+    let stdout = execute(
+        "schema Reserved via make_reserved:\n    int\n    print\n    record = 3\nvalue = make_reserved(int=1, print=2)\nprint((value.int, value.print, value.record))\nexpanded = make_reserved(*[4], **{'print': 5})\nprint((expanded.int, expanded.print, expanded.record))\nprint(Reserved(6, 7, 8))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "(1, 2, 3)\n(4, 5, 3)\nrecord(int=6, print=7, record=8)\n"
+    );
+    for (call, kind) in [
+        ("make_p()", ErrorKind::ArityError),
+        ("make_p(1, 2, 3)", ErrorKind::ArityError),
+        ("make_p(x=1, z=2)", ErrorKind::ArityError),
+        ("make_p(1, x=2)", ErrorKind::ArityError),
+        ("make_p('bad')", ErrorKind::ContractError),
+    ] {
+        let source = format!("schema P via make_p:\n    x: int\n    y: int = 2\n{call}\n");
+        let error = execute(&source).unwrap_err();
+        assert_eq!(error.kind, kind, "{source:?}");
+    }
+}
+
+#[test]
 fn record_from_dict_is_exact_nested_and_shallow() {
     let stdout = execute(
         "schema Inner:\n    value: int\nschema WideInner:\n    value: int\n    extra: str\nschema Outer:\n    inner: Inner\n    items\nschema Bare:\n    value: int\nitems = [1]\ninner = record(WideInner, {'value': 1, 'extra': 'ok'})\nouter = record(Outer, {'inner': inner, 'items': items})\nitems.append(2)\nbare = record(Bare, {'value': 3})\nprint((outer.inner.value, outer.items, bare.value))\n",
@@ -287,6 +368,9 @@ fn schemas_capture_lexical_cells_and_recreate_structurally_equal_values() {
 fn invalid_schema_and_annotation_syntax_is_rejected_without_leaks() {
     for source in [
         "schema P(Base):\n    x\n",
+        "schema P via P:\n    x\n",
+        "schema P via:\n    x\n",
+        "schema P via make_p:\n    x: int = 1\n    y: int\n",
         "schema P:\n    x = 1\n",
         "schema P:\n    x: int = 1\n",
         "schema P:\n    def method():\n        pass\n",
@@ -363,6 +447,123 @@ fn disposal_during_construction_wrap_and_member_write_releases_everything() {
         program.dispose(&mut meter).unwrap();
         assert_eq!(meter.live_heap_bytes(root).unwrap(), 0, "steps={steps}");
     }
+}
+
+#[test]
+fn via_value_cells_survive_collection_and_abort_at_every_slice() {
+    let source = "events = []\ndef mark(value):\n    events.append(value)\n    return value\nschema Box via make_box:\n    first: int = mark(1)\n    second = mark([2])\nvalue = make_box()\nprint((value.first, value.second, events))\n";
+    let expected = "(1, [2], [1, [2]])\n";
+    assert_eq!(execute(source).unwrap(), expected);
+
+    let mut kernel = Kernel::new(limits());
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    loop {
+        let done = vm.step(&program, &mut meter).unwrap() == Progress::Done(());
+        drop(meter);
+        let mut roots = EngineRoots::default();
+        roots.add_session(&program, &vm);
+        kernel.run_collection(&roots).unwrap();
+        meter = kernel.meter(kernel.route(&[root]).unwrap());
+        if done {
+            break;
+        }
+    }
+    assert_eq!(String::from_utf8(vm.stdout().bytes()).unwrap(), expected);
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+
+    for steps in 0..256 {
+        let mut kernel = Kernel::new(limits());
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+        for _ in 0..steps {
+            if vm.step(&program, &mut meter).unwrap() == Progress::Done(()) {
+                break;
+            }
+        }
+        drop(meter);
+        let mut roots = EngineRoots::default();
+        roots.add_session(&program, &vm);
+        kernel.run_collection(&roots).unwrap();
+        let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+        vm.dispose(&mut meter).unwrap();
+        program.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0, "steps={steps}");
+    }
+}
+
+#[test]
+fn via_factory_has_exact_work_and_live_heap_boundaries() {
+    let source = "events = []\ndef mark(value):\n    events.append(value)\n    return value\nschema Box via make_box:\n    first: int = mark(1)\n    second = mark([2])\nvalue = make_box()\nprint((value.first, value.second, events))\n";
+    let (_, required) = execute_with_limits(source, limits()).unwrap();
+    let error = execute_with_limits(
+        source,
+        ResourceLimits {
+            max_work: Some(required - 1),
+            ..limits()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    let (stdout, accepted) = execute_with_limits(
+        source,
+        ResourceLimits {
+            max_work: Some(required),
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(stdout, "(1, [2], [1, [2]])\n");
+    assert_eq!(accepted, required);
+
+    let mut low = 0;
+    let mut high = ResourceLimits::default().max_live_heap_bytes;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let result = execute_with_limits(
+            source,
+            ResourceLimits {
+                max_live_heap_bytes: middle,
+                ..limits()
+            },
+        );
+        if result.is_ok() {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    let error = execute_with_limits(
+        source,
+        ResourceLimits {
+            max_live_heap_bytes: low - 1,
+            ..limits()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::LiveHeapBytes));
+    execute_with_limits(
+        source,
+        ResourceLimits {
+            max_live_heap_bytes: low,
+            ..limits()
+        },
+    )
+    .unwrap();
 }
 
 #[test]

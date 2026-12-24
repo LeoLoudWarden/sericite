@@ -307,6 +307,19 @@ fn result_else_default_expressions_and_invalid_suites_have_stable_input_status()
 }
 
 #[test]
+fn via_schemas_use_structured_block_input_analysis() {
+    assert_continuation("schema Box via make_box:", InputContinuation::BlockHeader);
+    assert_continuation(
+        "schema Box via make_box:\n    value: int = 1",
+        InputContinuation::OpenBlock,
+    );
+    let source = "schema Box via make_box:\n    value: int = 1\n";
+    assert_compiles(source);
+    assert_eq!(analyze(source).status, InputStatus::Complete);
+    assert_eq!(analyze("via = 1").status, InputStatus::Complete);
+}
+
+#[test]
 fn for_by_uses_existing_compound_input_analysis() {
     assert_continuation("for item by producer:", InputContinuation::BlockHeader);
     assert_continuation(

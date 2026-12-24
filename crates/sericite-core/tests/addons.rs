@@ -5,6 +5,7 @@ use sericite_core::engine::EngineRoots;
 use sericite_core::error::{Error, ErrorKind, ResourceKind};
 use sericite_core::job::Progress;
 use sericite_core::session::{HostSession, SessionView};
+use sericite_core::value::Value;
 use sericite_core::vm::RegisterVm;
 
 fn execute(source: &str) -> Result<SessionView, Error> {
@@ -212,6 +213,73 @@ fn local_contract_diagnostics_keep_scoped_labels() {
         view.stdout,
         b"argument secret_param of SecretFn: expected SecretSchema {secret_field: int}, got dict\nreturn value of SecretResult: expected SecretSchema {secret_field: int}, got dict\n"
     );
+}
+
+#[test]
+fn via_factory_grant_and_regrant_preserve_schema_and_defaults() {
+    let child = "from __addon__ import make_box\nprint(make_box().value)\ngrandchild = VM(\"from __addon__ import make_box\\nprint(make_box(9).value)\", addons={'make_box': make_box})\nprint(grandchild.run(), end='')";
+    let source = format!(
+        "base = 4\nschema Box via make_box:\n    value: int = base\nBox = None\nsub = VM({child:?}, addons={{'make_box': make_box}})\nprint(sub.run(), end='')\n"
+    );
+    let view = execute(&source).unwrap();
+    assert_eq!(view.stdout, b"4\n9\n");
+}
+
+#[test]
+fn via_factory_calls_keep_caller_and_home_accounting() {
+    let child = "from __addon__ import make_box\nprint(make_box().value)";
+    let source = format!(
+        "schema Box via make_box:\n    value: int = 1\nchild = VM({child:?}, addons={{'make_box': make_box}}, max_work=-1)\nprint(child.run(), end='')\n"
+    );
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, &source, CompileLimits::default())
+        .unwrap();
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.run(&program, &mut meter).unwrap();
+    let target = vm
+        .register(&program, "child")
+        .and_then(Value::as_vm)
+        .unwrap();
+    let child_account = meter.vm(target).unwrap().child_account().unwrap();
+    let required = meter.account_work(child_account).unwrap();
+    assert!(required > 0);
+    assert!(meter.account_work(root).unwrap() > 0);
+    vm.dispose(&mut meter).unwrap();
+    program.dispose(&mut meter).unwrap();
+    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    drop(meter);
+
+    let denied = source.replace("max_work=-1", &format!("max_work={}", required - 1));
+    let error = execute(&denied).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::Work));
+    let accepted = source.replace("max_work=-1", &format!("max_work={required}"));
+    let view = execute(&accepted).unwrap();
+    assert_eq!(view.stdout, b"1\n");
+}
+
+#[test]
+fn via_factory_disposed_home_is_rejected_and_foreign_labels_are_hidden() {
+    let error = execute(
+        "box = [None]\ndef capture(value):\n    box[0] = value\na = VM(\"from __addon__ import capture\\nschema Secret via make_secret:\\n    value: int\\ncapture(make_secret)\", addons={'capture': capture})\na.run()\na.dispose()\nb = VM(\"from __addon__ import make_secret\\nmake_secret()\", addons={'make_secret': box[0]})\nb.run()\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::RuntimeError);
+
+    let child = "from __addon__ import public\nschema ActualInner:\n    value: str\nactual = record(ActualInner, {'value': 'bad'})\ntry:\n    public(actual)\nexcept contract_error as error:\n    print(error.message)\n    for frame in error.frames:\n        print(frame.function, frame.line)";
+    let source = format!(
+        "schema Inner:\n    value: int\nschema Secret via make_secret:\n    inner: Inner\nchild = VM({child:?}, addons={{'public': make_secret}})\nprint(child.run(), end='')\n"
+    );
+    let view = execute(&source).unwrap();
+    let stdout = String::from_utf8(view.stdout).unwrap();
+    assert!(stdout.starts_with("field inner: expected {value: int}, got record\n"));
+    assert!(stdout.ends_with("public None\n"));
+    assert!(!stdout.contains("Secret"));
+    assert!(!stdout.contains("Inner"));
 }
 
 #[test]

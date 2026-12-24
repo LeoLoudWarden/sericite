@@ -347,6 +347,23 @@ impl Parser<'_, '_, '_, '_> {
         let name = self.text(name).to_owned();
         self.advance();
         self.allocate_node(name.len())?;
+        let factory = if self.keyword("via") {
+            self.advance();
+            self.allocate_node(0)?;
+            let factory = self.token();
+            if factory.kind != TokenKind::Name || !Self::target_name_allowed(self.text(factory)) {
+                return Err(Error::syntax("expected a factory name after 'via'"));
+            }
+            if self.text(factory) == name {
+                return Err(Error::syntax("schema and factory names must differ"));
+            }
+            let factory = self.text(factory).to_owned();
+            self.advance();
+            self.allocate_node(factory.len())?;
+            Some(factory)
+        } else {
+            None
+        };
         if self.token().kind == TokenKind::LeftParen {
             return Err(Error::syntax("schema inheritance is not supported"));
         }
@@ -365,6 +382,7 @@ impl Parser<'_, '_, '_, '_> {
         }
         self.advance();
         let mut fields: Vec<SchemaFieldNode> = Vec::new();
+        let mut saw_default = false;
         while self.token().kind != TokenKind::Dedent {
             if self.token().kind == TokenKind::Newline {
                 self.advance();
@@ -400,20 +418,35 @@ impl Parser<'_, '_, '_, '_> {
             } else {
                 None
             };
-            if self.token().kind == TokenKind::Equal {
-                return Err(Error::syntax("schema field defaults are not supported"));
-            }
+            let default = if self.token().kind == TokenKind::Equal {
+                if factory.is_none() {
+                    return Err(Error::syntax("schema field defaults require a via factory"));
+                }
+                self.advance();
+                saw_default = true;
+                Some(self.parse_expression()?)
+            } else {
+                if saw_default {
+                    return Err(Error::syntax("required field follows a default"));
+                }
+                None
+            };
             self.finish_statement()?;
             self.session.push_temporary(
                 &mut fields,
                 SchemaFieldNode {
                     name: field_name,
                     annotation,
+                    default,
                 },
             )?;
         }
         self.advance();
-        Ok(StatementKind::Schema { name, fields })
+        Ok(StatementKind::Schema {
+            name,
+            factory,
+            fields,
+        })
     }
 
     fn append_filter(filters: &mut Vec<ErrorKind>, name: &str) -> Result<(), Error> {

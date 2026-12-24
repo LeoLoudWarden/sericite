@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "via_factory_positional_keyword_mixed_and_expanded_calls",
+      "source": "schema Box via make_box:\n    a: int\n    b: int = 2\nprint(make_box(1))\nprint(make_box(a=5, b=6))\nprint(make_box(7, b=8))\nprint(make_box(*[9], **{'b': 10}))\n",
+      "expected": {"state": "done", "stdout": "record(a=1, b=2)\nrecord(a=5, b=6)\nrecord(a=7, b=8)\nrecord(a=9, b=10)\n"}
+    },
+    {
+      "name": "via_empty_schema_has_zero_argument_factory",
+      "source": "schema Empty via make_empty:\n    pass\nprint(make_empty())\n",
+      "expected": {"state": "done", "stdout": "record()\n"}
+    },
+    {
+      "name": "via_defaults_run_once_in_order_and_are_shared_by_calls",
+      "source": "events = []\ndef mark(value):\n    events.append(value)\n    return value\nschema Box via make_box:\n    items = mark([])\n    other = mark(2)\nprint(events)\nfirst = make_box()\nsecond = make_box()\nprint(events)\nfirst.items.append(1)\nprint(second.items)\n",
+      "expected": {"state": "done", "stdout": "[[], 2]\n[[], 2]\n[1]\n"}
+    },
+    {
+      "name": "via_loop_declarations_capture_each_execution",
+      "source": "factories = []\nfor i in range(3):\n    schema Box via make_box:\n        value = i\n    factories.append(make_box)\nBox = None\nprint([factory().value for factory in factories])\n",
+      "expected": {"state": "done", "stdout": "[0, 1, 2]\n"}
+    },
+    {
+      "name": "via_factory_survives_rebinding_and_scope_exit",
+      "source": "schema Box via make_box:\n    value = 1\noriginal = make_box\nBox = None\nprint(original().value)\ndef make(value):\n    schema Local via build:\n        value: int = value\n    return build\nfactory = make(9)\nprint(factory().value)\n",
+      "expected": {"state": "done", "stdout": "1\n9\n"}
+    },
+    {
+      "name": "via_default_reads_previous_declaration_bindings",
+      "source": "def cycle():\n    Box = 'schema seed'\n    make_box = 'factory seed'\n    schema Box via make_box:\n        a = Box\n        b = make_box\n    first = make_box()\n    schema Box via make_box:\n        a = Box\n        b = make_box\n    second = make_box()\n    return first, second\nfirst, second = cycle()\nprint(first.a, first.b)\nprint(schema.from_record(first) == second.a)\nprint(second.b().a)\n",
+      "expected": {"state": "done", "stdout": "schema seed factory seed\nTrue\nschema seed\n"}
+    },
+    {
+      "name": "via_factory_accepts_builtin_field_labels",
+      "source": "schema Reserved via make_reserved:\n    int\n    print\n    record = 3\nvalue = make_reserved(int=1, print=2)\nprint(value.int, value.print, value.record)\n",
+      "expected": {"state": "done", "stdout": "1 2 3\n"}
+    },
+    {
+      "name": "via_default_failure_does_not_replace_existing_bindings",
+      "source": "Box = 'old schema'\nmake_box = 'old factory'\ndef fail():\n    raise 'stop'\ntry:\n    schema Box via make_box:\n        value = fail()\nexcept raise_error:\n    pass\nprint(Box, make_box)\n",
+      "expected": {"state": "done", "stdout": "old schema old factory\n"}
+    },
+    {
+      "name": "via_factory_missing_argument_is_arity_error",
+      "source": "schema Box via make_box:\n    value: int\nmake_box()\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}
+    },
+    {
+      "name": "via_factory_unknown_keyword_is_arity_error",
+      "source": "schema Box via make_box:\n    value: int\nmake_box(unknown=1)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "arity_error"}
+    },
+    {
+      "name": "via_factory_field_failure_is_contract_error",
+      "source": "schema Box via make_box:\n    value: int\nmake_box('bad')\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "contract_error"}
+    },
+    {
+      "name": "via_factory_grant_and_regrant_preserve_definition_environment",
+      "source": "schema Box via make_box:\n    value: int = 4\nBox = None\nchild = VM(\"from __addon__ import make_box\\nprint(make_box().value)\\ngrandchild = VM(\\\"from __addon__ import make_box\\\\nprint(make_box(9).value)\\\", addons={'make_box': make_box})\\nprint(grandchild.run(), end='')\", addons={'make_box': make_box})\nprint(child.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "4\n9\n"}
+    },
+    {
+      "name": "via_bare_schema_default_is_syntax_error",
+      "source": "schema Box:\n    value: int = 1\n",
+      "expected": {"error_kind": "syntax_error", "stdout": ""}
+    },
+    {
+      "name": "via_schema_and_factory_same_name_is_syntax_error",
+      "source": "schema Box via Box:\n    value: int\n",
+      "expected": {"error_kind": "syntax_error", "stdout": ""}
+    },
+    {
+      "name": "via_required_field_after_default_is_syntax_error",
+      "source": "schema Box via make_box:\n    first: int = 1\n    second: int\n",
+      "expected": {"error_kind": "syntax_error", "stdout": ""}
+    }
+  ]
+}

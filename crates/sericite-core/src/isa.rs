@@ -301,6 +301,12 @@ pub struct CallOperand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureOperand {
+    Cell(u32),
+    Value(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContractOperand {
     pub tag: Option<ContractTag>,
     pub register: u32,
@@ -601,7 +607,7 @@ pub struct CodeUnit {
     pub native_arguments: Vec<u32>,
     pub call_operands: Vec<CallOperand>,
     pub call_keywords: Vec<String>,
-    pub cell_operands: Vec<u32>,
+    pub cell_operands: Vec<CaptureOperand>,
     pub contract_operands: Vec<ContractOperand>,
     pub field_operands: Vec<FieldOperand>,
     pub handlers: Vec<ExceptionHandler>,

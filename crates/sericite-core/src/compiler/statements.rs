@@ -1203,6 +1203,239 @@ impl CodeGenerator<'_, '_, '_> {
         Driver::new(body, self.session)
     }
 
+    pub(super) fn schema_statement(
+        &mut self,
+        name: &str,
+        factory: Option<&str>,
+        fields: &[SchemaFieldNode],
+    ) -> Result<(), Error> {
+        let fields_start = self.code.field_operands.len() as u32;
+        let mut label_fields = Vec::new();
+        for field in fields {
+            let name_register = self.text_operand(&field.name)?;
+            let contract = match &field.annotation {
+                Some(annotation) => self.contract_operand(annotation)?,
+                None => ContractOperand {
+                    tag: Some(ContractTag::Any),
+                    register: u32::MAX,
+                    label: None,
+                },
+            };
+            self.session
+                .allocate_temporary(size_of::<FieldOperand>() as u64)?;
+            if let Some(label) = contract.label {
+                label_fields.push((field.name.clone(), label));
+            }
+            self.code.field_operands.push(FieldOperand {
+                name: name_register,
+                contract,
+            });
+        }
+        let fields_len = self.code.field_operands.len() as u32 - fields_start;
+        let schema = self.temporary()?;
+        self.emit(Instruction::MakeSchema {
+            dst: schema,
+            fields_start,
+            fields_len,
+        })?;
+        let label = self.session.intern_schema_label(name, label_fields)?;
+        let Some(factory) = factory else {
+            self.store_name(name, schema, false)?;
+            self.set_label(name, Some(label))?;
+            return Ok(());
+        };
+
+        let mut defaults = Vec::new();
+        for field in fields {
+            if let Some(default) = field.default {
+                let register = self.expression(default)?;
+                self.session.push_temporary(&mut defaults, register)?;
+                self.session.allocate_temporary(NATIVE_ARGUMENT_BYTES)?;
+            }
+        }
+        let defaults_start = self.code.native_arguments.len() as u32;
+        for register in defaults.iter().copied() {
+            self.session.work(1)?;
+            self.code.native_arguments.push(register);
+        }
+        let defaults_len = defaults.len();
+        let contracts_start = self.code.contract_operands.len() as u32;
+        for _ in 0..fields.len() + 1 {
+            self.session
+                .allocate_temporary(size_of::<ContractOperand>() as u64)?;
+            self.code.contract_operands.push(Self::omitted_contract());
+        }
+        let contracts_len = self.code.contract_operands.len() as u32 - contracts_start;
+        let definition_index = u32::try_from(self.session.functions.len())
+            .map_err(|_| Error::internal("function definition index overflow"))?;
+        self.session
+            .functions
+            .try_reserve(1)
+            .map_err(|_| Error::internal("function definition allocation failed"))?;
+        let definition = self.build_via_factory(factory, fields, Some(label))?;
+        self.session.functions.push(definition);
+        let captures_start = u32::try_from(self.code.cell_operands.len())
+            .map_err(|_| Error::internal("capture operand index overflow"))?;
+        self.session.work(1)?;
+        self.code.cell_operands.push(CaptureOperand::Value(schema));
+        let value = self.temporary()?;
+        self.emit(Instruction::MakeFunction {
+            dst: value,
+            definition: definition_index,
+            defaults_start,
+            defaults_len: defaults_len as u32,
+            captures_start,
+            captures_len: 1,
+            contracts_start,
+            contracts_len,
+        })?;
+        self.store_name(name, schema, false)?;
+        self.set_label(name, Some(label))?;
+        self.store_name(factory, value, false)?;
+        Ok(())
+    }
+
+    fn build_via_factory(
+        &mut self,
+        factory: &str,
+        fields: &[SchemaFieldNode],
+        diagnostic_label: Option<u32>,
+    ) -> Result<FunctionDefinition, Error> {
+        let nodes = fields
+            .len()
+            .checked_add(1)
+            .ok_or_else(|| Error::internal("factory node count overflow"))?;
+        let (code, receipts) = reserve_code(nodes, self.session)?;
+        let mut child = CodeGenerator {
+            session: &mut *self.session,
+            syntax: self.syntax,
+            code,
+            receipts,
+            loops: Vec::new(),
+            comprehension_scopes: Vec::new(),
+            globals: None,
+            outer_scopes: Vec::new(),
+            global_declarations: Vec::new(),
+            nonlocal_declarations: Vec::new(),
+            captures: Vec::new(),
+            labels: Vec::new(),
+            capture_labels: Vec::new(),
+            in_function: true,
+            current_line: self.current_line,
+            current_statement_line: None,
+            statement_pending: false,
+            error_scopes: Vec::new(),
+        };
+        let built = (|| {
+            let mut parameters = Vec::new();
+            parameters
+                .try_reserve_exact(fields.len())
+                .map_err(|_| Error::internal("factory parameter metadata allocation failed"))?;
+            for field in fields {
+                child.define_variable(&field.name)?;
+                parameters.push(field.name.clone());
+            }
+            let entries_start = u32::try_from(child.code.native_arguments.len())
+                .map_err(|_| Error::internal("factory dict operand index overflow"))?;
+            for (index, field) in fields.iter().enumerate() {
+                let name = child.text_operand(&field.name)?;
+                let value = child.temporary()?;
+                child.emit_synthetic(Instruction::LoadCell {
+                    dst: value,
+                    cell: index as u32,
+                })?;
+                child.session.work(1)?;
+                child.code.native_arguments.push(name);
+                child.session.work(1)?;
+                child.code.native_arguments.push(value);
+            }
+            let data = child.temporary()?;
+            child.emit_synthetic(Instruction::BuildDict {
+                dst: data,
+                entries_start,
+                entries_len: fields.len() as u32,
+            })?;
+            let schema = child.temporary()?;
+            child.emit_synthetic(Instruction::LoadCell {
+                dst: schema,
+                cell: fields.len() as u32,
+            })?;
+            let arguments_start = u32::try_from(child.code.native_arguments.len())
+                .map_err(|_| Error::internal("factory native argument index overflow"))?;
+            for register in [schema, data] {
+                child.session.work(1)?;
+                child.code.native_arguments.push(register);
+            }
+            let output = child.temporary()?;
+            let continuation = child.ordinary_continuation(output)?;
+            child.emit_synthetic(Instruction::NativeCall {
+                continuation,
+                function: NativeFunction::Record,
+                arguments_start,
+                arguments_len: 2,
+                arguments_valid: true,
+                diagnostic_label,
+            })?;
+            child.emit_synthetic(Instruction::Return {
+                source: Some(output),
+            })?;
+            let receipt = compute_liveness(&mut child.code, child.session)?;
+            child.receipts.push(receipt);
+
+            let required = fields
+                .iter()
+                .filter(|field| field.default.is_none())
+                .count();
+            let mut parameter_labels = Vec::new();
+            parameter_labels
+                .try_reserve_exact(fields.len())
+                .map_err(|_| Error::internal("factory label metadata allocation failed"))?;
+            parameter_labels.resize(fields.len(), None);
+            let mut captures = Vec::new();
+            captures
+                .try_reserve_exact(1)
+                .map_err(|_| Error::internal("factory capture metadata allocation failed"))?;
+            captures.push(String::new());
+            let metadata_bytes = size_of::<FunctionDefinition>() as u64
+                + (fields.len() + 1) as u64 * VARIABLE_SLOT_BYTES
+                + fields.len() as u64 * size_of::<Option<u32>>() as u64
+                + VARIABLE_SLOT_BYTES
+                + NATIVE_ARGUMENT_BYTES
+                + factory.len() as u64
+                + parameters.iter().map(|name| name.len() as u64).sum::<u64>();
+            let receipt = child.session.allocate_persistent(metadata_bytes)?;
+            child.receipts.push(receipt);
+            Ok(FunctionDefinition {
+                name: factory.to_owned(),
+                parameters,
+                parameter_labels,
+                required,
+                varargs: None,
+                varargs_name: None,
+                kwargs: None,
+                kwargs_name: None,
+                captures,
+                return_label: None,
+                code: std::mem::take(&mut child.code),
+            })
+        })();
+        match built {
+            Ok(function) => {
+                self.receipts.extend(child.receipts);
+                Ok(function)
+            }
+            Err(error) => {
+                for value in child.code.constants.drain(..) {
+                    child.session.meter.release_value(value)?;
+                }
+                for receipt in child.receipts.drain(..) {
+                    child.session.meter.release_scratch(receipt);
+                }
+                Err(error)
+            }
+        }
+    }
+
     fn finish_function(&mut self, suspended: &mut Vec<Suspended>) -> Result<Driver, Error> {
         let frame = suspended
             .pop()
@@ -1307,7 +1540,7 @@ impl CodeGenerator<'_, '_, '_> {
                     .local_or_captured_cell(capture)?
                     .ok_or_else(|| Error::internal("closure capture source is missing"))?;
                 self.session.work(1)?;
-                self.code.cell_operands.push(cell);
+                self.code.cell_operands.push(CaptureOperand::Cell(cell));
             }
             Ok::<u32, Error>(function.captures.len() as u32)
         })();

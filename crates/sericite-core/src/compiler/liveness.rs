@@ -134,6 +134,8 @@ pub(super) fn for_each_read(
         Instruction::MakeFunction {
             defaults_start,
             defaults_len,
+            captures_start,
+            captures_len,
             contracts_start,
             contracts_len,
             ..
@@ -144,6 +146,12 @@ pub(super) fn for_each_read(
                 .copied()
             {
                 visit(register)?;
+            }
+            let end = captures_start + captures_len;
+            for operand in code.cell_operands[*captures_start as usize..end as usize].iter() {
+                if let CaptureOperand::Value(register) = operand {
+                    visit(*register)?;
+                }
             }
             for contract in code.contract_operands
                 [*contracts_start as usize..(*contracts_start + *contracts_len) as usize]

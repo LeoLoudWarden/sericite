@@ -881,40 +881,11 @@ impl CodeGenerator<'_, '_, '_> {
                 }
             },
             StatementKind::Scope { .. } => {}
-            StatementKind::Schema { name, fields } => {
-                let fields_start = self.code.field_operands.len() as u32;
-                let mut label_fields = Vec::new();
-                for field in fields {
-                    let name_register = self.text_operand(&field.name)?;
-                    let contract = match &field.annotation {
-                        Some(annotation) => self.contract_operand(annotation)?,
-                        None => ContractOperand {
-                            tag: Some(ContractTag::Any),
-                            register: u32::MAX,
-                            label: None,
-                        },
-                    };
-                    self.session
-                        .allocate_temporary(size_of::<FieldOperand>() as u64)?;
-                    if let Some(label) = contract.label {
-                        label_fields.push((field.name.clone(), label));
-                    }
-                    self.code.field_operands.push(FieldOperand {
-                        name: name_register,
-                        contract,
-                    });
-                }
-                let fields_len = self.code.field_operands.len() as u32 - fields_start;
-                let dst = self.temporary()?;
-                self.emit(Instruction::MakeSchema {
-                    dst,
-                    fields_start,
-                    fields_len,
-                })?;
-                self.store_name(name, dst, false)?;
-                let label = self.session.intern_schema_label(name, label_fields)?;
-                self.set_label(name, Some(label))?;
-            }
+            StatementKind::Schema {
+                name,
+                factory,
+                fields,
+            } => self.schema_statement(name, factory.as_deref(), fields)?,
             StatementKind::AnnotatedAssignment {
                 name,
                 annotation,
