@@ -402,7 +402,7 @@ fn ascii_conversion_counts_expanded_text_and_has_an_exact_work_boundary() {
 
 #[test]
 fn ascii_conversion_covers_field_names_and_current_shared_reference_rules() {
-    let source = "schema Bag:\n    变量\nitems = [1]\nprint(f\"{[items, items]!r}\")\nprint(f\"{Bag('é')!a}\")\n";
+    let source = "schema Bag via make_bag:\n    变量\nitems = [1]\nprint(f\"{[items, items]!r}\")\nprint(f\"{make_bag('é')!a}\")\n";
     assert_eq!(
         execute(source),
         "[[1], [1]]\nrecord(\\u53d8\\u91cf='\\xe9')\n"

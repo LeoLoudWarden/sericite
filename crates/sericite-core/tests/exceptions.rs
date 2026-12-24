@@ -341,7 +341,7 @@ fn disposing_during_capture_unwind_record_and_finally_releases_everything() {
 #[test]
 fn child_contract_labels_are_sanitized_but_raise_messages_survive() {
     let stdout = execute(
-        "sub = VM(\"schema Secret:\\n    value: int\\nSecret('bad')\")\ntry:\n    sub.run()\nexcept contract_error as error:\n    print(error.message)\nother = VM(\"raise 'public message'\")\ntry:\n    other.run()\nexcept raise_error as error:\n    print(error.message)\n",
+        "sub = VM(\"schema Secret via make_secret:\\n    value: int\\nmake_secret('bad')\")\ntry:\n    sub.run()\nexcept contract_error as error:\n    print(error.message)\nother = VM(\"raise 'public message'\")\ntry:\n    other.run()\nexcept raise_error as error:\n    print(error.message)\n",
     )
     .unwrap();
     assert_eq!(stdout, "contract requirement failed\npublic message\n");

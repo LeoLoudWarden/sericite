@@ -27,10 +27,8 @@ pub(crate) fn native_function_signature(
         | NativeFunction::List
         | NativeFunction::Tuple => &["value"],
         NativeFunction::TupleFromFloat => &["value"],
-        NativeFunction::DictFromRecord
-        | NativeFunction::SchemaFromRecord
-        | NativeFunction::Unwrap => &["record"],
-        NativeFunction::Record | NativeFunction::Wrap => &["schema", "data"],
+        NativeFunction::DictFromRecord | NativeFunction::SchemaFromRecord => &["record"],
+        NativeFunction::Record => &["schema", "data"],
     };
     let empty_is_zero_slots = matches!(
         function,

@@ -57,7 +57,7 @@ fn sequence_literals_and_safe_rendering_cover_nesting_and_strings() {
 #[test]
 fn unparenthesized_tuple_expressions_cover_statement_contexts() {
     let stdout = execute(
-        "pair = 1, 'x'\nsingle = 1,\nnested = 2, (3, 4),\na = 1\nb = 2\na, b = b, a\nfirst = second = 5, 6\nannotated: tuple = 7, 8\nitems = [0, 0]\nitems[0] = 9, 10\nschema Box:\n    value\nbox = Box((0, 0))\nbox.value = 11, 12\ndef make():\n    return 13, 14\ndef make_single():\n    return 15,\nvalues = (16,)\nvalues += 17, 18\nfor item in 19, 20:\n    print(item)\npair, single\nprint(pair, single, nested)\nprint(a, b, first, second, annotated)\nprint(items, box.value, make(), make_single(), values)\n",
+        "pair = 1, 'x'\nsingle = 1,\nnested = 2, (3, 4),\na = 1\nb = 2\na, b = b, a\nfirst = second = 5, 6\nannotated: tuple = 7, 8\nitems = [0, 0]\nitems[0] = 9, 10\nschema Box via make_box:\n    value\nbox = make_box((0, 0))\nbox.value = 11, 12\ndef make():\n    return 13, 14\ndef make_single():\n    return 15,\nvalues = (16,)\nvalues += 17, 18\nfor item in 19, 20:\n    print(item)\npair, single\nprint(pair, single, nested)\nprint(a, b, first, second, annotated)\nprint(items, box.value, make(), make_single(), values)\n",
     )
     .unwrap();
     assert_eq!(

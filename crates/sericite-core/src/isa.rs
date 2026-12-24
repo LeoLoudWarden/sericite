@@ -67,8 +67,6 @@ pub enum NativeFunction {
     Record,
     DictFromRecord,
     SchemaFromRecord,
-    Wrap,
-    Unwrap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

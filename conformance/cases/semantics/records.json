@@ -3,48 +3,53 @@
   "cases": [
     {
       "name": "record_construction_and_field_mutation",
-      "source": "schema Point:\n    x: int\n    y: int\npoint = Point(1, y=2)\npoint.x = 3\nprint(point.x, point.y, unwrap(point))\n",
+      "source": "schema Point via make_point:\n    x: int\n    y: int\npoint = make_point(1, y=2)\npoint.x = 3\nprint(point.x, point.y, dict.from_record(point))\n",
       "expected": {"state": "done", "stdout": "3 2 {'x': 3, 'y': 2}\n"}
     },
     {
       "name": "schema_contract_uses_width_check",
-      "source": "schema Point:\n    x: int\n    y: int\nschema Extended:\n    x: int\n    y: int\n    z: int\ndef read(value: Point):\n    print(value.x, value.y)\nread(Extended(1, 2, 3))\n",
+      "source": "schema Point:\n    x: int\n    y: int\nschema Extended via make_extended:\n    x: int\n    y: int\n    z: int\ndef read(value: Point):\n    print(value.x, value.y)\nread(make_extended(1, 2, 3))\n",
       "expected": {"state": "done", "stdout": "1 2\n"}
     },
     {
       "name": "schema_equality_ignores_declaration_order",
-      "source": "schema First:\n    x: int\n    y: str\nschema Second:\n    y: str\n    x: int\nprint(First == Second)\nprint(First(x=1, y='a') == Second(y='a', x=1))\n",
+      "source": "schema First via make_first:\n    x: int\n    y: str\nschema Second via make_second:\n    y: str\n    x: int\nprint(First == Second)\nprint(make_first(x=1, y='a') == make_second(y='a', x=1))\n",
       "expected": {"state": "done", "stdout": "True\nTrue\n"}
     },
     {
-      "name": "wrap_requires_exact_field_set",
-      "source": "schema Point:\n    x: int\n    y: int\nwrap(Point, {'x': 1})\n",
+      "name": "record_requires_exact_field_set",
+      "source": "schema Point:\n    x: int\n    y: int\nrecord(Point, {'x': 1})\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "contract_error"}
     },
     {
-      "name": "unwrap_is_a_shallow_copy",
-      "source": "schema Bag:\n    content\noriginal = Bag([1])\ncopied = unwrap(original)\ncopied['content'].append(2)\nprint(original.content)\nprint(copied['content'])\n",
+      "name": "dict_from_record_is_a_shallow_copy",
+      "source": "schema Bag via make_bag:\n    content\noriginal = make_bag([1])\ncopied = dict.from_record(original)\ncopied['content'].append(2)\nprint(original.content)\nprint(copied['content'])\n",
       "expected": {"state": "done", "stdout": "[1, 2]\n[1, 2]\n"}
     },
     {
-      "name": "record_construction_and_unwrap_single_print",
-      "source": "schema Point:\n    x: int\n    y: int\npoint = Point(1, y=2)\npoint.x = 3\nprint((point.x, point.y, unwrap(point)))\n",
+      "name": "record_construction_and_dict_from_record_single_print",
+      "source": "schema Point via make_point:\n    x: int\n    y: int\npoint = make_point(1, y=2)\npoint.x = 3\nprint((point.x, point.y, dict.from_record(point)))\n",
       "expected": {"state": "done", "stdout": "(3, 2, {'x': 3, 'y': 2})\n"}
     },
     {
       "name": "schema_contract_uses_width_check_single_print",
-      "source": "schema Point:\n    x: int\n    y: int\nschema Extended:\n    x: int\n    y: int\n    z: int\ndef read(value: Point):\n    return (value.x, value.y)\nprint(read(Extended(1, 2, 3)))\n",
+      "source": "schema Point:\n    x: int\n    y: int\nschema Extended via make_extended:\n    x: int\n    y: int\n    z: int\ndef read(value: Point):\n    return (value.x, value.y)\nprint(read(make_extended(1, 2, 3)))\n",
       "expected": {"state": "done", "stdout": "(1, 2)\n"}
     },
     {
-      "name": "record_constructor_diagnostic_label",
+      "name": "direct_schema_call_is_type_error",
       "source": "schema Point:\n    x: int\nPoint()\n",
-      "expected": {"state": "error", "stdout": "", "error_kind": "contract_error", "error_message": "Point() missing field(s): x"}
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
     },
     {
       "name": "record_attribute_label_merges_to_structure",
-      "source": "schema P:\n    x: int\nschema Q:\n    x: int\np = P(1)\nif True:\n    p = Q(2)\nprint(p.z)\n",
+      "source": "schema P via make_p:\n    x: int\nschema Q via make_q:\n    x: int\np = make_p(1)\nif True:\n    p = make_q(2)\nprint(p.z)\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "attribute_error", "error_message": "record {x: int} has no field 'z'"}
+    },
+    {
+      "name": "released_wrap_and_unwrap_names_are_plain_functions",
+      "source": "def wrap(value):\n    return value + 1\ndef unwrap(value):\n    return value * 2\nprint(wrap(2), unwrap(3))\nwrap = 5\nunwrap = 6\nprint(wrap + unwrap)\n",
+      "expected": {"state": "done", "stdout": "3 6\n11\n"}
     }
   ]
 }

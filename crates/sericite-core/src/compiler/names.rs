@@ -91,8 +91,6 @@ pub(crate) fn name_flag(name: &str) -> u8 {
         name,
         "any"
             | "record"
-            | "wrap"
-            | "unwrap"
             | "input"
             | "read_file"
             | "path_exists"
@@ -150,8 +148,6 @@ pub(crate) fn is_native_name(name: &str) -> bool {
             | "tuple"
             | "dict"
             | "record"
-            | "wrap"
-            | "unwrap"
             | "VM"
     )
 }
@@ -188,8 +184,6 @@ pub(crate) fn target_name_allowed(name: &str) -> bool {
                 | "as"
                 | "any"
                 | "record"
-                | "wrap"
-                | "unwrap"
                 | "input"
                 | "read_file"
                 | "path_exists"

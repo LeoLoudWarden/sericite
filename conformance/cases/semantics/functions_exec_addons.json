@@ -53,7 +53,7 @@
     },
     {
       "name": "matrix_foreign_parameter_contract_uses_grant_name_and_structure",
-      "source": "schema SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param\nchild = VM('from __addon__ import PubFn\\nschema OtherSchema:\\n    other_field: int\\ntry:\\n    PubFn(OtherSchema(1))\\nexcept contract_error as error:\\n    print(error.message)', addons={'PubFn': SecretFn})\nprint(child.run(), end='')\n",
+      "source": "schema SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param\nchild = VM('from __addon__ import PubFn\\nschema OtherSchema via make_other:\\n    other_field: int\\ntry:\\n    PubFn(make_other(1))\\nexcept contract_error as error:\\n    print(error.message)', addons={'PubFn': SecretFn})\nprint(child.run(), end='')\n",
       "expected": {"state": "done", "stdout": "argument of PubFn: expected {secret_field: int}, got record\n"}
     },
     {

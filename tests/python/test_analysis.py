@@ -35,7 +35,7 @@ class SyntaxAnalysisTests(unittest.TestCase):
 
     def test_analysis_classifies_names_without_adapter_keyword_tables(self) -> None:
         result = WasmHost().analyze(
-            "schema Point:\n    value: int\nprint(Point(1), None)\n"
+            "schema Point via make_point:\n    value: int\nprint(make_point(1), None)\n"
         )
         roles = {
             source_role
@@ -65,6 +65,11 @@ class SyntaxAnalysisTests(unittest.TestCase):
         self.assertEqual(roles[b"schema"], "keyword")
         self.assertIsNone(roles[b"via"])
         self.assertIsNone(roles[b"make_box"])
+
+    def test_analysis_releases_wrap_and_unwrap_names(self) -> None:
+        result = WasmHost().analyze("wrap = 1\nunwrap = 2\n")
+        roles = [token.role for token in result.tokens if token.kind == "name"]
+        self.assertEqual(roles, [None, None])
 
     def test_analysis_returns_diagnostics_for_incomplete_source(self) -> None:
         result = WasmHost().analyze("value = (1e+\n")

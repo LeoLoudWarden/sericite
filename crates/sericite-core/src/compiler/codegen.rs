@@ -369,8 +369,6 @@ impl CodeGenerator<'_, '_, '_> {
             "tuple" => Ok(NativeFunction::Tuple),
             "dict" => Ok(NativeFunction::Dict),
             "record" => Ok(NativeFunction::Record),
-            "wrap" => Ok(NativeFunction::Wrap),
-            "unwrap" => Ok(NativeFunction::Unwrap),
             _ => Err(Error::name("unknown native function")),
         }
     }
@@ -872,17 +870,18 @@ impl CodeGenerator<'_, '_, '_> {
                                 ArgumentKind::ExpandSequence | ArgumentKind::ExpandMapping
                             )
                         });
-                        let label =
-                            if matches!(function, NativeFunction::Record | NativeFunction::Wrap)
-                                && !expanded
-                            {
-                                match arguments.first() {
-                                    Some(schema) => self.expression_label(schema.value)?,
-                                    None => None,
+                        let label = if function == NativeFunction::Record {
+                            match arguments.first() {
+                                Some(argument)
+                                    if matches!(argument.kind, ArgumentKind::Positional) =>
+                                {
+                                    self.expression_label(argument.value)?
                                 }
-                            } else {
-                                None
-                            };
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
                         self.task(
                             &mut tasks,
                             Task::NativeArguments(NativeFrame {
