@@ -34,7 +34,7 @@ p2 = record(Point, d)               # exact dict-to-record conversion
 print(schema.from_record(p2) == Point)  # True: the schema already held by p2
 ```
 
-`record` requires exactly matching keys, applies no factory defaults, and does not call `make_point`. `schema.from_record` returns the record's existing schema rather than inferring contracts from field values.
+`record` requires exactly matching keys. `schema.from_record` returns the record's existing schema.
 
 ### Construction and equality
 

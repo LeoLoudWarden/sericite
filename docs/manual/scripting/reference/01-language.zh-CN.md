@@ -47,7 +47,7 @@ make_dir delete_dir rename_dir copy_dir list_dir path_exists
 any bool list dict tuple record
 ```
 
-`int`、`float`、`str`、`bool`、`list`、`dict` 和 `tuple` 既可直接调用，也可作为契约名。`any` 只能作为契约名出现在注解位。可调用内建不能先保存为普通变量再间接调用。关联内建 `tuple.from_float(...)`、`dict.from_record(...)` 和 `schema.from_record(...)` 也只能通过这些已登记路径直接调用。
+`int`、`float`、`str`、`bool`、`list`、`dict` 和 `tuple` 既可直接调用，也可作为契约名。`any` 只能作为契约名出现在注解位。可调用内建不能先保存为普通变量再间接调用。关联内建 `tuple.from_float(...)`、`dict.from_record(...)` 和 `schema.from_record(...)` 也只能使用这些完整路径直接调用。
 
 ## 运算与求值
 
@@ -342,7 +342,7 @@ result-else 与条件表达式处于同一低优先级，右侧按完整表达�
 
 `return f()` 中的 `f()` 是普通调用，会先物化为 `None`，不会把真空隐式转发给外层调用。需要显式转发时，用 result-else 接收结果，在真空套件中裸 `return`，并在正常路径返回接收到的值。
 
-首版只有明确规定的 native 操作能产生真空，即无默认值的 `dict.get` 缺键。`print`、`list.append` 等仍返回正常值 `None`；Python addon 返回的 `None` 也始终是正常值。
+无默认参数的 `dict.get` 在缺键时产生真空。`print`、`list.append` 等仍返回正常值 `None`；Python addon 返回的 `None` 也始终是正常值。
 
 ### 词法作用域与闭包
 
@@ -401,7 +401,9 @@ schema Bag:
 
 `content` 的契约为 `any`。schema 体也可只写 `pass`，创建没有字段的空 schema。schema 不支持继承、方法或装饰器。
 
-schema 不可直接调用。需要同时声明一个普通函数工厂时，使用 `via`：
+创建 record 有两种方式。
+
+第一种是在声明 schema 时，用 `via` 同时定义一个普通工厂函数，之后调用工厂：
 
 ```sericite
 schema Box via make_box:
@@ -412,24 +414,34 @@ first = make_box(2)
 second = make_box(a=2, b=3)
 ```
 
-该声明同时创建 schema 和工厂，两个名字表示不同的值。默认值只属于工厂。带默认值的字段必须位于所有无默认值字段之后。不带 `via` 的声明中出现字段默认值，或者 schema 与工厂同名，均报 `syntax_error`。schema 声明不定义 `*args` 或 `**kwargs` 参数。
+`via` 声明同时创建 schema 和工厂，两个名字表示不同的值。带默认值的字段必须位于所有无默认值字段之后。
 
-工厂在定义时捕获本次声明执行所创建的 schema 对象。之后重绑定 `Box` 或离开定义作用域，都不会改变 `make_box` 使用的 schema。
+第二种是不定义工厂函数，直接使用 `record(S, data)` 从字典构造：
+
+```sericite
+schema Point:
+    x: int
+    y: int
+
+point = record(Point, {"x": 1, "y": 2})
+```
+
+`record` 要求字典键集与 schema 字段集完全一致，并逐字段检查契约；它不应用工厂默认值。两种方式创建的都是 record，schema 本身不可调用。
+
+不带 `via` 的声明中出现字段默认值，或者 schema 与工厂同名，均报 `syntax_error`。
 
 带 `via` 的声明按以下顺序执行：
 
 1. 创建 schema。
-2. 在定义环境中按字段声明顺序对每个默认表达式求值一次。
+2. 在声明所在的词法环境中，按字段声明顺序对每个默认表达式求值一次。
 3. 创建工厂并捕获该 schema。
-4. 全部构建成功后，先提交 schema 名绑定，再提交工厂名绑定；两者都是普通顺序写入。
+4. 两个值都创建成功后，先绑定 schema 名，再绑定工厂名。
 
-默认表达式按既有词法规则解析，不能看到本次声明引入的任何一个新绑定。调用工厂时不会重新求值默认值。
+默认表达式在两个名字绑定之前求值。调用工厂时不会重新求值默认值。
 
-工厂是普通函数值，实参绑定、调用帧、跨 VM 授予和返回都遵守普通函数规则。位置实参按字段声明顺序绑定，关键字实参按字段名绑定，两者可以组合。调用支持 `*` 和 `**` 展开。工厂参数标签就是合法 schema 字段名，不额外施加普通 `def` 参数的名字限制。
+工厂是普通函数值。位置实参按字段声明顺序绑定，关键字实参按字段名绑定，两者可以组合。调用支持 `*` 和 `**` 展开。字段名就是工厂的关键字参数名。
 
 应用默认值后仍缺参，以及多参、未知关键字或重复绑定，均报 `arity_error`。展开错误遵循普通函数调用。绑定完成后逐字段检查契约，失败报 `contract_error`。
-
-迁移直接调用 schema 的代码时，把 `schema Point:` 改为 `schema Point via make_point:`，并把 `Point(...)` 改为 `make_point(...)`。如果已有键集与 schema 字段集完全一致的字典，也可以改用 `record(Point, data)`。
 
 字段通过 `record.field` 读取和写入。字段集合固定，不可增删；不存在的字段报 `attribute_error`，写入不满足字段契约报 `contract_error`。record 不可迭代、不可下标、不可作为字典键。
 
@@ -459,9 +471,9 @@ second = make_box(a=2, b=3)
 
 schema 相等只看字段名和契约，不看声明顺序。声明顺序仍决定工厂位置实参和 `dict.from_record` 的输出顺序，因此跨定义位置传参时优先使用关键字构造。
 
-schema 名是运行期绑定，但声明名和注解名只是编译期、作用域本地的诊断标签，用于错误文本。它们不进入值、不参与相等或契约判断，离开定义作用域后失效。没有可用标签时按结构显示。控制流无法确定同一标签时也会退回匿名结构。
+`schema Point` 既把新建的 schema 绑定到 `Point`，也让编译器在这个作用域内把 `Point` 用作相关诊断标签。注解名也提供类似的局部标签。标签只用于错误文本，不进入值，不参与相等或契约判断，离开定义作用域后失效。没有可用标签时按结构显示。控制流无法确定同一标签时也会退回匿名结构。
 
-转换接口为 [`record(schema, data)`](02-builtins.zh-CN.md#record)、[`dict.from_record(record)`](03-types.zh-CN.md#dictfrom_record) 和 [`schema.from_record(record)`](03-types.zh-CN.md#schemafrom_record)。不提供 `dict.from_schema`、`schema(data)` 或动态契约编码。
+转换接口为 [`record(schema, data)`](02-builtins.zh-CN.md#record)、[`dict.from_record(record)`](03-types.zh-CN.md#dictfrom_record) 和 [`schema.from_record(record)`](03-types.zh-CN.md#schemafrom_record)。
 
 ## f-string 与格式化
 

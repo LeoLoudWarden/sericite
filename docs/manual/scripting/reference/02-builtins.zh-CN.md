@@ -153,7 +153,7 @@ record(schema, data) -> record
 
 转换会逐字段检查契约。缺少或增加键，或者字段值不满足契约，均报 `contract_error`。参数类型或数量错误报 `type_error`。
 
-参数可按位置传递，也可使用 `schema=` 和 `data=` 关键字，支持 `*`/`**` 实参展开。返回新 record，其字段容器按 schema 声明顺序建立。字段值只浅拷贝，嵌套的可变值仍然共享。转换不应用工厂默认值、不调用工厂，也不要求工厂存在。
+参数可按位置传递，也可使用 `schema=` 和 `data=` 关键字，支持 `*`/`**` 实参展开。返回新 record，其字段容器按 schema 声明顺序建立。字段值只浅拷贝，嵌套的可变值仍然共享。
 
 ```sericite
 schema Point:
@@ -171,10 +171,3 @@ print(record(Point, data))
 1 10
 record(x=10, y=2)
 ```
-
-原有的 `wrap` 和 `unwrap` 内建被删除，两个名字均释放为普通可用名字。迁移方式如下：
-
-| 原写法 | 当前写法 |
-|---|---|
-| `wrap(Point, data)` | `record(Point, data)` |
-| `unwrap(point)` | `dict.from_record(point)` |

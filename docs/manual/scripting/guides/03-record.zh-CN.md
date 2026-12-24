@@ -34,7 +34,7 @@ p2 = record(Point, d)                  # 字典到 record 的精确转换
 print(schema.from_record(p2) == Point) # True：p2 已经持有的 schema
 ```
 
-`record` 要求键集完全一致，不应用工厂默认值，也不调用 `make_point`。`schema.from_record` 返回 record 已有的 schema，不从字段值推断契约。
+`record` 要求键集完全一致。`schema.from_record` 返回 record 已有的 schema。
 
 ### 构造与相等性
 

@@ -4,7 +4,7 @@ This document lists the constructors, associated built-ins, and all public value
 
 Value methods take arguments positionally. A `None` in a signature means that position can be omitted or passed `None` explicitly.
 
-Value methods can be passed as bound method values and still operate on the original object when called. Associated built-ins such as `tuple.from_float`, `dict.from_record`, and `schema.from_record` instead use registered qualified call paths; these paths are not attributes read from runtime values.
+Value methods can be passed as bound method values and still operate on the original object when called. Associated built-ins such as `tuple.from_float`, `dict.from_record`, and `schema.from_record` must instead be called directly through their complete paths; these paths are not runtime values and cannot be extracted as attributes.
 
 ## `list`
 
@@ -145,7 +145,7 @@ Dict methods follow the dict key whitelist and insertion order; see [values and 
 dict.from_record(record) -> dict
 ```
 
-Returns a new dict containing the record's field names and values in schema declaration order. This is a shallow copy: modifying the returned dict does not change the record's field bindings, while nested mutable values remain shared.
+Returns a new dict containing the record's field names and values in schema declaration order with shallow copy.
 
 Accepts a positional argument or `record=` keyword and supports `*`/`**` argument expansion. A non-record argument or wrong argument count raises `type_error`.
 
@@ -211,7 +211,7 @@ Removes and returns the corresponding value when the key exists. When the key do
 schema.from_record(record) -> schema
 ```
 
-Returns the same schema object currently held by the record. It does not infer contracts from field values, copy the schema, attach a declaration name, or associate a factory with the result.
+Returns the same schema object currently held by the record.
 
 Accepts a positional argument or `record=` keyword and supports `*`/`**` argument expansion. A non-record argument or wrong argument count raises `type_error`.
 

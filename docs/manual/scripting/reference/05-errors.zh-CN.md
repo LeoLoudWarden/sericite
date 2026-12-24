@@ -87,7 +87,7 @@ raise
 | `compile_resource_exhausted` | 本次局部编译会话的工作量、堆、源码规模或发射指令等配额耗尽 |
 | `type_error` | 运算、调用、转换或 API 参数类型不受支持 |
 | `name_error` | 当前词法作用域中名字未定义 |
-| `arity_error` | 用户函数或 schema 工厂的实参数量、重复绑定或未知关键字错误 |
+| `arity_error` | 用户函数实参数量、重复绑定或未知关键字错误 |
 | `raise_error` | 脚本通过 `raise "text"` 主动抛出 |
 | `input_error` | 输入源明确关闭，不会再有输入 |
 | `import_error` | 模块、包、相对导入、循环导入或导出解析失败 |
@@ -97,7 +97,7 @@ raise
 | `key_error` | 字典缺键，或无默认值的 `dict.pop()` 缺键 |
 | `value_error` | 解构长度不匹配，或序列 `index()` 找不到值 |
 | `attribute_error` | 模块、record、VM、VFS 或容器的成员不存在或不可访问 |
-| `contract_error` | 工厂或 `record()` 精确构造、字段写入或注解的契约失败 |
+| `contract_error` | record 构造、字段写入或注解的契约失败 |
 | `file_not_found` | 文件或目录源不存在 |
 | `file_exists` | 不覆盖操作的目标已存在（文件操作的目标为目录时报 `is_directory`），或 `make_dir()` 目标已存在 |
 | `is_directory` | 文件操作遇到目录 |

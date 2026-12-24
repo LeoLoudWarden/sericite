@@ -117,7 +117,7 @@ Python 宿主（`src/sericite/`）主要职责：
   - g. 函数与 native 的完成路径统一保留 `ReturnPayload`，由公共 continuation 决定普通值交付、`Vacuum` 物化为 `None` 或控制流分支；错误与暂停走各自独立通道。
   - h. 普通函数（包括 schema 工厂）、native、addon 和 Print 的实参展开共享 `ArgumentPack`。调用目标用封闭 `Callable` 表示，签名匹配与绑定计划只有一个来源；rest 的消费起点和长度保存后供各阶段复用，不得分别重算。前插实参与公开 operands 进入同一收集路径。created objects、结果所有权和逻辑指令退休由公共 settlement 结算，立即完成的调用只退休一次。
   - i. **schema 声明与工厂捕获。** `via` 工厂仍为 `Callable::Script`。声明执行先创建 schema，在定义环境中从左到右求默认值，再创建工厂及其 capture，全部成功后才先提交 schema 名绑定、再提交工厂名绑定。默认表达式在两个新绑定提交前按既有词法环境解析。capture 通过 `CaptureOperand::Value` 读取定义现场寄存器并创建普通 cell；内部 capture 名不对脚本公开。之后重绑定公开 schema 名或离开定义作用域，都不能改变工厂捕获的 schema。
-  - j. **共享受检 record 构造。** 首版工厂在普通实参绑定后构造临时 dict，并复用 `record(schema, data)` 精确转换完成最终字段检查和 record 构造。不得新增 `Callable::Factory` 或不检查字段契约的 record 构造路径。
+  - j. **共享受检 record 构造。** 工厂在普通实参绑定后构造临时 dict，并复用 `record(schema, data)` 精确转换完成最终字段检查和 record 构造。不得新增 `Callable::Factory` 或不检查字段契约的 record 构造路径。
 
 ### 3.4 资源计量、重入与跨 VM 值
 
@@ -274,4 +274,4 @@ Python 宿主（`src/sericite/`）主要职责：
 
 ## 9. 明确暂不支持
 
-文档所列封闭集合之外的字符串、列表、字典与元组方法、仅关键字参数、集合推导式、生成器表达式、字面量中的 `*`/`**` 展开、带星号解构、链式比较、切片赋值、通配符 import、`del`、schema 方法/继承、不带 `via` 的 schema 字段默认值、直接调用 schema、`dict.from_schema`、`schema(data)` 和动态契约编码均不支持。类型与契约零件的运行时表示推迟到 0.33 或以后再设计。
+文档所列封闭集合之外的字符串、列表、字典与元组方法、仅关键字参数、集合推导式、生成器表达式、字面量中的 `*`/`**` 展开、带星号解构、链式比较、切片赋值、通配符 import、`del`、schema 方法/继承、不带 `via` 的 schema 字段默认值、直接调用 schema、`dict.from_schema`、`schema(data)` 和动态契约编码均不支持。

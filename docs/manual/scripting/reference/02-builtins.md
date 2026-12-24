@@ -153,7 +153,7 @@ Constructs a record from a dict through exact conversion.
 
 The conversion checks every field against its contract. A missing or extra key, or a field value that violates its contract, raises `contract_error`. A wrong parameter type or argument count raises `type_error`.
 
-Arguments can be positional or use the `schema=` and `data=` keywords; `*`/`**` argument expansion is supported. The result is a new record whose field container follows the schema's declaration order. Field values are copied shallowly; nested mutable values remain shared. The conversion does not apply factory defaults, call a factory, or require one to exist.
+Arguments can be positional or use the `schema=` and `data=` keywords; `*`/`**` argument expansion is supported. The result is a new record whose field container follows the schema's declaration order. Field values are copied shallowly; nested mutable values remain shared.
 
 ```sericite
 schema Point:
@@ -171,10 +171,3 @@ print(record(Point, data))
 1 10
 record(x=10, y=2)
 ```
-
-The former `wrap` and `unwrap` built-ins are removed, and both names are released for ordinary use. Migrate them as follows:
-
-| Before | Current |
-|---|---|
-| `wrap(Point, data)` | `record(Point, data)` |
-| `unwrap(point)` | `dict.from_record(point)` |
