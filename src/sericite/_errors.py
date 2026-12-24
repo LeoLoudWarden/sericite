@@ -55,6 +55,8 @@ class SericiteError(Exception):
         self.line = line
         self.column = column
         self._frames: tuple[SericiteFrame, ...] = ()
+        self._diagnostic_frames: tuple[dict[str, Any], ...] = ()
+        self._source_id: int | None = None
 
     @property
     def frames(self) -> tuple[SericiteFrame, ...]:
@@ -80,6 +82,8 @@ class SericiteError(Exception):
             line=result.error_line,
             column=result.error_column,
         )
+        error._source_id = result.error_source_id
+        error._diagnostic_frames = result.error_frames
         error._frames = tuple(
             SericiteFrame(function=frame["function"], line=frame["line"])
             for frame in result.error_frames

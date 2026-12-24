@@ -118,10 +118,19 @@ class Reader:
         return {"line": self.u32(), "path": self.optional_text()}
 
 
+def _source_id(value: int) -> int | None:
+    return None if value == 0xFFFFFFFFFFFFFFFF else value
+
+
 def decode_error_frames(data: bytes) -> tuple[dict[str, Any], ...]:
     reader = Reader(data)
     frames = tuple(
-        {"function": reader.text(), "line": reader.optional_line()}
+        {
+            "function": reader.text(),
+            "line": reader.optional_line(),
+            "source_id": _source_id(reader.u64()),
+            "filename": reader.optional_text(),
+        }
         for _ in range(reader.u32())
     )
     reader.finish()

@@ -13,22 +13,15 @@ from ._hostio import (
 from ._options import _parse_args
 from ._project import _load_project, _ProjectError
 from ._repl import _repl
-from ._sources import _CombinedSource
+from ._sources import _SourceCatalog
 from ._startup import _CliError, _load_addons, _load_source, _resolve_addons_path
 
 
-def _snapshot(root: VMHandle) -> dict[str, object] | None:
-    try:
-        return root.snapshot()
-    except SericiteError:
-        return None
-
-
-def _run_root(root: VMHandle, source: _CombinedSource) -> bool:
+def _run_root(root: VMHandle, sources: _SourceCatalog) -> bool:
     try:
         root.run()
     except SericiteError as exc:
-        _write_stderr(_format_error(exc, source, snapshot=_snapshot(root)) + "\n")
+        _write_stderr(_format_error(exc, sources) + "\n")
         return False
     return True
 
@@ -75,6 +68,7 @@ def _main(argv: Sequence[str] | None) -> int:
 
     files = dict(project_files)
     files.update(config.get("files") or {})
+    sources = _SourceCatalog()
     engine = SericiteEngine()
     try:
         root = engine.create_root(
@@ -88,11 +82,13 @@ def _main(argv: Sequence[str] | None) -> int:
             files=files,
         )
     except SericiteError as exc:
-        _write_stderr(_format_error(exc, source) + "\n")
+        sources.register(exc._source_id, source)
+        _write_stderr(_format_error(exc, sources) + "\n")
         return 1
 
-    if not _run_root(root, source):
+    sources.register(root._source_id, source)
+    if not _run_root(root, sources):
         return 1
     if interactive:
-        return _repl(root, source)
+        return _repl(root, sources)
     return 0

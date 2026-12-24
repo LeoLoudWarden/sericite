@@ -30,6 +30,8 @@ static mut LAST_FAILED: u32 = 0;
 static mut LAST_FAILURE_KIND: u32 = 0;
 static mut LAST_TERMINATED: u32 = 0;
 static mut LAST_FRAME_DEPTH: u32 = 0;
+static mut LAST_SOURCE: u64 = u64::MAX;
+static mut LAST_ERROR_SOURCE: u64 = u64::MAX;
 static mut LAST_ERROR_LINE: u32 = 0;
 static mut LAST_ERROR_COLUMN: u32 = 0;
 static mut ERROR_FILENAME: Vec<u8> = Vec::new();
@@ -40,7 +42,7 @@ static mut RESPONSE_VIEW_VALID: bool = false;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sericite_abi_version() -> u32 {
-    3
+    4
 }
 
 #[unsafe(no_mangle)]
@@ -211,6 +213,16 @@ pub extern "C" fn sericite_last_frame_depth() -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_source() -> u64 {
+    unsafe { std::ptr::addr_of!(LAST_SOURCE).read() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sericite_last_error_source() -> u64 {
+    unsafe { std::ptr::addr_of!(LAST_ERROR_SOURCE).read() }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sericite_last_error_line() -> u32 {
     unsafe { std::ptr::addr_of!(LAST_ERROR_LINE).read() }
 }
@@ -296,6 +308,8 @@ fn record_session(view: &SessionView) -> Result<(), Error> {
         std::ptr::addr_of_mut!(LAST_FAILURE_KIND).write(view.failure_kind.map_or(0, error_status));
         std::ptr::addr_of_mut!(LAST_TERMINATED).write(view.terminated as u32);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(view.frame_depth);
+        std::ptr::addr_of_mut!(LAST_SOURCE)
+            .write(view.source.map_or(u64::MAX, |source| source.get()));
         std::ptr::addr_of_mut!(RESPONSE_VIEW_VALID).write(true);
     }
     Ok(())
@@ -346,6 +360,12 @@ fn fail(error: Error) -> u32 {
     frames.clear();
     frames.extend_from_slice(&encode_error_frames(error.host_frames()));
     unsafe {
+        std::ptr::addr_of_mut!(LAST_ERROR_SOURCE).write(
+            error
+                .source()
+                .or_else(|| last_frame.and_then(|frame| frame.source))
+                .map_or(u64::MAX, |source| source.get()),
+        );
         std::ptr::addr_of_mut!(LAST_ERROR_LINE).write(
             error
                 .line()
@@ -993,6 +1013,8 @@ fn reset_observations() {
         std::ptr::addr_of_mut!(LAST_FAILURE_KIND).write(0);
         std::ptr::addr_of_mut!(LAST_TERMINATED).write(0);
         std::ptr::addr_of_mut!(LAST_FRAME_DEPTH).write(0);
+        std::ptr::addr_of_mut!(LAST_SOURCE).write(u64::MAX);
+        std::ptr::addr_of_mut!(LAST_ERROR_SOURCE).write(u64::MAX);
         std::ptr::addr_of_mut!(LAST_ERROR_LINE).write(0);
         std::ptr::addr_of_mut!(LAST_ERROR_COLUMN).write(0);
         std::ptr::addr_of_mut!(LAST_HANDLE).write(None);

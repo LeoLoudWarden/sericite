@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sericite import __version__
+from sericite import SericiteEngine, SericiteError, __version__
+from sericite.cli._sources import _CombinedSource, _SourceCatalog
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -346,6 +347,77 @@ class CliTests(unittest.TestCase):
             '  File "/runtime.sericite", line 5, in outer\n'
             '  File "/runtime.sericite", line 2, in inner\n',
         )
+
+    def test_nested_compile_diagnostic_keeps_child_source_identity(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:
+            main = self.write(
+                Path(tmp),
+                "misloc.sericite",
+                "alpha = 'first parent line'\n"
+                "beta = 'second parent line'\n"
+                'child = VM("def broken(\\n")\n',
+            )
+            result = self.run_cli(main)
+            main_name = str(main)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr,
+            "<sericite>:2:1: syntax_error: expected a parameter name\n"
+            "Traceback (most recent call last):\n"
+            f'  File "{main_name}", line 3, in <module>\n',
+        )
+
+    def test_nested_runtime_diagnostic_uses_original_child_trace(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:
+            main = self.write(
+                Path(tmp),
+                "child_runtime.sericite",
+                "first = 'parent line'\n"
+                "child = VM(\"def inner():\\n    raise 'child'\\ninner()\")\n"
+                "child.run()\n",
+            )
+            result = self.run_cli(main)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr,
+            "<sericite>:2: raise_error: child\n"
+            "Traceback (most recent call last):\n"
+            '  File "<sericite>", line 3, in <module>\n'
+            '  File "<sericite>", line 2, in inner\n',
+        )
+
+    def test_source_catalog_distinguishes_exec_history_with_same_filename(self):
+        root_source = _CombinedSource(
+            [("root input", "def old():\n    return 1 / 0\n")]
+        )
+        root = SericiteEngine().create_root(root_source.text)
+        sources = _SourceCatalog()
+        sources.register(root._source_id, root_source)
+        root.run()
+        previous_source = root._source_id
+        new_source = _CombinedSource([("new input", "old()\n")])
+        try:
+            root.exec(new_source.text)
+        except SericiteError as error:
+            self.assertNotEqual(root._source_id, previous_source)
+            sources.register(root._source_id, new_source)
+            self.assertEqual(
+                sources.location(error._source_id, error.filename, error.line),
+                ("root input", 2),
+            )
+            self.assertEqual(
+                [
+                    sources.location(
+                        frame["source_id"], frame["filename"], frame["line"]
+                    )
+                    for frame in error._diagnostic_frames
+                ],
+                [("new input", 1), ("root input", 2)],
+            )
+        else:
+            self.fail("old() did not raise")
+        finally:
+            root.dispose()
 
     def test_import_syntax_diagnostics_use_module_location(self):
         with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:

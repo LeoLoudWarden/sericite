@@ -206,6 +206,7 @@ impl<'a> CompileSession<'a> {
             u32::try_from(source[line_start..offset].chars().count() + 1).unwrap_or(u32::MAX)
         });
         error.with_location(
+            self.identity,
             self.metadata.logical_path().to_owned(),
             Some(self.error_line),
             column,

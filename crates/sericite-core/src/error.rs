@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use crate::accounting::AccountId;
+use crate::module::CodeIdentity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
@@ -152,6 +153,7 @@ pub struct ErrorFrame {
     pub function: String,
     pub line: Option<u32>,
     pub filename: Option<String>,
+    pub source: Option<CodeIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +161,7 @@ pub struct ErrorLocation {
     pub filename: String,
     pub line: Option<u32>,
     pub column: Option<u32>,
+    pub source: CodeIdentity,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -301,6 +304,7 @@ impl Error {
 
     pub fn with_location(
         mut self,
+        source: CodeIdentity,
         filename: String,
         line: Option<u32>,
         column: Option<u32>,
@@ -311,8 +315,22 @@ impl Error {
             filename,
             line,
             column,
+            source,
         });
         self
+    }
+
+    pub fn source(&self) -> Option<CodeIdentity> {
+        self.diagnostics
+            .as_deref()
+            .and_then(|diagnostics| diagnostics.location.as_ref())
+            .map(|location| location.source)
+    }
+
+    pub fn hide_definition_location(&mut self) {
+        if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+            diagnostics.location = None;
+        }
     }
 
     pub fn filename(&self) -> Option<&str> {

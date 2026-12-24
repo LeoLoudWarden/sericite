@@ -61,6 +61,11 @@ pub fn encode_error_frames(frames: &[ErrorFrame]) -> Vec<u8> {
     for frame in frames {
         text(&mut output, &frame.function);
         optional_line(&mut output, frame.line);
+        u64_bytes(
+            &mut output,
+            frame.source.map_or(u64::MAX, |source| source.get()),
+        );
+        optional_text(&mut output, frame.filename.as_deref());
     }
     output
 }
