@@ -436,6 +436,36 @@ class DebugApiTests(unittest.TestCase):
         observation.close()
         root.dispose()
 
+    def test_foreign_import_compile_location_is_sanitized_everywhere(self):
+        engine = SericiteEngine()
+        events = []
+        observation = engine.observe(events.append)
+        root = engine.create_root(
+            "def entry():\n"
+            "    import secret_module\n"
+            "child = VM('from __addon__ import entry\\nentry()', addons={'entry': entry})\n"
+            "child.run()\n",
+            files={"/secret_module.sericite": "if True print(1)\n"},
+        )
+        with self.assertRaises(SericiteError) as caught:
+            root.run()
+        error = caught.exception
+        self.assertEqual(error.kind, "syntax_error")
+        self.assertIsNone(error.filename)
+        self.assertIsNone(error.line)
+        self.assertIsNone(error.column)
+        self.assertNotIn("secret_module", repr(error._diagnostic_frames))
+        child_id = next(
+            event.vm_id
+            for event in events
+            if event.kind == "vm.created" and event.vm_id != 0
+        )
+        snapshot = observation.snapshot(child_id)
+        self.assertIsNone(snapshot["error"]["line"])
+        self.assertNotIn("secret_module", repr(snapshot))
+        observation.close()
+        root.dispose()
+
     def test_foreign_call_back_to_session_function_restores_local_frames(self):
         body = (
             "from __addon__ import entry\n"

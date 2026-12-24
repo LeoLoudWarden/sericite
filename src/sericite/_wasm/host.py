@@ -17,7 +17,7 @@ from .snapshot import decode_error_frames
 T = TypeVar("T")
 
 WASM = Path(__file__).resolve().with_name("artifacts") / "sericite_core.wasm"
-ABI_VERSION = 3
+ABI_VERSION = 4
 ANALYSIS_ABI_VERSION = 1
 _RESPONSE_CONTROLS = {"sericite_response_begin", "sericite_response_finish"}
 _RESPONSE_READ_PREFIXES = (
@@ -60,9 +60,11 @@ class Result:
     failure_kind: int | None
     terminated: bool
     frame_depth: int
+    source_id: int | None
     events: list[dict[str, Any]]
     host_call: HostCall | None
     error_filename: str | None
+    error_source_id: int | None
     error_line: int | None
     error_column: int | None
     error_frames: tuple[dict[str, Any], ...]
@@ -273,6 +275,7 @@ class WasmHost:
             )
         )
         error_filename = None
+        error_source_id = None
         error_line = None
         error_column = None
         error_frames = ()
@@ -285,6 +288,8 @@ class WasmHost:
                 error_filename = self.memory.read(
                     self.store, filename_pointer, filename_pointer + filename_length
                 ).decode("utf-8")
+            source_id = self.exports["sericite_last_error_source"](self.store)
+            error_source_id = None if source_id == 0xFFFFFFFFFFFFFFFF else source_id
             line = self.exports["sericite_last_error_line"](self.store)
             column = self.exports["sericite_last_error_column"](self.store)
             error_line = line or None
@@ -298,6 +303,9 @@ class WasmHost:
                     )
                 )
             )
+        source_id = self.exports["sericite_last_source"](self.store)
+        if source_id == 0xFFFFFFFFFFFFFFFF:
+            source_id = None
         return Result(
             status=status,
             text=output,
@@ -315,9 +323,11 @@ class WasmHost:
             failure_kind=self.exports["sericite_last_failure_kind"](self.store) or None,
             terminated=bool(self.exports["sericite_last_terminated"](self.store)),
             frame_depth=self.exports["sericite_last_frame_depth"](self.store),
+            source_id=source_id,
             events=events,
             host_call=host_call,
             error_filename=error_filename,
+            error_source_id=error_source_id,
             error_line=error_line,
             error_column=error_column,
             error_frames=error_frames,

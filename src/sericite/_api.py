@@ -164,6 +164,10 @@ class VMHandle:
         return self._disposed
 
     @property
+    def _source_id(self) -> int | None:
+        return self._result.source_id
+
+    @property
     def state(self) -> str:
         self._require_live()
         return self._state()

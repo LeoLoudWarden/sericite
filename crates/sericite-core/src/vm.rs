@@ -2215,10 +2215,12 @@ impl RegisterVm {
                 .and_then(|line| (line != 0).then_some(line))
         };
         let filename = (!frame.foreign).then(|| program.metadata().logical_path().to_owned());
+        let source = (!frame.foreign).then_some(root);
         std::rc::Rc::make_mut(&mut error.frames).push(ErrorFrame {
             function,
             line,
             filename,
+            source,
         });
         Ok(())
     }
@@ -2321,9 +2323,12 @@ impl RegisterVm {
         error: Error,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<()>, Error> {
-        let error = if error.kind == ErrorKind::ImportError
-            && self.trace.last().is_some_and(|frame| frame.foreign)
-        {
+        let foreign = self.trace.last().is_some_and(|frame| frame.foreign);
+        let mut error = error;
+        if foreign {
+            error.hide_definition_location();
+        }
+        let error = if error.kind == ErrorKind::ImportError && foreign {
             Error::new(ErrorKind::ImportError, "module import failed")
         } else {
             error

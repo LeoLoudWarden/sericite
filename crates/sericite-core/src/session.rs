@@ -54,6 +54,7 @@ pub struct HostSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionView {
     pub stdout: Vec<u8>,
+    pub source: Option<ProgramId>,
     pub work: u64,
     pub compile_work: u64,
     pub output_octets: u64,
@@ -829,6 +830,7 @@ impl HostSession {
         let execution = self.execution.as_ref();
         Ok(SessionView {
             stdout,
+            source: self.program,
             work,
             compile_work: self.compile_work,
             output_octets,
