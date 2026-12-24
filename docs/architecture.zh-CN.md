@@ -115,14 +115,16 @@ Python 宿主（`src/sericite/`）主要职责：
   - e. foreign 帧对全局名字的写入直接提交到定义方 Home 的模块环境；只有 `session_home` 与该 Home 相同的执行现场可以同步 dirty root registers 并清除标记。借用方 execution 不得把宿主变量写入自己的 root frame。
   - f. VM 管理操作以 `session_home` 对应的主程序、workspace、input、stdout 和账户为准；当前 defining Home 只决定活跃指令的定义环境。资源终止后保留 foreign 帧是合法现场，快照不得因此暴露定义方 locals 或把父子会话资源混用。
   - g. 函数与 native 的完成路径统一保留 `ReturnPayload`，由公共 continuation 决定普通值交付、`Vacuum` 物化为 `None` 或控制流分支；错误与暂停走各自独立通道。
-  - h. 普通函数、schema、native、addon 和 Print 的实参展开共享 `ArgumentPack`。调用目标用封闭 `Callable` 表示，签名匹配与绑定计划只有一个来源；rest 的消费起点和长度保存后供各阶段复用，不得分别重算。前插实参与公开 operands 进入同一收集路径。created objects、结果所有权和逻辑指令退休由公共 settlement 结算，立即完成的调用只退休一次。
+  - h. 普通函数（包括 schema 工厂）、native、addon 和 Print 的实参展开共享 `ArgumentPack`。调用目标用封闭 `Callable` 表示，签名匹配与绑定计划只有一个来源；rest 的消费起点和长度保存后供各阶段复用，不得分别重算。前插实参与公开 operands 进入同一收集路径。created objects、结果所有权和逻辑指令退休由公共 settlement 结算，立即完成的调用只退休一次。
+  - i. **schema 声明与工厂捕获。** `via` 工厂仍为 `Callable::Script`。声明执行先创建 schema，在定义环境中从左到右求默认值，再创建工厂及其 capture，全部成功后才先提交 schema 名绑定、再提交工厂名绑定。默认表达式在两个新绑定提交前按既有词法环境解析。capture 通过 `CaptureOperand::Value` 读取定义现场寄存器并创建普通 cell；内部 capture 名不对脚本公开。之后重绑定公开 schema 名或离开定义作用域，都不能改变工厂捕获的 schema。
+  - j. **共享受检 record 构造。** 首版工厂在普通实参绑定后构造临时 dict，并复用 `record(schema, data)` 精确转换完成最终字段检查和 record 构造。不得新增 `Callable::Factory` 或不检查字段契约的 record 构造路径。
 
 ### 3.4 资源计量、重入与跨 VM 值
 
 14. **统一资源计量。** 一切会增长的脚本资源都必须有配额。脚本侧指令与动态操作必须经由 Meter、AccountRoute 和 AllocationReceipt，禁止事后补账、差值镜像及绕过资源许可；调试、异常、暂停和跨 VM 路径同样适用。内部 GC/销毁/图遍历费用由独立 EngineLedger 承担，不混入脚本工作量。具体契约见第 5 节。
 15. **调度重入保护。** 调度入口有重入保护：同一 VM 不得被两个调度循环同时驱动（例如宿主在 `input_provider`/addon 回调里对同一 VM 再调 `run()`、`exec()` 或 `step()`）；不同引擎可以独立运行。观察回调有更严格的重入限制（不变量 21）。
 16. **跨 VM 结构与名字边界。**
-  - a. 跨 VM 的只有结构：record/schema 不携带名字，schema 相等按字段集与契约的结构比较；类名、注解名等标签是编译期、作用域本地的诊断数据，出作用域即失效。
+  - a. 跨 VM 的只有结构：record/schema 不携带名字，schema 相等按字段集与契约的结构比较；schema 声明名、注解名等标签是编译期、作用域本地的诊断数据，出作用域即失效。
   - b. 外来代码（不同 `origin_vm`/Home 的代码）在当前 VM 的报错（属性提示、参数/返回契约、参数数量）一律退为结构描述与授予名，定义方的函数名、类型标签、参数名不得出现；外来代码的 `name_error` 使用不含具体名字的通用未定义消息，不得暴露定义方局部变量、闭包变量或模块变量名。
   - c. 新增值形式或跨层通道时，必须同样保证名字不随值越层。设计论证见[设计说明](design.zh-CN.md)第 6.4 节。
 
@@ -181,7 +183,7 @@ Python 宿主（`src/sericite/`）主要职责：
 
 ## 4. 脚本接口
 
-脚本可见的内建函数与容器方法以[通用内建](manual/scripting/reference/02-builtins.zh-CN.md)、[值类型接口](manual/scripting/reference/03-types.zh-CN.md)和[文件与目录](manual/scripting/reference/04-files.zh-CN.md)参考为准；VM/VFS 句柄方法与 VM 状态以 [VM](manual/scripting/reference/06-vm.zh-CN.md) 和 [VFS](manual/scripting/reference/07-vfs.zh-CN.md) 参考为准。引擎侧对这份接口只承担两条内部职责：这些名字的编译器/原生分发白名单有唯一来源（不变量 11）；容器与字符串方法走封闭的原生分发，不暴露任意宿主属性。
+脚本可见的内建函数与容器方法以[通用内建](manual/scripting/reference/02-builtins.zh-CN.md)、[值类型接口](manual/scripting/reference/03-types.zh-CN.md)和[文件与目录](manual/scripting/reference/04-files.zh-CN.md)参考为准；VM/VFS 句柄方法与 VM 状态以 [VM](manual/scripting/reference/06-vm.zh-CN.md) 和 [VFS](manual/scripting/reference/07-vfs.zh-CN.md) 参考为准。对这份接口，这些名字的编译器/原生分发白名单有唯一来源（不变量 11）；容器与字符串方法走封闭的原生分发，不暴露任意宿主属性。`tuple.from_float`、`dict.from_record`、`schema.from_record` 等关联内建的已登记限定路径共用一份静态描述，供语法解析和 native 查找使用；限定路径不会成为运行期值。
 
 错误 kind 与固定的编译期过滤组由 Rust 错误注册表集中定义。编译器接受具体可捕获 kind 与固定组名，把组展开为 handler 表中的实际 kind，并拒绝未知过滤名字与始终不可捕获的 kind；组名不会成为运行期错误 kind。`compile_resource_exhausted` 表示局部编译会话耗尽；`resource_exhausted` 的运行时可捕获性由来源 VM 决定（不变量 10），`file_limit_error` 则是与执行账户耗尽无关的普通可捕获错误。完整 kind 清单与固定组成员见[脚本错误与异常参考](manual/scripting/reference/05-errors.zh-CN.md)。
 
@@ -246,7 +248,7 @@ Python 宿主（`src/sericite/`）主要职责：
 ## 7. 当前实现能力概览
 
 - 内建类型：int、float、str、bool、None、list、dict、tuple；运算符、比较、成员判断、短路逻辑。
-- record 与 schema：`schema` 定义运行期结构契约（字段 + 每字段契约），点号成员访问，形状固定，`wrap`/`unwrap` 与 dict 互转；注解作为运行期契约真实执行；类名/注解名是仅用于报错文本的编译期标签。
+- record 与 schema：`schema` 定义运行期结构契约（字段 + 每字段契约），`via` 添加在定义时捕获 schema、支持尾部字段默认值的普通工厂。record 支持点号成员访问，形状固定；`record` 执行字典到 record 的精确转换，`dict.from_record` 执行反向浅转换，`schema.from_record` 取出 record 持有的 schema。注解作为运行期契约真实执行；schema 声明名和注解名是仅用于报错文本的编译期标签。
 - 控制流：`if/elif/else`、`while`、`for ... in ...`、`for ... by ...`、`break/continue`、`try/except/else/finally`、`raise`、条件表达式、result-else，以及具有独立作用域的列表/字典推导式。
 - 函数：定义、递归、位置与关键字参数、默认参数、`*args`/`**kwargs`、`*`/`**` 实参展开、`global`/`nonlocal` 声明、装饰器、独立调用帧、按引用捕获的词法闭包；裸返回产生真空，普通调用物化为 `None`，result-else 与函数迭代可显式观察。
 - VM 套 VM：任意层可创建子 VM，子 VM 不感知层深；父 VM 可给子 VM 预置文件、喂输入、设置断点、单步调试（语句级与指令级）、快照、终止。
@@ -272,4 +274,4 @@ Python 宿主（`src/sericite/`）主要职责：
 
 ## 9. 明确暂不支持
 
-文档所列封闭集合之外的字符串、列表、字典与元组方法、仅关键字参数、集合推导式、生成器表达式、字面量中的 `*`/`**` 展开、带星号解构、链式比较、切片赋值、通配符 import、`del`、schema 字段默认值/方法/继承。
+文档所列封闭集合之外的字符串、列表、字典与元组方法、仅关键字参数、集合推导式、生成器表达式、字面量中的 `*`/`**` 展开、带星号解构、链式比较、切片赋值、通配符 import、`del`、schema 方法/继承、不带 `via` 的 schema 字段默认值、直接调用 schema、`dict.from_schema`、`schema(data)` 和动态契约编码均不支持。类型与契约零件的运行时表示推迟到 0.33 或以后再设计。

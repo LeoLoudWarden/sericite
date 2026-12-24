@@ -1,10 +1,10 @@
 # Value type interfaces
 
-This document lists the constructors, associated built-ins, and all public value methods of `list`, `tuple`, `dict`, and `str`. The value method set is closed; unlisted attributes raise `attribute_error`. Indexing, slicing, iteration, and operations are in [language and modules](01-language.md).
+This document lists the constructors, associated built-ins, and all public value methods of `list`, `tuple`, `dict`, and `str`, plus the associated built-in for `schema`. The value method set is closed; unlisted attributes raise `attribute_error`. Indexing, slicing, iteration, and operations are in [language and modules](01-language.md).
 
 Value methods take arguments positionally. A `None` in a signature means that position can be omitted or passed `None` explicitly.
 
-Value methods can be passed as bound method values and still operate on the original object when called.
+Value methods can be passed as bound method values and still operate on the original object when called. Associated built-ins such as `tuple.from_float`, `dict.from_record`, and `schema.from_record` instead use registered qualified call paths; these paths are not attributes read from runtime values.
 
 ## `list`
 
@@ -139,6 +139,16 @@ Dict copying and key-value pair construction are both shallow copies.
 
 Dict methods follow the dict key whitelist and insertion order; see [values and literals](01-language.md#values-and-literals).
 
+### `dict.from_record`
+
+```text
+dict.from_record(record) -> dict
+```
+
+Returns a new dict containing the record's field names and values in schema declaration order. This is a shallow copy: modifying the returned dict does not change the record's field bindings, while nested mutable values remain shared.
+
+Accepts a positional argument or `record=` keyword and supports `*`/`**` argument expansion. A non-record argument or wrong argument count raises `type_error`.
+
 ### `dict.keys`
 
 ```text
@@ -192,6 +202,18 @@ dict.pop(key, default) -> any
 ```
 
 Removes and returns the corresponding value when the key exists. When the key does not exist, returns `default` without modifying the dict if it is given, otherwise raises `key_error`. An illegal key type raises `type_error`.
+
+## `schema`
+
+### `schema.from_record`
+
+```text
+schema.from_record(record) -> schema
+```
+
+Returns the same schema object currently held by the record. It does not infer contracts from field values, copy the schema, attach a declaration name, or associate a factory with the result.
+
+Accepts a positional argument or `record=` keyword and supports `*`/`**` argument expansion. A non-record argument or wrong argument count raises `type_error`.
 
 ## `str`
 

@@ -5,17 +5,17 @@ Sericite 支持自定义数据结构，使用点号进行成员访问。本章�
 ## 一个简单记录
 
 ```sericite
-schema Point:
+schema Point via make_point:
     x: int
     y: int
 
-p = Point(1, 2)          # 按声明顺序位置构造
-p = Point(x=1, y=2)      # 也支持
-print(p.x)               # 点号读成员
-p.x = 10                 # 点号写成员
+p = make_point(1, 2)          # 按声明顺序位置构造
+p = make_point(x=1, y=2)      # 也支持
+print(p.x)                    # 点号读成员
+p.x = 10                      # 点号写成员
 ```
 
-`schema` 直接表明这里声明的是结构契约，而不是 Python 风格的类。
+`schema` 直接表明这里声明的是结构契约，`via` 则声明一个普通工厂函数。schema 自身不可调用。这些声明不定义 Python 风格的类。
 
 ## 记录
 
@@ -26,12 +26,15 @@ p.x = 10                 # 点号写成员
 - 结构契约（schema）：声明这个对象包含哪些成员，这些成员必须满足什么样的类型约束。
 - 成员属性（attribute）：可以通过点号访问的数据内容。
 
-可以这么理解：`record = schema + dict`。你可以通过 `unwrap` 和 `wrap` 实现 record 和 dict 的互相转换：
+可以这么理解：`record = schema + dict`。三个转换接口分别明确转换方向：
 
 ```sericite
-d = unwrap(p)            # 浅拷贝，{'x': 1, 'y': 2}
-p2 = wrap(Point, d)      # 新对象
+d = dict.from_record(p)                # 浅拷贝
+p2 = record(Point, d)                  # 字典到 record 的精确转换
+print(schema.from_record(p2) == Point) # True：p2 已经持有的 schema
 ```
+
+`record` 要求键集完全一致，不应用工厂默认值，也不调用 `make_point`。`schema.from_record` 返回 record 已有的 schema，不从字段值推断契约。
 
 ### 构造与相等性
 
@@ -39,22 +42,22 @@ p2 = wrap(Point, d)      # 新对象
 2. 两处分别定义的同构 schema 彼此相等，字段顺序不影响判断。
 
 ```sericite
-schema A:
+schema A via make_a:
     x: int
     y: int
 
-schema B:
+schema B via make_b:
     y: int
     x: int
 
-print(A == B)              # True：与声明顺序无关
-print(A(1, 2) == B(2, 1))  # True：按各自声明顺序绑定
+print(A == B)                            # True：与声明顺序无关
+print(make_a(1, 2) == make_b(2, 1))      # True：按各自声明顺序绑定
 ```
 
 ### 类型注解
 
 ```sericite
-schema Color:
+schema Color via make_color:
     r: int
     g: int
     b: int
@@ -74,7 +77,7 @@ schema Bag:
 def f(x: Color) -> Color:            # 参数注解与返回注解
     return x
 
-black: Color = Color(0, 0, 0)       # 带注解的赋值
+black: Color = make_color(0, 0, 0)  # 带注解的赋值
 ```
 
 ### 注解的运行时行为
@@ -83,7 +86,7 @@ black: Color = Color(0, 0, 0)       # 带注解的赋值
 
 | 时点 | 触发 | 报错前缀 |
 |---|---|---|
-| record 构造 | `Point(1, 2)` | `field x` |
+| record 构造 | `make_point(1, 2)` 或 `record(Point, data)` | `field x` |
 | 字段写入 | `p.x = ...` | `field x` |
 | 函数参数 | 调用 `f(...)` | `argument x of f` |
 | 函数返回 | 执行 `return ...` | `return value of f` |
@@ -96,15 +99,15 @@ schema Point:
     x: int
     y: int
 
-schema Point3D:
+schema Point3D via make_point_3d:
     x: int
     y: int
     z: int
 
-def show(p: Point) -> int:      # 接受任何宽于 Point 的 record
+def show(p: Point) -> int:            # 接受任何宽于 Point 的 record
     return p.x
 
-print(show(Point3D(1, 2, 3)))   # 1：多出的 z 被放行
+print(show(make_point_3d(1, 2, 3)))   # 1：多出的 z 被放行
 ```
 
 ## 为什么是这样
@@ -122,23 +125,23 @@ print(show(Point3D(1, 2, 3)))   # 1：多出的 z 被放行
 `/util.sericite`：
 
 ```sericite
-schema Coord:
+schema Coord via make_coord:
     x: float
     y: float
 
-schema Vec2:
+schema Vec2 via make_vec2:
     x: float
     y: float
 
 def mid(a: Coord, b: Coord):
     c_x = (a.x + b.x) / 2
     c_y = (a.y + b.y) / 2
-    return Coord(c_x, c_y)
+    return make_coord(c_x, c_y)
 
 def rot90(v: Vec2):
     x_new = v.x * 0 - v.y * 1
     y_new = v.x * 1 + v.y * 0
-    return Vec2(x_new, y_new)
+    return make_vec2(x_new, y_new)
 ```
 
 `/main.sericite`：
@@ -146,16 +149,16 @@ def rot90(v: Vec2):
 ```sericite
 from util import mid, rot90
 
-schema Point:
+schema Point via make_point:
     x: float
     y: float
 
-a = Point(0.0, 0.0)
-b = Point(2.0, 4.0)
+a = make_point(0.0, 0.0)
+b = make_point(2.0, 4.0)
 midpoint = mid(a, b)      # 通过
 print(midpoint)           # record(x=1.0, y=2.0)
 
-v = Point(3.0, 4.0)
+v = make_point(3.0, 4.0)
 w: Point = rot90(v)       # 同样通过
 print(w)                  # record(x=-4.0, y=3.0)
 ```
@@ -174,4 +177,4 @@ print(q.z)                # attribute_error: record Point {x: float, y: float} h
 
 在 `util` 的视角里，`mid` 的返回值是 `Coord`。但 `main` 的视角中不存在 `Coord` 标记。报错里要么是匿名结构，要么是 `main` 自己写下的 `Point`。
 
-这便是**称呼不改变实质**：`record {x: float, y: float}`是伴随着对象的**契约事实**，`Coord`/`Vec2`/`Point`都只是某个作用域内的**局部别名**。
+这便是**称呼不改变实质**：`record {x: float, y: float}`是伴随着对象的**契约事实**，`Coord`/`Vec2`/`Point`都只是某个作用域内的**局部名字**。

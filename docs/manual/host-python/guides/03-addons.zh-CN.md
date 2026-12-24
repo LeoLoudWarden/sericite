@@ -52,7 +52,7 @@ assert shared == {"items": [1, 2]}
 vm.dispose()
 ```
 
-可以越界的是由 `None`、布尔值、数值、字符串、list、dict 和 tuple 递归组成的纯数据。任意 Python 对象不会因为被返回就进入脚本；违反数据契约会产生 `addon_error`。需要把 record 交给 Python 时，可先在脚本内 `unwrap()` 为 dict。完整类型和规模规则见[addon 参考](../reference/04-addons.zh-CN.md#数据边界)。
+可以越界的是由 `None`、布尔值、数值、字符串、list、dict 和 tuple 递归组成的纯数据。任意 Python 对象不会因为被返回就进入脚本；违反数据契约会产生 `addon_error`。需要把 record 交给 Python 时，可先在脚本内用 `dict.from_record()` 转成 dict。完整类型和规模规则见[addon 参考](../reference/04-addons.zh-CN.md#数据边界)。
 
 这条深拷贝边界专属于 Python 与脚本之间。脚本向子 VM 授予 Sericite 函数时，定义方环境和跨 VM record 采用另一套规则，见[脚本 VM 参考](../../scripting/reference/06-vm.zh-CN.md#addon-授予)。
 

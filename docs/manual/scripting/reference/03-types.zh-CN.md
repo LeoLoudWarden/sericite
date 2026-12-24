@@ -1,10 +1,10 @@
 # 值类型接口
 
-本文列出 `list`、`tuple`、`dict` 和 `str` 的构造器、关联内建与全部公开值方法。值方法集合是封闭的，未列出的属性报 `attribute_error`。索引、切片、迭代和运算见[语言与模块](01-language.zh-CN.md)。
+本文列出 `list`、`tuple`、`dict` 和 `str` 的构造器、关联内建与全部公开值方法，以及 `schema` 的关联内建。值方法集合是封闭的，未列出的属性报 `attribute_error`。索引、切片、迭代和运算见[语言与模块](01-language.zh-CN.md)。
 
 值方法按位置传参。签名中的 `None` 表示可以省略该位置，也可以显式传 `None`。
 
-值方法可以作为绑定方法值传递，调用时仍操作原对象。
+值方法可以作为绑定方法值传递，调用时仍操作原对象。`tuple.from_float`、`dict.from_record` 和 `schema.from_record` 等关联内建则使用已登记的限定调用路径；这些路径不是从运行期值读取的属性。
 
 ## `list`
 
@@ -139,6 +139,16 @@ dict(value, **entries) -> dict
 
 字典方法遵循字典键白名单和插入顺序，见[值与字面量](01-language.zh-CN.md#值与字面量)。
 
+### `dict.from_record`
+
+```text
+dict.from_record(record) -> dict
+```
+
+按 schema 声明顺序返回包含 record 字段名和字段值的新字典。该操作是浅拷贝：修改返回字典不会改变 record 的字段绑定，但嵌套的可变值仍然共享。
+
+接受位置参数或 `record=` 关键字，也支持 `*`/`**` 实参展开。参数不是 record 或参数数量错误时，报 `type_error`。
+
 ### `dict.keys`
 
 ```text
@@ -192,6 +202,18 @@ dict.pop(key, default) -> any
 ```
 
 键存在时删除并返回对应值。键不存在时，如果提供 `default` 就返回它且不修改字典，否则报 `key_error`。非法键类型报 `type_error`。
+
+## `schema`
+
+### `schema.from_record`
+
+```text
+schema.from_record(record) -> schema
+```
+
+返回 record 当前持有的同一个 schema 对象。它不从字段值推断契约、不复制 schema、不附加声明名，也不给结果关联工厂。
+
+接受位置参数或 `record=` 关键字，也支持 `*`/`**` 实参展开。参数不是 record 或参数数量错误时，报 `type_error`。
 
 ## `str`
 

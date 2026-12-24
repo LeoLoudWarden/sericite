@@ -52,7 +52,7 @@ assert shared == {"items": [1, 2]}
 vm.dispose()
 ```
 
-What may cross the boundary is pure data recursively built from `None`, booleans, numbers, strings, lists, dicts, and tuples. An arbitrary Python object does not enter the script merely because it is returned; violating the data contract produces `addon_error`. To hand a record to Python, first `unwrap()` it to a dict inside the script. For the complete type and size rules, see the [addon reference](../reference/04-addons.md#data-boundary).
+What may cross the boundary is pure data recursively built from `None`, booleans, numbers, strings, lists, dicts, and tuples. An arbitrary Python object does not enter the script merely because it is returned; violating the data contract produces `addon_error`. To hand a record to Python, first convert it with `dict.from_record()` inside the script. For the complete type and size rules, see the [addon reference](../reference/04-addons.md#data-boundary).
 
 This deep-copy boundary is specific to the interface between Python and scripts. When a script grants Sericite functions to a child VM, the definer's environment and cross-VM records follow different rules; see the [script VM reference](../../scripting/reference/06-vm.md#addon-granting).
 

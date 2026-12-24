@@ -138,46 +138,43 @@ print(range(3, 0, -1))
 [3, 2, 1]
 ```
 
-## `wrap`
+## `record`
 
 ```text
-wrap(schema, data) -> record
+record(schema, data) -> record
 ```
 
-用字典构造满足指定 schema 的 record。
+通过精确转换，用字典构造 record。
 
 | 参数 | 要求 |
 |---|---|
-| `schema` | 由 `schema` 创建的 schema 值 |
-| `data` | 字典，键集必须与 schema 字段集严格一致 |
+| `schema` | 由 `schema` 声明创建的 schema 值 |
+| `data` | 字典，键集必须与 schema 字段集完全一致 |
 
-字典缺少字段、包含额外字段或字段值不满足契约时报 `contract_error`。参数类型错误报 `type_error`。与 schema 的位置构造不同，`wrap` 不使用宽度检查：字典不能有多余键。
+转换会逐字段检查契约。缺少或增加键，或者字段值不满足契约，均报 `contract_error`。参数类型或数量错误报 `type_error`。
 
-返回新 record，其字段容器按 schema 声明顺序建立；字段值本身浅复制，不递归深拷贝。
-
-## `unwrap`
-
-```text
-unwrap(record) -> dict
-```
-
-返回 record 字段的新字典，字段顺序保持 record 的顺序。该操作是浅拷贝：修改返回字典不会改变 record 的字段绑定，但嵌套的可变值仍然共享。
-
-参数不是 record 时报 `type_error`。
+参数可按位置传递，也可使用 `schema=` 和 `data=` 关键字，支持 `*`/`**` 实参展开。返回新 record，其字段容器按 schema 声明顺序建立。字段值只浅拷贝，嵌套的可变值仍然共享。转换不应用工厂默认值、不调用工厂，也不要求工厂存在。
 
 ```sericite
 schema Point:
     x: int
     y: int
 
-point = Point(1, 2)
-data = unwrap(point)
+point = record(Point, {"x": 1, "y": 2})
+data = dict.from_record(point)
 data["x"] = 10
 print(point.x, data["x"])
-print(wrap(Point, data))
+print(record(Point, data))
 ```
 
 ```text
 1 10
 record(x=10, y=2)
 ```
+
+原有的 `wrap` 和 `unwrap` 内建被删除，两个名字均释放为普通可用名字。迁移方式如下：
+
+| 原写法 | 当前写法 |
+|---|---|
+| `wrap(Point, data)` | `record(Point, data)` |
+| `unwrap(point)` | `dict.from_record(point)` |
