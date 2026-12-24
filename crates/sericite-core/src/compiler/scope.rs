@@ -439,13 +439,25 @@ impl CodeGenerator<'_, '_, '_> {
                             self.scope_expression(usage, value)?;
                             self.scope_write(usage, name)?;
                         }
-                        StatementKind::Schema { name, fields } => {
+                        StatementKind::Schema {
+                            name,
+                            factory,
+                            fields,
+                        } => {
                             for field in fields {
                                 if let Some(annotation) = &field.annotation {
                                     self.scope_read(usage, annotation)?;
                                 }
                             }
+                            for field in fields {
+                                if let Some(default) = &field.default {
+                                    self.scope_expression(usage, default)?;
+                                }
+                            }
                             self.scope_write(usage, name)?;
+                            if let Some(factory) = factory {
+                                self.scope_write(usage, factory)?;
+                            }
                         }
                         StatementKind::Function {
                             name,
@@ -871,8 +883,14 @@ impl CodeGenerator<'_, '_, '_> {
                         self.predeclare_target(target)?;
                     }
                 }
-                StatementKind::Function { name, .. } | StatementKind::Schema { name, .. } => {
+                StatementKind::Function { name, .. } => {
                     self.declare_variable(name)?;
+                }
+                StatementKind::Schema { name, factory, .. } => {
+                    self.declare_variable(name)?;
+                    if let Some(factory) = factory {
+                        self.declare_variable(factory)?;
+                    }
                 }
                 StatementKind::AnnotatedAssignment { name, .. } => self.declare_variable(name)?,
                 StatementKind::If {

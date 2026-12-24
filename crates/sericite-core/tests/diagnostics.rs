@@ -129,6 +129,23 @@ fn wrap_uses_schema_field_labels() {
 }
 
 #[test]
+fn via_factory_contract_diagnostics_use_declaration_line_and_local_labels() {
+    let error = error(
+        "schema Inner:\n    n: int\nschema Outer via make_outer:\n    inner: Inner\nschema WrongInner:\n    n: str\nvalue = WrongInner('bad')\nmake_outer(value)\n",
+    );
+    assert_eq!(
+        error.text(),
+        "field inner: expected Inner {n: int}, got record"
+    );
+    assert!(
+        error
+            .frames
+            .iter()
+            .any(|frame| frame.function == "make_outer" && frame.line == Some(3))
+    );
+}
+
+#[test]
 fn schema_closure_labels_remain_available_in_nested_functions() {
     let error = error(
         "def factory():\n    schema Counter:\n        n: int\n    def step(c: Counter):\n        return c.missing\n    return (Counter, step)\npair = factory()\nstep = pair[1]\nstep(pair[0](1))\n",

@@ -3260,9 +3260,13 @@ impl RegisterVm {
                     )? {
                         Progress::Continue => return Ok(Progress::Continue),
                         Progress::Done(value) => {
+                            let created = pending.job.take_created();
                             write_register!(pending.dst, value);
                             if let Some(handle) = value.as_handle() {
                                 own_handle(&mut self.owned, handle, meter)?;
+                            }
+                            if let Some(created) = created {
+                                adopt_created(&mut self.owned, created, meter)?;
                             }
                             self.pending = None;
                             self.pc += 1;
@@ -4530,7 +4534,7 @@ impl RegisterVm {
     pub(crate) fn disposal_created_hint(&self) -> usize {
         match &self.pending {
             Some(PendingOperation::Sequence(pending)) => pending.job.created_len(),
-            Some(PendingOperation::FunctionBuild(_)) => 1,
+            Some(PendingOperation::FunctionBuild(pending)) => pending.job.created_len(),
             Some(PendingOperation::Native(pending)) => pending
                 .job
                 .created_len()

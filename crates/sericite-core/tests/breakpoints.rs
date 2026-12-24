@@ -53,6 +53,14 @@ fn loop_breakpoint_hits_again_after_one_resume_exemption() {
 }
 
 #[test]
+fn via_declaration_breakpoint_pauses_once_before_public_commit() {
+    let stdout = run(
+        "child = VM('schema Box via make_box:\\n    value: int = 1\\nprint(make_box().value)')\nchild.add_breakpoint(1)\nprint(child.run(), child.snapshot()['state'], child.snapshot()['locals'], child.snapshot()['next_line'])\nprint(child.run(), child.snapshot()['state'], child.snapshot()['last_line'], child.stdout())\n",
+    );
+    assert_eq!(stdout, " paused {} 1\n1\n done 3 1\n\n");
+}
+
+#[test]
 fn pass_has_no_statement_entry_to_hit() {
     let stdout = run(
         "child = VM('pass\\nx = 1')\nchild.add_breakpoint(1)\nprint(child.run(), child.snapshot()['state'])\n",

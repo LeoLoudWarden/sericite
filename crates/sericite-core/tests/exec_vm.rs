@@ -46,6 +46,15 @@ fn exec_reuses_module_bindings_and_returns_only_new_stdout() {
 }
 
 #[test]
+fn via_factories_retain_capture_and_previous_bindings_across_exec() {
+    let stdout = execute(
+        "vm = VM('')\nvm.exec('schema Box via make_box:\\n    a = 1')\nvm.exec('old = make_box\\nschema Box via make_box:\\n    a = 2\\n    previous = Box')\nprint(vm.exec('print(old().a, make_box().a, make_box().previous == schema.from_record(old()))'), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "1 2 True\n");
+}
+
+#[test]
 fn exec_before_first_run_retains_names_missing_from_intermediate_deliveries() {
     let stdout = execute(
         "vm = VM('not_run = 99')\nfirst = vm.exec('value = 40')\nsecond = vm.exec('other = 2')\nthird = vm.exec('print(value + other)')\nretained = vm.run()\nprint(first == '', second == '', third == retained)\nprint(retained, end='')\n",

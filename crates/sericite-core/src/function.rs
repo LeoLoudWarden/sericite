@@ -7,9 +7,10 @@ use crate::error::{Error, ErrorKind};
 use crate::heap::Handle;
 use crate::home::HomeReference;
 use crate::host_value::{HostResponse, ValueDecoder, ValueEncoder, parse_host_response};
-use crate::isa::{CallContinuation, CodeUnit, ContractOperand, NativeFunction};
+use crate::isa::{CallContinuation, CaptureOperand, CodeUnit, ContractOperand, NativeFunction};
 use crate::iteration::NextJob;
 use crate::job::Progress;
+use crate::metered::{CreatedObjects, MeteredVec};
 use crate::module::CodeIdentity;
 use crate::native::VmRunJob;
 use crate::program::{ProgramContext, ProgramId};
@@ -225,6 +226,7 @@ pub(crate) struct FunctionBuildJob {
     contracts_start: u32,
     contracts_len: usize,
     position: usize,
+    created: MeteredVec<Handle>,
     finished: bool,
 }
 
@@ -254,6 +256,7 @@ impl FunctionBuildJob {
             contracts_start: operands.contracts_start,
             contracts_len: operands.contracts_len,
             position: 0,
+            created: MeteredVec::default(),
             finished: false,
         })
     }
@@ -263,7 +266,7 @@ impl FunctionBuildJob {
         registers: &[Option<Value>],
         operands: &[u32],
         cells: &[Handle],
-        cell_operands: &[u32],
+        cell_operands: &[CaptureOperand],
         contracts: &[ContractOperand],
         meter: &mut Meter<'_>,
     ) -> Result<Progress<Value>, Error> {
@@ -287,14 +290,29 @@ impl FunctionBuildJob {
         }
         let capture = self.position - self.defaults_len;
         if capture < self.captures_len {
-            let cell = cell_operands
+            let operand = cell_operands
                 .get(self.captures_start as usize + capture)
                 .copied()
                 .ok_or_else(|| Error::internal("function capture operand is out of bounds"))?;
-            let handle = cells
-                .get(cell as usize)
-                .copied()
-                .ok_or_else(|| Error::internal("function capture cell is out of bounds"))?;
+            let handle = match operand {
+                CaptureOperand::Cell(cell) => cells
+                    .get(cell as usize)
+                    .copied()
+                    .ok_or_else(|| Error::internal("function capture cell is out of bounds"))?,
+                CaptureOperand::Value(register) => {
+                    let value = registers
+                        .get(register as usize)
+                        .copied()
+                        .flatten()
+                        .ok_or_else(|| Error::internal("undefined capture value at runtime"))?;
+                    let handle = meter.allocate_cell(Some(value))?;
+                    if let Err(error) = self.created.push(handle, meter) {
+                        meter.release(handle)?;
+                        return Err(error);
+                    }
+                    handle
+                }
+            };
             meter.work(1)?;
             meter.function_mut(self.output)?.captures.push(handle);
             self.position += 1;
@@ -323,14 +341,37 @@ impl FunctionBuildJob {
         Ok(Progress::Done(Value::Function(self.output)))
     }
 
-    pub(crate) fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        meter.release(self.output)
+    pub(crate) fn take_created(&mut self) -> Option<CreatedObjects> {
+        if self.created.is_empty() && !self.created.has_receipt() {
+            return None;
+        }
+        let (handles, receipt) = std::mem::take(&mut self.created).into_parts();
+        Some(CreatedObjects { handles, receipt })
+    }
+
+    pub(crate) fn created_len(&self) -> usize {
+        self.created.len() + 1
+    }
+
+    pub(crate) fn abort(mut self, meter: &mut Meter<'_>) -> Result<(), Error> {
+        let mut result = Ok(());
+        let (handles, receipt) = std::mem::take(&mut self.created).into_parts();
+        for handle in handles {
+            result = result.and(meter.release(handle));
+        }
+        if let Some(receipt) = receipt {
+            meter.release_scratch(receipt);
+        }
+        result.and(meter.release(self.output))
     }
 }
 
 impl Trace for FunctionBuildJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.output.trace_handles(visitor);
+        for handle in self.created.as_slice() {
+            handle.trace_handles(visitor);
+        }
     }
 }
 

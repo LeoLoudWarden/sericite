@@ -26,6 +26,7 @@ pub(crate) struct Parameter {
 pub(crate) struct SchemaFieldNode {
     pub(crate) name: String,
     pub(crate) annotation: Option<String>,
+    pub(crate) default: Option<ExpressionId>,
 }
 
 #[derive(Debug, Default)]
@@ -243,6 +244,7 @@ pub(crate) enum StatementKind {
     },
     Schema {
         name: String,
+        factory: Option<String>,
         fields: Vec<SchemaFieldNode>,
     },
     Pass,
@@ -581,7 +583,6 @@ impl Syntax {
             | StatementKind::ImportModule { .. }
             | StatementKind::ImportFrom { .. }
             | StatementKind::Scope { .. }
-            | StatementKind::Schema { .. }
             | StatementKind::Pass
             | StatementKind::Break
             | StatementKind::Continue
@@ -612,6 +613,14 @@ impl Syntax {
             | StatementKind::Expression(value)
             | StatementKind::Return(Some(value))
             | StatementKind::Raise(Some(value)) => include_expression(&mut height, *value),
+            StatementKind::Schema { fields, .. } => {
+                height = 1;
+                for field in fields {
+                    if let Some(default) = field.default {
+                        include_expression(&mut height, default);
+                    }
+                }
+            }
             StatementKind::Function {
                 parameters,
                 decorators,

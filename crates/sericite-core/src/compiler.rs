@@ -10,9 +10,9 @@ use crate::fstring::{self, Conversion, OriginMap, RawPart, SourceRegion};
 use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallArgumentKind,
-    CallContinuation, CallOperand, CodeUnit, CompareOp, ContractOperand, ExceptionBinding,
-    ExceptionFilter, ExceptionHandler, ExitAction, FieldOperand, FunctionDefinition,
-    INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES,
+    CallContinuation, CallOperand, CaptureOperand, CodeUnit, CompareOp, ContractOperand,
+    ExceptionBinding, ExceptionFilter, ExceptionHandler, ExitAction, FieldOperand,
+    FunctionDefinition, INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES,
     NATIVE_MISSING_ARGUMENT, NativeFunction, VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES,
     VacuumAction, ValueRoute,
 };
@@ -1304,7 +1304,7 @@ fn reserve_code(
         + nodes as u64 * (VARIABLE_SLOT_BYTES + VARIABLE_REGISTER_BYTES)
         + nodes as u64 * NATIVE_ARGUMENT_BYTES
         + nodes as u64 * (CALL_OPERAND_BYTES + KEYWORD_SLOT_BYTES)
-        + nodes as u64 * NATIVE_ARGUMENT_BYTES
+        + nodes as u64 * size_of::<CaptureOperand>() as u64
         + nodes as u64 * (size_of::<ContractOperand>() + size_of::<FieldOperand>()) as u64
         + instruction_capacity as u64 * 4
         + instruction_capacity as u64 * size_of::<Option<u32>>() as u64
@@ -1380,7 +1380,7 @@ fn reserve_code(
         + code.native_arguments.capacity() as u64 * NATIVE_ARGUMENT_BYTES
         + code.call_operands.capacity() as u64 * CALL_OPERAND_BYTES
         + code.call_keywords.capacity() as u64 * KEYWORD_SLOT_BYTES
-        + code.cell_operands.capacity() as u64 * NATIVE_ARGUMENT_BYTES
+        + code.cell_operands.capacity() as u64 * size_of::<CaptureOperand>() as u64
         + code.contract_operands.capacity() as u64 * size_of::<ContractOperand>() as u64
         + code.field_operands.capacity() as u64 * size_of::<FieldOperand>() as u64
         + code.handlers.capacity() as u64 * size_of::<ExceptionHandler>() as u64
@@ -1854,5 +1854,80 @@ mod liveness_tests {
     fn bitmap_initialization_merges_and_operand_reads_have_exact_costs() {
         assert_eq!(measured_work(2, 4), 34);
         assert_eq!(measured_work(130, 4), 74);
+    }
+
+    #[test]
+    fn via_factory_uses_value_capture_and_no_runtime_contracts() {
+        let mut kernel = Kernel::default();
+        let root = kernel.root();
+        let program = kernel
+            .compile_root(
+                root,
+                "schema Box via make_box:\n    value: int = 1\nprint(make_box().value)\n",
+                CompileLimits::default(),
+            )
+            .unwrap();
+        let make = program
+            .code
+            .instructions
+            .iter()
+            .find_map(|instruction| match instruction {
+                Instruction::MakeFunction {
+                    captures_start,
+                    contracts_start,
+                    contracts_len,
+                    ..
+                } => Some((*captures_start, *contracts_start, *contracts_len)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(
+            program.code.cell_operands[make.0 as usize],
+            CaptureOperand::Value(_)
+        ));
+        assert_eq!(make.2, 2);
+        assert!(
+            program.code.contract_operands[make.1 as usize..(make.1 + make.2) as usize]
+                .iter()
+                .all(|contract| contract.tag.is_none() && contract.register == u32::MAX)
+        );
+        let factory = program.function_definition(0).unwrap();
+        assert_eq!(factory.required, 0);
+        assert!(factory.parameter_labels.iter().all(Option::is_none));
+        assert_eq!(factory.return_label, None);
+        assert_eq!(factory.captures, [String::new()]);
+        assert!(factory.code.statement_lines.iter().all(Option::is_none));
+        assert!(factory.code.statement_starts.iter().all(|word| *word == 0));
+        let required = program.compile_work();
+        let route = kernel.route(&[root]).unwrap();
+        program.dispose(&mut kernel.meter(route)).unwrap();
+        assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+
+        let source = "schema Box via make_box:\n    value: int = 1\nprint(make_box().value)\n";
+        let error = kernel
+            .compile_root(
+                root,
+                source,
+                CompileLimits {
+                    max_compile_work: required - 1,
+                    ..CompileLimits::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::CompileResourceExhausted);
+        assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+        let program = kernel
+            .compile_root(
+                root,
+                source,
+                CompileLimits {
+                    max_compile_work: required,
+                    ..CompileLimits::default()
+                },
+            )
+            .unwrap();
+        let route = kernel.route(&[root]).unwrap();
+        program.dispose(&mut kernel.meter(route)).unwrap();
+        assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
     }
 }

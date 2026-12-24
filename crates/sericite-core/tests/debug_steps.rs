@@ -97,6 +97,46 @@ fn statement_step_crosses_function_inner_statements() {
 }
 
 #[test]
+fn via_factory_has_one_public_statement_and_no_synthetic_debug_entries() {
+    let source = "schema Box via make_box:\n    value: int = 1\nprint(make_box().value)\n";
+    let mut kernel = Kernel::default();
+    let root = kernel.root();
+    let program = kernel
+        .compile_root(root, source, CompileLimits::default())
+        .unwrap();
+    let starts: Vec<u32> = program
+        .code
+        .instructions
+        .iter()
+        .enumerate()
+        .filter(|(pc, _)| program.code.is_statement_start(*pc))
+        .filter_map(|(pc, _)| program.code.statement_line(pc))
+        .collect();
+    assert_eq!(starts, [1, 3]);
+    let route = kernel.route(&[root]).unwrap();
+    let mut meter = kernel.meter(route);
+    let mut vm = RegisterVm::new(&program, &mut meter).unwrap();
+    vm.step_statement_debug_with_context(&program, None, &mut meter)
+        .unwrap();
+    let snapshot = vm.snapshot(&program, &mut meter).unwrap();
+    assert_eq!(snapshot.last_line, Some(1));
+    assert_eq!(snapshot.next_line, Some(3));
+    let names: Vec<&str> = snapshot
+        .locals
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(names, ["Box", "make_box"]);
+    vm.step_statement_debug_with_context(&program, None, &mut meter)
+        .unwrap();
+    let snapshot = vm.snapshot(&program, &mut meter).unwrap();
+    assert_eq!(snapshot.state, SnapshotState::Done);
+    assert_eq!(snapshot.stdout, "1\n");
+    drop(meter);
+    dispose(&mut kernel, vm, program);
+}
+
+#[test]
 fn debug_settle_preserves_target_execution_for_subsequent_snapshots() {
     let mut kernel = Kernel::default();
     let root = kernel.root();

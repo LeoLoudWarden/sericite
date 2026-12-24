@@ -54,6 +54,18 @@ class SyntaxAnalysisTests(unittest.TestCase):
         )
         self.assertEqual(token.role, "builtin")
 
+    def test_analysis_keeps_via_contextual(self) -> None:
+        source = "schema Box via make_box:\n    value: int = 1\n"
+        result = WasmHost().analyze(source)
+        roles = {
+            source.encode("utf-8")[token.start : token.end]: token.role
+            for token in result.tokens
+            if token.kind == "name"
+        }
+        self.assertEqual(roles[b"schema"], "keyword")
+        self.assertIsNone(roles[b"via"])
+        self.assertIsNone(roles[b"make_box"])
+
     def test_analysis_returns_diagnostics_for_incomplete_source(self) -> None:
         result = WasmHost().analyze("value = (1e+\n")
         self.assertEqual(result.delimiter_depth, 1)
