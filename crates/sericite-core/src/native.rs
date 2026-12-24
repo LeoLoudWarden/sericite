@@ -2168,7 +2168,7 @@ impl NativeCallJob {
                     workspace_override: None,
                 })
             }
-            NativeFunction::Record | NativeFunction::Wrap => {
+            NativeFunction::Record => {
                 if arguments.len() != 2 {
                     return Err(Error::type_error(
                         "record requires schema and dict arguments",
@@ -2189,7 +2189,7 @@ impl NativeCallJob {
                     workspace_override: None,
                 })
             }
-            NativeFunction::DictFromRecord | NativeFunction::Unwrap => {
+            NativeFunction::DictFromRecord => {
                 if arguments.len() != 1 {
                     return Err(Error::type_error(
                         "dict.from_record requires one record argument",
@@ -2269,9 +2269,7 @@ impl NativeCallJob {
                     | NativeFunction::CopyDir
                     | NativeFunction::Record
                     | NativeFunction::DictFromRecord
-                    | NativeFunction::SchemaFromRecord
-                    | NativeFunction::Wrap
-                    | NativeFunction::Unwrap => {
+                    | NativeFunction::SchemaFromRecord => {
                         return Err(Error::internal("native conversion name is invalid"));
                     }
                 };

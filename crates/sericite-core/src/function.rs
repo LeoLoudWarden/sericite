@@ -383,8 +383,6 @@ enum CallPhase {
     BindPositionals,
     BindKeywords,
     FillDefaults,
-    AllocateRecord,
-    CheckRecordFields,
     PrepareVarargs,
     CopyVarargs,
     AllocateFrame,
@@ -435,7 +433,6 @@ pub struct HostCallView {
 #[derive(Debug, Clone, Copy)]
 enum Callable {
     Script(Handle),
-    Schema(Handle),
     Native(NativeFunction),
     HostCallback {
         target: Handle,
@@ -451,7 +448,6 @@ impl Callable {
     fn target(self) -> Option<Handle> {
         match self {
             Self::Script(target)
-            | Self::Schema(target)
             | Self::HostCallback { target, .. }
             | Self::NativeMethod { target, .. } => Some(target),
             Self::Native(_) => None,
@@ -468,18 +464,6 @@ impl Callable {
             Self::Script(target) => Some(target),
             _ => None,
         }
-    }
-
-    fn schema(self) -> Option<Handle> {
-        match self {
-            Self::Schema(schema) => Some(schema),
-            _ => None,
-        }
-    }
-
-    fn required_schema(self) -> Result<Handle, Error> {
-        self.schema()
-            .ok_or_else(|| Error::internal("schema call target is missing"))
     }
 
     fn native(self) -> Option<NativeFunction> {
@@ -535,7 +519,6 @@ pub(crate) struct FunctionCallJob {
     definition: u32,
     foreign: bool,
     diagnostic_label: Option<u32>,
-    record: Option<Handle>,
     contract_check: Option<ContractCheckJob>,
     contract_value: Option<Value>,
     continuation: CallContinuation,
@@ -625,11 +608,10 @@ impl FunctionCallJob {
                     }
                 }
             }
-            (Some(Value::Schema(schema)), None) => Callable::Schema(schema),
             (None, Some(function)) => Callable::Native(function),
             _ => return Err(Error::type_error("value is not callable")),
         };
-        if !matches!(callable, Callable::Schema(_) | Callable::Native(_)) {
+        if !matches!(callable, Callable::Native(_)) {
             let target = callable
                 .target()
                 .ok_or_else(|| Error::internal("callable target is missing"))?;
@@ -641,7 +623,7 @@ impl FunctionCallJob {
                 ));
             }
         }
-        let code_home = if matches!(callable, Callable::Schema(_) | Callable::Native(_)) {
+        let code_home = if matches!(callable, Callable::Native(_)) {
             caller_home
         } else {
             let target = callable
@@ -656,7 +638,6 @@ impl FunctionCallJob {
             Callable::HostCallback { .. } | Callable::NativeMethod { .. } | Callable::Native(_) => {
                 (u32::MAX, 0, false)
             }
-            Callable::Schema(schema) => (u32::MAX, meter.schema(schema)?.fields.len(), false),
             Callable::Script(target) => {
                 let home = meter.function(target)?.home;
                 let program = if home == program.identity() {
@@ -687,7 +668,7 @@ impl FunctionCallJob {
             | Callable::NativeMethod { target, .. } => {
                 Some(meter.function(target)?.home_ref.clone())
             }
-            Callable::Schema(_) | Callable::Native(_) => None,
+            Callable::Native(_) => None,
         };
         let mut created = Vec::new();
         created
@@ -770,7 +751,6 @@ impl FunctionCallJob {
             definition: definition_index,
             foreign,
             diagnostic_label,
-            record: None,
             contract_check: None,
             contract_value: None,
             continuation,
@@ -1093,36 +1073,7 @@ impl FunctionCallJob {
     }
 
     fn argument_error(&self, message: &'static str) -> Error {
-        if self.callable.schema().is_some() {
-            Error::contract(message)
-        } else {
-            Error::arity(message)
-        }
-    }
-
-    fn schema_call_name(&self, program: &CompiledProgram) -> String {
-        format!(
-            "{}()",
-            program
-                .diagnostic_name(self.diagnostic_label)
-                .unwrap_or("schema")
-        )
-    }
-
-    fn schema_field_error(
-        &self,
-        action: &str,
-        field: Handle,
-        quoted: bool,
-        program: &CompiledProgram,
-        meter: &mut Meter<'_>,
-    ) -> Result<Error, Error> {
-        let field = string_text(field, meter)?;
-        let suffix = if quoted { "'" } else { "" };
-        Ok(Error::contract_diagnostic(format!(
-            "{} {action}{field}{suffix}",
-            self.schema_call_name(program)
-        )))
+        Error::arity(message)
     }
 
     fn start_write(
@@ -1141,29 +1092,14 @@ impl FunctionCallJob {
         Ok(())
     }
 
-    fn finish_write(
-        &mut self,
-        program: &CompiledProgram,
-        meter: &mut Meter<'_>,
-    ) -> Result<bool, Error> {
+    fn finish_write(&mut self) -> Result<bool, Error> {
         let matched = self
             .write
             .as_ref()
             .and_then(DictAccessJob::matched)
             .unwrap_or(false);
-        let key = self.write.as_ref().map(|job| job.key());
         self.write = None;
         if self.reject_duplicate_write && matched {
-            if self.callable.schema().is_some() {
-                return Err(self.schema_field_error(
-                    "got multiple values for field '",
-                    key.and_then(Value::as_string)
-                        .ok_or_else(|| Error::internal("duplicate keyword key is missing"))?,
-                    true,
-                    program,
-                    meter,
-                )?);
-            }
             return Err(self.argument_error("keyword argument was provided more than once"));
         }
         Ok(matched)
@@ -1182,17 +1118,17 @@ impl FunctionCallJob {
             return self.step_native_request(call_site, context, meter);
         }
         let Some(target) = self.callable.script_target() else {
-            return self.step_with_resolved(unit, registers, program, call_site, context, meter);
+            return self.step_with_resolved(unit, registers, program, meter);
         };
         let id = meter.function(target)?.home;
         if id == program.identity() {
-            return self.step_with_resolved(unit, registers, program, call_site, context, meter);
+            return self.step_with_resolved(unit, registers, program, meter);
         }
         if let Some(home) = context.get(id) {
-            return self.step_with_resolved(unit, registers, home, call_site, context, meter);
+            return self.step_with_resolved(unit, registers, home, meter);
         }
         let home = meter.take_program(id)?;
-        let result = self.step_with_resolved(unit, registers, &home, call_site, context, meter);
+        let result = self.step_with_resolved(unit, registers, &home, meter);
         meter.restore_program(home);
         result
     }
@@ -1202,8 +1138,6 @@ impl FunctionCallJob {
         unit: &CodeUnit,
         registers: &[Option<Value>],
         program: &CompiledProgram,
-        call_site: &CompiledProgram,
-        _context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<CallCompletion>, Error> {
         if self.phase == CallPhase::Done {
@@ -1233,7 +1167,6 @@ impl FunctionCallJob {
             Callable::HostCallback { .. } | Callable::NativeMethod { .. } | Callable::Native(_) => {
                 0
             }
-            Callable::Schema(schema) => meter.schema(schema)?.fields.len(),
             Callable::Script(_) => definition
                 .ok_or_else(|| Error::internal("script function metadata is missing"))?
                 .parameters
@@ -1243,21 +1176,6 @@ impl FunctionCallJob {
             match job.step(meter)? {
                 Progress::Continue => return Ok(Progress::Continue),
                 Progress::Done(false) => {
-                    if self.phase == CallPhase::CheckRecordFields {
-                        let field = meter.schema(self.callable.required_schema()?)?.fields
-                            [self.positional_index];
-                        let name = string_text(field.name, meter)?;
-                        return Err(contract_violation(
-                            &format!("field {name}"),
-                            field.contract,
-                            call_site.diagnostic_name(
-                                call_site.diagnostic_field_label(self.diagnostic_label, &name),
-                            ),
-                            self.contract_value
-                                .ok_or_else(|| Error::internal("contract value is missing"))?,
-                            meter,
-                        )?);
-                    }
                     let definition = script_definition()?;
                     let contract = meter
                         .function(self.callable.required_target()?)?
@@ -1300,23 +1218,8 @@ impl FunctionCallJob {
                 }
                 Progress::Done(true) => {
                     self.contract_check = None;
-                    let value = self
-                        .contract_value
-                        .take()
-                        .ok_or_else(|| Error::internal("contract value is missing"))?;
-                    if self.phase == CallPhase::CheckRecordFields {
-                        meter
-                            .record_mut(
-                                self.record
-                                    .ok_or_else(|| Error::internal("call record is missing"))?,
-                            )?
-                            .fields
-                            .push(value);
-                        self.bindings[self.positional_index] = None;
-                        self.positional_index += 1;
-                    } else {
-                        self.parameter_index += 1;
-                    }
+                    self.contract_value = None;
+                    self.parameter_index += 1;
                     return Ok(Progress::Continue);
                 }
             }
@@ -1333,7 +1236,7 @@ impl FunctionCallJob {
         }
         if let Some(job) = &mut self.write {
             if job.step(meter)? == Progress::Done(Value::None) {
-                self.finish_write(call_site, meter)?;
+                self.finish_write()?;
                 if self.commit_argument {
                     self.arguments.commit();
                     self.commit_argument = false;
@@ -1427,14 +1330,6 @@ impl FunctionCallJob {
                 if self.positional_index < parameter_count {
                     self.bindings[self.positional_index] = Some(value);
                 } else if definition.is_none_or(|definition| definition.varargs.is_none()) {
-                    if self.callable.schema().is_some() {
-                        return Err(Error::contract_diagnostic(format!(
-                            "{} takes {} positional argument(s), got {}",
-                            self.schema_call_name(call_site),
-                            parameter_count,
-                            length
-                        )));
-                    }
                     return Err(self.argument_error("too many positional arguments"));
                 }
                 self.positional_index += 1;
@@ -1451,18 +1346,6 @@ impl FunctionCallJob {
                 };
                 if self.keyword_candidate == parameter_count {
                     if definition.is_none_or(|definition| definition.kwargs.is_none()) {
-                        if self.callable.schema().is_some() {
-                            let key = meter.dict(self.keywords)?.entries[self.keyword_index].key;
-                            return Err(self.schema_field_error(
-                                "got unexpected field '",
-                                key.as_string().ok_or_else(|| {
-                                    Error::internal("keyword key is not a string")
-                                })?,
-                                true,
-                                call_site,
-                                meter,
-                            )?);
-                        }
                         return Err(self.argument_error("unexpected keyword argument"));
                     }
                     let key = meter.dict(self.keywords)?.entries[self.keyword_index].key;
@@ -1479,15 +1362,7 @@ impl FunctionCallJob {
                 let key_handle = key
                     .as_string()
                     .ok_or_else(|| Error::internal("keyword key is not a string"))?;
-                let candidate = match definition {
-                    Some(definition) => definition.parameters[self.keyword_candidate].as_bytes(),
-                    None => {
-                        let name = meter.schema(self.callable.required_schema()?)?.fields
-                            [self.keyword_candidate]
-                            .name;
-                        meter.string(name)?.as_bytes()
-                    }
-                };
+                let candidate = script_definition()?.parameters[self.keyword_candidate].as_bytes();
                 let key_length = meter.string(key_handle)?.as_bytes().len();
                 if key_length != candidate.len() {
                     meter.work(1)?;
@@ -1508,15 +1383,6 @@ impl FunctionCallJob {
                 }
                 meter.work(1)?;
                 if self.bindings[self.keyword_candidate].is_some() {
-                    if self.callable.schema().is_some() {
-                        return Err(self.schema_field_error(
-                            "got multiple values for field '",
-                            key_handle,
-                            true,
-                            call_site,
-                            meter,
-                        )?);
-                    }
                     return Err(self.argument_error("argument was bound more than once"));
                 }
                 self.bindings[self.keyword_candidate] = Some(value);
@@ -1528,8 +1394,6 @@ impl FunctionCallJob {
                 if self.default_index == parameter_count {
                     self.phase = if self.callable.host_callback().is_some() {
                         CallPhase::HostRequest
-                    } else if self.callable.schema().is_some() {
-                        CallPhase::AllocateRecord
                     } else if script_definition()?.varargs.is_some() {
                         CallPhase::PrepareVarargs
                     } else {
@@ -1539,16 +1403,6 @@ impl FunctionCallJob {
                 }
                 meter.work(1)?;
                 if self.bindings[self.default_index].is_none() {
-                    if let Some(schema) = self.callable.schema() {
-                        let field = meter.schema(schema)?.fields[self.default_index].name;
-                        return Err(self.schema_field_error(
-                            "missing field(s): ",
-                            field,
-                            false,
-                            call_site,
-                            meter,
-                        )?);
-                    }
                     let definition = script_definition()?;
                     if self.default_index < definition.required {
                         return Err(Error::arity("missing required argument"));
@@ -1562,35 +1416,6 @@ impl FunctionCallJob {
                     self.bindings[self.default_index] = Some(default);
                 }
                 self.default_index += 1;
-            }
-            CallPhase::AllocateRecord => {
-                let output =
-                    meter.allocate_record(self.callable.required_schema()?, parameter_count)?;
-                self.created.push(output);
-                self.record = Some(output);
-                self.positional_index = 0;
-                self.phase = CallPhase::CheckRecordFields;
-            }
-            CallPhase::CheckRecordFields => {
-                if self.positional_index == parameter_count {
-                    self.phase = CallPhase::Done;
-                    self.release_bindings(meter)?;
-                    return Ok(Progress::Done(CallCompletion::Payload {
-                        payload: ReturnPayload::Value(Value::Record(
-                            self.record
-                                .ok_or_else(|| Error::internal("call record is missing"))?,
-                        )),
-                        created: self.take_created(),
-                    }));
-                }
-                let value = self.bindings[self.positional_index]
-                    .take()
-                    .ok_or_else(|| Error::internal("record field binding is missing"))?;
-                let contract = meter.schema(self.callable.required_schema()?)?.fields
-                    [self.positional_index]
-                    .contract;
-                self.contract_value = Some(value);
-                self.contract_check = Some(ContractCheckJob::new(value, contract));
             }
             CallPhase::PrepareVarargs => {
                 let length = meter.sequence(self.arguments.positionals)?.elements.len();
@@ -1874,7 +1699,6 @@ impl Trace for FunctionCallJob {
         }
         self.contract_value.trace_handles(visitor);
         self.contract_check.trace_handles(visitor);
-        self.record.trace_handles(visitor);
         self.append.trace_handles(visitor);
         self.write.trace_handles(visitor);
         self.frame.trace_handles(visitor);

@@ -59,10 +59,10 @@ uv run sericite demos/sericite-debugger/debugger.sericite "$PROGRAM"
 
 ```bash
 PROGRAM=$(cat <<'EOF'
-schema Account:
+schema Account via make_account:
     balance: int
 
-account = Account(100)
+account = make_account(100)
 deposit = 40
 account.balance = account.balance + deposit
 print("after deposit", account)

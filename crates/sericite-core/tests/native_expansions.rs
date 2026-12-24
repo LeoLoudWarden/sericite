@@ -331,7 +331,7 @@ fn expanded_native_operands_survive_collection_between_every_step() {
 }
 
 #[test]
-fn only_expanded_natives_leave_the_fixed_slot_path_and_wrap_is_anonymous() {
+fn only_expanded_natives_leave_the_fixed_slot_path_and_record_is_anonymous() {
     let mut kernel = Kernel::default();
     let root = kernel.root();
     let plain = kernel
@@ -400,7 +400,7 @@ fn only_expanded_natives_leave_the_fixed_slot_path_and_wrap_is_anonymous() {
     let expanded = kernel
         .compile_root(
             root,
-            "schema Point:\n    x: int\npoint = wrap(*[Point, {'x': 1}])\n",
+            "schema Point:\n    x: int\npoint = record(*[Point, {'x': 1}])\n",
             CompileLimits::default(),
         )
         .unwrap();
@@ -408,7 +408,7 @@ fn only_expanded_natives_leave_the_fixed_slot_path_and_wrap_is_anonymous() {
         matches!(
             instruction,
             Instruction::ExpandedNativeCall {
-                function: NativeFunction::Wrap,
+                function: NativeFunction::Record,
                 diagnostic_label: None,
                 ..
             }

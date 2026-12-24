@@ -111,10 +111,10 @@ class CompilerStackTests(unittest.TestCase):
                 "",
             ),
             "attribute": (
-                "schema Box:\n    value\n"
-                "root = Box(None)\ncursor = root\n"
+                "schema Box via make_box:\n    value\n"
+                "root = make_box(None)\ncursor = root\n"
                 f"for _ in range({DEPTH}):\n"
-                "    cursor.value = Box(None)\n    cursor = cursor.value\n"
+                "    cursor.value = make_box(None)\n    cursor = cursor.value\n"
                 "cursor.value = 7\nprint(root" + ".value" * (DEPTH + 1) + ")\n",
                 "7\n",
             ),

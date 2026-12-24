@@ -419,7 +419,7 @@ class CliTests(unittest.TestCase):
 
     def test_repl_executes_multiline_schema(self):
         result = self.run_cli(
-            stdin="schema Point:\n    value: int\n\npoint = Point(7)\npoint.value\n"
+            stdin="schema Point via make_point:\n    value: int\n\npoint = make_point(7)\npoint.value\n"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, ">>> ... ... >>> >>> 7\n>>> ")

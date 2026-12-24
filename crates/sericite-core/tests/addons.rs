@@ -194,7 +194,7 @@ fn foreign_frames_use_grant_name_and_hide_definition_lines() {
 #[test]
 fn foreign_contract_diagnostics_use_grant_name_and_structure_only() {
     let view = execute(
-        "schema SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param\ndef SecretResult() -> SecretSchema:\n    return {}\ndef SecretAttribute(secret_param: SecretSchema):\n    return secret_param.missing\ndef SecretAssignment():\n    value: SecretSchema = {}\n    return value\nchild = VM(\"from __addon__ import PubFn, PubResult, PubAttribute, PubAssignment\\nschema OtherSchema:\\n    other_field: int\\nschema PublicSchema:\\n    secret_field: int\\ntry:\\n    PubFn(OtherSchema(1))\\nexcept contract_error as error:\\n    print(error.message)\\ntry:\\n    PubResult()\\nexcept contract_error as error:\\n    print(error.message)\\ntry:\\n    PubAttribute(PublicSchema(1))\\nexcept attribute_error as error:\\n    print(error.message)\\ntry:\\n    PubAssignment()\\nexcept contract_error as error:\\n    print(error.message)\", addons={'PubFn': SecretFn, 'PubResult': SecretResult, 'PubAttribute': SecretAttribute, 'PubAssignment': SecretAssignment})\nprint(child.run(), end='')\n",
+        "schema SecretSchema:\n    secret_field: int\ndef SecretFn(secret_param: SecretSchema):\n    return secret_param\ndef SecretResult() -> SecretSchema:\n    return {}\ndef SecretAttribute(secret_param: SecretSchema):\n    return secret_param.missing\ndef SecretAssignment():\n    value: SecretSchema = {}\n    return value\nchild = VM(\"from __addon__ import PubFn, PubResult, PubAttribute, PubAssignment\\nschema OtherSchema via make_other:\\n    other_field: int\\nschema PublicSchema via make_public:\\n    secret_field: int\\ntry:\\n    PubFn(make_other(1))\\nexcept contract_error as error:\\n    print(error.message)\\ntry:\\n    PubResult()\\nexcept contract_error as error:\\n    print(error.message)\\ntry:\\n    PubAttribute(make_public(1))\\nexcept attribute_error as error:\\n    print(error.message)\\ntry:\\n    PubAssignment()\\nexcept contract_error as error:\\n    print(error.message)\", addons={'PubFn': SecretFn, 'PubResult': SecretResult, 'PubAttribute': SecretAttribute, 'PubAssignment': SecretAssignment})\nprint(child.run(), end='')\n",
     )
     .unwrap();
     assert_eq!(
@@ -280,6 +280,16 @@ fn via_factory_disposed_home_is_rejected_and_foreign_labels_are_hidden() {
     assert!(stdout.ends_with("public None\n"));
     assert!(!stdout.contains("Secret"));
     assert!(!stdout.contains("Inner"));
+}
+
+#[test]
+fn foreign_record_conversion_hides_labels_even_with_mixed_expansion() {
+    let child = "from __addon__ import public\ntry:\n    public()\nexcept contract_error as error:\n    print(error.message)";
+    let source = format!(
+        "schema Inner:\n    n: int\nschema Outer:\n    inner: Inner\ndef convert():\n    return record(Outer, *[], **{{'data': {{'inner': {{}}}}}})\nchild = VM({child:?}, addons={{'public': convert}})\nprint(child.run(), end='')\n"
+    );
+    let view = execute(&source).unwrap();
+    assert_eq!(view.stdout, b"field inner: expected {n: int}, got dict\n");
 }
 
 #[test]

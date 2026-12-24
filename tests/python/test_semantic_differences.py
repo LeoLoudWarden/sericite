@@ -145,7 +145,11 @@ class SemanticDifferenceTests(unittest.TestCase):
         self.assertEqual(self.run_source(source), "1 2\n")
 
     def test_non_ascii_schema_and_field_names_stay_unicode_in_diagnostics(self) -> None:
-        error = self.script_error("schema 记录:\n    字段: int\n记录()\n")
+        error = self.script_error(
+            "schema 记录:\n    字段: int\n"
+            "schema 外层:\n    内层: 记录\n"
+            "record(外层, {'内层': {}})\n"
+        )
         self.assertEqual(error.kind, "contract_error")
         self.assertIn("记录", error.message)
         self.assertIn("字段", error.message)
