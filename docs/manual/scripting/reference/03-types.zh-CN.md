@@ -4,7 +4,7 @@
 
 值方法按位置传参。签名中的 `None` 表示可以省略该位置，也可以显式传 `None`。
 
-值方法可以作为绑定方法值传递，调用时仍操作原对象。`tuple.from_float`、`dict.from_record` 和 `schema.from_record` 等关联内建则使用已登记的限定调用路径；这些路径不是从运行期值读取的属性。
+值方法可以作为绑定方法值传递，调用时仍操作原对象。`tuple.from_float`、`dict.from_record` 和 `schema.from_record` 等关联内建只能使用完整路径直接调用；这些路径不是运行期值，也不能作为属性取出。
 
 ## `list`
 
@@ -145,7 +145,7 @@ dict(value, **entries) -> dict
 dict.from_record(record) -> dict
 ```
 
-按 schema 声明顺序返回包含 record 字段名和字段值的新字典。该操作是浅拷贝：修改返回字典不会改变 record 的字段绑定，但嵌套的可变值仍然共享。
+按 schema 声明顺序以浅拷贝返回包含 record 字段名和字段值的新字典。
 
 接受位置参数或 `record=` 关键字，也支持 `*`/`**` 实参展开。参数不是 record 或参数数量错误时，报 `type_error`。
 
@@ -211,7 +211,7 @@ dict.pop(key, default) -> any
 schema.from_record(record) -> schema
 ```
 
-返回 record 当前持有的同一个 schema 对象。它不从字段值推断契约、不复制 schema、不附加声明名，也不给结果关联工厂。
+返回 record 当前持有的同一个 schema 对象。
 
 接受位置参数或 `record=` 关键字，也支持 `*`/`**` 实参展开。参数不是 record 或参数数量错误时，报 `type_error`。
 

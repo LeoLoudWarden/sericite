@@ -10,7 +10,7 @@ When learning the language for the first time, start with the [scripting guide](
 |---|---|
 | [Quick start](guides/01-quick-start.md) | Basic types, operations, assignment, functions, closures, decorators |
 | [Modules and capability extension](guides/02-modules.md) | Module and relative imports, the capability-extension entry `__addon__` |
-| [Custom record objects](guides/03-record.md) | Records, schemas and factories, contracts and annotations, width checks, structural equality |
+| [Custom record objects](guides/03-record.md) | Records and schemas, contracts and annotations, width checks, structural equality |
 | [Error handling](guides/04-errors.md) | Catching and raising, error records, static filters |
 | [File system](guides/05-files.md) | File and directory operations, path resolution, implicit and explicit directories |
 | [Isolated execution spaces](guides/06-vm.md) | Run source as an independent program, provide files, grant capabilities, and control execution |
@@ -22,7 +22,7 @@ When learning the language for the first time, start with the [scripting guide](
 |---|---|
 | [Language and modules](reference/01-language.md) | Values, operations, assignment, control flow, functions, records/schemas, f-strings, modules, `__addon__` |
 | [General built-ins](reference/02-builtins.md) | `input`, `print`, conversions, rendering, `range`, `record` |
-| [Value type interfaces](reference/03-types.md) | Constructors, associated built-ins, and public value methods of `list`, `tuple`, `dict`, `str`, plus `schema.from_record` |
+| [Value type interfaces](reference/03-types.md) | Constructors, associated built-ins, and public value methods of `list`, `tuple`, `dict`, `str` |
 | [Files and directories](reference/04-files.md) | Common path and directory rules, the 11 file and directory interfaces |
 | [Errors and exceptions](reference/05-errors.md) | Catching and raising, exception records, all error kinds, the fixed filter groups |
 | [VM](reference/06-vm.md) | VM construction, states, driving, debugging, snapshots, quotas, and addon granting |

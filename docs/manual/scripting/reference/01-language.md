@@ -47,7 +47,7 @@ make_dir delete_dir rename_dir copy_dir list_dir path_exists
 any bool list dict tuple record
 ```
 
-`int`, `float`, `str`, `bool`, `list`, `dict`, and `tuple` can be called directly and can also serve as contract names. `any` can only appear as a contract name in annotation positions. Callable built-ins cannot be saved as ordinary variables and then called indirectly. The associated built-ins `tuple.from_float(...)`, `dict.from_record(...)`, and `schema.from_record(...)` must also be called directly through these registered paths.
+`int`, `float`, `str`, `bool`, `list`, `dict`, and `tuple` can be called directly and can also serve as contract names. `any` can only appear as a contract name in annotation positions. Callable built-ins cannot be saved as ordinary variables and then called indirectly. The associated built-ins `tuple.from_float(...)`, `dict.from_record(...)`, and `schema.from_record(...)` must also be called directly through these complete paths.
 
 ## Operations and evaluation
 
@@ -342,7 +342,7 @@ Errors and suspension are orthogonal to Vacuum: a call error propagates and skip
 
 In `return f()`, the inner `f()` is an ordinary call and is materialized as `None` first; Vacuum is not implicitly forwarded to the outer call. To forward it explicitly, receive the result through result-else, use a bare `return` in the Vacuum suite, and return the received value on the normal path.
 
-Initially, only a specifically defined native operation produces Vacuum: `dict.get` on a missing key with no default. `print`, `list.append`, and similar operations still return the normal value `None`, as do Python addons returning `None`.
+`dict.get` with no default produces Vacuum when the key is missing. `print`, `list.append`, and similar operations still return the normal value `None`, as do Python addons returning `None`.
 
 ### Lexical scope and closures
 
@@ -401,7 +401,9 @@ schema Bag:
 
 The contract of `content` is `any`. A schema body may also be just `pass`, creating an empty schema with no fields. Schemas do not support inheritance, methods, or decorators.
 
-A schema is not callable. To declare an ordinary function factory alongside the schema, use `via`:
+There are two ways to create a record.
+
+The first is to define an ordinary factory function alongside the schema with `via`, and then call the factory:
 
 ```sericite
 schema Box via make_box:
@@ -412,24 +414,34 @@ first = make_box(2)
 second = make_box(a=2, b=3)
 ```
 
-The declaration creates both a schema and a factory; the two names denote different values. Default values belong only to the factory. Fields with defaults must follow all fields without defaults. A field default in a declaration without `via` raises `syntax_error`, as does using the same name for the schema and factory. A schema declaration does not define `*args` or `**kwargs` parameters.
+A `via` declaration creates both a schema and a factory, and the two names denote different values. Fields with defaults must follow all fields without defaults.
 
-When the factory is defined, it captures the schema object created by that execution of the declaration. Rebinding `Box` afterward or leaving the defining scope does not change the schema used by `make_box`.
+The second is to construct directly from a dict with `record(S, data)`, without defining a factory:
 
-A declaration with `via` executes in this order:
+```sericite
+schema Point:
+    x: int
+    y: int
+
+point = record(Point, {"x": 1, "y": 2})
+```
+
+`record` requires the dict's key set to match the schema's field set exactly and checks every field against its contract. It does not apply factory defaults. Both approaches create records; a schema itself is not callable.
+
+A field default in a declaration without `via` raises `syntax_error`, as does using the same name for the schema and factory.
+
+A declaration with `via` performs these steps:
 
 1. Create the schema.
-2. Evaluate each default expression once, in field declaration order and in the defining environment.
+2. Evaluate each default expression once, in field declaration order and in the declaration's lexical environment.
 3. Create the factory and capture that schema.
-4. After all construction succeeds, commit the schema-name binding and then the factory-name binding as ordinary sequential writes.
+4. After both values have been created successfully, bind the schema name and then the factory name.
 
-Default expressions follow the existing lexical rules and cannot see either new binding introduced by the current declaration. Defaults are not evaluated again when the factory is called.
+Default expressions are evaluated before either name is bound. Calling the factory does not evaluate the defaults again.
 
-A factory is an ordinary function value. It follows ordinary function rules for argument binding, call frames, cross-VM granting, and returns. Positional arguments bind in field declaration order, and keyword arguments bind by field name; the two forms can be combined. Calls support `*` and `**` expansion. Factory parameter labels are exactly the legal schema field names and do not add the ordinary `def` parameter-name restrictions.
+A factory is an ordinary function value. Positional arguments bind in field declaration order, and keyword arguments bind by field name; the two forms can be combined. Calls support `*` and `**` expansion. Field names are used as the factory's keyword parameter names.
 
 Missing arguments after applying defaults, extra arguments, unknown keywords, and repeated bindings raise `arity_error`. Expansion errors follow ordinary function calls. After binding, every field is checked against its contract; a failure raises `contract_error`.
-
-To migrate direct schema construction, change `schema Point:` to `schema Point via make_point:` and `Point(...)` to `make_point(...)`. To construct from a dict whose key set already exactly matches the schema, use `record(Point, data)` instead.
 
 Fields are read and written through `record.field`. The field set is fixed and cannot be added to or removed; a nonexistent field raises `attribute_error`, and a write that violates the field contract raises `contract_error`. Records cannot be iterated, subscripted, or used as dict keys.
 
@@ -459,9 +471,9 @@ The check is a width check: when the expected contract is a schema, the actual r
 
 Schema equality looks only at field names and contracts, not declaration order. Declaration order still controls positional factory arguments and the output order of `dict.from_record`, so prefer keyword construction when passing values across definition sites.
 
-A schema name is a runtime binding, but the declaration name and annotation names are only compile-time, scope-local diagnostic labels used in error text. They do not enter values, participate in equality or contract checks, or survive outside the defining scope. When no label is available, the structure is shown. When control flow cannot determine a single label, it also falls back to the anonymous structure.
+`schema Point` binds the new schema to `Point` and lets the compiler use `Point` as a related diagnostic label within that scope. Annotation names provide similar local labels. Labels are used only in error text: they do not enter values, participate in equality or contract checks, or survive outside the defining scope. When no label is available, the structure is shown. When control flow cannot determine a single label, it also falls back to the anonymous structure.
 
-The conversion interfaces are [`record(schema, data)`](02-builtins.md#record), [`dict.from_record(record)`](03-types.md#dictfrom_record), and [`schema.from_record(record)`](03-types.md#schemafrom_record). `dict.from_schema`, `schema(data)`, and dynamic contract encoding are not provided.
+The conversion interfaces are [`record(schema, data)`](02-builtins.md#record), [`dict.from_record(record)`](03-types.md#dictfrom_record), and [`schema.from_record(record)`](03-types.md#schemafrom_record).
 
 ## f-strings and formatting
 
