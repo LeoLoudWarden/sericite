@@ -27,8 +27,10 @@ pub(crate) fn native_function_signature(
         | NativeFunction::List
         | NativeFunction::Tuple => &["value"],
         NativeFunction::TupleFromFloat => &["value"],
-        NativeFunction::Wrap => &["schema", "data"],
-        NativeFunction::Unwrap => &["record"],
+        NativeFunction::DictFromRecord
+        | NativeFunction::SchemaFromRecord
+        | NativeFunction::Unwrap => &["record"],
+        NativeFunction::Record | NativeFunction::Wrap => &["schema", "data"],
     };
     let empty_is_zero_slots = matches!(
         function,
@@ -107,6 +109,21 @@ impl Parser<'_, '_, '_, '_> {
     fn keyword(&self, keyword: &str) -> bool {
         let token = self.token();
         token.kind == TokenKind::Name && self.text(token) == keyword
+    }
+
+    pub(crate) fn associated_native_name(&self) -> Option<&'static str> {
+        let qualifier = self.token();
+        if qualifier.kind != TokenKind::Name
+            || self.peek(1).map(|token| token.kind) != Some(TokenKind::Dot)
+            || self.peek(3).map(|token| token.kind) != Some(TokenKind::LeftParen)
+        {
+            return None;
+        }
+        let member = self.peek(2)?;
+        if member.kind != TokenKind::Name {
+            return None;
+        }
+        qualified_native(self.text(qualifier), self.text(member)).map(|spec| spec.path)
     }
 
     fn at_input_end(&self) -> bool {

@@ -20,7 +20,7 @@ use crate::observation::StateReason;
 use crate::output::{PrintJob, StdoutReader, TextRenderSink};
 use crate::program::{ProgramContext, ProgramId, ProgramStore};
 use crate::range::RangeJob;
-use crate::record::{UnwrapJob, WrapJob};
+use crate::record::{DictFromRecordJob, RecordFromDictJob, record_schema};
 use crate::sequence::{ListAppendJob, ListPopJob, append_sequence_element};
 use crate::snapshot::{
     ErrorSnapshot, SnapshotInput, SnapshotJob, SnapshotState, debug_position_value,
@@ -1039,8 +1039,8 @@ enum NativePhase {
     Render(ValueRenderJob),
     Format(Box<FormatJob>),
     Conversion(Box<ConversionJob>),
-    Wrap(WrapJob),
-    Unwrap(UnwrapJob),
+    RecordFromDict(RecordFromDictJob),
+    DictFromRecord(DictFromRecordJob),
     TakeVm {
         target: Handle,
     },
@@ -2168,28 +2168,55 @@ impl NativeCallJob {
                     workspace_override: None,
                 })
             }
-            NativeFunction::Wrap => {
+            NativeFunction::Record | NativeFunction::Wrap => {
                 if arguments.len() != 2 {
-                    return Err(Error::type_error("wrap requires schema and dict arguments"));
+                    return Err(Error::type_error(
+                        "record requires schema and dict arguments",
+                    ));
                 }
                 meter.work(2)?;
                 let schema = Self::argument(arguments, registers, 0)?;
                 let data = Self::argument(arguments, registers, 1)?;
                 Ok(Self {
-                    phase: NativePhase::Wrap(WrapJob::new(schema, data, diagnostic_label, meter)?),
+                    phase: NativePhase::RecordFromDict(RecordFromDictJob::new(
+                        schema,
+                        data,
+                        diagnostic_label,
+                        meter,
+                    )?),
                     finished: false,
                     waiting_input: false,
                     workspace_override: None,
                 })
             }
-            NativeFunction::Unwrap => {
+            NativeFunction::DictFromRecord | NativeFunction::Unwrap => {
                 if arguments.len() != 1 {
-                    return Err(Error::type_error("unwrap requires one record argument"));
+                    return Err(Error::type_error(
+                        "dict.from_record requires one record argument",
+                    ));
                 }
                 meter.work(1)?;
                 let record = Self::argument(arguments, registers, 0)?;
                 Ok(Self {
-                    phase: NativePhase::Unwrap(UnwrapJob::new(record, meter)?),
+                    phase: NativePhase::DictFromRecord(DictFromRecordJob::new(record, meter)?),
+                    finished: false,
+                    waiting_input: false,
+                    workspace_override: None,
+                })
+            }
+            NativeFunction::SchemaFromRecord => {
+                if arguments.len() != 1 {
+                    return Err(Error::type_error(
+                        "schema.from_record requires one record argument",
+                    ));
+                }
+                meter.work(1)?;
+                let value = record_schema(Self::argument(arguments, registers, 0)?, meter)?;
+                Ok(Self {
+                    phase: NativePhase::ReadyWithCreated {
+                        value,
+                        created: MeteredVec::default(),
+                    },
                     finished: false,
                     waiting_input: false,
                     workspace_override: None,
@@ -2240,6 +2267,9 @@ impl NativeCallJob {
                     | NativeFunction::DeleteDir
                     | NativeFunction::RenameDir
                     | NativeFunction::CopyDir
+                    | NativeFunction::Record
+                    | NativeFunction::DictFromRecord
+                    | NativeFunction::SchemaFromRecord
                     | NativeFunction::Wrap
                     | NativeFunction::Unwrap => {
                         return Err(Error::internal("native conversion name is invalid"));
@@ -2602,7 +2632,7 @@ impl NativeCallJob {
             NativePhase::RunVm(job) => job.created_len(),
             NativePhase::SnapshotVm(job) => job.created_len(),
             NativePhase::BreakpointList(job) => job.created_len(),
-            NativePhase::Wrap(_) | NativePhase::Unwrap(_) => 1,
+            NativePhase::RecordFromDict(_) | NativePhase::DictFromRecord(_) => 1,
             NativePhase::ReadyWithCreated { created, .. } => created.len(),
             _ => 0,
         }
@@ -2664,8 +2694,8 @@ impl NativeCallJob {
         match &mut self.phase {
             NativePhase::Input(job) => job.take_created().map(CreatedObjects::single),
             NativePhase::Conversion(job) => job.take_created(),
-            NativePhase::Wrap(job) => job.take_created().map(CreatedObjects::single),
-            NativePhase::Unwrap(job) => job.take_created().map(CreatedObjects::single),
+            NativePhase::RecordFromDict(job) => job.take_created().map(CreatedObjects::single),
+            NativePhase::DictFromRecord(job) => job.take_created().map(CreatedObjects::single),
             NativePhase::WorkspaceQuery(job) => job.take_created().map(CreatedObjects::single),
             NativePhase::ListDir(job) => job.take_created(),
             NativePhase::Range(job) => job.take_created(),
@@ -2761,8 +2791,8 @@ impl NativeCallJob {
             NativePhase::Render(job) => job.abort(meter),
             NativePhase::Format(job) => job.abort(meter),
             NativePhase::Conversion(job) => job.abort(meter),
-            NativePhase::Wrap(job) => job.abort(meter),
-            NativePhase::Unwrap(job) => job.abort(meter),
+            NativePhase::RecordFromDict(job) => job.abort(meter),
+            NativePhase::DictFromRecord(job) => job.abort(meter),
             NativePhase::Ready(payload) => match payload {
                 ReturnPayload::Value(value) => meter.release_value(value),
                 ReturnPayload::Vacuum => Ok(()),
@@ -3178,14 +3208,14 @@ impl NativeCallJob {
                 }
                 Err(error) => Err(error),
             },
-            NativePhase::Wrap(ref mut job) => match job.step_with(program, meter)? {
+            NativePhase::RecordFromDict(ref mut job) => match job.step_with(program, meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
                     Ok(Progress::Done(ReturnPayload::Value(value)))
                 }
             },
-            NativePhase::Unwrap(ref mut job) => match job.step(meter)? {
+            NativePhase::DictFromRecord(ref mut job) => match job.step(meter)? {
                 Progress::Continue => Ok(Progress::Continue),
                 Progress::Done(value) => {
                     self.finished = true;
@@ -3320,8 +3350,8 @@ impl NativeCallJob {
             NativePhase::Render(job) => job.trace_handles(visitor),
             NativePhase::Format(job) => job.trace_handles(visitor),
             NativePhase::Conversion(job) => job.trace_handles(visitor),
-            NativePhase::Wrap(job) => job.trace_handles(visitor),
-            NativePhase::Unwrap(job) => job.trace_handles(visitor),
+            NativePhase::RecordFromDict(job) => job.trace_handles(visitor),
+            NativePhase::DictFromRecord(job) => job.trace_handles(visitor),
             NativePhase::TakeVm { target }
             | NativePhase::TerminateVm { target }
             | NativePhase::DisposeVm { target } => {

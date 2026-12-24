@@ -65,6 +65,76 @@ fn associated_native_calls_share_expanded_argument_binding() {
 }
 
 #[test]
+fn record_conversions_accept_fixed_keyword_and_expanded_arguments() {
+    let stdout = execute(
+        "schema Point:\n    x: int\npoint = record(Point, {'x': 0})\nprint((record(Point, {'x': 1}).x, record(schema=Point, data={'x': 2}).x, record(*[Point, {'x': 3}]).x, record(**{'schema': Point, 'data': {'x': 4}}).x))\nprint((dict.from_record(point), dict.from_record(record=point), dict.from_record(*[point]), dict.from_record(**{'record': point})))\nprint((schema.from_record(point) == Point, schema.from_record(record=point) == Point, schema.from_record(*[point]) == Point, schema.from_record(**{'record': point}) == Point))\nrecord(Point, {'x': 5}); dict.from_record(point); schema.from_record(point)\nschema.from_record(point)\ntuple.from_float(1.0)\nprint('done')\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "(1, 2, 3, 4)\n({'x': 0}, {'x': 0}, {'x': 0}, {'x': 0})\n(True, True, True, True)\ndone\n"
+    );
+}
+
+#[test]
+fn qualified_native_paths_are_not_runtime_values() {
+    for path in ["tuple.from_float", "dict.from_record", "schema.from_record"] {
+        let source = format!("value = {path}\n");
+        assert!(execute(&source).is_err(), "{source:?}");
+    }
+}
+
+#[test]
+fn record_conversion_errors_follow_public_type_and_contract_boundaries() {
+    let prefix = "schema P:\n    x: int\nvalue = record(P, {'x': 1})\n";
+    for (call, kind) in [
+        ("record()", ErrorKind::TypeError),
+        ("record(*[])", ErrorKind::TypeError),
+        ("record(P)", ErrorKind::TypeError),
+        ("record(P, {}, 2)", ErrorKind::TypeError),
+        ("record(**{'schema': P})", ErrorKind::TypeError),
+        (
+            "record(**{'schema': P, 'data': {}, 'unknown': 1})",
+            ErrorKind::TypeError,
+        ),
+        ("record(1, {})", ErrorKind::TypeError),
+        ("record(P, [])", ErrorKind::TypeError),
+        ("record(P, schema=P, data={})", ErrorKind::TypeError),
+        ("record(P, {})", ErrorKind::ContractError),
+        ("record(P, {'x': 1, 'extra': 2})", ErrorKind::ContractError),
+        ("record(P, {'x': 'bad'})", ErrorKind::ContractError),
+        ("dict.from_record()", ErrorKind::TypeError),
+        ("dict.from_record(P)", ErrorKind::TypeError),
+        ("dict.from_record(*[value, value])", ErrorKind::TypeError),
+        (
+            "dict.from_record(**{'unknown': value})",
+            ErrorKind::TypeError,
+        ),
+        ("dict.from_record(unknown=value)", ErrorKind::TypeError),
+        (
+            "dict.from_record(*[value], record=value)",
+            ErrorKind::TypeError,
+        ),
+        ("schema.from_record()", ErrorKind::TypeError),
+        ("schema.from_record(P)", ErrorKind::TypeError),
+        ("schema.from_record(*[value, value])", ErrorKind::TypeError),
+        (
+            "schema.from_record(**{'unknown': value})",
+            ErrorKind::TypeError,
+        ),
+        ("schema.from_record(unknown=value)", ErrorKind::TypeError),
+        (
+            "schema.from_record(*[value], record=value)",
+            ErrorKind::TypeError,
+        ),
+    ] {
+        let source = format!("{prefix}{call}\n");
+        let error = execute(&source).unwrap_err();
+        assert_eq!(error.kind, kind, "{source:?}");
+    }
+}
+
+#[test]
 fn expanded_native_errors_and_len_compatibility_match_call_rules() {
     for source in [
         "int(**{'unknown': 1})\n",
@@ -181,6 +251,7 @@ fn disposing_expanded_native_prefixes_traces_and_releases_pending_created_handle
         "values = range(*[12, 2, -3], **{})\nprint(values)\n",
         "values = dict(*[{'a': [1]}], **{'b': [2]})\nprint(values)\n",
         "value = tuple.from_float(*[1.5], **{})\nprint(value)\n",
+        "schema P:\n    x: int\noriginal = record(P, {'x': 1})\nvalue = record(*[P, {'x': 2}], **{})\ncopied = dict.from_record(*[original], **{})\nextracted = schema.from_record(**{'record': original})\nprint((value.x, copied, record(extracted, copied).x))\n",
     ] {
         for steps in 0..160 {
             let mut kernel = Kernel::new(ResourceLimits {

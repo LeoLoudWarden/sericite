@@ -340,6 +340,9 @@ impl CodeGenerator<'_, '_, '_> {
     }
 
     fn native_function(name: &str) -> Result<NativeFunction, Error> {
+        if let Some(function) = qualified_native_function(name) {
+            return Ok(function);
+        }
         match name {
             "input" => Ok(NativeFunction::Input),
             "VM" => Ok(NativeFunction::Vm),
@@ -364,8 +367,8 @@ impl CodeGenerator<'_, '_, '_> {
             "range" => Ok(NativeFunction::Range),
             "list" => Ok(NativeFunction::List),
             "tuple" => Ok(NativeFunction::Tuple),
-            "tuple.from_float" => Ok(NativeFunction::TupleFromFloat),
             "dict" => Ok(NativeFunction::Dict),
+            "record" => Ok(NativeFunction::Record),
             "wrap" => Ok(NativeFunction::Wrap),
             "unwrap" => Ok(NativeFunction::Unwrap),
             _ => Err(Error::name("unknown native function")),
@@ -869,14 +872,17 @@ impl CodeGenerator<'_, '_, '_> {
                                 ArgumentKind::ExpandSequence | ArgumentKind::ExpandMapping
                             )
                         });
-                        let label = if function == NativeFunction::Wrap && !expanded {
-                            match arguments.first() {
-                                Some(schema) => self.expression_label(schema.value)?,
-                                None => None,
-                            }
-                        } else {
-                            None
-                        };
+                        let label =
+                            if matches!(function, NativeFunction::Record | NativeFunction::Wrap)
+                                && !expanded
+                            {
+                                match arguments.first() {
+                                    Some(schema) => self.expression_label(schema.value)?,
+                                    None => None,
+                                }
+                            } else {
+                                None
+                            };
                         self.task(
                             &mut tasks,
                             Task::NativeArguments(NativeFrame {

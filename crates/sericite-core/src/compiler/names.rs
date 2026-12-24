@@ -1,3 +1,50 @@
+use crate::isa::NativeFunction;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QualifiedNativeSpec {
+    pub(crate) qualifier: &'static str,
+    pub(crate) member: &'static str,
+    pub(crate) path: &'static str,
+    pub(crate) function: NativeFunction,
+}
+
+pub(crate) const QUALIFIED_NATIVES: &[QualifiedNativeSpec] = &[
+    QualifiedNativeSpec {
+        qualifier: "tuple",
+        member: "from_float",
+        path: "tuple.from_float",
+        function: NativeFunction::TupleFromFloat,
+    },
+    QualifiedNativeSpec {
+        qualifier: "dict",
+        member: "from_record",
+        path: "dict.from_record",
+        function: NativeFunction::DictFromRecord,
+    },
+    QualifiedNativeSpec {
+        qualifier: "schema",
+        member: "from_record",
+        path: "schema.from_record",
+        function: NativeFunction::SchemaFromRecord,
+    },
+];
+
+pub(crate) fn qualified_native(
+    qualifier: &str,
+    member: &str,
+) -> Option<&'static QualifiedNativeSpec> {
+    QUALIFIED_NATIVES
+        .iter()
+        .find(|spec| spec.qualifier == qualifier && spec.member == member)
+}
+
+pub(crate) fn qualified_native_function(path: &str) -> Option<NativeFunction> {
+    QUALIFIED_NATIVES
+        .iter()
+        .find(|spec| spec.path == path)
+        .map(|spec| spec.function)
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) const NAME_FLAG_KEYWORD: u8 = 2;
 #[cfg(target_arch = "wasm32")]
@@ -43,6 +90,7 @@ pub(crate) fn name_flag(name: &str) -> u8 {
     if matches!(
         name,
         "any"
+            | "record"
             | "wrap"
             | "unwrap"
             | "input"
@@ -101,6 +149,7 @@ pub(crate) fn is_native_name(name: &str) -> bool {
             | "list"
             | "tuple"
             | "dict"
+            | "record"
             | "wrap"
             | "unwrap"
             | "VM"
@@ -138,6 +187,7 @@ pub(crate) fn target_name_allowed(name: &str) -> bool {
                 | "raise"
                 | "as"
                 | "any"
+                | "record"
                 | "wrap"
                 | "unwrap"
                 | "input"

@@ -508,7 +508,7 @@ impl Trace for SchemaBuildJob {
 }
 
 #[derive(Debug)]
-enum WrapPhase {
+enum RecordFromDictPhase {
     Find {
         index: usize,
         job: DictAccessJob,
@@ -522,17 +522,17 @@ enum WrapPhase {
 }
 
 #[derive(Debug)]
-pub(crate) struct WrapJob {
+pub(crate) struct RecordFromDictJob {
     schema: Handle,
     diagnostic_label: Option<u32>,
     data: Handle,
     output: Handle,
     created: Option<Handle>,
     index: usize,
-    phase: WrapPhase,
+    phase: RecordFromDictPhase,
 }
 
-impl WrapJob {
+impl RecordFromDictJob {
     pub(crate) fn new(
         schema: Value,
         data: Value,
@@ -542,13 +542,15 @@ impl WrapJob {
         meter.work(1)?;
         let schema = schema
             .as_schema()
-            .ok_or_else(|| Error::type_error("wrap requires a schema"))?;
+            .ok_or_else(|| Error::type_error("record conversion requires a schema"))?;
         let data = data
             .as_dict()
-            .ok_or_else(|| Error::type_error("wrap requires a dict"))?;
+            .ok_or_else(|| Error::type_error("record conversion requires a dict"))?;
         let count = meter.schema(schema)?.fields.len();
         if meter.dict(data)?.len() != count {
-            return Err(Error::contract("wrap requires an exact field set"));
+            return Err(Error::contract(
+                "record conversion requires an exact field set",
+            ));
         }
         Ok(Self {
             schema,
@@ -557,7 +559,7 @@ impl WrapJob {
             output: meter.allocate_record(schema, count)?,
             created: None,
             index: 0,
-            phase: WrapPhase::Done,
+            phase: RecordFromDictPhase::Done,
         })
     }
 
@@ -566,28 +568,28 @@ impl WrapJob {
         program: &CompiledProgram,
         meter: &mut Meter<'_>,
     ) -> Result<Progress<Value>, Error> {
-        let phase = std::mem::replace(&mut self.phase, WrapPhase::Done);
+        let phase = std::mem::replace(&mut self.phase, RecordFromDictPhase::Done);
         match phase {
-            WrapPhase::Find { index, mut job } => match job.step(meter)? {
-                Progress::Continue => self.phase = WrapPhase::Find { index, job },
+            RecordFromDictPhase::Find { index, mut job } => match job.step(meter)? {
+                Progress::Continue => self.phase = RecordFromDictPhase::Find { index, job },
                 Progress::Done(value) => {
                     if job.matched() != Some(true) {
-                        return Err(Error::contract("wrap field is missing"));
+                        return Err(Error::contract("record conversion field is missing"));
                     }
                     let contract = meter.schema(self.schema)?.fields[index].contract;
-                    self.phase = WrapPhase::Check {
+                    self.phase = RecordFromDictPhase::Check {
                         index,
                         value,
                         job: ContractCheckJob::new(value, contract),
                     };
                 }
             },
-            WrapPhase::Check {
+            RecordFromDictPhase::Check {
                 index,
                 value,
                 mut job,
             } => match job.step(meter)? {
-                Progress::Continue => self.phase = WrapPhase::Check { index, value, job },
+                Progress::Continue => self.phase = RecordFromDictPhase::Check { index, value, job },
                 Progress::Done(false) => {
                     let field = meter.schema(self.schema)?.fields[index];
                     let name = crate::diagnostic::string_text(field.name, meter)?;
@@ -604,16 +606,16 @@ impl WrapJob {
                 Progress::Done(true) => {
                     meter.record_mut(self.output)?.fields.push(value);
                     self.index = index + 1;
-                    self.phase = WrapPhase::Done;
+                    self.phase = RecordFromDictPhase::Done;
                 }
             },
-            WrapPhase::Done => {
+            RecordFromDictPhase::Done => {
                 if self.index == meter.schema(self.schema)?.fields.len() {
                     self.created = Some(self.output);
                     return Ok(Progress::Done(Value::Record(self.output)));
                 }
                 let name = meter.schema(self.schema)?.fields[self.index].name;
-                self.phase = WrapPhase::Find {
+                self.phase = RecordFromDictPhase::Find {
                     index: self.index,
                     job: DictAccessJob::get_optional(self.data, Value::String(name), meter)?,
                 };
@@ -627,51 +629,58 @@ impl WrapJob {
     }
 
     pub(crate) fn abort(self, meter: &mut Meter<'_>) -> Result<(), Error> {
-        if let WrapPhase::Check { job, .. } = self.phase {
+        if let RecordFromDictPhase::Check { job, .. } = self.phase {
             job.abort(meter);
         }
         meter.release(self.output)
     }
 }
 
-impl Trace for WrapJob {
+impl Trace for RecordFromDictJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.schema.trace_handles(visitor);
         self.data.trace_handles(visitor);
         self.output.trace_handles(visitor);
         match &self.phase {
-            WrapPhase::Find { job, .. } => job.trace_handles(visitor),
-            WrapPhase::Check { value, job, .. } => {
+            RecordFromDictPhase::Find { job, .. } => job.trace_handles(visitor),
+            RecordFromDictPhase::Check { value, job, .. } => {
                 value.trace_handles(visitor);
                 job.trace_handles(visitor);
             }
-            WrapPhase::Done => {}
+            RecordFromDictPhase::Done => {}
         }
     }
 }
 
+pub(crate) fn record_schema(value: Value, meter: &mut Meter<'_>) -> Result<Value, Error> {
+    let record = value
+        .as_record()
+        .ok_or_else(|| Error::type_error("schema.from_record requires a record"))?;
+    Ok(Value::Schema(meter.record(record)?.schema))
+}
+
 #[derive(Debug)]
-enum UnwrapPhase {
+enum DictFromRecordPhase {
     Initialize,
     Write { index: usize, job: DictAccessJob },
     Done,
 }
 
 #[derive(Debug)]
-pub(crate) struct UnwrapJob {
+pub(crate) struct DictFromRecordJob {
     record: Handle,
     output: Handle,
     created: Option<Handle>,
     index: usize,
-    phase: UnwrapPhase,
+    phase: DictFromRecordPhase,
 }
 
-impl UnwrapJob {
+impl DictFromRecordJob {
     pub(crate) fn new(record: Value, meter: &mut Meter<'_>) -> Result<Self, Error> {
         meter.work(1)?;
         let record = record
             .as_record()
-            .ok_or_else(|| Error::type_error("unwrap requires a record"))?;
+            .ok_or_else(|| Error::type_error("dict.from_record requires a record"))?;
         let count = meter.record(record)?.fields.len();
         let table = count
             .checked_mul(2)
@@ -682,32 +691,32 @@ impl UnwrapJob {
             output: meter.allocate_dict(count, table)?,
             created: None,
             index: 0,
-            phase: UnwrapPhase::Initialize,
+            phase: DictFromRecordPhase::Initialize,
         })
     }
 
     pub(crate) fn step(&mut self, meter: &mut Meter<'_>) -> Result<Progress<Value>, Error> {
-        let phase = std::mem::replace(&mut self.phase, UnwrapPhase::Done);
+        let phase = std::mem::replace(&mut self.phase, DictFromRecordPhase::Done);
         match phase {
-            UnwrapPhase::Initialize => {
+            DictFromRecordPhase::Initialize => {
                 if meter.dict(self.output)?.table.len() == meter.dict(self.output)?.table.capacity()
                 {
-                    self.phase = UnwrapPhase::Done;
+                    self.phase = DictFromRecordPhase::Done;
                 } else {
                     meter.work(1)?;
                     meter.dict_mut(self.output)?.table.push(None);
-                    self.phase = UnwrapPhase::Initialize;
+                    self.phase = DictFromRecordPhase::Initialize;
                 }
             }
-            UnwrapPhase::Write { index, mut job } => {
+            DictFromRecordPhase::Write { index, mut job } => {
                 if job.step(meter)? == Progress::Done(Value::None) {
                     self.index = index + 1;
-                    self.phase = UnwrapPhase::Done;
+                    self.phase = DictFromRecordPhase::Done;
                 } else {
-                    self.phase = UnwrapPhase::Write { index, job };
+                    self.phase = DictFromRecordPhase::Write { index, job };
                 }
             }
-            UnwrapPhase::Done => {
+            DictFromRecordPhase::Done => {
                 let schema = meter.record(self.record)?.schema;
                 if self.index == meter.schema(schema)?.fields.len() {
                     self.created = Some(self.output);
@@ -715,7 +724,7 @@ impl UnwrapJob {
                 }
                 let name = meter.schema(schema)?.fields[self.index].name;
                 let value = meter.record(self.record)?.fields[self.index];
-                self.phase = UnwrapPhase::Write {
+                self.phase = DictFromRecordPhase::Write {
                     index: self.index,
                     job: DictAccessJob::set(self.output, Value::String(name), value, meter)?,
                 };
@@ -733,11 +742,11 @@ impl UnwrapJob {
     }
 }
 
-impl Trace for UnwrapJob {
+impl Trace for DictFromRecordJob {
     fn trace_handles(&self, visitor: &mut dyn FnMut(Handle)) {
         self.record.trace_handles(visitor);
         self.output.trace_handles(visitor);
-        if let UnwrapPhase::Write { job, .. } = &self.phase {
+        if let DictFromRecordPhase::Write { job, .. } = &self.phase {
             job.trace_handles(visitor);
         }
     }
