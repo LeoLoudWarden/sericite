@@ -7,6 +7,20 @@
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-25
+
+### Added
+- 新增 `schema Name via make_name:`：schema 只描述字段与契约，`via` 创建在定义时捕获该 schema 的普通函数工厂；支持尾部字段默认值，默认值在每次声明执行时从左到右求值一次，调用工厂时不重算。
+- 新增 `record(schema, data)`、`dict.from_record(record)` 与 `schema.from_record(record)`，分别提供精确字典转换、浅字段字典提取和既有 schema 提取；转换不依赖工厂，也不推断或附加类型名字。
+
+### Changed
+- 工厂复用普通函数的参数绑定、调用帧、跨 VM 授予与统一结算；缺参、额外参数、未知关键字和重复绑定报 `arity_error`，字段契约失败仍报 `contract_error`。
+- `tuple.from_float`、`dict.from_record` 和 `schema.from_record` 共用已登记限定路径的解析与 native 查找，不为关联内建增加逐项 parser 特例。
+
+### Removed
+- **破坏性变更**：schema 不再可直接调用。原 `Point(...)` 应通过 `schema Point via make_point:` 声明工厂后改用 `make_point(...)`，或用完整字典调用 `record(Point, data)`。
+- **破坏性变更**：移除 `wrap` 与 `unwrap` 并释放两个名字；分别迁移为 `record` 与 `dict.from_record`。
+
 ## [0.28.0] - 2026-12-24
 
 ### Added
