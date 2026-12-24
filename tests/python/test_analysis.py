@@ -44,6 +44,16 @@ class SyntaxAnalysisTests(unittest.TestCase):
         }
         self.assertEqual(roles, {"keyword", "builtin", "constant"})
 
+    def test_analysis_marks_record_as_builtin(self) -> None:
+        source = "schema Point:\n    value: int\nrecord(Point, {'value': 1})\n"
+        result = WasmHost().analyze(source)
+        token = next(
+            token
+            for token in result.tokens
+            if source.encode("utf-8")[token.start : token.end] == b"record"
+        )
+        self.assertEqual(token.role, "builtin")
+
     def test_analysis_returns_diagnostics_for_incomplete_source(self) -> None:
         result = WasmHost().analyze("value = (1e+\n")
         self.assertEqual(result.delimiter_depth, 1)

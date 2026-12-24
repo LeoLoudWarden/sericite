@@ -257,18 +257,6 @@ impl Parser<'_, '_, '_, '_> {
         is_native_name(name)
     }
 
-    fn associated_native_name(&self) -> Option<&'static str> {
-        if self.text(self.token()) == "tuple"
-            && self.peek(1).map(|token| token.kind) == Some(TokenKind::Dot)
-            && self.peek(2).map(|token| token.kind) == Some(TokenKind::Name)
-            && self.text(self.peek(2)?) == "from_float"
-            && self.peek(3).map(|token| token.kind) == Some(TokenKind::LeftParen)
-        {
-            return Some("tuple.from_float");
-        }
-        None
-    }
-
     fn len_has_expansion(&mut self) -> Result<bool, Error> {
         let tokens = if let Some(context) = self.embedded.last() {
             &context.tokens[context.position..]

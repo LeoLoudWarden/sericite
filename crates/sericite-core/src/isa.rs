@@ -64,6 +64,9 @@ pub enum NativeFunction {
     Tuple,
     TupleFromFloat,
     Dict,
+    Record,
+    DictFromRecord,
+    SchemaFromRecord,
     Wrap,
     Unwrap,
 }
