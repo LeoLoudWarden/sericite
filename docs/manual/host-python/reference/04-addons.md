@@ -48,7 +48,7 @@ Arguments and return values are deep-copied in both directions. Only the followi
 - When the addon boundary encounters a dict that cannot be converted without losing this distinction, it raises `addon_error` without invoking the callback. Entries are never silently overwritten.
 - Nested containers are copied item by item; the script and the host do not share mutable containers.
 - records/schemas, modules, VM/VFS handles, functions, and other objects cannot cross the host boundary.
-- To hand a record to the host, first `unwrap()` it to a dict inside the script.
+- To hand a record to the host, first convert it with `dict.from_record()` inside the script.
 - Host return values enter the VM that initiated the call and are subject to that VM's limits on string characters, integer bits, list/tuple size, and dict size.
 - Each individual argument or return value may contain at most 64 container levels, counted from the outermost container. Scalar values directly inside the 64th-level container are valid, but further containers are not.
 - All positional and keyword arguments in one call share a 100,000-node budget. Containers, scalars, and dict keys and values each count as one node; the two outer structures organizing the arguments also count. A successful return value has its own 100,000-node budget.

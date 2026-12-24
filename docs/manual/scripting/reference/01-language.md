@@ -17,7 +17,7 @@ Sericite borrows part of Python's syntax but is not Python; language behavior no
 | `tuple` | `()`, `(1,)`, `1, 2` | Immutable |
 | `dict` | `{}`, `{"key": value}`, dict comprehensions | Mutable |
 | schema | executing a `schema` statement | structural contract value |
-| record | calling a schema | field values mutable, field set fixed |
+| record | calling a schema factory or `record(schema, data)` | field values mutable, field set fixed |
 | module | `import` | read-only attributes |
 | function | `def`, decorators, addons, bound methods | callable value |
 | VM / VFS | `VM(...)` / `VFS()` | handles with a lifecycle |
@@ -44,10 +44,10 @@ The following built-in names cannot be rebound and cannot be overridden directly
 input print VM VFS len int float str repr range
 read_file write_file delete_file rename_file copy_file
 make_dir delete_dir rename_dir copy_dir list_dir path_exists
-any bool list dict tuple wrap unwrap
+any bool list dict tuple record
 ```
 
-`int`, `float`, `str`, `bool`, `list`, `dict`, and `tuple` can be called directly and can also serve as contract names. `any` can only appear as a contract name in annotation positions. Callable built-ins cannot be saved as ordinary variables and then called indirectly. The associated built-in `tuple.from_float(...)` must also be called directly.
+`int`, `float`, `str`, `bool`, `list`, `dict`, and `tuple` can be called directly and can also serve as contract names. `any` can only appear as a contract name in annotation positions. Callable built-ins cannot be saved as ordinary variables and then called indirectly. The associated built-ins `tuple.from_float(...)`, `dict.from_record(...)`, and `schema.from_record(...)` must also be called directly through these registered paths.
 
 ## Operations and evaluation
 
@@ -388,7 +388,7 @@ This is equivalent to defining the function first, then executing `function = de
 
 ### Definition and construction
 
-`schema` defines a runtime schema. It contains only field declarations and does not support inheritance, methods, decorators, or field defaults:
+A schema is a structural value containing only field names and their contracts. Each execution of a `schema` statement creates a new schema value and binds it to the declared runtime name:
 
 ```sericite
 schema Point:
@@ -399,16 +399,37 @@ schema Bag:
     content
 ```
 
-The contract of `content` is `any`. A schema body may also be just `pass`, creating an empty schema with no fields. Every execution reaching a `schema` statement creates a schema value.
+The contract of `content` is `any`. A schema body may also be just `pass`, creating an empty schema with no fields. Schemas do not support inheritance, methods, or decorators.
 
-Calling a schema constructs a record:
+A schema is not callable. To declare an ordinary function factory alongside the schema, use `via`:
 
-```text
-Schema(field1, field2, ...) -> record
-Schema(name=value, ...) -> record
+```sericite
+schema Box via make_box:
+    a: int
+    b: int = 1
+
+first = make_box(2)
+second = make_box(a=2, b=3)
 ```
 
-Positional arguments bind by field declaration order, keyword arguments bind by field name, and the two can be combined. Every field must be provided exactly once; a missing field, an extra field, an unknown field, a repeated binding, or a field contract failure all raise `contract_error`. Construction errors are not `arity_error`.
+The declaration creates both a schema and a factory; the two names denote different values. Default values belong only to the factory. Fields with defaults must follow all fields without defaults. A field default in a declaration without `via` raises `syntax_error`, as does using the same name for the schema and factory. A schema declaration does not define `*args` or `**kwargs` parameters.
+
+When the factory is defined, it captures the schema object created by that execution of the declaration. Rebinding `Box` afterward or leaving the defining scope does not change the schema used by `make_box`.
+
+A declaration with `via` executes in this order:
+
+1. Create the schema.
+2. Evaluate each default expression once, in field declaration order and in the defining environment.
+3. Create the factory and capture that schema.
+4. After all construction succeeds, commit the schema-name binding and then the factory-name binding as ordinary sequential writes.
+
+Default expressions follow the existing lexical rules and cannot see either new binding introduced by the current declaration. Defaults are not evaluated again when the factory is called.
+
+A factory is an ordinary function value. It follows ordinary function rules for argument binding, call frames, cross-VM granting, and returns. Positional arguments bind in field declaration order, and keyword arguments bind by field name; the two forms can be combined. Calls support `*` and `**` expansion. Factory parameter labels are exactly the legal schema field names and do not add the ordinary `def` parameter-name restrictions.
+
+Missing arguments after applying defaults, extra arguments, unknown keywords, and repeated bindings raise `arity_error`. Expansion errors follow ordinary function calls. After binding, every field is checked against its contract; a failure raises `contract_error`.
+
+To migrate direct schema construction, change `schema Point:` to `schema Point via make_point:` and `Point(...)` to `make_point(...)`. To construct from a dict whose key set already exactly matches the schema, use `record(Point, data)` instead.
 
 Fields are read and written through `record.field`. The field set is fixed and cannot be added to or removed; a nonexistent field raises `attribute_error`, and a write that violates the field contract raises `contract_error`. Records cannot be iterated, subscripted, or used as dict keys.
 
@@ -430,17 +451,17 @@ Annotations are genuinely checked at runtime:
 | `def f(...) -> Contract` | at return time | return value |
 | `x: Contract = value` | at assignment time | annotated assignment |
 | `record.field = value` | at field write time | field |
-| schema construction / `wrap()` | at construction time | field |
+| factory call / `record(schema, data)` | at record construction time | field |
 
-The check is a width check: when the expected contract is a schema, the actual record passes as long as it contains all expected fields and the corresponding contracts are compatible; extra fields are allowed. A dict is not automatically wrapped into a record.
+The check is a width check: when the expected contract is a schema, the actual record passes as long as it contains all expected fields and the corresponding contracts are compatible; extra fields are allowed. A dict is not implicitly converted into a record.
 
 ### Structural equality and diagnostic labels
 
-Schema equality looks only at field names and contracts, not declaration order; positional construction, however, still binds by each declaration order. So prefer keyword construction when passing values across definition sites.
+Schema equality looks only at field names and contracts, not declaration order. Declaration order still controls positional factory arguments and the output order of `dict.from_record`, so prefer keyword construction when passing values across definition sites.
 
-Class names and annotation names are only compile-time, scope-local diagnostic labels used in error text. They do not enter values, do not participate in equality or contract checks, and expire outside the defining scope. When no label is available, the structure is shown. When control flow cannot determine a single label, it also falls back to the anonymous structure.
+A schema name is a runtime binding, but the declaration name and annotation names are only compile-time, scope-local diagnostic labels used in error text. They do not enter values, participate in equality or contract checks, or survive outside the defining scope. When no label is available, the structure is shown. When control flow cannot determine a single label, it also falls back to the anonymous structure.
 
-`wrap(schema, data)` and `unwrap(record)` convert between dicts and records; see [general built-ins `wrap`](02-builtins.md#wrap) and [general built-ins `unwrap`](02-builtins.md#unwrap).
+The conversion interfaces are [`record(schema, data)`](02-builtins.md#record), [`dict.from_record(record)`](03-types.md#dictfrom_record), and [`schema.from_record(record)`](03-types.md#schemafrom_record). `dict.from_schema`, `schema(data)`, and dynamic contract encoding are not provided.
 
 ## f-strings and formatting
 
@@ -579,7 +600,7 @@ Besides the limits already listed, the following forms are also unavailable:
 - chained comparisons, slice assignment, starred destructuring;
 - sets, set comprehensions, generator expressions;
 - `lambda`, `with`, `assert`, `match`, `async`, `await`, `yield`, `del`;
-- inheritance, methods, decorators, and field defaults in schema definitions;
+- inheritance, methods, decorators, and field defaults without `via` in schema definitions;
 - bare statement-level annotations;
 - wildcard imports and double-underscore names;
 - rebinding built-in names or using `any` outside annotation positions.

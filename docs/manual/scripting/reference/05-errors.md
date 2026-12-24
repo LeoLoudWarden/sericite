@@ -87,7 +87,7 @@ The table below lists the concrete kinds a script can write in `except`. "Catcha
 | `compile_resource_exhausted` | the local compilation session exhausted its work, heap, source-size, emitted-instruction, or related quota |
 | `type_error` | unsupported type in an operation, call, conversion, or API parameter |
 | `name_error` | the name is undefined in the current lexical scope |
-| `arity_error` | wrong argument count, repeated binding, or unknown keyword for a user function |
+| `arity_error` | wrong argument count, repeated binding, or unknown keyword for a user function or schema factory |
 | `raise_error` | the script raised it via `raise "text"` |
 | `input_error` | the input source is clearly closed and there will be no more input |
 | `import_error` | module, package, relative import, circular import, or export resolution failed |
@@ -97,7 +97,7 @@ The table below lists the concrete kinds a script can write in `except`. "Catcha
 | `key_error` | a dict key is missing, or `dict.pop()` without a default has a missing key |
 | `value_error` | destructuring length mismatch, or a sequence `index()` did not find the value |
 | `attribute_error` | a member of a module, record, VM, VFS, or container does not exist or is inaccessible |
-| `contract_error` | record construction, field write, annotation, or `wrap()` contract failed |
+| `contract_error` | factory or exact `record()` construction, field write, or annotation contract failed |
 | `file_not_found` | a file or directory source does not exist |
 | `file_exists` | the target of a non-overwriting operation already exists (file operations report `is_directory` when the target is a directory), or the `make_dir()` target already exists |
 | `is_directory` | a file operation met a directory |

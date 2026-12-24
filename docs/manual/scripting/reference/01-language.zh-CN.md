@@ -17,7 +17,7 @@ Sericite 借用 Python 的一部分语法，但不是 Python，本文没有列�
 | `tuple` | `()`、`(1,)`、`1, 2` | 不可变 |
 | `dict` | `{}`、`{"key": value}`、字典推导式 | 可变 |
 | schema | 执行 `schema` 语句 | 结构契约值 |
-| record | 调用 schema | 字段值可变，字段集合固定 |
+| record | 调用 schema 工厂或 `record(schema, data)` | 字段值可变，字段集合固定 |
 | module | `import` | 属性只读 |
 | function | `def`、装饰器、addon、绑定方法 | 可调用值 |
 | VM / VFS | `VM(...)` / `VFS()` | 有生命周期的句柄 |
@@ -44,10 +44,10 @@ float 不能直接作为字典键，tuple 中含有 float 时也一样。需要�
 input print VM VFS len int float str repr range
 read_file write_file delete_file rename_file copy_file
 make_dir delete_dir rename_dir copy_dir list_dir path_exists
-any bool list dict tuple wrap unwrap
+any bool list dict tuple record
 ```
 
-`int`、`float`、`str`、`bool`、`list`、`dict` 和 `tuple` 既可直接调用，也可作为契约名。`any` 只能作为契约名出现在注解位。可调用内建不能先保存为普通变量再间接调用。关联内建 `tuple.from_float(...)` 也只能直接调用。
+`int`、`float`、`str`、`bool`、`list`、`dict` 和 `tuple` 既可直接调用，也可作为契约名。`any` 只能作为契约名出现在注解位。可调用内建不能先保存为普通变量再间接调用。关联内建 `tuple.from_float(...)`、`dict.from_record(...)` 和 `schema.from_record(...)` 也只能通过这些已登记路径直接调用。
 
 ## 运算与求值
 
@@ -388,7 +388,7 @@ def function():
 
 ### 定义与构造
 
-`schema` 定义一个运行期 schema。它只包含字段声明，不支持继承、方法、装饰器或字段默认值：
+schema 是只包含字段名与字段契约的结构值。每次执行 `schema` 语句都会创建新的 schema 值，并把它绑定到声明的运行期名字：
 
 ```sericite
 schema Point:
@@ -399,16 +399,37 @@ schema Bag:
     content
 ```
 
-`content` 的契约为 `any`。schema 体也可只写 `pass`，创建没有字段的空 schema。每次执行到 `schema` 语句都会创建一个 schema 值。
+`content` 的契约为 `any`。schema 体也可只写 `pass`，创建没有字段的空 schema。schema 不支持继承、方法或装饰器。
 
-调用 schema 构造 record：
+schema 不可直接调用。需要同时声明一个普通函数工厂时，使用 `via`：
 
-```text
-Schema(field1, field2, ...) -> record
-Schema(name=value, ...) -> record
+```sericite
+schema Box via make_box:
+    a: int
+    b: int = 1
+
+first = make_box(2)
+second = make_box(a=2, b=3)
 ```
 
-位置实参按字段声明顺序绑定，关键字实参按字段名绑定，两者可组合。所有字段必须恰好提供一次；缺字段、多字段、未知字段、重复绑定或字段契约失败均报 `contract_error`。构造错误不是 `arity_error`。
+该声明同时创建 schema 和工厂，两个名字表示不同的值。默认值只属于工厂。带默认值的字段必须位于所有无默认值字段之后。不带 `via` 的声明中出现字段默认值，或者 schema 与工厂同名，均报 `syntax_error`。schema 声明不定义 `*args` 或 `**kwargs` 参数。
+
+工厂在定义时捕获本次声明执行所创建的 schema 对象。之后重绑定 `Box` 或离开定义作用域，都不会改变 `make_box` 使用的 schema。
+
+带 `via` 的声明按以下顺序执行：
+
+1. 创建 schema。
+2. 在定义环境中按字段声明顺序对每个默认表达式求值一次。
+3. 创建工厂并捕获该 schema。
+4. 全部构建成功后，先提交 schema 名绑定，再提交工厂名绑定；两者都是普通顺序写入。
+
+默认表达式按既有词法规则解析，不能看到本次声明引入的任何一个新绑定。调用工厂时不会重新求值默认值。
+
+工厂是普通函数值，实参绑定、调用帧、跨 VM 授予和返回都遵守普通函数规则。位置实参按字段声明顺序绑定，关键字实参按字段名绑定，两者可以组合。调用支持 `*` 和 `**` 展开。工厂参数标签就是合法 schema 字段名，不额外施加普通 `def` 参数的名字限制。
+
+应用默认值后仍缺参，以及多参、未知关键字或重复绑定，均报 `arity_error`。展开错误遵循普通函数调用。绑定完成后逐字段检查契约，失败报 `contract_error`。
+
+迁移直接调用 schema 的代码时，把 `schema Point:` 改为 `schema Point via make_point:`，并把 `Point(...)` 改为 `make_point(...)`。如果已有键集与 schema 字段集完全一致的字典，也可以改用 `record(Point, data)`。
 
 字段通过 `record.field` 读取和写入。字段集合固定，不可增删；不存在的字段报 `attribute_error`，写入不满足字段契约报 `contract_error`。record 不可迭代、不可下标、不可作为字典键。
 
@@ -430,17 +451,17 @@ Schema(name=value, ...) -> record
 | `def f(...) -> Contract` | 返回时 | 返回值 |
 | `x: Contract = value` | 赋值时 | 带注解赋值 |
 | `record.field = value` | 字段写入时 | 字段 |
-| schema 构造 / `wrap()` | 构造时 | 字段 |
+| 工厂调用 / `record(schema, data)` | record 构造时 | 字段 |
 
-检查是宽度的：当期望契约是 schema 时，实际 record 只要包含全部期望字段且对应契约兼容即可，多余字段允许存在。字典不会自动包装成 record。
+检查是宽度的：当期望契约是 schema 时，实际 record 只要包含全部期望字段且对应契约兼容即可，多余字段允许存在。字典不会隐式转换成 record。
 
 ### 结构相等与诊断标签
 
-schema 相等只看字段名和契约，不看声明顺序；位置构造却仍按各自的声明顺序绑定。因此跨定义位置传参时优先使用关键字构造。
+schema 相等只看字段名和契约，不看声明顺序。声明顺序仍决定工厂位置实参和 `dict.from_record` 的输出顺序，因此跨定义位置传参时优先使用关键字构造。
 
-类名和注解名只是编译期、作用域本地的诊断标签，用于错误文本。它们不进入值、不参与相等或契约判断，离开定义作用域后失效。没有可用标签时按结构显示。控制流无法确定同一标签时也会退回匿名结构。
+schema 名是运行期绑定，但声明名和注解名只是编译期、作用域本地的诊断标签，用于错误文本。它们不进入值、不参与相等或契约判断，离开定义作用域后失效。没有可用标签时按结构显示。控制流无法确定同一标签时也会退回匿名结构。
 
-`wrap(schema, data)` 和 `unwrap(record)` 在字典与 record 之间转换，详见[通用内建-wrap](02-builtins.zh-CN.md#wrap)和[通用内建-unwrap](02-builtins.zh-CN.md#unwrap)。
+转换接口为 [`record(schema, data)`](02-builtins.zh-CN.md#record)、[`dict.from_record(record)`](03-types.zh-CN.md#dictfrom_record) 和 [`schema.from_record(record)`](03-types.zh-CN.md#schemafrom_record)。不提供 `dict.from_schema`、`schema(data)` 或动态契约编码。
 
 ## f-string 与格式化
 
@@ -579,7 +600,7 @@ from __addon__ import first, second as alias
 - 链式比较、切片赋值、带星号解构；
 - 集合、集合推导式、生成器表达式；
 - `lambda`、`with`、`assert`、`match`、`async`、`await`、`yield`、`del`；
-- schema 定义中的继承、方法、装饰器和字段默认值；
+- schema 定义中的继承、方法、装饰器，以及不带 `via` 的字段默认值；
 - 语句级裸注解赋值；
 - 通配符导入和双下划线名称；
 - 重绑定内建名或在注解位以外使用 `any`。

@@ -138,46 +138,43 @@ print(range(3, 0, -1))
 [3, 2, 1]
 ```
 
-## `wrap`
+## `record`
 
 ```text
-wrap(schema, data) -> record
+record(schema, data) -> record
 ```
 
-Constructs a record satisfying the specified schema from a dict.
+Constructs a record from a dict through exact conversion.
 
 | Parameter | Requirement |
 |---|---|
-| `schema` | a schema value created by `schema` |
-| `data` | a dict whose key set must exactly match the schema's field set |
+| `schema` | a schema value created by a `schema` declaration |
+| `data` | a dict whose key set exactly matches the schema's field set |
 
-A missing field, an extra field, or a field value that violates the contract raises `contract_error`. A wrong parameter type raises `type_error`. Unlike positional construction from a schema, `wrap` does not use width checks: a dict cannot have extra keys.
+The conversion checks every field against its contract. A missing or extra key, or a field value that violates its contract, raises `contract_error`. A wrong parameter type or argument count raises `type_error`.
 
-Returns a new record whose field containers are built in the schema's declaration order; field values are shallow-copied, not recursively deep-copied.
-
-## `unwrap`
-
-```text
-unwrap(record) -> dict
-```
-
-Returns a new dict of the record's fields, with field order kept from the record. The operation is a shallow copy: modifying the returned dict does not change the record's field bindings, but nested mutable values are still shared.
-
-A non-record parameter raises `type_error`.
+Arguments can be positional or use the `schema=` and `data=` keywords; `*`/`**` argument expansion is supported. The result is a new record whose field container follows the schema's declaration order. Field values are copied shallowly; nested mutable values remain shared. The conversion does not apply factory defaults, call a factory, or require one to exist.
 
 ```sericite
 schema Point:
     x: int
     y: int
 
-point = Point(1, 2)
-data = unwrap(point)
+point = record(Point, {"x": 1, "y": 2})
+data = dict.from_record(point)
 data["x"] = 10
 print(point.x, data["x"])
-print(wrap(Point, data))
+print(record(Point, data))
 ```
 
 ```text
 1 10
 record(x=10, y=2)
 ```
+
+The former `wrap` and `unwrap` built-ins are removed, and both names are released for ordinary use. Migrate them as follows:
+
+| Before | Current |
+|---|---|
+| `wrap(Point, data)` | `record(Point, data)` |
+| `unwrap(point)` | `dict.from_record(point)` |
