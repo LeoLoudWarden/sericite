@@ -5,10 +5,12 @@ CASE_OUTPUT_LIMIT = 512
 def run_case(source, input_text):
     fs = VFS()
     fs.write_file("/input.txt", input_text)
-    sub = VM(source, fs=fs, max_work=CASE_WORK_LIMIT, max_output_octets=CASE_OUTPUT_LIMIT, max_frames=64, max_live_descendants=0, max_sequence_length=4096, max_mapping_entries=256, max_text_codepoints=8192, max_live_heap_bytes=1048576, max_workspace_files=8, max_workspace_file_octets=4096)
     result = {"ok": False, "work": 0, "output": "", "error": ""}
+    created = False
     harvested = False
     try:
+        sub = VM(source, fs=fs, max_work=CASE_WORK_LIMIT, max_output_octets=CASE_OUTPUT_LIMIT, max_frames=64, max_live_descendants=0, max_sequence_length=4096, max_mapping_entries=256, max_text_codepoints=8192, max_live_heap_bytes=1048576, max_workspace_files=8, max_workspace_file_octets=4096)
+        created = True
         sub.run()
         snapshot = sub.snapshot()
         if snapshot["state"] == "waiting_input":
@@ -22,11 +24,12 @@ def run_case(source, input_text):
     except ... as e:
         result["error"] = e.kind
     finally:
-        if not harvested:
-            if sub.snapshot()["state"] == "waiting_input":
-                sub.terminate()
-            fs = sub.take_fs()
-        sub.dispose()
+        if created:
+            if not harvested:
+                if sub.snapshot()["state"] == "waiting_input":
+                    sub.terminate()
+                fs = sub.take_fs()
+            sub.dispose()
     return result
 
 
