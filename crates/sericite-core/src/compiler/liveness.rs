@@ -157,8 +157,10 @@ pub(super) fn for_each_read(
                 [*contracts_start as usize..(*contracts_start + *contracts_len) as usize]
                 .iter()
             {
-                if contract.tag.is_none() && contract.register != u32::MAX {
-                    visit(contract.register)?;
+                match contract.kind {
+                    ContractOperandKind::Schema(register)
+                    | ContractOperandKind::Invalid(register) => visit(register)?,
+                    ContractOperandKind::Omitted | ContractOperandKind::Atom(_) => {}
                 }
             }
         }
@@ -172,16 +174,21 @@ pub(super) fn for_each_read(
                 .iter()
             {
                 visit(field.name)?;
-                if field.contract.tag.is_none() && field.contract.register != u32::MAX {
-                    visit(field.contract.register)?;
+                match field.contract.kind {
+                    ContractOperandKind::Schema(register)
+                    | ContractOperandKind::Invalid(register) => visit(register)?,
+                    ContractOperandKind::Omitted | ContractOperandKind::Atom(_) => {}
                 }
             }
         }
         Instruction::CheckContract { contract, src, .. } => {
             visit(*src)?;
             let contract = code.contract_operands[*contract as usize];
-            if contract.tag.is_none() && contract.register != u32::MAX {
-                visit(contract.register)?;
+            match contract.kind {
+                ContractOperandKind::Schema(register) | ContractOperandKind::Invalid(register) => {
+                    visit(register)?;
+                }
+                ContractOperandKind::Omitted | ContractOperandKind::Atom(_) => {}
             }
         }
         Instruction::GetAttribute { target, .. } => visit(*target)?,

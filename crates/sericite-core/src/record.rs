@@ -5,7 +5,7 @@ use crate::diagnostic::{contract_violation, missing_attribute};
 use crate::dict::DictAccessJob;
 use crate::error::Error;
 use crate::heap::{Handle, SchemaField};
-use crate::isa::{CompareOp, ContractOperand, FieldOperand};
+use crate::isa::{CompareOp, ContractOperand, ContractOperandKind, FieldOperand};
 use crate::job::{Job, Progress};
 use crate::trace::Trace;
 use crate::value::{Contract, ContractTag, Value};
@@ -16,14 +16,13 @@ pub(crate) fn resolve_contract(
     operand: ContractOperand,
     registers: &[Option<Value>],
 ) -> Result<Option<Contract>, Error> {
-    if let Some(tag) = operand.tag {
-        return Ok(Some(Contract::Tag(tag)));
-    }
-    if operand.register == u32::MAX {
-        return Ok(None);
-    }
+    let register = match operand.kind {
+        ContractOperandKind::Omitted => return Ok(None),
+        ContractOperandKind::Atom(tag) => return Ok(Some(Contract::Tag(tag))),
+        ContractOperandKind::Schema(register) | ContractOperandKind::Invalid(register) => register,
+    };
     let value = registers
-        .get(operand.register as usize)
+        .get(register as usize)
         .copied()
         .flatten()
         .ok_or_else(|| Error::name("undefined contract at runtime"))?;

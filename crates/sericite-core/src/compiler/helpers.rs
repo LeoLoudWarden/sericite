@@ -344,39 +344,28 @@ impl CodeGenerator<'_, '_, '_> {
         Ok(index)
     }
 
-    pub(super) fn contract_operand(&mut self, annotation: &str) -> Result<ContractOperand, Error> {
-        if annotation
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_digit)
-        {
-            let register = self.scalar(Value::None)?;
-            return Ok(ContractOperand {
-                tag: None,
-                register,
-                label: None,
-            });
-        }
-        if let Some(tag) = ContractTag::from_name(annotation) {
-            return Ok(ContractOperand {
-                tag: Some(tag),
-                register: u32::MAX,
-                label: None,
-            });
-        }
-        let label = self.session.intern_diagnostic_label(annotation)?;
-        let register = self.name(annotation)?;
-        Ok(ContractOperand {
-            tag: None,
-            register,
-            label: Some(label),
-        })
+    pub(super) fn contract_operand(
+        &mut self,
+        annotation: &ContractExpr,
+    ) -> Result<ContractOperand, Error> {
+        let kind = match annotation {
+            ContractExpr::Atom(tag) => ContractOperandKind::Atom(*tag),
+            ContractExpr::Schema(name) => {
+                let label = self.session.intern_diagnostic_label(name)?;
+                let register = self.name(name)?;
+                return Ok(ContractOperand {
+                    kind: ContractOperandKind::Schema(register),
+                    label: Some(label),
+                });
+            }
+            ContractExpr::Invalid(_) => ContractOperandKind::Invalid(self.scalar(Value::None)?),
+        };
+        Ok(ContractOperand { kind, label: None })
     }
 
     pub(super) fn omitted_contract() -> ContractOperand {
         ContractOperand {
-            tag: None,
-            register: u32::MAX,
+            kind: ContractOperandKind::Omitted,
             label: None,
         }
     }
@@ -903,7 +892,7 @@ impl CodeGenerator<'_, '_, '_> {
                     src,
                 })?;
                 self.store_name(name, dst, false)?;
-                let label = self.session.intern_diagnostic_label(annotation)?;
+                let label = self.session.intern_diagnostic_label(annotation.source())?;
                 self.set_label(name, Some(label))?;
             }
             StatementKind::Pass => {}

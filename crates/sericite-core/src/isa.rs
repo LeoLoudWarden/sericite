@@ -305,9 +305,16 @@ pub enum CaptureOperand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractOperandKind {
+    Omitted,
+    Atom(ContractTag),
+    Schema(u32),
+    Invalid(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContractOperand {
-    pub tag: Option<ContractTag>,
-    pub register: u32,
+    pub kind: ContractOperandKind,
     pub label: Option<u32>,
 }
 
