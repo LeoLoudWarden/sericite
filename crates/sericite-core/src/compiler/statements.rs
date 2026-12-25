@@ -273,6 +273,9 @@ impl CodeGenerator<'_, '_, '_> {
         if bytes != 0 {
             self.session.allocate_temporary(bytes)?;
         }
+        if self.in_function && !self.global_declarations.is_empty() {
+            self.clear_assigned_labels(&[state.statement])?;
+        }
         self.labels = labels;
         let target = self.current_target()?;
         for jump in state.exits {

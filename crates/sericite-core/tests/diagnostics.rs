@@ -74,6 +74,32 @@ fn record_attribute_labels_follow_bindings_not_heap_names() {
 }
 
 #[test]
+fn width_contract_receivers_use_only_the_label_written_at_receipt() {
+    let prefix = "schema Box1:\n    x: int\n    y: int\nschema Box2:\n    x: int\nschema Box3:\n    y: int\n";
+    let unlabeled = error(&format!(
+        "{prefix}def receive(m):\n    return m\nm = receive(record(Box1, {{'x': 1, 'y': 2}}))\nm.missing\n"
+    ));
+    assert_eq!(
+        unlabeled.text(),
+        "record {x: int, y: int} has no field 'missing'"
+    );
+    let assigned = error(&format!(
+        "{prefix}m2: Box3 = record(Box1, {{'x': 1, 'y': 2}})\nm2.missing\n"
+    ));
+    assert_eq!(
+        assigned.text(),
+        "record Box3 {x: int, y: int} has no field 'missing'"
+    );
+    let parameter = error(&format!(
+        "{prefix}def receive(m: Box2):\n    m.missing\nreceive(record(Box1, {{'x': 1, 'y': 2}}))\n"
+    ));
+    assert_eq!(
+        parameter.text(),
+        "record Box2 {x: int, y: int} has no field 'missing'"
+    );
+}
+
+#[test]
 fn parameter_and_return_diagnostics_name_the_responsible_contract() {
     let parameter = error(
         "schema Point via make_point:\n    x: int\ndef get_x(p: Point) -> int:\n    return p.x\nget_x({'x': 1})\n",
@@ -134,6 +160,32 @@ fn nullable_schema_diagnostics_prefix_contracts_without_changing_record_labels()
         attribute.text(),
         "record Box {x: int} has no field 'missing'"
     );
+}
+
+#[test]
+fn global_writes_propagate_and_clear_labels_in_the_global_environment() {
+    let propagated = error(
+        "schema Box:\n    old: int\nschema Other via make_other:\n    value: int\nother: Other = make_other(1)\ndef change():\n    global Box\n    Box = other\n    Box.missing\nchange()\n",
+    );
+    assert_eq!(
+        propagated.text(),
+        "record Other {value: int} has no field 'missing'"
+    );
+    let cleared = error(
+        "schema Box:\n    old: int\nschema Other via make_other:\n    value: int\nother = make_other(1)\ndef change():\n    global Box\n    Box = other\n    Box.missing\nchange()\n",
+    );
+    assert_eq!(cleared.text(), "record {value: int} has no field 'missing'");
+    let converted = error(
+        "schema Inner:\n    value: int\nschema Box:\n    old: Inner\nschema Other:\n    inner: Inner\ndef change():\n    global Box\n    Box = Other\n    record(Box, {'inner': {}})\nchange()\n",
+    );
+    assert_eq!(
+        converted.text(),
+        "field inner: expected Inner {value: int}, got dict"
+    );
+    let merged = error(
+        "schema Box via make_box:\n    value: int\nschema Other via make_other:\n    value: int\nboxed: Box = make_box(1)\nother: Other = make_other(2)\ndef change(flag):\n    global Box\n    Box = boxed\n    if flag:\n        Box = other\n    Box.missing\nchange(False)\n",
+    );
+    assert_eq!(merged.text(), "record {value: int} has no field 'missing'");
 }
 
 #[test]

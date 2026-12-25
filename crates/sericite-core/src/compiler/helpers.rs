@@ -2,6 +2,18 @@ use super::*;
 
 impl CodeGenerator<'_, '_, '_> {
     pub(super) fn set_label(&mut self, name: &str, label: Option<u32>) -> Result<(), Error> {
+        if self.in_function && self.declared_global(name) {
+            if let Some(globals) = &mut self.globals {
+                for (candidate, _, current) in globals {
+                    self.session.work(1)?;
+                    if candidate == name {
+                        *current = label;
+                        break;
+                    }
+                }
+            }
+            return Ok(());
+        }
         if let Some(register) = self.code_variable(name)? {
             self.labels[register as usize] = label;
             return Ok(());
@@ -752,6 +764,7 @@ impl CodeGenerator<'_, '_, '_> {
         match &statement.kind {
             StatementKind::ImportAddon(bindings) => {
                 for (exported, local) in bindings {
+                    self.set_label(local, None)?;
                     let dst = self
                         .variable(local)?
                         .ok_or_else(|| Error::internal("addon import destination is missing"))?;

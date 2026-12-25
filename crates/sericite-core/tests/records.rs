@@ -214,6 +214,15 @@ fn function_and_record_contracts_use_exact_value_categories() {
 }
 
 #[test]
+fn records_preserve_the_original_function_without_passing_a_receiver() {
+    let stdout = execute(
+        "schema Callback:\n    callback: function\n    value: int\ndef double(value):\n    return value * 2\nleft = record(Callback, {'callback': double, 'value': 3})\nright = record(Callback, {'callback': double, 'value': 3})\nprint(left == right)\nprint(left.callback == double)\nprint(left.callback(4))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "True\nTrue\n8\n");
+}
+
+#[test]
 fn variadic_contracts_check_collected_containers() {
     let stdout = execute(
         "def collect(*args: tuple, **kwargs: dict):\n    return (args, kwargs)\nprint(collect(1, x=2))\n",
@@ -244,6 +253,18 @@ fn nested_schema_contracts_use_width_not_dict_coercion() {
 }
 
 #[test]
+fn width_contracts_receive_the_same_record_without_replacing_its_schema() {
+    let stdout = execute(
+        "schema Box1:\n    x: int\n    y: int\nschema Box2:\n    x: int\nschema Box3:\n    y: int\ndef receive(m: Box2):\n    return m\noriginal = record(Box1, {'x': 1, 'y': 2})\nm = receive(original)\nm2: Box3 = m\nprint((m.y, m2.y))\nm.y = 9\nprint(m2.y)\nprint((schema.from_record(m) == Box1, schema.from_record(m2) == Box1, schema.from_record(m) == Box2, schema.from_record(m2) == Box3))\nprint(dict.from_record(m2))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "(2, 2)\n9\n(True, True, False, False)\n{'x': 1, 'y': 9}\n"
+    );
+}
+
+#[test]
 fn nullable_schema_contracts_use_width_and_recursive_order_independent_equality() {
     let stdout = execute(
         "schema Inner:\n    value: int\nschema Wide:\n    value: int\n    extra: str\nschema Left:\n    item: ?Inner\n    count: ?int\nschema Right:\n    count: ?int\n    item: ?Inner\nschema NotNullable:\n    item: Inner\n    count: ?int\nschema TextInner:\n    value: str\nschema Different:\n    item: ?TextInner\n    count: ?int\nvalue = record(Left, {'item': record(Wide, {'value': 1, 'extra': 'ok'}), 'count': None})\nempty = record(Left, {'item': None, 'count': 1})\nprint((value.item.value, value.count, empty.item))\nprint((Left == Right, Left == NotNullable, Left == Different))\ndef declare():\n    schema Repeated:\n        item: ?Inner\n    return Repeated\nprint(declare() == declare())\n",
@@ -266,6 +287,18 @@ fn nullable_schema_redeclaration_reads_the_previous_schema_before_commit() {
     assert_eq!(
         stdout,
         "record(previous=record(value=1))\nschema(previous: ?schema(value: int))\nFalse\n"
+    );
+}
+
+#[test]
+fn repeated_declarations_match_manual_layers_and_keep_factory_captures() {
+    let stdout = execute(
+        "schema Box via make_box:\n    pass\nschemas = [Box]\nfactories = [make_box]\nfor i in range(3):\n    schema Box via make_box:\n        d: Box\n    schemas.append(Box)\n    factories.append(make_box)\nschema S0:\n    pass\nschema S1:\n    d: S0\nschema S2:\n    d: S1\nschema S3:\n    d: S2\nmatches = (schemas[0] == S0, schemas[1] == S1, schemas[2] == S2, schemas[3] == S3)\nBox = None\nmake_box = None\nr0 = factories[0]()\nr1 = factories[1](r0)\nr2 = factories[2](r1)\nr3 = factories[3](r2)\nprint(matches)\nprint((schema.from_record(r0) == S0, schema.from_record(r1) == S1, schema.from_record(r2) == S2, schema.from_record(r3) == S3))\nprint(r3)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "(True, True, True, True)\n(True, True, True, True)\nrecord(d=record(d=record(d=record())))\n"
     );
 }
 
@@ -329,6 +362,30 @@ fn record_is_exact_and_dict_from_record_is_a_shallow_copy() {
     ] {
         let error = execute(source).unwrap_err();
         assert_eq!(error.kind, kind, "{source:?}");
+    }
+}
+
+#[test]
+fn via_and_handwritten_record_factories_share_public_call_semantics() {
+    let prefix = "events = []\ndef mark(value):\n    events.append(value)\n    return value\nschema Box via make_box:\n    a: int\n    b: int = mark(1)\nprint(events)\nschema Manual:\n    a: int\n    b: int\ndef make_manual(a, b=mark(2)):\n    return record(Manual, {'a': a, 'b': b})\nprint(events)\n";
+    let stdout = execute(&format!(
+        "{prefix}print((make_box(3), make_manual(4)))\nprint((make_box(a=5, b=6), make_manual(a=7, b=8)))\nprint((make_box(9, b=10), make_manual(11, b=12)))\nprint((Box == Manual, make_box(1, 7) == make_manual(1, 7)))\nprint(events)\n"
+    ))
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "[1]\n[1, 2]\n(record(a=3, b=1), record(a=4, b=2))\n(record(a=5, b=6), record(a=7, b=8))\n(record(a=9, b=10), record(a=11, b=12))\n(True, True)\n[1, 2]\n"
+    );
+    for (call, kind) in [
+        ("make_box()", ErrorKind::ArityError),
+        ("make_manual()", ErrorKind::ArityError),
+        ("make_box(1, a=2)", ErrorKind::ArityError),
+        ("make_manual(1, a=2)", ErrorKind::ArityError),
+        ("make_box('bad')", ErrorKind::ContractError),
+        ("make_manual('bad')", ErrorKind::ContractError),
+    ] {
+        let error = execute(&format!("{prefix}{call}\n")).unwrap_err();
+        assert_eq!(error.kind, kind, "{call:?}");
     }
 }
 
@@ -530,6 +587,20 @@ fn schema_values_are_not_callable_and_wrap_names_are_released() {
     )
     .unwrap();
     assert_eq!(stdout, "3 6\n11\n");
+}
+
+#[test]
+fn function_definitions_freeze_schema_contracts_before_later_rebinding() {
+    let stdout = execute(
+        "schema Box:\n    x: int\noriginal = record(Box, {'x': 1})\ndef read(value: Box) -> int:\n    return value.x\nschema Box:\n    x: str\nprint(read(original))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "1\n");
+    let error = execute(
+        "schema Box:\n    x: int\ndef read(value: Box) -> int:\n    return value.x\nschema Box:\n    x: str\nread(record(Box, {'x': 'new'}))\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ContractError);
 }
 
 #[test]

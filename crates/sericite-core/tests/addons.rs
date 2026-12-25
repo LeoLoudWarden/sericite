@@ -202,6 +202,27 @@ fn foreign_frames_use_grant_name_and_hide_definition_lines() {
 }
 
 #[test]
+fn addon_import_rebinding_clears_stale_labels_in_code_and_control_flow() {
+    for body in [
+        "from __addon__ import make_actual as Box\n",
+        "if True:\n    from __addon__ import make_actual as Box\n",
+        "while True:\n    from __addon__ import make_actual as Box\n    break\n",
+    ] {
+        let child = format!(
+            "schema Box via make_box:\n    value: int\n{body}value = Box(1)\ntry:\n    value.missing\nexcept attribute_error as error:\n    print(error.message)\n"
+        );
+        let source = format!(
+            "schema Actual via make_actual:\n    value: int\nchild = VM({child:?}, addons={{'make_actual': make_actual}})\nprint(child.run(), end='')\n"
+        );
+        let view = execute(&source).unwrap_or_else(|error| panic!("{error:?}; body={body:?}"));
+        assert_eq!(
+            view.stdout, b"record {value: int} has no field 'missing'\n",
+            "{body:?}"
+        );
+    }
+}
+
+#[test]
 fn foreign_nullable_contract_diagnostics_hide_the_base_schema_label() {
     let child = "from __addon__ import public\nschema Other:\n    value: str\nactual = record(Other, {'value': 'bad'})\ntry:\n    public(actual)\nexcept contract_error as error:\n    print(error.message)";
     let source = format!(
