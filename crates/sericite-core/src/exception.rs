@@ -252,7 +252,7 @@ impl ExceptionRecordJob {
                     self.add_schema_field(
                         self.error_schema
                             .ok_or_else(|| Error::internal("exception error schema is missing"))?,
-                        Contract::Tag(contract),
+                        Contract::Atom(contract),
                         meter,
                     )?;
                     self.phase = RecordPhase::ErrorSchemaField(index + 1);
@@ -288,7 +288,7 @@ impl ExceptionRecordJob {
                     self.add_schema_field(
                         self.frame_schema
                             .ok_or_else(|| Error::internal("exception frame schema is missing"))?,
-                        Contract::Tag(contract),
+                        Contract::Atom(contract),
                         meter,
                     )?;
                     self.phase = RecordPhase::FrameSchemaField(index, field + 1);

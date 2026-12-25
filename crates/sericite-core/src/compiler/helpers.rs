@@ -350,15 +350,20 @@ impl CodeGenerator<'_, '_, '_> {
     ) -> Result<ContractOperand, Error> {
         let kind = match annotation {
             ContractExpr::Atom(tag) => ContractOperandKind::Atom(*tag),
-            ContractExpr::Schema(name) => {
+            ContractExpr::NullableAtom(tag) => ContractOperandKind::NullableAtom(*tag),
+            ContractExpr::Schema(name) | ContractExpr::NullableSchema(name) => {
                 let label = self.session.intern_diagnostic_label(name)?;
                 let register = self.name(name)?;
+                let kind = if matches!(annotation, ContractExpr::NullableSchema(_)) {
+                    ContractOperandKind::NullableSchema(register)
+                } else {
+                    ContractOperandKind::Schema(register)
+                };
                 return Ok(ContractOperand {
-                    kind: ContractOperandKind::Schema(register),
+                    kind,
                     label: Some(label),
                 });
             }
-            ContractExpr::Invalid(_) => ContractOperandKind::Invalid(self.scalar(Value::None)?),
         };
         Ok(ContractOperand { kind, label: None })
     }

@@ -276,9 +276,9 @@ print(path_exists("/tree"))
     def test_regranted_script_addon_cannot_use_detached_home_workspace(self) -> None:
         source = '''granted = None
 
-def install(function):
+def install(callable):
     global granted
-    granted = function
+    granted = callable
 
 target = VM("""
 write_file("/secret.txt", "target secret")

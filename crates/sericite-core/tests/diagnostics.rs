@@ -95,6 +95,48 @@ fn parameter_and_return_diagnostics_name_the_responsible_contract() {
 }
 
 #[test]
+fn none_and_nullable_atom_diagnostics_use_the_public_contract_spelling() {
+    let none = error("def f(value: None):\n    return value\nf(1)\n");
+    assert_eq!(none.text(), "argument value of f: expected None, got int");
+    let nullable = error("def f(value: ?int):\n    return value\nf('bad')\n");
+    assert_eq!(
+        nullable.text(),
+        "argument value of f: expected ?int, got str"
+    );
+}
+
+#[test]
+fn nullable_schema_diagnostics_prefix_contracts_without_changing_record_labels() {
+    let parameter = error(
+        "schema Box via make_box:\n    x: int\ndef read(value: ?Box):\n    return value\nread('bad')\n",
+    );
+    assert_eq!(
+        parameter.text(),
+        "argument value of read: expected ?Box {x: int}, got str"
+    );
+    let returned = error("schema Box:\n    x: int\ndef bad() -> ?Box:\n    return 'bad'\nbad()\n");
+    assert_eq!(
+        returned.text(),
+        "return value of bad: expected ?Box {x: int}, got str"
+    );
+    let assignment = error("schema Box:\n    x: int\nvalue: ?Box = {'x': 1}\n");
+    assert_eq!(
+        assignment.text(),
+        "annotated assignment: expected ?Box {x: int}, got dict"
+    );
+    let field = error(
+        "schema Box:\n    x: int\nschema Outer:\n    inner: ?Box\nrecord(Outer, {'inner': 1})\n",
+    );
+    assert_eq!(field.text(), "field inner: expected ?Box {x: int}, got int");
+    let attribute =
+        error("schema Box via make_box:\n    x: int\nvalue: ?Box = make_box(1)\nvalue.missing\n");
+    assert_eq!(
+        attribute.text(),
+        "record Box {x: int} has no field 'missing'"
+    );
+}
+
+#[test]
 fn branches_keep_only_identical_labels() {
     let merged = error(
         "schema P via make_p:\n    x: int\nschema Q via make_q:\n    x: int\np = make_p(1)\nif True:\n    p = make_q(2)\nprint(p.z)\n",

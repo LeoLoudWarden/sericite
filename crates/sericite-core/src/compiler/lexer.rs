@@ -48,6 +48,7 @@ pub enum TokenKind {
     Comment,
     PhysicalNewline,
     Error,
+    Question,
 }
 
 impl TokenKind {
@@ -99,6 +100,7 @@ impl TokenKind {
             Self::Comment => 44,
             Self::PhysicalNewline => 45,
             Self::Error => 46,
+            Self::Question => 47,
         }
     }
 
@@ -780,7 +782,7 @@ fn lex_region_mode(
                 }
             }
             b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'(' | b')' | b'.'
-            | b'@' | b',' | b':' | b';' | b'[' | b']' | b'{' | b'}' => {
+            | b'@' | b',' | b':' | b';' | b'[' | b']' | b'{' | b'}' | b'?' => {
                 session.work(1)?;
                 position += 1;
                 let kind = match bytes[start] {
@@ -888,6 +890,7 @@ fn lex_region_mode(
                     b'@' => TokenKind::At,
                     b',' => TokenKind::Comma,
                     b':' => TokenKind::Colon,
+                    b'?' => TokenKind::Question,
                     _ => TokenKind::Semicolon,
                 };
                 match kind {
@@ -1043,6 +1046,23 @@ mod tests {
             .collect();
         assert_eq!(projected, strict);
         assert_lossless(source, &output);
+    }
+
+    #[test]
+    fn question_is_a_lossless_parser_token_with_an_appended_sca1_code() {
+        let source = "value: ?int = None\n";
+        let strict = with_session(source, |session| lex(source, session).unwrap());
+        let output = with_session(source, |session| lex_analysis(source, session).unwrap());
+        assert!(strict.iter().any(|token| token.kind == TokenKind::Question));
+        assert!(
+            output
+                .tokens
+                .iter()
+                .any(|token| token.kind == TokenKind::Question)
+        );
+        assert_lossless(source, &output);
+        assert_eq!(TokenKind::Error.code(), 46);
+        assert_eq!(TokenKind::Question.code(), 47);
     }
 
     #[test]

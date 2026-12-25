@@ -58,10 +58,10 @@ fn bare_fields_empty_schemas_and_function_fields_work() {
 #[test]
 fn fields_may_use_builtin_names_without_rebinding_builtins() {
     let stdout = execute(
-        "schema C via make_c:\n    int\n    print\nvalue = make_c(1, 2)\nprint((value.int, value.print))\n",
+        "schema C via make_c:\n    int\n    print\n    function\nvalue = make_c(1, 2, function=3)\nprint((value.int, value.print, value.function))\n",
     )
     .unwrap();
-    assert_eq!(stdout, "(1, 2)\n");
+    assert_eq!(stdout, "(1, 2, 3)\n");
 }
 
 #[test]
@@ -128,7 +128,6 @@ fn function_and_assignment_contracts_check_at_runtime() {
         "def identity(value: int):\n    return value\nidentity('wrong')\n",
         "def bad() -> int:\n    return 'wrong'\nbad()\n",
         "x: int = 'wrong'\n",
-        "def f(value: 123):\n    return value\n",
         "def f(*args: int):\n    return args\nf()\n",
         "def f(**kwargs: int):\n    return kwargs\nf()\n",
     ] {
@@ -137,6 +136,81 @@ fn function_and_assignment_contracts_check_at_runtime() {
     }
     let error = execute("def f(value: Missing):\n    return value\n").unwrap_err();
     assert_eq!(error.kind, ErrorKind::NameError);
+}
+
+#[test]
+fn none_contract_is_distinct_from_any_and_an_omitted_contract() {
+    let stdout = execute(
+        "def none(value: None):\n    return value\ndef any_value(value: any):\n    return value\ndef omitted(value):\n    return value\nprint((none(None), any_value(0), omitted('value')))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "(None, 0, 'value')\n");
+}
+
+#[test]
+fn none_function_record_and_nullable_contracts_share_value_positions() {
+    let stdout = execute(
+        "schema Box:\n    value: int\nschema Contracts:\n    nothing: None\n    callback: function\n    item: record\n    number: ?int\n    optional_callback: ?function\n    optional_item: ?record\nbox = record(Box, {'value': 1})\nmethods = []\ncallback_source = methods.append\ndef none_identity(value: None) -> None:\n    return value\ndef function_identity(value: function) -> function:\n    return value\ndef record_identity(value: record) -> record:\n    return value\ndef nullable_identity(value: ?int) -> ?int:\n    return value\ndef nullable_function(value: ?function) -> ?function:\n    return value\ndef nullable_record(value: ?record) -> ?record:\n    return value\nnothing: None = None\ncallback: function = callback_source\nitem: record = box\nnumber: ?int = None\nfields = record(Contracts, {'nothing': None, 'callback': callback_source, 'item': box, 'number': None, 'optional_callback': None, 'optional_item': None})\nprint((none_identity(nothing), function_identity(callback) == callback_source, record_identity(item) == box, nullable_identity(3), nullable_identity(None)))\nprint((nullable_function(None), nullable_function(callback) == callback_source, nullable_record(None), nullable_record(box) == box))\nprint((fields.nothing, fields.callback == callback_source, fields.item == box, fields.number, fields.optional_callback, fields.optional_item))\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "(None, True, True, 3, None)\n(None, True, None, True)\n(None, True, True, None, None, None)\n"
+    );
+}
+
+#[test]
+fn invalid_none_function_record_and_nullable_values_fail_in_every_annotation_position() {
+    let prefix = "schema Box:\n    value: int\nbox = record(Box, {'value': 1})\n";
+    for (contract, bad) in [
+        ("None", "0"),
+        ("function", "box"),
+        ("record", "None"),
+        ("?int", "'bad'"),
+    ] {
+        let sources = [
+            format!("{prefix}def f(value: {contract}):\n    return value\nf({bad})\n"),
+            format!("{prefix}def f() -> {contract}:\n    return {bad}\nf()\n"),
+            format!("{prefix}value: {contract} = {bad}\n"),
+            format!("{prefix}schema P:\n    value: {contract}\nrecord(P, {{'value': {bad}}})\n"),
+            format!("{prefix}def f(*args: {contract}):\n    return args\nf()\n"),
+            format!("{prefix}def f(**kwargs: {contract}):\n    return kwargs\nf()\n"),
+        ];
+        for source in sources {
+            let error = execute(&source).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::ContractError, "{source:?}");
+        }
+    }
+}
+
+#[test]
+fn nullable_contracts_check_collected_variadic_containers() {
+    let stdout = execute(
+        "def collect(*args: ?tuple, **kwargs: ?dict) -> ?tuple:\n    return (args, kwargs)\nprint(collect(None, x=None))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "((None,), {'x': None})\n");
+}
+
+#[test]
+fn function_and_record_contracts_use_exact_value_categories() {
+    let prefix = "schema Box via make_box:\n    value: int\ndef script():\n    return 7\ndef identity(value: function) -> function:\n    return value\n";
+    let stdout = execute(&format!(
+        "{prefix}values = []\nappend = identity(values.append)\nprint((identity(script)(), identity(make_box)(4).value))\nappend(3)\nprint(values)\n"
+    ))
+    .unwrap();
+    assert_eq!(stdout, "(7, 4)\n[3]\n");
+    for bad in ["Box", "make_box(1)", "{}"] {
+        let error = execute(&format!("{prefix}identity({bad})\n")).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ContractError, "{bad:?}");
+    }
+    for bad in ["None", "{}", "Box", "make_box"] {
+        let error = execute(&format!(
+            "{prefix}def needs_record(value: record):\n    return value\nneeds_record({bad})\n"
+        ))
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ContractError, "{bad:?}");
+    }
 }
 
 #[test]
@@ -167,6 +241,46 @@ fn nested_schema_contracts_use_width_not_dict_coercion() {
     )
     .unwrap();
     assert_eq!(stdout, "1\n");
+}
+
+#[test]
+fn nullable_schema_contracts_use_width_and_recursive_order_independent_equality() {
+    let stdout = execute(
+        "schema Inner:\n    value: int\nschema Wide:\n    value: int\n    extra: str\nschema Left:\n    item: ?Inner\n    count: ?int\nschema Right:\n    count: ?int\n    item: ?Inner\nschema NotNullable:\n    item: Inner\n    count: ?int\nschema TextInner:\n    value: str\nschema Different:\n    item: ?TextInner\n    count: ?int\nvalue = record(Left, {'item': record(Wide, {'value': 1, 'extra': 'ok'}), 'count': None})\nempty = record(Left, {'item': None, 'count': 1})\nprint((value.item.value, value.count, empty.item))\nprint((Left == Right, Left == NotNullable, Left == Different))\ndef declare():\n    schema Repeated:\n        item: ?Inner\n    return Repeated\nprint(declare() == declare())\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "(1, None, None)\n(True, False, False)\nTrue\n");
+    let error = execute(
+        "schema Inner:\n    value: int\nschema Wrong:\n    value: str\nschema Outer:\n    inner: ?Inner\nrecord(Outer, {'inner': record(Wrong, {'value': 'bad'})})\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ContractError);
+}
+
+#[test]
+fn nullable_schema_redeclaration_reads_the_previous_schema_before_commit() {
+    let stdout = execute(
+        "schema Box:\n    value: int\nold = Box\nschema Box:\n    previous: ?Box\nfirst = record(old, {'value': 1})\ncurrent = record(Box, {'previous': first})\nprint(current)\nprint(Box)\nprint(old == Box)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "record(previous=record(value=1))\nschema(previous: ?schema(value: int))\nFalse\n"
+    );
+}
+
+#[test]
+fn nullable_fields_remain_required_without_an_explicit_factory_default() {
+    let stdout = execute(
+        "schema Optional via make_optional:\n    value: ?int\nprint(make_optional(None).value)\nprint(make_optional(2).value)\nschema Default via make_default:\n    value: ?int = 5\nprint(make_default().value, make_default(None).value)\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "None\n2\n5 None\n");
+    let error = execute("schema Optional via make_optional:\n    value: ?int\nmake_optional()\n")
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ArityError);
+    let error = execute("schema Optional:\n    value: ?int\nrecord(Optional, {})\n").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ContractError);
 }
 
 #[test]
@@ -379,11 +493,21 @@ fn invalid_schema_and_annotation_syntax_is_rejected_without_leaks() {
         "schema P via make_p:\n    def method():\n        pass\n",
         "schema P via make_p:\n    x\n    x: int\n",
         "x: int\n",
-        "x: None = 1\n",
-        "def f(x: None):\n    return x\n",
-        "def f(x: int) -> None:\n    return x\n",
+        "def f(value: 123):\n    return value\n",
+        "def f(value: ?123):\n    return value\n",
+        "def f(value: ??int):\n    return value\n",
+        "def f(*args: ?any):\n    return args\n",
+        "def f(**kwargs: ?None):\n    return kwargs\n",
+        "def f() -> ??int:\n    return 1\n",
+        "schema P:\n    x: ??int\n",
+        "x: ?None = None\n",
         "print(any(1))\n",
+        "print(function)\n",
         "record = 1\n",
+        "function = None\n",
+        "def function():\n    pass\n",
+        "schema function:\n    pass\n",
+        "def f(function):\n    return function\n",
         "int = 1\n",
         "schema P via make_p:\n    __hidden\n",
     ] {
@@ -410,7 +534,7 @@ fn schema_values_are_not_callable_and_wrap_names_are_released() {
 
 #[test]
 fn collection_between_every_slice_preserves_records_schemas_and_contract_jobs() {
-    let source = "schema Inner via make_inner:\n    value: int\nschema Outer via make_outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\noriginal = make_outer(make_inner(7))\ncopied = record(Outer, dict.from_record(original))\nprint((read(copied), copied == original))\n";
+    let source = "schema Inner via make_inner:\n    value: ?int\nschema Outer via make_outer:\n    inner: ?Inner\ndef read(value: ?Outer) -> ?int:\n    if value == None:\n        return None\n    return value.inner.value\ndef forward(value: ?Outer) -> ?Outer:\n    return value\noriginal = make_outer(make_inner(7))\ncopied = record(Outer, dict.from_record(original))\nprint((read(forward(copied)), copied == original, read(None), Outer))\n";
     let mut kernel = Kernel::new(limits());
     let root = kernel.root();
     let program = kernel
@@ -432,7 +556,7 @@ fn collection_between_every_slice_preserves_records_schemas_and_contract_jobs() 
     }
     assert_eq!(
         String::from_utf8(vm.stdout().bytes()).unwrap(),
-        "(7, True)\n"
+        "(7, True, None, schema(inner: ?schema(value: ?int)))\n"
     );
     vm.dispose(&mut meter).unwrap();
     program.dispose(&mut meter).unwrap();
@@ -615,6 +739,7 @@ fn every_pending_record_and_contract_slice_charges_at_most_one_work() {
         "schema Bag:\n    content\noriginal = record(Bag, {'content': [1]})\ncopied = record(Bag, dict.from_record(original))\nprint(copied == original)\n",
         "schema Inner:\n    value: int\nschema Outer:\n    inner: Inner\n    items\noriginal = record(Outer, {'inner': record(Inner, {'value': 7}), 'items': [1]})\ncopied = dict.from_record(original)\nextracted = schema.from_record(original)\nrebuilt = record(extracted, copied)\nprint(rebuilt == original)\n",
         "schema Node via make_node:\n    next\nfirst = make_node(None)\nsecond = make_node(None)\nfirst.next = first\nsecond.next = second\nprint(first == second)\n",
+        "schema Inner:\n    value: int\nschema Outer:\n    inner: ?Inner\ndef read(value: ?Outer) -> ?int:\n    if value == None:\n        return None\n    return value.inner.value\nprint(read(record(Outer, {'inner': record(Inner, {'value': 7})})))\n",
     ] {
         let mut kernel = Kernel::new(limits());
         let root = kernel.root();
@@ -649,6 +774,7 @@ fn record_and_contract_execution_has_exact_work_boundaries() {
         "schema Inner via make_inner:\n    value: int\nschema Outer via make_outer:\n    inner: Inner\ndef read(value: Outer) -> int:\n    return value.inner.value\nprint(read(make_outer(make_inner(7))))\n",
         "schema Bag:\n    content\noriginal = record(Bag, {'content': [1]})\ncopied = record(Bag, dict.from_record(original))\nprint(copied == original)\n",
         "schema Inner:\n    value: int\nschema Outer:\n    inner: Inner\n    items\noriginal = record(Outer, {'inner': record(Inner, {'value': 7}), 'items': [1]})\ncopied = dict.from_record(original)\nextracted = schema.from_record(original)\nrebuilt = record(extracted, copied)\nprint(rebuilt == original)\n",
+        "schema Inner:\n    value: int\nschema Outer:\n    inner: ?Inner\nprint(Outer)\n",
     ] {
         let (_, required) = execute_with_limits(source, limits()).unwrap();
         let error = execute_with_limits(

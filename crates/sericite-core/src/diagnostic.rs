@@ -91,10 +91,20 @@ pub(crate) fn contract_text(
     label: Option<&str>,
     meter: &mut Meter<'_>,
 ) -> Result<String, Error> {
-    match contract {
-        Contract::Tag(tag) => Ok(tag.name().to_owned()),
-        Contract::Schema(schema) => render_schema_shape(schema, label, false, meter),
+    let nullable = matches!(
+        contract,
+        Contract::NullableAtom(_) | Contract::NullableSchema(_)
+    );
+    let mut text = match contract {
+        Contract::Atom(tag) | Contract::NullableAtom(tag) => tag.name().to_owned(),
+        Contract::Schema(schema) | Contract::NullableSchema(schema) => {
+            render_schema_shape(schema, label, false, meter)?
+        }
+    };
+    if nullable {
+        text.insert(0, '?');
     }
+    Ok(text)
 }
 
 pub(crate) fn record_text(

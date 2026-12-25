@@ -151,23 +151,29 @@ impl Parser<'_, '_, '_, '_> {
     }
 
     fn parse_annotation(&mut self) -> Result<ContractExpr, Error> {
+        let nullable = self.token().kind == TokenKind::Question;
+        if nullable {
+            self.advance();
+        }
         let token = self.token();
-        if token.kind != TokenKind::Name && token.kind != TokenKind::Integer {
+        if token.kind != TokenKind::Name {
             return Err(Error::syntax("expected a contract name"));
         }
         let text = self.text(token);
-        if text == "None" {
-            return Err(Error::syntax("None is not a contract"));
+        let tag = ContractTag::from_name(text);
+        if nullable && matches!(tag, Some(ContractTag::Any | ContractTag::None)) {
+            return Err(Error::syntax(
+                "nullable contracts require a non-null base contract",
+            ));
         }
-        let annotation = if token.kind == TokenKind::Integer {
-            ContractExpr::Invalid(text.to_owned())
-        } else if let Some(tag) = ContractTag::from_name(text) {
-            ContractExpr::Atom(tag)
-        } else {
-            ContractExpr::Schema(text.to_owned())
+        let annotation = match (tag, nullable) {
+            (Some(tag), false) => ContractExpr::Atom(tag),
+            (Some(tag), true) => ContractExpr::NullableAtom(tag),
+            (None, false) => ContractExpr::Schema(text.to_owned()),
+            (None, true) => ContractExpr::NullableSchema(text.to_owned()),
         };
         self.advance();
-        self.allocate_node(token.end - token.start)?;
+        self.allocate_node(token.end - token.start + usize::from(nullable))?;
         Ok(annotation)
     }
 

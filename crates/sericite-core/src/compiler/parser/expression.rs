@@ -241,7 +241,7 @@ impl Parser<'_, '_, '_, '_> {
                 "True" => Expression::Bool(true),
                 "False" => Expression::Bool(false),
                 "not" | "and" | "or" | "in" | "def" | "return" | "try" | "except" | "finally"
-                | "raise" | "as" | "any" => {
+                | "raise" | "as" | "any" | "function" => {
                     return Err(Error::syntax("expected an expression"));
                 }
                 _ => Expression::Name(self.text(token).to_owned()),

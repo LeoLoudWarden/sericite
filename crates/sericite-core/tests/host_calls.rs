@@ -49,7 +49,7 @@ fn bigint_codec_round_trip_is_incremental() {
 #[test]
 fn host_call_waits_without_work_and_resumes_by_call_id() {
     let mut session = HostSession::new(
-        "from __addon__ import double\nresult = double(21)\n",
+        "from __addon__ import double\ndef accept(value: function) -> function:\n    return value\nresult = accept(double)(21)\n",
         ResourceLimits::default(),
         CompileLimits::default(),
         true,

@@ -159,8 +159,10 @@ pub(super) fn for_each_read(
             {
                 match contract.kind {
                     ContractOperandKind::Schema(register)
-                    | ContractOperandKind::Invalid(register) => visit(register)?,
-                    ContractOperandKind::Omitted | ContractOperandKind::Atom(_) => {}
+                    | ContractOperandKind::NullableSchema(register) => visit(register)?,
+                    ContractOperandKind::Omitted
+                    | ContractOperandKind::Atom(_)
+                    | ContractOperandKind::NullableAtom(_) => {}
                 }
             }
         }
@@ -176,8 +178,10 @@ pub(super) fn for_each_read(
                 visit(field.name)?;
                 match field.contract.kind {
                     ContractOperandKind::Schema(register)
-                    | ContractOperandKind::Invalid(register) => visit(register)?,
-                    ContractOperandKind::Omitted | ContractOperandKind::Atom(_) => {}
+                    | ContractOperandKind::NullableSchema(register) => visit(register)?,
+                    ContractOperandKind::Omitted
+                    | ContractOperandKind::Atom(_)
+                    | ContractOperandKind::NullableAtom(_) => {}
                 }
             }
         }
@@ -185,10 +189,13 @@ pub(super) fn for_each_read(
             visit(*src)?;
             let contract = code.contract_operands[*contract as usize];
             match contract.kind {
-                ContractOperandKind::Schema(register) | ContractOperandKind::Invalid(register) => {
+                ContractOperandKind::Schema(register)
+                | ContractOperandKind::NullableSchema(register) => {
                     visit(register)?;
                 }
-                ContractOperandKind::Omitted | ContractOperandKind::Atom(_) => {}
+                ContractOperandKind::Omitted
+                | ContractOperandKind::Atom(_)
+                | ContractOperandKind::NullableAtom(_) => {}
             }
         }
         Instruction::GetAttribute { target, .. } => visit(*target)?,
