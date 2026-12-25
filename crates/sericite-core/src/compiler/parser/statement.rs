@@ -45,7 +45,7 @@ enum StatementTask {
         name: String,
         parameters: Parameters,
         decorators: Vec<ExpressionId>,
-        return_annotation: Option<String>,
+        return_annotation: Option<ContractExpr>,
         nodes: usize,
         header_nodes: usize,
         loop_depth: u32,
@@ -150,18 +150,25 @@ impl Parser<'_, '_, '_, '_> {
         Ok(StatementKind::ChainAssignment { targets, value })
     }
 
-    fn parse_annotation(&mut self) -> Result<String, Error> {
+    fn parse_annotation(&mut self) -> Result<ContractExpr, Error> {
         let token = self.token();
         if token.kind != TokenKind::Name && token.kind != TokenKind::Integer {
             return Err(Error::syntax("expected a contract name"));
         }
-        if self.text(token) == "None" {
+        let text = self.text(token);
+        if text == "None" {
             return Err(Error::syntax("None is not a contract"));
         }
-        let name = self.text(token).to_owned();
+        let annotation = if token.kind == TokenKind::Integer {
+            ContractExpr::Invalid(text.to_owned())
+        } else if let Some(tag) = ContractTag::from_name(text) {
+            ContractExpr::Atom(tag)
+        } else {
+            ContractExpr::Schema(text.to_owned())
+        };
         self.advance();
         self.allocate_node(token.end - token.start)?;
-        Ok(name)
+        Ok(annotation)
     }
 
     fn parse_def(&mut self, decorators: Vec<ExpressionId>) -> Result<StatementKind, Error> {

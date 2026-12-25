@@ -11,10 +11,10 @@ use crate::heap::{BigInt, Handle, StringValue, decode_codepoint};
 use crate::isa::{
     CALL_OPERAND_BYTES, CODE_OVERHEAD_BYTES, CONSTANT_SLOT_BYTES, CallArgumentKind,
     CallContinuation, CallOperand, CaptureOperand, CodeUnit, CompareOp, ContractOperand,
-    ExceptionBinding, ExceptionFilter, ExceptionHandler, ExitAction, FieldOperand,
-    FunctionDefinition, INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES, NATIVE_ARGUMENT_BYTES,
-    NATIVE_MISSING_ARGUMENT, NativeFunction, VARIABLE_REGISTER_BYTES, VARIABLE_SLOT_BYTES,
-    VacuumAction, ValueRoute,
+    ContractOperandKind, ExceptionBinding, ExceptionFilter, ExceptionHandler, ExitAction,
+    FieldOperand, FunctionDefinition, INSTRUCTION_BYTES, Instruction, KEYWORD_SLOT_BYTES,
+    NATIVE_ARGUMENT_BYTES, NATIVE_MISSING_ARGUMENT, NativeFunction, VARIABLE_REGISTER_BYTES,
+    VARIABLE_SLOT_BYTES, VacuumAction, ValueRoute,
 };
 use crate::job::Progress;
 use crate::metered::MeteredVec;
@@ -1890,7 +1890,7 @@ mod liveness_tests {
         assert!(
             program.code.contract_operands[make.1 as usize..(make.1 + make.2) as usize]
                 .iter()
-                .all(|contract| contract.tag.is_none() && contract.register == u32::MAX)
+                .all(|contract| contract.kind == ContractOperandKind::Omitted)
         );
         let factory = program.function_definition(0).unwrap();
         assert_eq!(factory.required, 0);

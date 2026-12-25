@@ -2,7 +2,23 @@ use super::{CompileSession, Error};
 use crate::error::ResourceKind;
 use crate::fstring::Conversion;
 use crate::isa::CompareOp;
-use crate::value::SequenceKind;
+use crate::value::{ContractTag, SequenceKind};
+
+#[derive(Debug)]
+pub(crate) enum ContractExpr {
+    Atom(ContractTag),
+    Schema(String),
+    Invalid(String),
+}
+
+impl ContractExpr {
+    pub(crate) fn source(&self) -> &str {
+        match self {
+            Self::Atom(tag) => tag.name(),
+            Self::Schema(name) | Self::Invalid(name) => name,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum AugmentedOperator {
@@ -18,21 +34,21 @@ pub(crate) enum AugmentedOperator {
 #[derive(Debug)]
 pub(crate) struct Parameter {
     pub(crate) name: String,
-    pub(crate) annotation: Option<String>,
+    pub(crate) annotation: Option<ContractExpr>,
     pub(crate) default: Option<ExpressionId>,
 }
 
 #[derive(Debug)]
 pub(crate) struct SchemaFieldNode {
     pub(crate) name: String,
-    pub(crate) annotation: Option<String>,
+    pub(crate) annotation: Option<ContractExpr>,
     pub(crate) default: Option<ExpressionId>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct VariadicParameter {
     pub(crate) name: String,
-    pub(crate) annotation: Option<String>,
+    pub(crate) annotation: Option<ContractExpr>,
 }
 
 #[derive(Debug, Default)]
@@ -239,7 +255,7 @@ pub(crate) enum StatementKind {
     },
     AnnotatedAssignment {
         name: String,
-        annotation: String,
+        annotation: ContractExpr,
         value: ExpressionId,
     },
     Schema {
@@ -253,7 +269,7 @@ pub(crate) enum StatementKind {
         name: String,
         parameters: Parameters,
         decorators: Vec<ExpressionId>,
-        return_annotation: Option<String>,
+        return_annotation: Option<ContractExpr>,
         body: Vec<StatementId>,
         nodes: usize,
         body_nodes: usize,

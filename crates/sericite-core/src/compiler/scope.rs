@@ -51,6 +51,17 @@ impl CodeGenerator<'_, '_, '_> {
         Ok(())
     }
 
+    fn scope_contract(
+        &mut self,
+        usage: &mut ScopeUse,
+        annotation: &ContractExpr,
+    ) -> Result<(), Error> {
+        if let ContractExpr::Schema(name) = annotation {
+            self.scope_read(usage, name)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn scope_write(&mut self, usage: &mut ScopeUse, name: &str) -> Result<(), Error> {
         self.session.work(1)?;
         if !usage.assigned.iter().any(|candidate| candidate == name) {
@@ -435,7 +446,7 @@ impl CodeGenerator<'_, '_, '_> {
                                     "annotated assignment conflicts with a scope declaration",
                                 ));
                             }
-                            self.scope_read(usage, annotation)?;
+                            self.scope_contract(usage, annotation)?;
                             self.scope_expression(usage, value)?;
                             self.scope_write(usage, name)?;
                         }
@@ -446,7 +457,7 @@ impl CodeGenerator<'_, '_, '_> {
                         } => {
                             for field in fields {
                                 if let Some(annotation) = &field.annotation {
-                                    self.scope_read(usage, annotation)?;
+                                    self.scope_contract(usage, annotation)?;
                                 }
                             }
                             for field in fields {
@@ -471,7 +482,7 @@ impl CodeGenerator<'_, '_, '_> {
                             }
                             for parameter in &function_parameters.ordinary {
                                 if let Some(annotation) = &parameter.annotation {
-                                    self.scope_read(usage, annotation)?;
+                                    self.scope_contract(usage, annotation)?;
                                 }
                                 if let Some(default) = &parameter.default {
                                     self.scope_expression(usage, default)?;
@@ -483,11 +494,11 @@ impl CodeGenerator<'_, '_, '_> {
                                     .flatten()
                             {
                                 if let Some(annotation) = &parameter.annotation {
-                                    self.scope_read(usage, annotation)?;
+                                    self.scope_contract(usage, annotation)?;
                                 }
                             }
                             if let Some(annotation) = return_annotation {
-                                self.scope_read(usage, annotation)?;
+                                self.scope_contract(usage, annotation)?;
                             }
                             self.scope_write(usage, name)?;
                             if self.session.exec_mode && !self.in_function {

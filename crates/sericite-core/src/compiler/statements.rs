@@ -1072,7 +1072,7 @@ impl CodeGenerator<'_, '_, '_> {
             let label = parameter
                 .annotation
                 .as_ref()
-                .map(|annotation| self.session.intern_diagnostic_label(annotation))
+                .map(|annotation| self.session.intern_diagnostic_label(annotation.source()))
                 .transpose()?;
             self.session.push_temporary(&mut parameter_labels, label)?;
         }
@@ -1083,7 +1083,7 @@ impl CodeGenerator<'_, '_, '_> {
             let label = parameter
                 .annotation
                 .as_ref()
-                .map(|annotation| self.session.intern_diagnostic_label(annotation))
+                .map(|annotation| self.session.intern_diagnostic_label(annotation.source()))
                 .transpose()?;
             self.session.push_temporary(&mut parameter_labels, label)?;
         }
@@ -1216,8 +1216,7 @@ impl CodeGenerator<'_, '_, '_> {
             let contract = match &field.annotation {
                 Some(annotation) => self.contract_operand(annotation)?,
                 None => ContractOperand {
-                    tag: Some(ContractTag::Any),
-                    register: u32::MAX,
+                    kind: ContractOperandKind::Atom(ContractTag::Any),
                     label: None,
                 },
             };
