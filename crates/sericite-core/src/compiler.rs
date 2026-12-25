@@ -964,6 +964,13 @@ impl CodeGenerator<'_, '_, '_> {
                 ClearTask::Statement(statement) => statement,
             };
             match &self.syntax.statement(statement).kind {
+                StatementKind::ImportAddon(bindings) => {
+                    for (_, local) in bindings.iter().rev() {
+                        let name = self.session.copy_temporary_string(local)?;
+                        self.session
+                            .push_temporary(&mut tasks, ClearTask::Name(name))?;
+                    }
+                }
                 StatementKind::Assignment {
                     target, else_body, ..
                 } => {
