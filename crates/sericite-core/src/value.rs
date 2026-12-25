@@ -37,23 +37,6 @@ impl ContractTag {
             Self::Record => "record",
         }
     }
-
-    pub const fn from_name(name: &str) -> Option<Self> {
-        match name.as_bytes() {
-            b"any" => Some(Self::Any),
-            b"None" => Some(Self::None),
-            b"int" => Some(Self::Int),
-            b"float" => Some(Self::Float),
-            b"str" => Some(Self::Str),
-            b"bool" => Some(Self::Bool),
-            b"list" => Some(Self::List),
-            b"dict" => Some(Self::Dict),
-            b"tuple" => Some(Self::Tuple),
-            b"function" => Some(Self::Function),
-            b"record" => Some(Self::Record),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

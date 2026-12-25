@@ -160,7 +160,7 @@ impl Parser<'_, '_, '_, '_> {
             return Err(Error::syntax("expected a contract name"));
         }
         let text = self.text(token);
-        let tag = ContractTag::from_name(text);
+        let tag = contract_tag(text);
         if nullable && matches!(tag, Some(ContractTag::Any | ContractTag::None)) {
             return Err(Error::syntax(
                 "nullable contracts require a non-null base contract",

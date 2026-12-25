@@ -1,4 +1,172 @@
 use crate::isa::NativeFunction;
+use crate::value::ContractTag;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectCallKind {
+    Native(NativeFunction),
+    Len,
+    Print,
+    None,
+}
+
+struct BuiltinSpec {
+    name: &'static str,
+    direct_call: DirectCallKind,
+    contract_tag: Option<ContractTag>,
+}
+
+const fn builtin(
+    name: &'static str,
+    direct_call: DirectCallKind,
+    contract_tag: Option<ContractTag>,
+) -> BuiltinSpec {
+    BuiltinSpec {
+        name,
+        direct_call,
+        contract_tag,
+    }
+}
+
+const BUILTINS: &[BuiltinSpec] = &[
+    builtin("any", DirectCallKind::None, Some(ContractTag::Any)),
+    builtin("None", DirectCallKind::None, Some(ContractTag::None)),
+    builtin(
+        "function",
+        DirectCallKind::None,
+        Some(ContractTag::Function),
+    ),
+    builtin(
+        "record",
+        DirectCallKind::Native(NativeFunction::Record),
+        Some(ContractTag::Record),
+    ),
+    builtin("input", DirectCallKind::Native(NativeFunction::Input), None),
+    builtin(
+        "read_file",
+        DirectCallKind::Native(NativeFunction::ReadFile),
+        None,
+    ),
+    builtin(
+        "path_exists",
+        DirectCallKind::Native(NativeFunction::PathExists),
+        None,
+    ),
+    builtin(
+        "write_file",
+        DirectCallKind::Native(NativeFunction::WriteFile),
+        None,
+    ),
+    builtin(
+        "delete_file",
+        DirectCallKind::Native(NativeFunction::DeleteFile),
+        None,
+    ),
+    builtin(
+        "make_dir",
+        DirectCallKind::Native(NativeFunction::MakeDir),
+        None,
+    ),
+    builtin(
+        "list_dir",
+        DirectCallKind::Native(NativeFunction::ListDir),
+        None,
+    ),
+    builtin(
+        "rename_file",
+        DirectCallKind::Native(NativeFunction::RenameFile),
+        None,
+    ),
+    builtin(
+        "copy_file",
+        DirectCallKind::Native(NativeFunction::CopyFile),
+        None,
+    ),
+    builtin(
+        "delete_dir",
+        DirectCallKind::Native(NativeFunction::DeleteDir),
+        None,
+    ),
+    builtin(
+        "rename_dir",
+        DirectCallKind::Native(NativeFunction::RenameDir),
+        None,
+    ),
+    builtin(
+        "copy_dir",
+        DirectCallKind::Native(NativeFunction::CopyDir),
+        None,
+    ),
+    builtin(
+        "int",
+        DirectCallKind::Native(NativeFunction::Int),
+        Some(ContractTag::Int),
+    ),
+    builtin(
+        "float",
+        DirectCallKind::Native(NativeFunction::Float),
+        Some(ContractTag::Float),
+    ),
+    builtin(
+        "bool",
+        DirectCallKind::Native(NativeFunction::Bool),
+        Some(ContractTag::Bool),
+    ),
+    builtin(
+        "str",
+        DirectCallKind::Native(NativeFunction::Str),
+        Some(ContractTag::Str),
+    ),
+    builtin("repr", DirectCallKind::Native(NativeFunction::Repr), None),
+    builtin("range", DirectCallKind::Native(NativeFunction::Range), None),
+    builtin(
+        "list",
+        DirectCallKind::Native(NativeFunction::List),
+        Some(ContractTag::List),
+    ),
+    builtin(
+        "tuple",
+        DirectCallKind::Native(NativeFunction::Tuple),
+        Some(ContractTag::Tuple),
+    ),
+    builtin(
+        "dict",
+        DirectCallKind::Native(NativeFunction::Dict),
+        Some(ContractTag::Dict),
+    ),
+    builtin("len", DirectCallKind::Len, None),
+    builtin("print", DirectCallKind::Print, None),
+    builtin("VM", DirectCallKind::Native(NativeFunction::Vm), None),
+    builtin("VFS", DirectCallKind::Native(NativeFunction::Vfs), None),
+];
+
+fn builtin_spec(name: &str) -> Option<&'static BuiltinSpec> {
+    BUILTINS.iter().find(|spec| spec.name == name)
+}
+
+pub(crate) fn contract_tag(name: &str) -> Option<ContractTag> {
+    builtin_spec(name)?.contract_tag
+}
+
+pub(crate) fn has_direct_call(name: &str) -> bool {
+    builtin_spec(name).is_some_and(|spec| spec.direct_call != DirectCallKind::None)
+}
+
+pub(crate) fn direct_native_function(name: &str) -> Option<NativeFunction> {
+    match builtin_spec(name)?.direct_call {
+        DirectCallKind::Native(function) => Some(function),
+        DirectCallKind::Len => Some(NativeFunction::Len),
+        DirectCallKind::Print | DirectCallKind::None => None,
+    }
+}
+
+pub(crate) fn is_contract_only_name(name: &str) -> bool {
+    builtin_spec(name)
+        .is_some_and(|spec| spec.contract_tag.is_some() && spec.direct_call == DirectCallKind::None)
+}
+
+fn is_reserved_builtin(name: &str) -> bool {
+    builtin_spec(name).is_some()
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct QualifiedNativeSpec {
@@ -87,78 +255,17 @@ pub(crate) fn name_flag(name: &str) -> u8 {
     ) {
         return NAME_FLAG_KEYWORD;
     }
-    if matches!(
-        name,
-        "any"
-            | "function"
-            | "record"
-            | "input"
-            | "read_file"
-            | "path_exists"
-            | "write_file"
-            | "delete_file"
-            | "make_dir"
-            | "list_dir"
-            | "rename_file"
-            | "copy_file"
-            | "delete_dir"
-            | "rename_dir"
-            | "copy_dir"
-            | "int"
-            | "float"
-            | "bool"
-            | "str"
-            | "repr"
-            | "range"
-            | "list"
-            | "tuple"
-            | "dict"
-            | "len"
-            | "print"
-            | "VM"
-            | "VFS"
-    ) {
+    if is_reserved_builtin(name) {
         return NAME_FLAG_BUILTIN;
     }
     0
-}
-
-pub(crate) fn is_native_name(name: &str) -> bool {
-    matches!(
-        name,
-        "input"
-            | "VFS"
-            | "read_file"
-            | "path_exists"
-            | "write_file"
-            | "delete_file"
-            | "make_dir"
-            | "list_dir"
-            | "rename_file"
-            | "copy_file"
-            | "delete_dir"
-            | "rename_dir"
-            | "copy_dir"
-            | "int"
-            | "float"
-            | "bool"
-            | "str"
-            | "repr"
-            | "range"
-            | "list"
-            | "tuple"
-            | "dict"
-            | "record"
-            | "VM"
-    )
 }
 
 pub(crate) fn target_name_allowed(name: &str) -> bool {
     !name.starts_with("__")
         && !matches!(
             name,
-            "None"
-                | "True"
+            "True"
                 | "False"
                 | "not"
                 | "and"
@@ -183,33 +290,62 @@ pub(crate) fn target_name_allowed(name: &str) -> bool {
                 | "finally"
                 | "raise"
                 | "as"
-                | "any"
-                | "function"
-                | "record"
-                | "input"
-                | "read_file"
-                | "path_exists"
-                | "write_file"
-                | "delete_file"
-                | "make_dir"
-                | "list_dir"
-                | "rename_file"
-                | "copy_file"
-                | "delete_dir"
-                | "rename_dir"
-                | "copy_dir"
-                | "int"
-                | "float"
-                | "bool"
-                | "str"
-                | "repr"
-                | "range"
-                | "list"
-                | "tuple"
-                | "dict"
-                | "len"
-                | "print"
-                | "VM"
-                | "VFS"
         )
+        && !is_reserved_builtin(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_names_are_unique() {
+        for (index, left) in BUILTINS.iter().enumerate() {
+            for right in BUILTINS.iter().skip(index + 1) {
+                assert_ne!(left.name, right.name);
+            }
+        }
+    }
+
+    #[test]
+    fn builtin_contract_and_direct_call_roles_stay_aligned() {
+        for tag in [
+            ContractTag::Any,
+            ContractTag::None,
+            ContractTag::Int,
+            ContractTag::Float,
+            ContractTag::Str,
+            ContractTag::Bool,
+            ContractTag::List,
+            ContractTag::Dict,
+            ContractTag::Tuple,
+            ContractTag::Function,
+            ContractTag::Record,
+        ] {
+            assert_eq!(
+                BUILTINS
+                    .iter()
+                    .filter(|spec| spec.contract_tag == Some(tag))
+                    .count(),
+                1
+            );
+            assert_eq!(contract_tag(tag.name()), Some(tag));
+        }
+        assert_eq!(
+            direct_native_function("record"),
+            Some(NativeFunction::Record)
+        );
+        assert_eq!(direct_native_function("len"), Some(NativeFunction::Len));
+        assert_eq!(direct_native_function("print"), None);
+        assert!(has_direct_call("len"));
+        assert!(has_direct_call("print"));
+        assert!(!has_direct_call("any"));
+        assert!(!has_direct_call("function"));
+        assert!(is_contract_only_name("any"));
+        assert!(is_contract_only_name("function"));
+        assert!(!is_contract_only_name("record"));
+        assert!(!target_name_allowed("function"));
+        assert!(!target_name_allowed("None"));
+        assert!(target_name_allowed("Point"));
+    }
 }

@@ -228,7 +228,7 @@ impl Parser<'_, '_, '_, '_> {
         }
         if token.kind == TokenKind::Name
             && self.peek(1).map(|token| token.kind) == Some(TokenKind::LeftParen)
-            && (matches!(self.text(token), "len" | "print") || Self::native_name(self.text(token)))
+            && has_direct_call(self.text(token))
         {
             return Ok(None);
         }
@@ -241,7 +241,10 @@ impl Parser<'_, '_, '_, '_> {
                 "True" => Expression::Bool(true),
                 "False" => Expression::Bool(false),
                 "not" | "and" | "or" | "in" | "def" | "return" | "try" | "except" | "finally"
-                | "raise" | "as" | "any" | "function" => {
+                | "raise" | "as" => {
+                    return Err(Error::syntax("expected an expression"));
+                }
+                name if is_contract_only_name(name) => {
                     return Err(Error::syntax("expected an expression"));
                 }
                 _ => Expression::Name(self.text(token).to_owned()),
@@ -251,10 +254,6 @@ impl Parser<'_, '_, '_, '_> {
         self.advance();
         self.allocate_node(token.end - token.start)?;
         Ok(Some(expression))
-    }
-
-    fn native_name(name: &str) -> bool {
-        is_native_name(name)
     }
 
     fn len_has_expansion(&mut self) -> Result<bool, Error> {
@@ -627,7 +626,7 @@ impl Parser<'_, '_, '_, '_> {
                         TokenKind::Name
                             if self.peek(1).map(|token| token.kind)
                                 == Some(TokenKind::LeftParen)
-                                && Self::native_name(self.text(token)) =>
+                                && has_direct_call(self.text(token)) =>
                         {
                             let name = self.text(token).to_owned();
                             self.advance();
