@@ -343,34 +343,7 @@ impl CodeGenerator<'_, '_, '_> {
         if let Some(function) = qualified_native_function(name) {
             return Ok(function);
         }
-        match name {
-            "input" => Ok(NativeFunction::Input),
-            "VM" => Ok(NativeFunction::Vm),
-            "VFS" => Ok(NativeFunction::Vfs),
-            "read_file" => Ok(NativeFunction::ReadFile),
-            "path_exists" => Ok(NativeFunction::PathExists),
-            "write_file" => Ok(NativeFunction::WriteFile),
-            "delete_file" => Ok(NativeFunction::DeleteFile),
-            "make_dir" => Ok(NativeFunction::MakeDir),
-            "list_dir" => Ok(NativeFunction::ListDir),
-            "rename_file" => Ok(NativeFunction::RenameFile),
-            "copy_file" => Ok(NativeFunction::CopyFile),
-            "delete_dir" => Ok(NativeFunction::DeleteDir),
-            "rename_dir" => Ok(NativeFunction::RenameDir),
-            "copy_dir" => Ok(NativeFunction::CopyDir),
-            "int" => Ok(NativeFunction::Int),
-            "len" => Ok(NativeFunction::Len),
-            "float" => Ok(NativeFunction::Float),
-            "bool" => Ok(NativeFunction::Bool),
-            "str" => Ok(NativeFunction::Str),
-            "repr" => Ok(NativeFunction::Repr),
-            "range" => Ok(NativeFunction::Range),
-            "list" => Ok(NativeFunction::List),
-            "tuple" => Ok(NativeFunction::Tuple),
-            "dict" => Ok(NativeFunction::Dict),
-            "record" => Ok(NativeFunction::Record),
-            _ => Err(Error::name("unknown native function")),
-        }
+        direct_native_function(name).ok_or_else(|| Error::name("unknown native function"))
     }
 
     fn call_operand(&mut self, argument: &Argument, register: u32) -> Result<CallOperand, Error> {
