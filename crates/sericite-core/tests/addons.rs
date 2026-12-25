@@ -60,6 +60,16 @@ fn for_by_uses_authorized_function_with_its_original_home() {
 }
 
 #[test]
+fn nullable_function_contract_accepts_addon_script_native_and_bound_native() {
+    let child = "from __addon__ import accept\ndef local():\n    return 7\nprint(accept(local)())\nprint(accept(None))\nvalues = []\nappend = accept(values.append)\nappend(5)\nprint(values)\n";
+    let source = format!(
+        "def accept(value: ?function) -> ?function:\n    return value\nvm = VM({child:?}, addons={{'accept': accept}})\nprint(vm.run(), end='')\n"
+    );
+    let view = execute(&source).unwrap();
+    assert_eq!(view.stdout, b"7\nNone\n[5]\n");
+}
+
+#[test]
 fn closures_and_regranting_keep_original_home() {
     let direct = execute("base = 10\ndef make(x):\n    def add(y):\n        return base + x + y\n    return add\nf = make(5)\nprint(f(2))\n").unwrap();
     assert_eq!(direct.stdout, b"17\n");
@@ -189,6 +199,19 @@ fn foreign_frames_use_grant_name_and_hide_definition_lines() {
     )
     .unwrap();
     assert_eq!(view.stdout, b"<module> 3\nfail None\n");
+}
+
+#[test]
+fn foreign_nullable_contract_diagnostics_hide_the_base_schema_label() {
+    let child = "from __addon__ import public\nschema Other:\n    value: str\nactual = record(Other, {'value': 'bad'})\ntry:\n    public(actual)\nexcept contract_error as error:\n    print(error.message)";
+    let source = format!(
+        "schema SecretSchema:\n    secret_field: int\ndef secret(value: ?SecretSchema):\n    return value\nchild = VM({child:?}, addons={{'public': secret}})\nprint(child.run(), end='')\n"
+    );
+    let view = execute(&source).unwrap();
+    assert_eq!(
+        view.stdout,
+        b"argument of public: expected ?{secret_field: int}, got record\n"
+    );
 }
 
 #[test]

@@ -553,14 +553,16 @@ impl DeepCompareJob {
                 }
             },
             DeepTask::ContractPair { left, right } => match (left, right) {
-                (Contract::Tag(left), Contract::Tag(right)) => {
+                (Contract::Atom(left), Contract::Atom(right))
+                | (Contract::NullableAtom(left), Contract::NullableAtom(right)) => {
                     return Ok(if left == right {
                         self.complete_true(meter)
                     } else {
                         self.finish_false(meter)
                     });
                 }
-                (Contract::Schema(left), Contract::Schema(right)) => {
+                (Contract::Schema(left), Contract::Schema(right))
+                | (Contract::NullableSchema(left), Contract::NullableSchema(right)) => {
                     self.current = DeepTask::Schema {
                         left,
                         right,

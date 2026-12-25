@@ -53,6 +53,7 @@ TOKEN_KINDS = {
     44: "comment",
     45: "physical_newline",
     46: "error",
+    47: "question",
 }
 SYNTHETIC_KINDS = {"indent", "dedent", "end"}
 NAME_ROLES = {2: "keyword", 4: "builtin", 8: "constant"}

@@ -309,7 +309,8 @@ pub enum ContractOperandKind {
     Omitted,
     Atom(ContractTag),
     Schema(u32),
-    Invalid(u32),
+    NullableAtom(ContractTag),
+    NullableSchema(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

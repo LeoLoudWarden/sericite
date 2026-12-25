@@ -227,7 +227,7 @@ fn function_execution_has_exact_work_boundaries() {
         "def f(value=[1, 2]):\n    return value\nprint(f())\n",
         "def collect(a, *args, **kwargs):\n    return (a, args, kwargs)\nprint(collect(1, *'ab', **{'x': 3}))\n",
         "def outer():\n    value = 0\n    def next_value():\n        nonlocal value\n        value += 1\n        return value\n    return next_value\nclosure = outer()\nprint((closure(), closure()))\n",
-        "def trace(function):\n    def wrapped(*args, **kwargs):\n        return function(*args, **kwargs)\n    return wrapped\n@trace\ndef add(a, b=2):\n    return a + b\nprint(add(1, b=4))\n",
+        "def trace(callable):\n    def wrapped(*args, **kwargs):\n        return callable(*args, **kwargs)\n    return wrapped\n@trace\ndef add(a, b=2):\n    return a + b\nprint(add(1, b=4))\n",
     ] {
         let (_, required) = execute_with_limits(source, limits()).unwrap();
         let error = execute_with_limits(
@@ -481,7 +481,7 @@ fn global_nonlocal_and_augmented_assignment_use_declared_storage() {
 #[test]
 fn decorators_evaluate_top_down_and_apply_bottom_up() {
     let stdout = execute(
-        "def tag(text):\n    def decorate(function):\n        def wrapped():\n            return text + function()\n        return wrapped\n    return decorate\n@tag('a')\n@tag('b')\ndef value():\n    return 'x'\nprint(value())\n",
+        "def tag(text):\n    def decorate(callable):\n        def wrapped():\n            return text + callable()\n        return wrapped\n    return decorate\n@tag('a')\n@tag('b')\ndef value():\n    return 'x'\nprint(value())\n",
     )
     .unwrap();
     assert_eq!(stdout, "abx\n");
@@ -532,7 +532,7 @@ fn nested_recursion_and_declared_loop_unpack_function_bindings_work() {
 #[test]
 fn variadic_containers_can_be_captured_and_forwarded_by_decorators() {
     let stdout = execute(
-        "def trace(function):\n    def wrapped(*args, **kwargs):\n        return function(*args, **kwargs)\n    return wrapped\n@trace\ndef collect(a, *args, **kwargs):\n    return [a, args, kwargs]\nprint(collect(1, *[2, 3], x=4))\n",
+        "def trace(callable):\n    def wrapped(*args, **kwargs):\n        return callable(*args, **kwargs)\n    return wrapped\n@trace\ndef collect(a, *args, **kwargs):\n    return [a, args, kwargs]\nprint(collect(1, *[2, 3], x=4))\n",
     )
     .unwrap();
     assert_eq!(stdout, "[1, (2, 3), {'x': 4}]\n");
@@ -540,7 +540,7 @@ fn variadic_containers_can_be_captured_and_forwarded_by_decorators() {
 
 #[test]
 fn collection_between_every_slice_preserves_expansions_and_closure_cells() {
-    let source = "def trace(function):\n    def wrapped(*args, **kwargs):\n        return function(*args, **kwargs)\n    return wrapped\ndef make():\n    value = ['cell']\n    @trace\n    def read(*args, **kwargs):\n        return (value, args, kwargs)\n    return read\nclosure = make()\nresult = closure(*'ab', **{'x': [1]})\nprint(result)\n";
+    let source = "def trace(callable):\n    def wrapped(*args, **kwargs):\n        return callable(*args, **kwargs)\n    return wrapped\ndef make():\n    value = ['cell']\n    @trace\n    def read(*args, **kwargs):\n        return (value, args, kwargs)\n    return read\nclosure = make()\nresult = closure(*'ab', **{'x': [1]})\nprint(result)\n";
     let mut kernel = Kernel::new(limits());
     let root = kernel.root();
     let program = kernel
@@ -623,6 +623,15 @@ fn emitted_instruction_limit_covers_all_function_code_units() {
     assert_eq!(error.kind, ErrorKind::CompileResourceExhausted);
     assert_eq!(error.resource, Some(ResourceKind::EmittedInstructions));
     assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+}
+
+#[test]
+fn none_and_nullable_returns_check_vacuum_without_materializing_it_early() {
+    let stdout = execute(
+        "def none_vacuum() -> None:\n    return\ndef nullable_vacuum() -> ?int:\n    return\ndef implicit_none() -> None:\n    pass\ndef none_value() -> None:\n    return None\ndef nullable_value() -> ?int:\n    return None\nprint(none_vacuum() else 41)\nprint(nullable_vacuum() else 42)\nprint(implicit_none() else 43)\nprint(none_value() else 44)\nprint(nullable_value() else 45)\nprint(none_vacuum())\ndef make():\n    value = 0\n    def produce() -> ?int:\n        nonlocal value\n        value += 1\n        if value == 1:\n            return 1\n        if value == 2:\n            return None\n        return\n    return produce\nfor item by make():\n    print(item)\nelse:\n    print('done')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "41\n42\n43\nNone\nNone\nNone\n1\nNone\ndone\n");
 }
 
 #[test]

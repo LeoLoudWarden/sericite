@@ -16,10 +16,14 @@ pub(crate) fn resolve_contract(
     operand: ContractOperand,
     registers: &[Option<Value>],
 ) -> Result<Option<Contract>, Error> {
-    let register = match operand.kind {
+    let (register, nullable) = match operand.kind {
         ContractOperandKind::Omitted => return Ok(None),
-        ContractOperandKind::Atom(tag) => return Ok(Some(Contract::Tag(tag))),
-        ContractOperandKind::Schema(register) | ContractOperandKind::Invalid(register) => register,
+        ContractOperandKind::Atom(tag) => return Ok(Some(Contract::Atom(tag))),
+        ContractOperandKind::NullableAtom(tag) => {
+            return Ok(Some(Contract::NullableAtom(tag)));
+        }
+        ContractOperandKind::Schema(register) => (register, false),
+        ContractOperandKind::NullableSchema(register) => (register, true),
     };
     let value = registers
         .get(register as usize)
@@ -29,7 +33,11 @@ pub(crate) fn resolve_contract(
     let schema = value
         .as_schema()
         .ok_or_else(|| Error::contract("annotation value is not a contract"))?;
-    Ok(Some(Contract::Schema(schema)))
+    Ok(Some(if nullable {
+        Contract::NullableSchema(schema)
+    } else {
+        Contract::Schema(schema)
+    }))
 }
 
 #[derive(Debug)]
@@ -157,6 +165,7 @@ impl ContractCheckJob {
     fn tag_matches(value: Value, tag: ContractTag) -> bool {
         match tag {
             ContractTag::Any => true,
+            ContractTag::None => matches!(value, Value::None),
             ContractTag::Int => matches!(value, Value::BigInt(_)),
             ContractTag::Float => matches!(value, Value::Float(_)),
             ContractTag::Str => matches!(value, Value::String(_)),
@@ -164,6 +173,8 @@ impl ContractCheckJob {
             ContractTag::List => matches!(value, Value::List(_)),
             ContractTag::Dict => matches!(value, Value::Dict(_)),
             ContractTag::Tuple => matches!(value, Value::Tuple(_)),
+            ContractTag::Function => matches!(value, Value::Function(_)),
+            ContractTag::Record => matches!(value, Value::Record(_)),
         }
     }
 
@@ -177,11 +188,20 @@ impl ContractCheckJob {
             ContractTask::Check(value, contract) => {
                 meter.work(1)?;
                 match contract {
-                    Contract::Tag(tag) => {
+                    Contract::Atom(tag) => {
                         let result = Self::tag_matches(value, tag);
                         return self.complete(result, meter);
                     }
-                    Contract::Schema(expected) => {
+                    Contract::NullableAtom(tag) => {
+                        let result = matches!(value, Value::None) || Self::tag_matches(value, tag);
+                        return self.complete(result, meter);
+                    }
+                    Contract::Schema(expected) | Contract::NullableSchema(expected) => {
+                        if matches!(contract, Contract::NullableSchema(_))
+                            && matches!(value, Value::None)
+                        {
+                            return self.complete(true, meter);
+                        }
                         let Some(actual) = value.as_record() else {
                             return self.complete(false, meter);
                         };
@@ -484,8 +504,8 @@ impl SchemaBuildJob {
             .flatten()
             .and_then(Value::as_string)
             .ok_or_else(|| Error::internal("schema field name is not a string"))?;
-        let contract =
-            resolve_contract(field.contract, registers)?.unwrap_or(Contract::Tag(ContractTag::Any));
+        let contract = resolve_contract(field.contract, registers)?
+            .unwrap_or(Contract::Atom(ContractTag::Any));
         meter.work(1)?;
         meter
             .schema_mut(self.output)?

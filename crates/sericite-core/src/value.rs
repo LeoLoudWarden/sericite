@@ -9,6 +9,7 @@ pub enum SequenceKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContractTag {
     Any,
+    None,
     Int,
     Float,
     Str,
@@ -16,12 +17,15 @@ pub enum ContractTag {
     List,
     Dict,
     Tuple,
+    Function,
+    Record,
 }
 
 impl ContractTag {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Any => "any",
+            Self::None => "None",
             Self::Int => "int",
             Self::Float => "float",
             Self::Str => "str",
@@ -29,12 +33,15 @@ impl ContractTag {
             Self::List => "list",
             Self::Dict => "dict",
             Self::Tuple => "tuple",
+            Self::Function => "function",
+            Self::Record => "record",
         }
     }
 
     pub const fn from_name(name: &str) -> Option<Self> {
         match name.as_bytes() {
             b"any" => Some(Self::Any),
+            b"None" => Some(Self::None),
             b"int" => Some(Self::Int),
             b"float" => Some(Self::Float),
             b"str" => Some(Self::Str),
@@ -42,6 +49,8 @@ impl ContractTag {
             b"list" => Some(Self::List),
             b"dict" => Some(Self::Dict),
             b"tuple" => Some(Self::Tuple),
+            b"function" => Some(Self::Function),
+            b"record" => Some(Self::Record),
             _ => None,
         }
     }
@@ -49,13 +58,22 @@ impl ContractTag {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Contract {
-    Tag(ContractTag),
+    Atom(ContractTag),
     Schema(Handle),
+    NullableAtom(ContractTag),
+    NullableSchema(Handle),
 }
 
 impl Contract {
+    pub const fn schema_handle(self) -> Option<Handle> {
+        match self {
+            Self::Schema(handle) | Self::NullableSchema(handle) => Some(handle),
+            Self::Atom(_) | Self::NullableAtom(_) => None,
+        }
+    }
+
     pub fn trace_handles(self, visitor: &mut dyn FnMut(Handle)) {
-        if let Self::Schema(handle) = self {
+        if let Some(handle) = self.schema_handle() {
             visitor(handle);
         }
     }

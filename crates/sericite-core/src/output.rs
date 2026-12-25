@@ -869,8 +869,16 @@ impl SequencePrintJob {
         }
         if let Some(contract) = self.next_contract.take() {
             match contract {
-                Contract::Tag(tag) => self.punctuation = Some((tag.name().as_bytes(), 0)),
+                Contract::Atom(tag) => self.punctuation = Some((tag.name().as_bytes(), 0)),
                 Contract::Schema(handle) => self.start_value(Value::Schema(handle), meter)?,
+                Contract::NullableAtom(tag) => {
+                    self.next_contract = Some(Contract::Atom(tag));
+                    self.punctuation = Some((b"?", 0));
+                }
+                Contract::NullableSchema(handle) => {
+                    self.next_contract = Some(Contract::Schema(handle));
+                    self.punctuation = Some((b"?", 0));
+                }
             }
             return Ok(Progress::Continue);
         }

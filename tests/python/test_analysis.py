@@ -44,15 +44,26 @@ class SyntaxAnalysisTests(unittest.TestCase):
         }
         self.assertEqual(roles, {"keyword", "builtin", "constant"})
 
-    def test_analysis_marks_record_as_builtin(self) -> None:
-        source = "schema Point:\n    value: int\nrecord(Point, {'value': 1})\n"
+    def test_analysis_marks_record_and_function_as_builtins(self) -> None:
+        source = "schema Point:\n    value: int\nrecord(Point, {'value': 1})\ndef accept(value: function):\n    return value\n"
         result = WasmHost().analyze(source)
-        token = next(
-            token
-            for token in result.tokens
-            if source.encode("utf-8")[token.start : token.end] == b"record"
+        for name in (b"record", b"function"):
+            token = next(
+                token
+                for token in result.tokens
+                if source.encode("utf-8")[token.start : token.end] == name
+            )
+            self.assertEqual(token.role, "builtin")
+
+    def test_analysis_decodes_question_with_an_appended_token_code(self) -> None:
+        source = "value: ?int = None\n"
+        result = WasmHost().analyze(source)
+        index = next(
+            index
+            for index, token in enumerate(result.tokens)
+            if token.kind == "question"
         )
-        self.assertEqual(token.role, "builtin")
+        self.assertEqual(encoded_analysis(source)[16 + index * 16], 47)
 
     def test_analysis_keeps_via_contextual(self) -> None:
         source = "schema Box via make_box:\n    value: int = 1\n"

@@ -56,7 +56,7 @@ impl CodeGenerator<'_, '_, '_> {
         usage: &mut ScopeUse,
         annotation: &ContractExpr,
     ) -> Result<(), Error> {
-        if let ContractExpr::Schema(name) = annotation {
+        if let ContractExpr::Schema(name) | ContractExpr::NullableSchema(name) = annotation {
             self.scope_read(usage, name)?;
         }
         Ok(())

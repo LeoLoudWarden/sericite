@@ -480,7 +480,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                         } else {
                             self.current_mut()?.part = 0;
                             self.current_mut()?.cursor += 1;
-                            if let crate::value::Contract::Schema(contract) = field.contract {
+                            if let Some(contract) = field.contract.schema_handle() {
                                 self.mark(kernel, contract)?;
                             }
                         }
@@ -565,7 +565,7 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                                 if let Some(contract) = contract {
                                     kernel.engine.work(1)?;
                                     self.current_mut()?.cursor += 1;
-                                    if let crate::value::Contract::Schema(handle) = contract {
+                                    if let Some(handle) = contract.schema_handle() {
                                         self.mark(kernel, handle)?;
                                     }
                                 } else if current.cursor
@@ -599,11 +599,12 @@ impl<'roots, 'a> CollectionJob<'roots, 'a> {
                             }
                             _ => {
                                 kernel.engine.work(1)?;
-                                if let Some(crate::value::Contract::Schema(handle)) = kernel
+                                if let Some(handle) = kernel
                                     .heap
                                     .function(current.handle)
                                     .map_err(EngineError::InvalidGraph)?
                                     .return_contract
+                                    .and_then(crate::value::Contract::schema_handle)
                                 {
                                     self.mark(kernel, handle)?;
                                 }

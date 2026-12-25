@@ -90,6 +90,7 @@ pub(crate) fn name_flag(name: &str) -> u8 {
     if matches!(
         name,
         "any"
+            | "function"
             | "record"
             | "input"
             | "read_file"
@@ -183,6 +184,7 @@ pub(crate) fn target_name_allowed(name: &str) -> bool {
                 | "raise"
                 | "as"
                 | "any"
+                | "function"
                 | "record"
                 | "input"
                 | "read_file"

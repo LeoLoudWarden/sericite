@@ -8,14 +8,15 @@ use crate::value::{ContractTag, SequenceKind};
 pub(crate) enum ContractExpr {
     Atom(ContractTag),
     Schema(String),
-    Invalid(String),
+    NullableAtom(ContractTag),
+    NullableSchema(String),
 }
 
 impl ContractExpr {
     pub(crate) fn source(&self) -> &str {
         match self {
-            Self::Atom(tag) => tag.name(),
-            Self::Schema(name) | Self::Invalid(name) => name,
+            Self::Atom(tag) | Self::NullableAtom(tag) => tag.name(),
+            Self::Schema(name) | Self::NullableSchema(name) => name,
         }
     }
 }
