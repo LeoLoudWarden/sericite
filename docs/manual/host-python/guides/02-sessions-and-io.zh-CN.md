@@ -75,7 +75,7 @@ vm.dispose()
 
 ### 按需取得输入
 
-`input_provider` 在队列耗尽后按需调用，适合连接宿主自己的数据源：
+`input_provider` 在队列耗尽后按需调用，适合接入自定义的 Python 数据源：
 
 ```python
 lines = iter(["2", "3"])
@@ -108,7 +108,7 @@ vm.dispose()
 
 writer 收到的文本包含本次调用的分隔符和 `end`。输出先经过计量、上限检查和可选缓冲，再交给 writer；被输出上限拒绝的文本不会转发。
 
-如果宿主会立即处理全部输出，不希望 root 长期保留历史文本，可以关闭缓冲：
+如果 Python 调用方会立即处理全部输出，不希望 root 长期保留历史文本，可以关闭缓冲：
 
 ```python
 chunks = []
@@ -125,6 +125,6 @@ vm.dispose()
 
 关闭缓冲不会关闭输出计量，也不会影响 writer 收到文本。writer 抛出的 `SericiteError` 进入触发 `print()` 的脚本异常路径；其他普通异常转为不可捕获的 `internal_error`。失败发生在触发它的 `print()` 路径上，已经提交的输出不会撤回。
 
-root 的 writer 只处理 root 自己的输出；子 VM 不会自动继承它。需要转发后代输出时，应由各层脚本显式配置自己的 `output_writer`，见[脚本 VM 输出规则](../../scripting/reference/06-vm.zh-CN.md#输出转发与缓冲)。
+root 的 writer 只处理 root 自己的输出；子 VM 不会自动继承它。需要转发后代输出时，应由各层脚本显式配置自己的 `output_writer`，见[脚本 VM 输出规则](../../scripting/reference/09-vm.zh-CN.md#输出转发与缓冲)。
 
-宿主 writer 和 input provider 都是可信回调，其执行耗时、内存、阻塞和外部副作用由宿主管理。需要观察整棵 VM 树而不逐层连接 writer 时，使用[观察接口](06-observation.zh-CN.md)。
+Python writer 和 input provider 都是可信回调，其执行耗时、内存、阻塞和外部副作用由 Python 调用方管理。需要观察整棵 VM 树而不逐层连接 writer 时，使用[观察接口](06-observation.zh-CN.md)。

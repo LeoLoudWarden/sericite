@@ -1,6 +1,6 @@
 # Input, output, and error diagnostics
 
-The command line connects the entry program's virtual input and output to the host's standard streams: script `input()` reads stdin, `print()` writes stdout, and errors the script does not handle are written to stderr.
+The command line connects the entry program's virtual input and output to the system's standard streams: script `input()` reads stdin, `print()` writes stdout, and errors the script does not handle are written to stderr.
 
 ## Reading data from standard input
 

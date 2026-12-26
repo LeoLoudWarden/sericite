@@ -164,4 +164,4 @@ File changes may be constrained by file count, per-file size, and total storage.
 
 `file_limit_error` is an ordinary catchable error; the program can shrink its files and retry.
 
-If several kinds of file failures are handled the same way, use the fixed filter `except file_error`; its members are in the [errors reference](05-errors.md#fixed-filter-groups).
+If several kinds of file failures are handled the same way, use the fixed filter `except file_error`; its members are in the [errors reference](08-errors.md#fixed-filter-groups).

@@ -1,10 +1,10 @@
-# Granting host capabilities
+# Providing Python functions
 
-Sericite does not provide network, real disk, random numbers, or host object access by default. When a program needs these capabilities, the Python host can grant selected callables to the root VM as addons.
+Sericite does not provide network, real disk, random numbers, or Python object access by default. When a program needs these capabilities, Python code can grant selected callables to the root VM as addons.
 
 ## Granting and importing functions
 
-The following host provides a `double` function:
+The following Python code provides a `double` function:
 
 ```python
 from sericite import SericiteEngine
@@ -54,9 +54,9 @@ vm.dispose()
 
 What may cross the boundary is pure data recursively built from `None`, booleans, numbers, strings, lists, dicts, and tuples. An arbitrary Python object does not enter the script merely because it is returned; violating the data contract produces `addon_error`. To hand a record to Python, first convert it with `dict.from_record()` inside the script. For the complete type and size rules, see the [addon reference](../reference/04-addons.md#data-boundary).
 
-This deep-copy boundary is specific to the interface between Python and scripts. When a script grants Sericite functions to a child VM, the definer's environment and cross-VM records follow different rules; see the [script VM reference](../../scripting/reference/06-vm.md#addon-granting).
+This deep-copy boundary is specific to the interface between Python and scripts. When a script grants Sericite functions to a child VM, the definer's environment and cross-VM records follow different rules; see the [script VM reference](../../scripting/reference/09-vm.md#addon-granting).
 
-## Translating host failures into script errors
+## Translating Python exceptions into script errors
 
 A well-behaved addon either returns a result or raises a `SericiteError` with a clear contract kind:
 
@@ -81,12 +81,12 @@ assert vm.run() == "file_not_found resource not found\n"
 vm.dispose()
 ```
 
-Ordinary contract kinds can be caught by scripts under the language rules, so the message should not contain host secrets. `compile_resource_exhausted`, `host_error`, and `internal_error` are not accepted as contract kinds to raise; any other unknown or invalid kind is handled as `host_error`. An ordinary `Exception` outside the contract instead terminates the current VM with an uncatchable `host_error`; the host receives a `SericiteError`, and the original exception message is not passed to the script.
+Ordinary contract kinds can be caught by scripts under the language rules, so the message should not contain secrets. `compile_resource_exhausted`, `host_error`, and `internal_error` are not accepted as contract kinds to raise; any other unknown or invalid kind is handled as `host_error`. An ordinary `Exception` outside the contract instead terminates the current VM with an uncatchable `host_error`; the Python caller receives a `SericiteError`, and the original exception message is not passed to the script.
 
 `BaseException`, `resource_exhausted`, and virtual-IO callback failures each have dedicated rules; for the complete exception and reentrancy contract, see the [addon reference](../reference/04-addons.md#exceptions-and-reentrancy).
 
 ## The capability implementer's responsibility
 
-Granting a function grants not only a name but also the impact that function can actually cause. The host should validate arguments and permissions inside the callback, and limit input size, call frequency, CPU, memory, blocking, and external side effects; consumption inside the callback is not governed by VM quotas. Grant only the operations the script needs, and do not re-enter the same VM's driving methods from a callback. When executing adversarial code, also add operating-system-level isolation outside Sericite.
+Granting a function grants not only a name but also the impact that function can actually cause. The Python caller should validate arguments and permissions inside the callback, and limit input size, call frequency, CPU, memory, blocking, and external side effects; consumption inside the callback is not governed by VM quotas. Grant only the operations the script needs, and do not re-enter the same VM's driving methods from a callback. When executing adversarial code, also add operating-system-level isolation outside Sericite.
 
 For cost responsibility and the complete reentrancy rules, see the [addon reference](../reference/04-addons.md).

@@ -75,7 +75,7 @@ An exhausted input queue does not mean the program failed. When there is no more
 
 ### Fetching input on demand
 
-`input_provider` is called on demand after the queue is exhausted, which is handy for connecting the host's own data source:
+`input_provider` is called on demand after the queue is exhausted, which is handy for connecting a custom Python data source:
 
 ```python
 lines = iter(["2", "3"])
@@ -108,7 +108,7 @@ vm.dispose()
 
 The text the writer receives includes this call's separator and `end`. Output first goes through metering, the limit check, and optional buffering, and then to the writer; text rejected by the output limit is not forwarded.
 
-If the host will consume all output immediately and does not want root to keep historical text, disable buffering:
+If the Python caller will consume all output immediately and does not want root to keep historical text, disable buffering:
 
 ```python
 chunks = []
@@ -125,6 +125,6 @@ vm.dispose()
 
 Disabling buffering does not disable output metering, and it does not affect the writer receiving text. A `SericiteError` raised by the writer enters the script exception path of the triggering `print()`; any other ordinary exception becomes an uncatchable `internal_error`. The failure occurs on the `print()` path that triggered it, and output already committed is not retracted.
 
-A root's writer only handles the root's own output; child VMs do not inherit it automatically. To forward descendant output, each layer's script should configure its own `output_writer` explicitly; see [script VM output rules](../../scripting/reference/06-vm.md#output-forwarding-and-buffering).
+A root's writer only handles the root's own output; child VMs do not inherit it automatically. To forward descendant output, each layer's script should configure its own `output_writer` explicitly; see [script VM output rules](../../scripting/reference/09-vm.md#output-forwarding-and-buffering).
 
-The host writer and input provider are both trusted callbacks; their execution time, memory, blocking, and external side effects are managed by the host. To observe the whole VM tree without connecting a writer at each layer, use the [observation interface](06-observation.md).
+The Python writer and input provider are both trusted callbacks; their execution time, memory, blocking, and external side effects are managed by the Python caller. To observe the whole VM tree without connecting a writer at each layer, use the [observation interface](06-observation.md).

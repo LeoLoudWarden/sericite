@@ -1,6 +1,6 @@
 # Preparing a workspace
 
-Every VM's file operations act on its own virtual file system (VFS). A Python host can prepare files and modules in advance, move a complete workspace into a VM, and take the results back after the session ends.
+Every VM's file operations act on its own virtual file system (VFS). Python code can prepare files and modules in advance, move a complete workspace into a VM, and take the results back after the session ends.
 
 ## Running a project from a workspace entry
 
@@ -37,8 +37,8 @@ If you use `source` directly and also provide `fs`, modules resolve from the wor
 
 A VFS is not a shared object that multiple execution sessions read and write together. To understand transfer, distinguish two questions:
 
-- **Where the file tree is attached**: a detached file tree is operated on by the host through a valid `VFSHandle`; an attached file tree is owned exclusively by one VM, and both the script and the host access it through that VM.
-- **Whether a host handle is still valid**: after a file tree is successfully moved into a VM, the original `VFSHandle` becomes invalid; taking the file tree back later yields a new handle.
+- **Where the file tree is attached**: a detached file tree is operated on by Python code through a valid `VFSHandle`; an attached file tree is owned exclusively by one VM, and both the script and Python code access it through that VM.
+- **Whether a Python handle is still valid**: after a file tree is successfully moved into a VM, the original `VFSHandle` becomes invalid; taking the file tree back later yields a new handle.
 
 `create_root(..., fs=fs)` commits the file-tree attachment and invalidates the original handle only after the whole creation succeeds. If source compilation, entry reading, or argument validation fails, the file tree stays detached and the original handle remains usable. After a successful creation, access files through the VM and do not keep using the original `fs`.
 
@@ -48,13 +48,13 @@ After taking, the original VM can still read snapshots and stdout and can be dis
 
 Only the file tree is transferred. The module cache, local variables, virtual IO, addons, breakpoints, the module resolution root, and accumulated resource usage all remain part of the original session. If you modify a module file after taking the workspace back and then move the workspace into a new VM, the new session re-imports the modified code.
 
-## The host can manage files directly
+## Managing files directly from Python
 
-Both `VFSHandle` and the host `VMHandle` provide file and directory methods. For example, after the session ends and before taking the workspace back, the host can inspect or add files:
+Both `VFSHandle` and the Python-side `VMHandle` provide file and directory methods. For example, after the session ends and before taking the workspace back, Python code can inspect or add files:
 
 ```python
-vm.write_file("/host-note.txt", "prepared by host")
-assert vm.read_file("/host-note.txt") == "prepared by host"
+vm.write_file("/python-note.txt", "prepared by Python")
+assert vm.read_file("/python-note.txt") == "prepared by Python"
 ```
 
 The difference between the two kinds of handles:
@@ -62,6 +62,6 @@ The difference between the two kinds of handles:
 - `VFSHandle` operates only on a workspace in the detached state;
 - `VMHandle` operates on the workspace currently attached to that VM.
 
-These are trusted host management channels. They do not execute scripts or check `max_workspace_*`; path processing, data copying, and result construction are still charged to the work and memory accounts of the handle's own session. Script-side VM handles do not provide these file proxies; a script can only operate on the current session's files or use an explicitly held detached VFS.
+These are trusted Python-caller management channels. They do not execute scripts or check `max_workspace_*`; path processing, data copying, and result construction are still charged to the work and memory accounts of the handle's own session. Script-side VM handles do not provide these file proxies; a script can only operate on the current session's files or use an explicitly held detached VFS.
 
-For all methods, path rules, and errors, see the [VFS and files reference](../reference/03-vfs-and-files.md); the common path and directory behavior is defined by the [script files reference](../../scripting/reference/04-files.md).
+For all methods, path rules, and errors, see the [VFS and files reference](../reference/03-vfs-and-files.md); the common path and directory behavior is defined by the [script files reference](../../scripting/reference/07-files.md).

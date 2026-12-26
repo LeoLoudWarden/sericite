@@ -143,7 +143,7 @@ outer debugger
 session ended · done
 ```
 
-外层能观察内层的安全快照，但不能越过内层取得最内层 VM 的句柄。控制可以递归，可见性仍有边界；快照为什么不携带子 VM 句柄，见[VM 参考](../../docs/manual/scripting/reference/06-vm.zh-CN.md)。
+外层能观察内层的安全快照，但不能越过内层取得最内层 VM 的句柄。控制可以递归，可见性仍有边界；快照为什么不携带子 VM 句柄，见[VM 参考](../../docs/manual/scripting/reference/09-vm.zh-CN.md)。
 
 每台目标 VM 都获得一份隔离的 `debugger_lib` 辅助模块副本。因此即使内层调试器只以源码字符串进入目标，它的 import 仍能解析，D(D(P)) 不需要宿主文件映射。
 
@@ -163,11 +163,11 @@ session ended · done
 | `q` | `terminate()` 目标 VM |
 | `h` | 显示帮助 |
 
-语句级单步把函数调用作为一条语句执行；指令级单步可以进入函数内部（语义见[VM 参考](../../docs/manual/scripting/reference/06-vm.zh-CN.md)）。
+语句级单步把函数调用作为一条语句执行；指令级单步可以进入函数内部（语义见[VM 参考](../../docs/manual/scripting/reference/09-vm.zh-CN.md)）。
 
 目标 VM 的工作量配额为 2,000,000，足够完成 D(D(P)) 自指链。长源码只显示当前位置附近的窗口，避免自调试时反复打印整份调试器源码。
 
-当前快照 API 不提供 opcode 名称或操作数，因此 `i` 展示每条内部指令执行后的源码位置和状态变化，不是反汇编。快照的完整字段与限制见[VM 参考](../../docs/manual/scripting/reference/06-vm.zh-CN.md)。
+当前快照 API 不提供 opcode 名称或操作数，因此 `i` 展示每条内部指令执行后的源码位置和状态变化，不是反汇编。快照的完整字段与限制见[VM 参考](../../docs/manual/scripting/reference/09-vm.zh-CN.md)。
 
 ## 文件与依赖
 

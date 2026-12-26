@@ -1,6 +1,8 @@
 # Custom record objects
 
-Sericite supports custom data structures with dot member access. This chapter shows how to use them. It involves how Sericite treats custom data structures: **a structure contains a contract and data**; the contract is a **factual constraint**; there are no **nominal types**. In other words, **a name does not change the substance**.
+Sericite supports custom data structures with dot member access.
+
+It involves how Sericite treats custom data structures: **a structure contains a contract and data**; the contract is a **factual constraint**; there are no **nominal types** in Sericite. In other words, **a name does not change the substance**.
 
 ## A simple record
 
@@ -15,7 +17,7 @@ print(p.x)                    # read a member via dot
 p.x = 10                      # write a member via dot
 ```
 
-The `schema` keyword makes the structural contract explicit, while `via` declares an ordinary factory function. The schema itself is not callable. These declarations do not define Python-style classes.
+`schema` declares a structural contract, while `via` also declares an ordinary factory function. The schema itself is not callable. These declarations do not define Python-style classes.
 
 ## Records
 
@@ -23,8 +25,8 @@ The `schema` keyword makes the structural contract explicit, while `via` declare
 
 Every record object consists of two parts:
 
-- a structural contract (schema): declares which members this object contains and what type constraints those members must satisfy;
-- member attributes: the data content accessible via dot.
+- a structural contract (schema), declaring fields and their constraints;
+- member attributes, the data accessible through dots.
 
 You can think of it as `record = schema + dict`. The three conversion interfaces make the direction explicit:
 
@@ -64,8 +66,9 @@ schema Color via make_color:
 
 schema Label:
     name: str
+    nickname: ?str    # a string or None
     color: Color      # use another schema as the contract: nested constraint
-    tag: any          # any: any value, equivalent to omitting the annotation
+    tag: any          # any: any value
 
 schema Bag:
     content           # no annotation = any
@@ -74,25 +77,17 @@ schema Bag:
     pair: tuple
     flag: bool
 
-def f(x: Color) -> Color:            # parameter annotation and return annotation
+def f(x: Color) -> Color:           # parameter annotation and return annotation
     return x
 
 black: Color = make_color(0, 0, 0)  # annotated assignment
 ```
 
-### Runtime behavior of annotations
+**Annotations are part of the contract**, Sericite checks contracts dynamically at runtime. See [schemas, records, and contracts](../reference/04-contracts.md) for the complete rules.
 
-**Annotations are part of the contract.** Unlike Python, Sericite checks contracts dynamically at runtime. Checks happen at these points:
+### Width checks
 
-| When | Trigger | Error prefix |
-|---|---|---|
-| record construction | `make_point(1, 2)` or `record(Point, data)` | `field x` |
-| field write | `p.x = ...` | `field x` |
-| function argument | calling `f(...)` | `argument x of f` |
-| function return | executing `return ...` | `return value of f` |
-| annotated assignment | `x: int = ...` | `annotated assignment` |
-
-The check is a **width** check: an actual record passes as long as it contains all fields of the expected schema and the corresponding field contracts are compatible; extra fields are allowed through.
+An actual record passes when it contains every field of the expected schema and the corresponding field contracts are compatible; extra fields are allowed:
 
 ```sericite
 schema Point:
@@ -104,7 +99,7 @@ schema Point3D via make_point_3d:
     y: int
     z: int
 
-def show(p: Point) -> int:            # accepts any record wider than Point
+def show(p: Point) -> int:
     return p.x
 
 print(show(make_point_3d(1, 2, 3)))   # 1: the extra z is allowed through

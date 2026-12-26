@@ -164,4 +164,4 @@ path_exists(path) -> bool
 
 `file_limit_error` 是普通可捕获错误；程序可以收缩文件后重试。
 
-如果多种文件失败采用同一处理方式，可使用固定过滤器 `except file_error`，其成员见[错误参考](05-errors.zh-CN.md#固定过滤器组)。
+如果多种文件失败采用同一处理方式，可使用固定过滤器 `except file_error`，其成员见[错误参考](08-errors.zh-CN.md#固定过滤器组)。

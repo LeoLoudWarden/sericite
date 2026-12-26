@@ -1,6 +1,6 @@
 # Observation
 
-A Python host can observe every VM in the same engine, including descendants created inside scripts, without granting the script new capabilities or holding descendant handles directly. The observation interface belongs only to the host and is not exposed as a Sericite built-in or script VM method.
+Python code can observe every VM in the same engine, including descendants created inside scripts, without granting the script new capabilities or holding descendant handles directly. The observation interface belongs only to the Python caller and is not exposed as a Sericite built-in or script VM method.
 
 ## Subscribing
 
@@ -45,7 +45,7 @@ SericiteEvent(
 | `vm_id` | The in-engine ID of the VM that produced the event |
 | `parent_id` | The parent VM's in-engine ID; `None` for the root |
 | `depth` | The VM nesting depth; 0 for the root |
-| `data` | The event-specific host-side data dictionary |
+| `data` | The event-specific Python-side data dictionary |
 
 Frozen constrains reassigning the event fields; it does not turn `data` into an immutable mapping. The engine provides each observation session with an independent event object and a deep copy of the nested `data`; modifying one of them does not affect other observers or the engine.
 
@@ -54,7 +54,7 @@ Frozen constrains reassigning the event fields; it does not turn `data` into an 
 | `kind` | `data` and when it is produced |
 |---|---|
 | `vm.created` | `state`, `filename`, `limits`, `addons`. `limits` is the VM's `SericiteLimits`, and `addons` is the sorted tuple of granted names. Produced after creation, registration, parent and ancestor accounting, and VFS attachment are all committed; a failed creation produces no event |
-| `vm.state_changed` | `old_state`, `new_state`, `reason`. A breakpoint pause also includes `breakpoint={"line": int, "path": str \| None}`, and a terminal error also includes `error_kind`. Produced only when the state genuinely changes |
+| `vm.state_changed` | `old_state`, `new_state`, `reason`. A breakpoint pause also includes `breakpoint={"line": int, "path": str or None}`, and a terminal error also includes `error_kind`. Produced only when the state genuinely changes |
 | `vm.output` | `text`, a chunk of committed virtual-stdout text. Produced after output metering and stdout buffering, before output forwarding; text rejected by the output limit produces no event |
 | `vm.disposed` | `reason`, `state`. Explicit disposal uses `reason="dispose"` and `state="terminated"`; automatic collection uses `reason="gc"` and keeps the pre-collection state |
 
@@ -76,7 +76,7 @@ observation.failure -> str | None
 
 - `closed` says whether the session has been closed.
 - `failed` says whether an ordinary sink exception has already failed and closed the session.
-- `failure` holds the host-side string `"ExceptionType: message"`; when the exception itself cannot be rendered, only the exception class name is kept, and it is `None` when not failed.
+- `failure` holds the Python-side string `"ExceptionType: message"`; when the exception itself cannot be rendered, only the exception class name is kept, and it is `None` when not failed.
 
 These attributes describe only the observation session; they do not say whether an observed VM failed.
 
@@ -104,7 +104,7 @@ Flush the engine's queued GC disposal notifications and deliver them by sequence
 observation.snapshot(vm_id: int) -> dict[str, object]
 ```
 
-Read the [host-safe snapshot](02-vm.md#snapshot) of any live VM by in-engine ID; it can also be used inside an observation callback. The host can read the execution state after events commit without holding a descendant handle.
+Read the [safe snapshot](02-vm.md#snapshot) of any live VM by in-engine ID; it can also be used inside an observation callback. Python code can read the execution state after events commit without holding a descendant handle.
 
 The returned value contains only safe values, no operable VM handles or internal context, grants no driving or modification permission, and does not keep the VM alive through cached references. Modifying the returned dictionary does not modify the VM. It returns the same base fields as `VMHandle.snapshot()` and additionally appends `vm_id`, `parent_id`, `depth`, and `child_count`.
 
@@ -125,7 +125,7 @@ Entering `with` returns the session itself, and exiting closes it. Usually you u
 
 Ordinary events are delivered synchronously as the execution fact commits. Observation executes no script code and does not change a VM's work or memory metering. Every session that was registered before the event and is still open receives the same fact, each with its own independent copy.
 
-When the sink raises an ordinary `Exception`, the engine closes only that observation session; the VM and other observers keep running. This kind of failure follows the `failed`/`failure` state above and does not terminate the VM by the addon `host_error` rules. Other `BaseException` such as `KeyboardInterrupt` and `SystemExit` remain process-level events and propagate to the host.
+When the sink raises an ordinary `Exception`, the engine closes only that observation session; the VM and other observers keep running. This kind of failure follows the `failed`/`failure` state above and does not terminate the VM by the addon `host_error` rules. Other `BaseException` such as `KeyboardInterrupt` and `SystemExit` remain process-level events and propagate to the Python caller.
 
 An observation callback must not re-enter operations on the same engine. The following operations are rejected with `runtime_error`:
 
@@ -136,7 +136,7 @@ An observation callback must not re-enter operations on the same engine. The fol
 
 Inside the callback, closing the observation session and calling the read-only `observation.snapshot(vm_id)` are allowed. Operations on a different engine are not subject to this restriction.
 
-The sink should stay bounded and non-blocking and be closed when done. Observation callbacks and pending notifications are host-side costs, not part of script execution metering.
+The sink should stay bounded and non-blocking and be closed when done. Observation callbacks and pending notifications are Python-side costs, not part of script execution metering.
 
 ## Garbage-collection notifications
 
@@ -147,6 +147,6 @@ Automatic collection uses delayed delivery: the Python collection callback dereg
 - explicit `observation.poll()`;
 - a later safe engine entry that flushes observation events.
 
-At most 1024 pending GC events are retained; overflow clears the pending queue and fails all active observation sessions with `failure="observation event queue overflow"`. This bound prevents observation sessions from forming host-side history that bypasses VM memory quotas.
+At most 1024 pending GC events are retained; overflow clears the pending queue and fails all active observation sessions with `failure="observation event queue overflow"`. This bound prevents observation sessions from forming Python-side history that bypasses VM memory quotas.
 
 A closed session no longer receives queued notifications; a session registered after the notification was queued also does not receive that old event. The event notification point is not the same as the actual Python collection point, and automatic VM collection itself is not guaranteed to happen immediately.

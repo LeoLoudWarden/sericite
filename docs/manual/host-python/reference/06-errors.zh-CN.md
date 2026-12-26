@@ -1,8 +1,8 @@
 # 错误与诊断
 
-Python 宿主通过 `SericiteError` 处理 Sericite 编译、运行、资源和公开 API 失败。脚本内的静态 `except` 过滤器和完整 kind 清单见[脚本错误与异常](../../scripting/reference/05-errors.zh-CN.md)。
+Python 代码通过 `SericiteError` 处理 Sericite 编译、运行、资源和公开 API 失败。脚本内的静态 `except` 过滤器和完整 kind 清单见[脚本错误与异常](../../scripting/reference/08-errors.zh-CN.md)。
 
-## 捕获宿主错误
+## 捕获 Python 侧错误
 
 ```python
 from sericite import SericiteEngine, SericiteError
@@ -34,18 +34,18 @@ SericiteError(
 
 `run()`、`exec()`、单步、创建和公开管理 API 的错误都以这个异常类型或其 kind 表达；未知 Python 关键字、配置 dataclass 字段非法等纯 Python 调用错误仍由 Python 自身抛出 `TypeError`。`KeyboardInterrupt`、`SystemExit` 等 `BaseException` 不应被当作普通脚本错误吞掉。
 
-它继承 Python `Exception`。addon 可以构造并抛出具有具体契约 kind 的错误；宿主通常不需要为捕获错误而自行构造它。
+它继承 Python `Exception`。addon 可以构造并抛出具有具体契约 kind 的错误；Python 调用方通常不需要为捕获错误而自行构造它。
 
 | 属性 | 类型 | 含义 |
 |---|---|---|
 | `message` | `str` | 安全、可读的错误消息 |
 | `kind` | `str` | 实际错误 kind，不是 `file_error` 等过滤器组名 |
-| `filename` | `str \| None` | 宿主可见的逻辑源码身份 |
-| `line` | `int \| None` | 错误行号，无法提供或脱敏时为 `None` |
-| `column` | `int \| None` | 错误列号，无法提供或脱敏时为 `None` |
+| `filename` | `str 或 None` | Python 可见的逻辑源码身份 |
+| `line` | `int 或 None` | 错误行号，无法提供或脱敏时为 `None` |
+| `column` | `int 或 None` | 错误列号，无法提供或脱敏时为 `None` |
 | `frames` | `tuple[SericiteFrame, ...]` | 错误最初捕获调用栈的那台 VM 的安全调用栈 |
 
-`str(error)` 组合可用的位置、kind 和 message。不要把宿主 traceback、真实路径或秘密主动写入 addon 抛出的消息；普通契约 kind 可能由脚本捕获并读取。
+`str(error)` 组合可用的位置、kind 和 message。不要把 Python traceback、真实路径或秘密主动写入 addon 抛出的消息；普通契约 kind 可能由脚本捕获并读取。
 
 ## SericiteFrame
 
@@ -60,7 +60,7 @@ SericiteFrame(function: str, line: int | None)
 - `error.frames` 从最外层调用排列到实际错误点，最后一帧是错误点；调用方帧指向实际发起调用的行。
 - 编译期尚未进入 VM 执行的错误没有运行时调用栈，`frames` 为空元组。
 
-每帧的行号和名称遵守与脚本异常 record 相同的跨层脱敏原则。宿主错误的位置和帧不会作为附加字段进入脚本异常 record。
+每帧的行号和名称遵守与脚本异常 record 相同的跨层脱敏原则。Python 错误的位置和帧不会作为附加字段进入脚本异常 record。
 
 ## 快照中的错误
 
@@ -90,9 +90,9 @@ SericiteFrame(function: str, line: int | None)
 
 ## 可捕获性与终态
 
-脚本错误 kind 分为三类宿主需要特别区分的行为：
+脚本错误 kind 分为三类 Python 调用方需要特别区分的行为：
 
-| 类别 | 脚本侧行为 | 宿主侧处理 |
+| 类别 | 脚本侧行为 | Python 侧处理 |
 |---|---|---|
 | 普通可捕获 kind | 可由匹配的静态 `except` 捕获 | 未捕获时由驱动方法抛出 `SericiteError` |
 | `resource_exhausted` | 当前 VM 或祖先的耗尽可能不能被该 VM 自己捕获；来自另一台已终止 VM 时可以由仍存活父级捕获 | 可以且应该捕获，检查状态并停止或销毁目标 |
@@ -104,9 +104,9 @@ SericiteFrame(function: str, line: int | None)
 
 Sericite 引擎自身发生不可恢复的故障时，相关调用会抛出 `internal_error`，当前引擎及其 VM/VFS 句柄不能继续使用。之后读取 `state` 或再次操作这些句柄，会报告同一错误。`dispose()` 仍可安全调用，适合放在 `finally` 中，也不会覆盖原错误。其他 `SericiteEngine` 实例不受影响。
 
-脚本文件内建的约束拒绝变更时使用普通、可捕获的 `file_limit_error`，与执行配额耗尽的 `resource_exhausted` 不同。脚本可以在收缩文件世界后重试，宿主不应把它误判为整个 VM 的执行预算已经耗尽；宿主句柄与 VFS 句柄方法不执行这三项文件限制检查。
+脚本文件内建的约束拒绝变更时使用普通、可捕获的 `file_limit_error`，与执行配额耗尽的 `resource_exhausted` 不同。脚本可以在收缩文件世界后重试，Python 调用方不应把它误判为整个 VM 的执行预算已经耗尽；Python 句柄与 VFS 句柄方法不执行这三项文件限制检查。
 
-`waiting_input`、`waiting_host_call` 和 `paused` 不是异常：驱动方法正常返回，目标执行状态仍可恢复。`dispose()` 销毁运行中的目标时不执行目标脚本的 `finally`，因此不能把脚本清理块当作宿主资源安全的唯一保障。
+`waiting_input`、`waiting_host_call` 和 `paused` 不是异常：驱动方法正常返回，目标执行状态仍可恢复。`dispose()` 销毁运行中的目标时不执行目标脚本的 `finally`，因此不能把脚本清理块当作 Python 侧资源安全的唯一保障。
 
 ## addon 与进程级异常
 
