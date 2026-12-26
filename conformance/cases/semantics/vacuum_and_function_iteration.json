@@ -45,6 +45,11 @@
       "name": "function_iteration_error_is_not_exhaustion",
       "source": "def boom():\n    raise 'stop'\nfor item by boom:\n    print('wrong')\nelse:\n    print('wrong')\n",
       "expected": {"state": "error", "stdout": "", "error_kind": "raise_error"}
+    },
+    {
+      "name": "nullable_return_contracts_preserve_vacuum_for_result_else_and_for_by",
+      "source": "def none_vacuum() -> None:\n    return\ndef nullable_vacuum() -> ?int:\n    return\ndef none_value() -> None:\n    return None\ndef nullable_value() -> ?int:\n    return None\nprint(none_vacuum() else 41)\nprint(nullable_vacuum() else 42)\nprint(none_value() else 43)\nprint(nullable_value() else 44)\ndef make():\n    current = 0\n    def produce() -> ?int:\n        nonlocal current\n        current += 1\n        if current == 1:\n            return 1\n        if current == 2:\n            return None\n        return\n    return produce\nfor item by make():\n    print(item)\nelse:\n    print('done')\n",
+      "expected": {"state": "done", "stdout": "41\n42\nNone\nNone\n1\nNone\ndone\n"}
     }
   ]
 }

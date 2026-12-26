@@ -75,6 +75,11 @@
       "name": "via_required_field_after_default_is_syntax_error",
       "source": "schema Box via make_box:\n    first: int = 1\n    second: int\n",
       "expected": {"error_kind": "syntax_error", "stdout": ""}
+    },
+    {
+      "name": "via_nullable_field_requires_argument_and_keeps_explicit_default",
+      "source": "schema Optional via make_optional:\n    value: ?int\ntry:\n    make_optional()\nexcept arity_error as error:\n    print(error.kind)\nprint(make_optional(None).value)\nschema Default via make_default:\n    value: ?int = 5\nprint(make_default().value, make_default(None).value)\n",
+      "expected": {"state": "done", "stdout": "arity_error\nNone\n5 None\n"}
     }
   ]
 }
