@@ -12,7 +12,7 @@ SericiteEngine(
 )
 ```
 
-Create a Python host engine. An engine executes the root VM created through it, as well as all script descendants of that VM.
+Create a Sericite engine. An engine executes the root VM created through it, as well as all script descendants of that VM.
 
 `limits` is the complete default runtime quota set for the root VM, and `compile_limits` is the default compilation quota set; `None` uses the defaults of `SericiteLimits()` and `CompileLimits()` respectively. Passing any other type makes Python raise `TypeError`. These configuration objects are immutable; a later `create_root()` call can select a different complete configuration through its `limits` and `compile_limits` parameters.
 
@@ -60,8 +60,8 @@ A failed creation does not invalidate `fs`. `fs` must belong to the current engi
 | Parameter | Default | Contract |
 |---|---|---|
 | `inputs` | `None` | A `list` or `tuple` of preset input strings; copied at creation and queued in order |
-| `input_provider` | `None` | A zero-argument host function called after the queue is exhausted, returning the next line string or `None` |
-| `output_writer` | `None` | A host function called with this chunk of text after each root virtual-stdout commit |
+| `input_provider` | `None` | A zero-argument Python function called after the queue is exhausted, returning the next line string or `None` |
+| `output_writer` | `None` | A Python function called with this chunk of text after each root virtual-stdout commit |
 | `buffer_output` | `True` | Whether to retain root stdout in memory; must be strictly `bool` |
 
 `inputs` accepts only `list[str]` or `tuple[str, ...]`; passing a string directly or another iterable is rejected. All elements must be strings, and the container is copied at creation. `argv` also accepts an iterable of strings but explicitly rejects a single string. All elements of both must be strings, and later changes to the original container do not affect the VM.
@@ -70,7 +70,7 @@ If the provider returns `None` or raises `EOFError` or `StopIteration`, the VM e
 
 The string the writer receives includes this `print()` call's separator and `end`. Output metering, the limit check, and optional buffering happen before forwarding; the writer's return value is ignored. A `SericiteError` raised by the writer enters the script exception path of the triggering `print()`; any other ordinary exception becomes an uncatchable `internal_error`. With `buffer_output=False`, the buffered views of `run()`, `stdout()`, and snapshots are empty, but the writer and observation events still see committed output, and the output limit continues to apply.
 
-A root's input provider and output writer are not automatically inherited by script descendants. They are trusted host callbacks, and their internal resource consumption and external side effects are the host's responsibility.
+A root's input provider and output writer are not automatically inherited by script descendants. They are trusted Python callbacks, and their internal resource consumption and external side effects are the Python caller's responsibility.
 
 ### Capabilities, arguments, and limits
 
@@ -101,7 +101,7 @@ engine.create_vfs() -> VFSHandle
 
 Create an empty detached workspace. The root directory `/` always exists. The returned handle can only be used in the current engine; you can preset content through its file methods and then hand it to `create_root(fs=...)`.
 
-Do not instantiate `VFSHandle` directly. File writes on a detached handle do not check `max_workspace_*`, and neither does host management through `VMHandle` after attachment. These three limits apply only to individual changes made through script file built-ins. See [VFS and files](03-vfs-and-files.md) for details.
+Do not instantiate `VFSHandle` directly. File writes on a detached handle do not check `max_workspace_*`, and neither does Python-side management through `VMHandle` after attachment. These three limits apply only to individual changes made through script file built-ins. See [VFS and files](03-vfs-and-files.md) for details.
 
 ## SericiteEngine.observe
 
@@ -168,7 +168,7 @@ When a script creates a child VM, each execution quota takes the stricter value 
 - unlimited quotas only disable the limit check; they do not stop accounting, and they do not mean physical resources are infinite;
 - live heap and cumulative allocation are separate dimensions: collection can reduce the former but never refunds the latter.
 
-Each VM configures the three `max_workspace_*` fields independently, outside the inherited tightening above. They are used only for script file-built-in change checks; see [VFS and files](03-vfs-and-files.md#limits-and-metering) for the distinction from host file-management channels.
+Each VM configures the three `max_workspace_*` fields independently, outside the inherited tightening above. They are used only for script file-built-in change checks; see [VFS and files](03-vfs-and-files.md#limits-and-metering) for the distinction from Python file-management channels.
 
 ## CompileLimits
 

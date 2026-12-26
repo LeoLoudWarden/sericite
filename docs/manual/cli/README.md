@@ -13,7 +13,7 @@ The guides organize examples and explanations by task; the complete command-line
 | [Configuring addons](guides/03-addons.md) | Grant functions, preset files, and set execution limits with a trusted Python file |
 | [Input, output, and error diagnostics](guides/04-io-and-diagnostics.md) | Use standard input and output, read diagnostics, handle exit codes |
 
-When using the command line for the first time, reading the first two guides in order is enough to run common single-file and multi-file programs. You only need to write an addon configuration when you need host capabilities, initial files, or custom quotas.
+When using the command line for the first time, reading the first two guides in order is enough to run common single-file and multi-file programs. You only need to write an addon configuration when you need Python functions, initial files, or custom quotas.
 
 ## Reference
 

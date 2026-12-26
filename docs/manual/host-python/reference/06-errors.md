@@ -1,8 +1,8 @@
 # Errors and diagnostics
 
-A Python host handles Sericite compile, runtime, resource, and public-API failures through `SericiteError`. For the static `except` filters and the complete kind list inside scripts, see [script errors and exceptions](../../scripting/reference/05-errors.md).
+Python code handles Sericite compile, runtime, resource, and public-API failures through `SericiteError`. For the static `except` filters and the complete kind list inside scripts, see [script errors and exceptions](../../scripting/reference/08-errors.md).
 
-## Catching host errors
+## Catching errors in Python
 
 ```python
 from sericite import SericiteEngine, SericiteError
@@ -34,18 +34,18 @@ SericiteError(
 
 Errors from `run()`, `exec()`, stepping, creation, and public management APIs are all expressed through this exception type or its `kind`; purely Python call errors such as unknown keywords or invalid dataclass fields are still raised by Python itself as `TypeError`. `BaseException` such as `KeyboardInterrupt` and `SystemExit` should not be swallowed as ordinary script errors.
 
-It inherits Python's `Exception`. An addon can construct and raise it with a specific contract kind; the host normally does not need to construct it just to catch errors.
+It inherits Python's `Exception`. An addon can construct and raise it with a specific contract kind; the Python caller normally does not need to construct it just to catch errors.
 
 | Attribute | Type | Meaning |
 |---|---|---|
 | `message` | `str` | The safe, readable error message |
 | `kind` | `str` | The actual error kind, not a filter-group name such as `file_error` |
-| `filename` | `str \| None` | The logical source identity visible to the host |
-| `line` | `int \| None` | The error line, or `None` when unavailable or redacted |
-| `column` | `int \| None` | The error column, or `None` when unavailable or redacted |
+| `filename` | `str or None` | The logical source identity visible to Python |
+| `line` | `int or None` | The error line, or `None` when unavailable or redacted |
+| `column` | `int or None` | The error column, or `None` when unavailable or redacted |
 | `frames` | `tuple[SericiteFrame, ...]` | The safe call stack of the VM where the error's call stack was first captured |
 
-`str(error)` combines the available location, kind, and message. Do not write the host traceback, real paths, or secrets into the message an addon raises; an ordinary contract kind may be caught and read by the script.
+`str(error)` combines the available location, kind, and message. Do not write the Python traceback, real paths, or secrets into the message an addon raises; an ordinary contract kind may be caught and read by the script.
 
 ## SericiteFrame
 
@@ -60,7 +60,7 @@ SericiteFrame(function: str, line: int | None)
 - `error.frames` runs from the outermost call to the actual error point, with the last frame being the error point; caller frames point to the line that made the call.
 - A compile-time error that never entered VM execution has no runtime call stack, so `frames` is an empty tuple.
 
-Frame lines and names follow the same cross-VM redaction rules as script exception records. Host error locations and frames are not added as fields to script exception records.
+Frame lines and names follow the same cross-VM redaction rules as script exception records. Python error locations and frames are not added as fields to script exception records.
 
 ## Errors in snapshots
 
@@ -90,9 +90,9 @@ Here `frames` is a list of dicts, not a `SericiteFrame` tuple. It is the safe vi
 
 ## Catchability and terminal states
 
-Script error kinds fall into three categories the host needs to distinguish:
+Script error kinds fall into three categories the Python caller needs to distinguish:
 
-| Category | Script-side behavior | Host-side handling |
+| Category | Script-side behavior | Python-side handling |
 |---|---|---|
 | Ordinary catchable kind | Catchable by a matching static `except` | The driving method raises `SericiteError` when uncaught |
 | `resource_exhausted` | Exhaustion of the current VM or an ancestor cannot be caught by that VM itself; coming from another terminated VM, it can be caught by a still-live parent | Can and should be caught; inspect the state and stop or dispose the target |
@@ -104,9 +104,9 @@ An uncaught ordinary error usually puts the target into `error`; quota exhaustio
 
 If the Sericite engine encounters an unrecoverable internal failure, the affected call raises `internal_error`, and the current engine and its VM/VFS handles can no longer be used. Reading `state` or operating on those handles again reports the same error. `dispose()` remains safe to call, including in `finally`, and does not replace the original error. Other `SericiteEngine` instances are unaffected.
 
-A script file built-in whose constraint refuses a change uses the ordinary, catchable `file_limit_error`, unlike the `resource_exhausted` of an exhausted execution quota. The script can retry after shrinking the file world, and the host should not mistake it for the whole VM's execution budget being exhausted. Host handles and VFS handle methods do not perform these three file-limit checks.
+A script file built-in whose constraint refuses a change uses the ordinary, catchable `file_limit_error`, unlike the `resource_exhausted` of an exhausted execution quota. The script can retry after shrinking the file world, and the Python caller should not mistake it for the whole VM's execution budget being exhausted. Python handles and VFS handle methods do not perform these three file-limit checks.
 
-`waiting_input`, `waiting_host_call`, and `paused` are not exceptions: the driving method returns normally and the target's execution state is still recoverable. `dispose()` destroying a running target does not run the target script's `finally`, so a script cleanup block cannot be the only guarantee of host resource safety.
+`waiting_input`, `waiting_host_call`, and `paused` are not exceptions: the driving method returns normally and the target's execution state is still recoverable. `dispose()` destroying a running target does not run the target script's `finally`, so a script cleanup block cannot be the only guarantee of Python-side resource safety.
 
 ## Addons and process-level exceptions
 

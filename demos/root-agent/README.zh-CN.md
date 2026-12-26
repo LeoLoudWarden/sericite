@@ -65,7 +65,7 @@ API_URL=http://127.0.0.1:8399/v1/chat/completions API_KEY=mock API_MODEL=mock \
 - 每次 `run(path)` 最多直播前 `MAX_LIVE_LINES`（8）行；发生折叠时，末尾给出总量摘要和最后 `LIVE_TAIL_LINES`（3）行。
 - `MODEL` 正文、`FINAL` 最终回答和 root 结果文本始终完整显示。折叠只作用于 VM 实时输出；默认展示中只有这类实时输出的单行超过 `MAX_LIVE_LINE_CHARS`（240）字符才会缩短。
 - 在 `agent.sericite` 后追加 `--verbose` 可显示完整工具参数/结果并关闭实时输出折叠；工具参数和结果使用 `repr`。
-- 两种展示都不改变传回模型的原始工具结果。VM stdout 仍保留缓冲，因为 `run()` 还要把同一段文本作为工具结果返回；缓冲语义见 [VM 参考](../../docs/manual/scripting/reference/06-vm.zh-CN.md#输出转发与缓冲)。
+- 两种展示都不改变传回模型的原始工具结果。VM stdout 仍保留缓冲，因为 `run()` 还要把同一段文本作为工具结果返回；缓冲语义见 [VM 参考](../../docs/manual/scripting/reference/09-vm.zh-CN.md#输出转发与缓冲)。
 
 ```bash
 uv run sericite demos/root-agent/agent.sericite --verbose

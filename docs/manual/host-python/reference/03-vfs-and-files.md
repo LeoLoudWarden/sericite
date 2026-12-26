@@ -1,14 +1,14 @@
 # VFS and files
 
-`VFSHandle` is a plain-text in-memory workspace handle held by a Python host. It can prepare files in advance, move exclusively into a VM, and be taken back after that VM reaches a terminal state.
+`VFSHandle` is a plain-text in-memory workspace handle held by a Python caller. It can prepare files in advance, move exclusively into a VM, and be taken back after that VM reaches a terminal state.
 
-A handle is returned by [`SericiteEngine.create_vfs`](01-engine-and-limits.md#sericiteenginecreate_vfs) or [`VMHandle.take_fs`](02-vm.md#vmhandletake_fs) and should not be instantiated directly. The common authority for file paths, directory behavior, and path-related errors is the [script files and directories reference](../../scripting/reference/04-files.md). For a complete handoff example, see [Preparing a workspace](../guides/04-workspaces.md).
+A handle is returned by [`SericiteEngine.create_vfs`](01-engine-and-limits.md#sericiteenginecreate_vfs) or [`VMHandle.take_fs`](02-vm.md#vmhandletake_fs) and should not be instantiated directly. The common authority for file paths, directory behavior, and path-related errors is the [script files and directories reference](../../scripting/reference/07-files.md). For a complete handoff example, see [Preparing a workspace](../guides/04-workspaces.md).
 
 ## Ownership and state
 
 The attachment state of the file tree and the validity of a `VFSHandle` are two different dimensions. A file tree has only two attachment states:
 
-| File tree state | Meaning | Host access |
+| File tree state | Meaning | Python access |
 |---|---|---|
 | Detached | Not yet attached to a VM | Through a valid `VFSHandle` |
 | Attached | Exclusively owned by one VM | Through that VM's `VMHandle` |
@@ -36,35 +36,35 @@ workspace = vm.take_fs()
 
 It can only be taken from a VM in `done`, `error`, `resource_exhausted`, or `terminated`. A session waiting for input or paused at a breakpoint can continue executing, or you can `terminate()` first and then take it back.
 
-On success, the file tree becomes detached again and a new valid handle is returned. After taking, the original VM no longer accepts `exec()`, and functions defined by the original VM, as well as host file-management calls made through the original VM, cannot keep accessing the transferred workspace. Failed operations keep ownership and handle validity unchanged; disposing the original VM does not affect the taken-back workspace.
+On success, the file tree becomes detached again and a new valid handle is returned. After taking, the original VM no longer accepts `exec()`, and functions defined by the original VM, as well as Python file-management calls made through the original VM, cannot keep accessing the transferred workspace. Failed operations keep ownership and handle validity unchanged; disposing the original VM does not affect the taken-back workspace.
 
 ## File and directory methods
 
-`VFSHandle` and the host `VMHandle` provide the following same-named methods. Arguments can be passed by keyword using the names in the table.
+`VFSHandle` and the Python-side `VMHandle` provide the following same-named methods. Arguments can be passed by keyword using the names in the table.
 
 | Method | Returns | Detailed contract |
 |---|---|---|
-| `read_file(path: str)` | `str` | [`read_file`](../../scripting/reference/04-files.md#read_file) |
-| `write_file(path: str, text: str)` | `None` | [`write_file`](../../scripting/reference/04-files.md#write_file) |
-| `delete_file(path: str)` | `None` | [`delete_file`](../../scripting/reference/04-files.md#delete_file) |
-| `rename_file(old_path: str, new_path: str)` | `None` | [`rename_file`](../../scripting/reference/04-files.md#rename_file) |
-| `copy_file(source_path: str, destination_path: str)` | `None` | [`copy_file`](../../scripting/reference/04-files.md#copy_file) |
-| `make_dir(path: str)` | `None` | [`make_dir`](../../scripting/reference/04-files.md#make_dir) |
-| `delete_dir(path: str)` | `None` | [`delete_dir`](../../scripting/reference/04-files.md#delete_dir) |
-| `rename_dir(old_path: str, new_path: str)` | `None` | [`rename_dir`](../../scripting/reference/04-files.md#rename_dir) |
-| `copy_dir(source_path: str, destination_path: str)` | `None` | [`copy_dir`](../../scripting/reference/04-files.md#copy_dir) |
-| `list_dir(path: str)` | `list[str]` | [`list_dir`](../../scripting/reference/04-files.md#list_dir) |
-| `path_exists(path: str)` | `bool` | [`path_exists`](../../scripting/reference/04-files.md#path_exists) |
+| `read_file(path: str)` | `str` | [`read_file`](../../scripting/reference/07-files.md#read_file) |
+| `write_file(path: str, text: str)` | `None` | [`write_file`](../../scripting/reference/07-files.md#write_file) |
+| `delete_file(path: str)` | `None` | [`delete_file`](../../scripting/reference/07-files.md#delete_file) |
+| `rename_file(old_path: str, new_path: str)` | `None` | [`rename_file`](../../scripting/reference/07-files.md#rename_file) |
+| `copy_file(source_path: str, destination_path: str)` | `None` | [`copy_file`](../../scripting/reference/07-files.md#copy_file) |
+| `make_dir(path: str)` | `None` | [`make_dir`](../../scripting/reference/07-files.md#make_dir) |
+| `delete_dir(path: str)` | `None` | [`delete_dir`](../../scripting/reference/07-files.md#delete_dir) |
+| `rename_dir(old_path: str, new_path: str)` | `None` | [`rename_dir`](../../scripting/reference/07-files.md#rename_dir) |
+| `copy_dir(source_path: str, destination_path: str)` | `None` | [`copy_dir`](../../scripting/reference/07-files.md#copy_dir) |
+| `list_dir(path: str)` | `list[str]` | [`list_dir`](../../scripting/reference/07-files.md#list_dir) |
+| `path_exists(path: str)` | `bool` | [`path_exists`](../../scripting/reference/07-files.md#path_exists) |
 
 The two kinds of handles operate on different objects:
 
 - `VFSHandle` provides file methods only while the handle is valid and the file tree is detached; an invalid handle or a file tree attached to a VM is rejected with `runtime_error`.
-- The host `VMHandle` operates only on the workspace currently attached to that VM; a disposed VM or one whose VFS has been taken is rejected with `runtime_error`.
+- The Python-side `VMHandle` operates only on the workspace currently attached to that VM; a disposed VM or one whose VFS has been taken is rejected with `runtime_error`.
 
-Host calls do not execute scripts and provide no streaming file handles, byte mode, or real-disk path mapping. Paths are logical paths inside the workspace, and file contents must be strings.
+Python calls do not execute scripts and provide no streaming file handles, byte mode, or real-disk path mapping. Paths are logical paths inside the workspace, and file contents must be strings.
 
 ## Limits and metering
 
-Managing files through Python handles does not execute scripts or check `max_workspace_files`, `max_workspace_file_octets`, or `max_workspace_octets`. Path processing, data copying, and result construction still consume the applicable work and memory quotas. Changes through either `VFSHandle` or host `VMHandle` are governed by path, type, and conflict rules and remain atomic; neither handle raises `file_limit_error` for file count, per-file size, or total storage.
+Managing files through Python handles does not execute scripts or check `max_workspace_files`, `max_workspace_file_octets`, or `max_workspace_octets`. Path processing, data copying, and result construction still consume the applicable work and memory quotas. Changes through either `VFSHandle` or Python-side `VMHandle` are governed by path, type, and conflict rules and remain atomic; neither handle raises `file_limit_error` for file count, per-file size, or total storage.
 
-For the distinction between script file built-ins and the VFS container, including an example, see the [script VFS reference](../../scripting/reference/07-vfs.md#file-limits-and-the-vfs-container).
+For the distinction between script file built-ins and the VFS container, including an example, see the [script VFS reference](../../scripting/reference/10-vfs.md#file-limits-and-the-vfs-container).

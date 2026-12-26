@@ -2,7 +2,7 @@
 
 A VFS is a plain-text in-memory workspace handle. `VFS()` creates a workspace detached from a VM; you can write files into it in advance, hand it exclusively to a VM, and take the workspace back to keep reading after the VM reaches a terminal state.
 
-For file paths, method parameters, returns, and file errors, see [files and directories](04-files.md).
+For file paths, method parameters, returns, and file errors, see [files and directories](07-files.md).
 
 ## Construction
 
@@ -43,7 +43,7 @@ vm.take_fs() -> VFS
 
 Returns a new detached handle; the original VM loses file access and no longer accepts `exec()`. The VFS can only be taken from a VM in `done`, `error`, `resource_exhausted`, or `terminated`.
 
-On failure, ownership is unchanged. After taking, you can dispose the original VM without affecting the detached VFS. For the complete target-state constraints, see [`VM.take_fs`](06-vm.md#vmtake_fs).
+On failure, ownership is unchanged. After taking, you can dispose the original VM without affecting the detached VFS. For the complete target-state constraints, see [`VM.take_fs`](09-vm.md#vmtake_fs).
 
 ## File methods
 
@@ -51,17 +51,17 @@ The following methods can only be called on a detached, unconsumed handle:
 
 | Method | Returns | Detailed contract |
 |---|---|---|
-| `vfs.read_file(path)` | `str` | [`read_file`](04-files.md#read_file) |
-| `vfs.write_file(path, text)` | `None` | [`write_file`](04-files.md#write_file) |
-| `vfs.delete_file(path)` | `None` | [`delete_file`](04-files.md#delete_file) |
-| `vfs.rename_file(old_path, new_path)` | `None` | [`rename_file`](04-files.md#rename_file) |
-| `vfs.copy_file(source_path, destination_path)` | `None` | [`copy_file`](04-files.md#copy_file) |
-| `vfs.make_dir(path)` | `None` | [`make_dir`](04-files.md#make_dir) |
-| `vfs.delete_dir(path)` | `None` | [`delete_dir`](04-files.md#delete_dir) |
-| `vfs.rename_dir(old_path, new_path)` | `None` | [`rename_dir`](04-files.md#rename_dir) |
-| `vfs.copy_dir(source_path, destination_path)` | `None` | [`copy_dir`](04-files.md#copy_dir) |
-| `vfs.list_dir(path)` | `list` | [`list_dir`](04-files.md#list_dir) |
-| `vfs.path_exists(path)` | `bool` | [`path_exists`](04-files.md#path_exists) |
+| `vfs.read_file(path)` | `str` | [`read_file`](07-files.md#read_file) |
+| `vfs.write_file(path, text)` | `None` | [`write_file`](07-files.md#write_file) |
+| `vfs.delete_file(path)` | `None` | [`delete_file`](07-files.md#delete_file) |
+| `vfs.rename_file(old_path, new_path)` | `None` | [`rename_file`](07-files.md#rename_file) |
+| `vfs.copy_file(source_path, destination_path)` | `None` | [`copy_file`](07-files.md#copy_file) |
+| `vfs.make_dir(path)` | `None` | [`make_dir`](07-files.md#make_dir) |
+| `vfs.delete_dir(path)` | `None` | [`delete_dir`](07-files.md#delete_dir) |
+| `vfs.rename_dir(old_path, new_path)` | `None` | [`rename_dir`](07-files.md#rename_dir) |
+| `vfs.copy_dir(source_path, destination_path)` | `None` | [`copy_dir`](07-files.md#copy_dir) |
+| `vfs.list_dir(path)` | `list` | [`list_dir`](07-files.md#list_dir) |
+| `vfs.path_exists(path)` | `bool` | [`path_exists`](07-files.md#path_exists) |
 
 Arguments can be passed by keyword using the names in the table. A wrong argument shape raises `type_error`.
 
@@ -96,7 +96,7 @@ The taken-back `result` is a new valid detached handle; the `workspace` used whe
 
 ## File limits and the VFS container
 
-A VFS is simply a container for files: its contents occupy memory, and operations perform work. `max_workspace_*` is the VM's policy for changes made through file built-ins, not a capacity limit on the VFS; see [VM limits](06-vm.md#limits) for the fields and defaults. In the following example, a detached VFS holds two files before attaching to a VM with `max_workspace_files=1`; the existing files remain readable, while the file built-in that adds another file is refused:
+A VFS is simply a container for files: its contents occupy memory, and operations perform work. `max_workspace_*` is the VM's policy for changes made through file built-ins, not a capacity limit on the VFS; see [VM limits](09-vm.md#limits) for the fields and defaults. In the following example, a detached VFS holds two files before attaching to a VM with `max_workspace_files=1`; the existing files remain readable, while the file built-in that adds another file is refused:
 
 ```sericite
 workspace = VFS()

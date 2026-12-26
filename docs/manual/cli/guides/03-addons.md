@@ -73,7 +73,7 @@ To use a configuration at another path, explicitly replace default discovery wit
 sericite --addons ./debug_addons.py project/main.sericite
 ```
 
-`--addons` and `--no-addon` are mutually exclusive. Inspect the default configuration before running an unfamiliar project: it has full host privileges.
+`--addons` and `--no-addon` are mutually exclusive. Inspect the default configuration before running an unfamiliar project: it has full Python process privileges.
 
 ## Presetting initial files
 
@@ -98,7 +98,7 @@ print(read_file("/message.txt"))
 print(util.value)
 ```
 
-Each key is a virtual path and each value is the string content. Files live only in the in-memory workspace; there is no persistent mapping to a host path. Besides providing the initial data that `read_file()` needs, `files` can also preset importable modules for `-c`, stdin, or the REPL.
+Each key is a virtual path and each value is the string content. Files live only in the in-memory workspace; there is no persistent mapping to a real disk path. Besides providing the initial data that `read_file()` needs, `files` can also preset importable modules for `-c`, stdin, or the REPL.
 
 A Python configuration file can use `__file__` to locate and read its own resources, then put the text into `files`. It is the trusted Python, not the Sericite script, that reads the real files; whether such reads are allowed, and what they may read, is up to the configuration author.
 
@@ -122,7 +122,7 @@ The default quotas are intended for development and debugging. When running prog
 
 ## Trust boundary
 
-> **An addon configuration file has full host privileges. Trust it the same way you trust any Python file you run.**
+> **An addon configuration file has full Python process privileges. Trust it the same way you trust any Python file you run.**
 
 The configuration file and the Python functions it grants can read environment variables and the real disk and access the network; their resource consumption and external side effects are not constrained by engine quotas. Choosing to run an entry means trusting its adjacent `__addon__.py` by default; grant only the functions the program needs, and use `--no-addon` explicitly when the configuration must not execute.
 

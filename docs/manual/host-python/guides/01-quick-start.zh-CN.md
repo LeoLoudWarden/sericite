@@ -34,9 +34,9 @@ state: done
 
 ## root VM 与引擎
 
-一个 `SericiteEngine` 只创建一个 root VM，root 销毁或被回收后也不能在同一引擎上创建第二个 root；需要另一段独立 root 时创建另一个引擎。宿主直接创建的是 root VM；root 或其他脚本还可以通过 Sericite 内建的 `VM()` 创建后代。所有层级都由同一个引擎执行，而不是在每层再嵌入一个 Python 解释器。
+一个 `SericiteEngine` 只创建一个 root VM，root 销毁或被回收后也不能在同一引擎上创建第二个 root；需要另一段独立 root 时创建另一个引擎。由 Python 代码直接创建的是 root VM；root 或其他脚本还可以通过 Sericite 内建的 `VM()` 创建后代。所有层级都由同一个引擎执行，而不是在每层再嵌入一个 Python 解释器。
 
-`VMHandle` 是宿主控制这台 VM 的入口，与创建它的引擎绑定。保留句柄后，可以继续执行代码、提供输入、读取快照、设置断点或销毁 VM。脚本内部创建和驱动 VM 的方法见[独立运行空间](../../scripting/guides/06-vm.zh-CN.md)。
+`VMHandle` 是 Python 调用方控制这台 VM 的入口，与创建它的引擎绑定。保留句柄后，可以继续执行代码、提供输入、读取快照、设置断点或销毁 VM。脚本内部创建和驱动 VM 的方法见[独立运行空间](../../scripting/guides/06-vm.zh-CN.md)。
 
 新 VM 默认拥有：
 
@@ -44,7 +44,7 @@ state: done
 - 空白的纯文本内存文件系统；
 - 创建自己的子 VM 的能力。
 
-它不会自动看到 Python 变量、真实磁盘、网络或宿主进程中的其他对象。`argv` 是 root 的初始模块变量，默认为空列表；其他能力需要显式配置或授予。
+它不会自动看到 Python 变量、真实磁盘、网络或 Python 进程中的其他对象。`argv` 是 root 的初始模块变量，默认为空列表；其他能力需要显式配置或授予。
 
 ## 源码与工作区入口
 
@@ -86,5 +86,5 @@ raise_error failed
 ## 下一步
 
 - 需要多次投递代码或处理输入等待时，阅读[执行会话与虚拟 IO](02-sessions-and-io.zh-CN.md)。
-- 需要调用 Python 函数时，阅读[授予宿主能力](03-addons.zh-CN.md)。
+- 需要调用 Python 函数时，阅读[提供 Python 函数](03-addons.zh-CN.md)。
 - 执行不完全可信的代码前，阅读[手册安全使用总则](../../README.zh-CN.md#安全使用总则)，并根据任务设置[执行配额](../reference/01-engine-and-limits.zh-CN.md#sericitelimits)。

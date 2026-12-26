@@ -1,8 +1,8 @@
-# 语言与模块
+# 语言、函数与模块
 
-本文定义 Sericite 脚本的语言表面，供需要核对语法和运行语义时使用。函数与方法的详细签名见[通用内建](02-builtins.zh-CN.md)、[值类型接口](03-types.zh-CN.md)和各对象专页。
+本文定义 Sericite 脚本的值、控制流、函数、f-string、模块与 addon 入口，供需要核对语法和运行语义时使用。名字与静态符号见[名字与内建符号](02-symbols.zh-CN.md)，运算、调用和赋值见[运算、访问与赋值](03-operators.zh-CN.md)，record/schema 见[schema、record 与契约](04-contracts.zh-CN.md)，通用内建和值方法见[通用内建](05-builtins.zh-CN.md)与[值类型接口](06-types.zh-CN.md)。
 
-Sericite 借用 Python 的一部分语法，但不是 Python，本文没有列出的语言行为不能因此推定为可用。
+Sericite 借用 Python 的一部分语法，但不是 Python，本手册没有列出的语言行为不能因此推定为可用。
 
 ## 值与字面量
 
@@ -24,155 +24,13 @@ Sericite 借用 Python 的一部分语法，但不是 Python，本文没有列�
 
 单元素元组必须写尾逗号：`(1,)`。`(1)` 只是带括号的整数。元组括号在解构和 `pair = 1, 2` 这类表达式中可以省略。
 
-float 不能直接作为字典键，tuple 中含有 float 时也一样。需要按浮点的二进制表示作键时，使用 [`tuple.from_float`](03-types.zh-CN.md#tuplefrom_float) 把它转换成可哈希的整数 tuple。
+float 不能直接作为字典键，tuple 中含有 float 时也一样。需要按浮点的二进制表示作键时，使用 [`tuple.from_float`](06-types.zh-CN.md#tuplefrom_float) 把它转换成可哈希的整数 tuple。
 
 字典保留插入顺序。
 
-字符串由合法 Unicode 标量组成，没有独立的字节类型。孤立代理和超过 `U+10FFFF` 的值在编译期报 `syntax_error`。`max_text_codepoints` 限制单字符串的标量数量；文件内容和输出的相关配额使用 UTF-8 字节数，见 [VM 配额](06-vm.zh-CN.md#配额)。
+字符串由合法 Unicode 标量组成，没有独立的字节类型。孤立代理和超过 `U+10FFFF` 的值在编译期报 `syntax_error`。`max_text_codepoints` 限制单字符串的标量数量；文件内容和输出的相关配额使用 UTF-8 字节数，见 [VM 配额](09-vm.zh-CN.md#配额)。
 
 字符串字面量只接受固定转义集合：`\\`、`\'`、`\"`、`\a`、`\b`、`\f`、`\v`、`\n`、`\r`、`\t`、`\xHH`、`\uHHHH`、`\UHHHHHHHH` 和一到三位八进制；未知转义与 `\N{...}` 报 `syntax_error`。三引号允许跨行，源码中的 CR、LF 和 CRLF 统一为 LF。
-
-## 名字与保留名
-
-名字用于变量、参数、函数、schema、模块绑定和字段。双下划线开头的名字及属性不可用；专用模块名 `__addon__` 只能出现在规定的导入语法中，不能作为普通值引用。
-
-标识符使用 Unicode 16.0.0 XID_Start/XID_Continue 规则并允许下划线起始；变量、函数、参数、字段和 addon 授予名共用该规则。名字按原始码点拼写比较，不做 NFKC 或其他隐式归一化。
-
-下列内建名不能被重新绑定，也不能由导入直接覆盖：
-
-```text
-input print VM VFS len int float str repr range
-read_file write_file delete_file rename_file copy_file
-make_dir delete_dir rename_dir copy_dir list_dir path_exists
-any bool list dict tuple record
-```
-
-`int`、`float`、`str`、`bool`、`list`、`dict` 和 `tuple` 既可直接调用，也可作为契约名。`any` 只能作为契约名出现在注解位。可调用内建不能先保存为普通变量再间接调用。关联内建 `tuple.from_float(...)`、`dict.from_record(...)` 和 `schema.from_record(...)` 也只能使用这些完整路径直接调用。
-
-## 运算与求值
-
-### 算术
-
-| 运算 | 支持的操作数与结果 |
-|---|---|
-| `a + b` | 数值相加；同类型字符串、列表或元组拼接 |
-| `a - b` | 数值相减 |
-| `a * b` | 数值相乘；字符串、列表或元组与整数双向重复 |
-| `a / b` | 数值相除，结果为 `float` |
-| `a // b` | 向下取整改除 |
-| `a % b` | 取模 |
-| `a ** b` | 幂运算，右结合 |
-| `-a` | 数值取负 |
-| `not a` | 对真值取反，结果为 `bool` |
-
-`bool` 不是算术中的整数：`True + 1` 报 `type_error`。不同类型的序列不能拼接。零或负数重复产生同类型空序列。拼接、重复和切片都创建新序列；列表和元组的新序列只浅拷贝元素。
-
-两个整数进行非负整数次幂时结果为 `int`；涉及 `float` 或使用负整数指数时结果为 `float`。幂运算优先于一元负号：`-2 ** 2` 等于 `-(2 ** 2)`。非整数浮点幂使用 Sericite 自有确定算法，不承诺与宿主 libm 末位一致。
-
-主要错误：
-
-- 除数或模数为零：`zero_division`；
-- 零的负数次幂：`zero_division`；
-- 运算会产生复数：`type_error`；
-- 浮点幂运算溢出：`conversion_error`；
-- 类型不支持该运算：`type_error`；
-- 整数位宽、字符串或序列规模超限：`resource_exhausted`。
-
-增强赋值支持 `+=`、`-=`、`*=`、`**=`、`/=`、`//=`、`%=`。目标可以是名字、列表/字典下标或 record 字段。目标地址只求值一次，再按普通二元运算和写入规则处理。列表的 `+=`、`*=` 也创建新列表，不是原地扩展。
-
-### 比较与成员判断
-
-支持 `==`、`!=`、`<`、`<=`、`>`、`>=`、`in`、`not in`。不支持 `is`、`is not` 和链式比较。
-
-- `==` 与 `!=` 可跨类型比较；类型不同通常分别为 `False` 和 `True`。
-- 容器和 record 递归按结构比较。容器与自身比较走身份快路径。
-- NaN 不等于自身，包括 record 字段和容器元素中的 NaN；同一个容器对象仍等于自身。
-- 环状容器按余归纳结构比较，不因无限递归而展开。
-- 大小比较只支持数值之间或字符串之间；其他组合报 `type_error`。
-- `list`、`tuple` 和 `str` 的成员判断检查元素或子串，`dict` 检查键。
-- schema 按字段名和字段契约比较，忽略字段声明顺序；record 还要求 schema 和载荷都相等。record 与字典即使形状相同也不相等。
-
-```sericite
-nan = float("nan")
-print(nan == nan)
-
-items = [nan]
-print(items == items)
-print([nan] == [nan])
-print(items.count(nan))
-print(nan in items)
-```
-
-```text
-False
-True
-False
-0
-False
-```
-
-元素查找不使用容器自身的身份快路径；`count` 和成员判断仍逐元素比较。
-
-### 真值与短路
-
-`None`、`False`、数值零、空字符串、空列表、空元组和空字典为假，其他值为真。record 恒为真。
-
-`not` 返回布尔值。`and` 和 `or` 短路求值并返回决定结果的操作数，不强制转成 `bool`。条件表达式只执行选中的分支。
-
-优先级由低到高为：
-
-1. `or`
-2. `and`
-3. `not`
-4. 比较与成员判断
-5. `+`、`-`
-6. `*`、`/`、`//`、`%`
-7. 一元 `-`
-8. `**`
-
-幂运算在指数位置允许一元负号，例如 `2 ** -2`。复杂表达式应使用括号明确意图。
-
-## 赋值、索引与切片
-
-### 赋值与解构
-
-```sericite
-name = value
-first = second = value
-items[0] = value
-mapping["key"] = value
-point.x = value
-```
-
-链式赋值只对右侧求值一次。多目标形式不允许混入下标或属性目标。
-
-固定长度名字解构支持列表、元组、字符串和字典；字典遍历键。解构可以嵌套，但叶子只能是名字：
-
-```sericite
-a, b = (1, 2)
-x, (y, z) = [3, (4, 5)]
-```
-
-长度不匹配报 `value_error`，不可迭代值报 `type_error`。不支持带星号解构、列表目标或下标/属性解构叶子。
-
-带注解赋值写作 `name: Contract = value`，在赋值时检查契约。语句级裸注解 `name: Contract` 不合法；schema 体中的字段声明是唯一例外。
-
-### 下标
-
-字符串、列表和元组接受整数下标，支持负索引；越界报 `index_error`。只有列表支持下标写入。字典按键读取，缺键报 `key_error`，写入可新增或替换键。
-
-下标位置必须严格为 `int`，`bool` 不作为下标整数。record 不可下标，使用点号访问字段。
-
-### 切片
-
-字符串、列表和元组支持只读切片：
-
-```sericite
-value[start:stop]
-value[start:stop:step]
-```
-
-三个位置都可省略；每个位置只能是 `int` 或 `None`。缺省步长为 1，步长不能为零。负索引、越界截断和负步长遵循 Python 的切片规则，结果总是新序列。切片赋值不合法。
 
 ## 控制流
 
@@ -200,8 +58,6 @@ for item by producer:
     pass
 else:
     pass
-
-result = yes_value if condition else no_value
 ```
 
 - `while`/`else` 和 `for`/`else` 的 `else` 只在循环没有由 `break` 退出时执行。
@@ -211,6 +67,8 @@ result = yes_value if condition else no_value
 - `pass` 是空语句。
 - 套件必须以换行和缩进开始；不支持 `if x: pass`、`while True: pass` 这样的单行套件。
 - 不支持 `with`、`match`、`async`、`await`、`yield`、`lambda`、`assert`、`del` 和生成器语法。
+
+条件表达式见[真值、短路与优先级](03-operators.zh-CN.md#真值短路与优先级)。
 
 ### `for ... by ...`：函数迭代
 
@@ -243,7 +101,7 @@ else:
 - 普通错误直接传播，不视为耗尽，也不进入 `for/else`。
 - 正常耗尽进入 `for/else`，`break` 跳过 `else`，`continue` 直接开始下一次调用。
 - `by` 只在 `for` 目标后作为上下文分隔符，不是全局保留名；推导式仍只支持 `for ... in ...`。
-- `range()` 仍返回完整列表。需要惰性生产时，可以定义返回生产函数的闭包并使用 `by`。
+- `range()` 返回完整列表。需要惰性生产时，可以定义返回生产函数的闭包并使用 `by`。
 
 ### 推导式
 
@@ -266,7 +124,7 @@ reverse = {value: key for key, value in mapping.items()}
 ### 定义与参数
 
 ```sericite
-def function(a, b=default, *args, **kwargs):
+def func(a, b=default, *args, **kwargs):
     return a
 ```
 
@@ -313,15 +171,15 @@ def no_result():
 def none_result():
     return None
 
-print(no_result())          # None
-print(none_result())        # None
-print(no_result() else 42)  # 42
+print(no_result())            # None
+print(none_result())          # None
+print(no_result() else 42)    # 42
 print(none_result() else 42)  # None
 
 value = "keep"
 value = no_result() else:
     print("no result")
-print(value)                # keep
+print(value)                  # keep
 ```
 
 默认值形式为 `call() else fallback`。左侧必须是语法上的调用，fallback 可以是任意表达式；只有观察到真空时才求值 fallback，任何正常值，包括 `None`，都会立即停止后续处理。
@@ -338,7 +196,7 @@ value = first() else second() else third() else 42
 
 result-else 与条件表达式处于同一低优先级，右侧按完整表达式递归解析。因此 `f() else a if condition else b` 的 fallback 是整个条件表达式；复杂混写可以使用括号明确意图。
 
-错误和暂停与真空正交：调用错误照常传播并跳过 fallback/套件，暂停恢复后继续原来的调用链。返回契约遇到裸返回时按 `None` 检查，但检查后仍保留真空，因此 `-> int` 的裸返回报 `contract_error`。
+错误和暂停与真空正交：调用错误照常传播并跳过 fallback/套件，暂停恢复后继续原来的调用链。返回契约遇到裸返回时，只在检查环节按 `None` 判断，检查后仍保留真空。因此 `-> None` 和 `-> ?int` 允许裸返回，`-> int` 的裸返回报 `contract_error`；`return None` 始终产生正常值。普通调用仍按既有规则把真空物化为 `None`，result-else 和函数迭代仍能观察真空。
 
 `return f()` 中的 `f()` 是普通调用，会先物化为 `None`，不会把真空隐式转发给外层调用。需要显式转发时，用 result-else 接收结果，在真空套件中裸 `return`，并在正常路径返回接收到的值。
 
@@ -378,102 +236,11 @@ def make_counter():
 
 ```sericite
 @decorator
-def function():
+def func():
     pass
 ```
 
-等价于先定义函数，再执行 `function = decorator(function)`。装饰器表达式从上到下求值，堆叠装饰器从下往上应用。装饰器结果重新绑定函数名，因此应是可调用值才能继续调用。
-
-## record 与 schema
-
-### 定义与构造
-
-schema 是只包含字段名与字段契约的结构值。每次执行 `schema` 语句都会创建新的 schema 值，并把它绑定到声明的运行期名字：
-
-```sericite
-schema Point:
-    x: int
-    y: int
-
-schema Bag:
-    content
-```
-
-`content` 的契约为 `any`。schema 体也可只写 `pass`，创建没有字段的空 schema。schema 不支持继承、方法或装饰器。
-
-创建 record 有两种方式。
-
-第一种是在声明 schema 时，用 `via` 同时定义一个普通工厂函数，之后调用工厂：
-
-```sericite
-schema Box via make_box:
-    a: int
-    b: int = 1
-
-first = make_box(2)
-second = make_box(a=2, b=3)
-```
-
-`via` 声明同时创建 schema 和工厂，两个名字表示不同的值。带默认值的字段必须位于所有无默认值字段之后。
-
-第二种是不定义工厂函数，直接使用 `record(S, data)` 从字典构造：
-
-```sericite
-schema Point:
-    x: int
-    y: int
-
-point = record(Point, {"x": 1, "y": 2})
-```
-
-`record` 要求字典键集与 schema 字段集完全一致，并逐字段检查契约；它不应用工厂默认值。两种方式创建的都是 record，schema 本身不可调用。
-
-不带 `via` 的声明中出现字段默认值，或者 schema 与工厂同名，均报 `syntax_error`。
-
-带 `via` 的声明按以下顺序执行：
-
-1. 创建 schema。
-2. 在声明所在的词法环境中，按字段声明顺序对每个默认表达式求值一次。
-3. 创建工厂并捕获该 schema。
-4. 两个值都创建成功后，先绑定 schema 名，再绑定工厂名。
-
-默认表达式在两个名字绑定之前求值。调用工厂时不会重新求值默认值。
-
-工厂是普通函数值。位置实参按字段声明顺序绑定，关键字实参按字段名绑定，两者可以组合。调用支持 `*` 和 `**` 展开。字段名就是工厂的关键字参数名。
-
-应用默认值后仍缺参，以及多参、未知关键字或重复绑定，均报 `arity_error`。展开错误遵循普通函数调用。绑定完成后逐字段检查契约，失败报 `contract_error`。
-
-字段通过 `record.field` 读取和写入。字段集合固定，不可增删；不存在的字段报 `attribute_error`，写入不满足字段契约报 `contract_error`。record 不可迭代、不可下标、不可作为字典键。
-
-### 契约
-
-可用契约为：
-
-- `int`、`float`、`str`、`bool`、`list`、`dict`、`tuple`；
-- `any`，接受任意值；
-- 另一个 schema，形成嵌套结构契约。
-
-`None` 是值，不是契约。显式 `None` 注解在参数、返回值、字段和带值注解赋值中均报 `syntax_error`；不需要检查时省略注解或使用 `any`。
-
-注解会真实地在运行期检查：
-
-| 位置 | 检查时点 | 责任位置 |
-|---|---|---|
-| `def f(x: Contract)` | 调用时 | 参数 |
-| `def f(...) -> Contract` | 返回时 | 返回值 |
-| `x: Contract = value` | 赋值时 | 带注解赋值 |
-| `record.field = value` | 字段写入时 | 字段 |
-| 工厂调用 / `record(schema, data)` | record 构造时 | 字段 |
-
-检查是宽度的：当期望契约是 schema 时，实际 record 只要包含全部期望字段且对应契约兼容即可，多余字段允许存在。字典不会隐式转换成 record。
-
-### 结构相等与诊断标签
-
-schema 相等只看字段名和契约，不看声明顺序。声明顺序仍决定工厂位置实参和 `dict.from_record` 的输出顺序，因此跨定义位置传参时优先使用关键字构造。
-
-`schema Point` 既把新建的 schema 绑定到 `Point`，也让编译器在这个作用域内把 `Point` 用作相关诊断标签。注解名也提供类似的局部标签。标签只用于错误文本，不进入值，不参与相等或契约判断，离开定义作用域后失效。没有可用标签时按结构显示。控制流无法确定同一标签时也会退回匿名结构。
-
-转换接口为 [`record(schema, data)`](02-builtins.zh-CN.md#record)、[`dict.from_record(record)`](03-types.zh-CN.md#dictfrom_record) 和 [`schema.from_record(record)`](03-types.zh-CN.md#schemafrom_record)。
+等价于先定义函数，再执行 `func = decorator(func)`。装饰器表达式从上到下求值，堆叠装饰器从下往上应用。装饰器结果重新绑定函数名，因此应是可调用值才能继续调用。
 
 ## f-string 与格式化
 
@@ -566,7 +333,7 @@ from lib.math import double
 - `import lib.math as math` 直接绑定目标模块。
 - `from util import answer` 只绑定指定导出。
 - `from pkg import child` 先读取包的已有导出；不存在时尝试加载子模块 `pkg.child`。
-- 模块支持点号读取，不支持属性写入。
+- 模块支持[点号读取](03-operators.zh-CN.md#调用与成员访问)，不支持属性写入。
 - 不支持通配符导入。
 
 相对导入以当前定义模块的包为基准：`.` 表示当前包，`..` 表示上一级包。
@@ -601,20 +368,4 @@ from __addon__ import first, second as alias
 
 只允许绝对 `from __addon__ import ...`。以下形式不合法：`import __addon__`、`import __addon__.http`、相对导入、从包中导入 `__addon__`、通配符导入和双下划线导出名。
 
-缺失导出的普通错误为 `import_error`。addon 自身的调用契约由提供方定义；数据边界违规使用 `addon_error`。创建 VM 和转授 addon 见 [VM](06-vm.zh-CN.md#addon-授予)。
-
-## 编译期拒绝的常见形式
-
-除正文已经列出的限制外，以下形式也不可用：
-
-- 二元 `@`（矩阵乘法）、位移、按位运算、一元 `+`、`is`、`is not`；
-- 字面量中的 `*`/`**` 展开；字典字面量的 `**` 展开；
-- 链式比较、切片赋值、带星号解构；
-- 集合、集合推导式、生成器表达式；
-- `lambda`、`with`、`assert`、`match`、`async`、`await`、`yield`、`del`；
-- schema 定义中的继承、方法、装饰器，以及不带 `via` 的字段默认值；
-- 语句级裸注解赋值；
-- 通配符导入和双下划线名称；
-- 重绑定内建名或在注解位以外使用 `any`。
-
-这些错误通常报 `syntax_error`；局部编译资源超限报 `compile_resource_exhausted`。同一份源码不能用自身的 `try` 捕获自己的编译错误，因为编译先于执行；父程序创建或驱动子程序时可以捕获子源码的编译错误。
+缺失导出的普通错误为 `import_error`。addon 自身的调用契约由提供方定义；数据边界违规使用 `addon_error`。创建 VM 和转授 addon 见 [VM](09-vm.zh-CN.md#addon-授予)。

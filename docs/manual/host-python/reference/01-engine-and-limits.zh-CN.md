@@ -12,7 +12,7 @@ SericiteEngine(
 )
 ```
 
-创建一个 Python 宿主引擎。引擎统一执行由它创建的 root VM 以及这些 VM 的全部脚本后代。
+创建一个 Sericite 引擎。引擎统一执行由它创建的 root VM 以及这些 VM 的全部脚本后代。
 
 `limits` 是新建 root VM 默认使用的整套运行配额，`compile_limits` 是默认编译配额；`None` 分别表示使用 `SericiteLimits()` 和 `CompileLimits()` 的默认值。传入其他类型由 Python 抛出 `TypeError`。这些配置对象都不可变，之后可以通过 `create_root()` 的 `limits`、`compile_limits` 参数为某次创建选择另一整套配置。
 
@@ -60,17 +60,17 @@ engine.create_root(
 | 参数 | 默认 | 契约 |
 |---|---|---|
 | `inputs` | `None` | 预置输入的字符串 `list` 或 `tuple`；创建时复制并按顺序进入队列 |
-| `input_provider` | `None` | 队列耗尽后调用的无参数宿主函数，返回下一行字符串或 `None` |
-| `output_writer` | `None` | root 每次提交虚拟 stdout 后，以本次文本块调用的宿主函数 |
+| `input_provider` | `None` | 队列耗尽后调用的无参数 Python 函数，返回下一行字符串或 `None` |
+| `output_writer` | `None` | root 每次提交虚拟 stdout 后，以本次文本块调用的 Python 函数 |
 | `buffer_output` | `True` | 是否在内存中保留 root stdout；必须严格为 `bool` |
 
-`inputs` 只接受 `list[str]` 或 `tuple[str, ...]`，不接受直接传入字符串或其他可迭代对象；元素必须全部是字符串，创建时复制。`argv` 也接受字符串可迭代对象，但明确拒绝单个字符串；两者的元素都必须全部是字符串，之后宿主对原容器的修改不会影响 VM。
+`inputs` 只接受 `list[str]` 或 `tuple[str, ...]`，不接受直接传入字符串或其他可迭代对象；元素必须全部是字符串，创建时复制。`argv` 也接受字符串可迭代对象，但明确拒绝单个字符串；两者的元素都必须全部是字符串，之后 Python 调用方对原容器的修改不会影响 VM。
 
 provider 返回 `None`、抛出 `EOFError` 或 `StopIteration` 时，VM 进入可恢复的 `waiting_input`。返回一行末尾的换行符会被移除。输入源永久关闭后，可以从 provider 抛出 `SericiteError(kind="input_error")`；脚本会在触发它的 `input()` 处收到可捕获的 `input_error`。`None` 只表示暂时等待，不表示永久关闭。
 
 writer 收到的字符串包含本次 `print()` 的分隔符和 `end`。输出计量、上限检查和可选缓冲先于转发；writer 返回值被忽略。writer 抛出的 `SericiteError` 进入触发 `print()` 的脚本异常路径；其他普通异常转为不可捕获的 `internal_error`。`buffer_output=False` 时，`run()`、`stdout()` 和快照的缓冲视图为空，但 writer 和观察事件仍能看到已提交输出，输出上限也继续生效。
 
-root 的 input provider 和 output writer 不会被脚本后代自动继承。它们是可信宿主回调，其内部资源消耗和外部副作用由宿主负责。
+root 的 input provider 和 output writer 不会被脚本后代自动继承。它们是可信 Python 回调，其内部资源消耗和外部副作用由 Python 调用方负责。
 
 ### 能力、参数与配额
 
@@ -101,7 +101,7 @@ engine.create_vfs() -> VFSHandle
 
 创建一个空的分离工作区。根目录 `/` 始终存在。返回的句柄只能在当前引擎中使用，可通过文件方法预置内容，再移交给 `create_root(fs=...)`。
 
-不要直接实例化 `VFSHandle`。分离句柄的文件写入不检查 `max_workspace_*`；依附 VM 后，宿主通过 `VMHandle` 管理时也不检查这三项。它们只约束脚本文件内建的单次变更，详见[VFS 与文件](03-vfs-and-files.zh-CN.md)。
+不要直接实例化 `VFSHandle`。分离句柄的文件写入不检查 `max_workspace_*`；依附 VM 后，Python 调用方通过 `VMHandle` 管理时也不检查这三项。它们只约束脚本文件内建的单次变更，详见[VFS 与文件](03-vfs-and-files.zh-CN.md)。
 
 ## SericiteEngine.observe
 
@@ -168,7 +168,7 @@ SericiteLimits(
 - 无限配额只取消上限检查，不停止记账，也不代表物理资源无限；
 - 存活堆与累计分配是两个维度：回收可以降低前者，不会退还后者。
 
-三个 `max_workspace_*` 字段由每台 VM 独立配置，不参与上述继承收紧。它们只用于脚本文件内建的变更检查；与宿主文件管理通道的区别见[VFS 与文件](03-vfs-and-files.zh-CN.md#限制与计量)。
+三个 `max_workspace_*` 字段由每台 VM 独立配置，不参与上述继承收紧。它们只用于脚本文件内建的变更检查；与 Python 文件管理通道的区别见[VFS 与文件](03-vfs-and-files.zh-CN.md#限制与计量)。
 
 ## CompileLimits
 

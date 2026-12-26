@@ -1,6 +1,6 @@
 # Observing VM activity
 
-A host can observe the root and all descendant VMs in the same engine, including VMs created inside scripts, without granting the script new capabilities and without connecting an output writer at each layer.
+Python code can observe the root and all descendant VMs in the same engine, including VMs created inside scripts, without granting the script new capabilities and without connecting an output writer at each layer.
 
 ## Subscribing to events
 
@@ -62,7 +62,7 @@ An output event belongs to the VM that actually writes the text to its own virtu
 
 ## Reading snapshots by VM ID
 
-An observation session's `snapshot(vm_id)` can read the host-safe snapshot of any live VM, including descendants for which you hold no direct handle. Snapshots contain only safe copies, with no operable VM handles. It can also be used inside the sink callback:
+An observation session's `snapshot(vm_id)` can read the safe snapshot of any live VM, including descendants for which you hold no direct handle. Snapshots contain only safe copies, with no operable VM handles. It can also be used inside the sink callback:
 
 ```python
 engine = SericiteEngine()
@@ -96,4 +96,4 @@ Ordinary events are delivered synchronously as the fact commits, and each observ
 
 Explicit `dispose()` produces a disposal event synchronously; disposal notifications produced by Python's garbage collector are delivered later. To control the delivery point explicitly, call `observation.poll()`. At most 1024 pending GC events are retained; overflow clears the queue and fails observation sessions with `failure="observation event queue overflow"`. For the receiving conditions and the flushing rules on later engine entries, see the [observation reference](../reference/05-observation.md#garbage-collection-notifications).
 
-An observation sink should stay bounded and non-blocking and be closed when done. Its host-side cost is not governed by script execution quotas.
+An observation sink should stay bounded and non-blocking and be closed when done. Its Python-side cost is not governed by script execution quotas.

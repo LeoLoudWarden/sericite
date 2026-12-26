@@ -143,7 +143,7 @@ The outer debugger eventually sees the tail of the inner debugger's isolated std
 session ended · done
 ```
 
-The outer debugger can inspect the inner one's safe snapshot, but cannot reach through it to obtain the innermost VM handle. Control can recurse while visibility boundaries remain; see the [VM reference](../../docs/manual/scripting/reference/06-vm.md) for why snapshots do not carry child VM handles.
+The outer debugger can inspect the inner one's safe snapshot, but cannot reach through it to obtain the innermost VM handle. Control can recurse while visibility boundaries remain; see the [VM reference](../../docs/manual/scripting/reference/09-vm.md) for why snapshots do not carry child VM handles.
 
 Every target VM receives an isolated copy of the `debugger_lib` helper modules. The source-only inner entry can therefore resolve its imports and repeat D(D(P)) without a host-filesystem mapping.
 
@@ -163,11 +163,11 @@ Every target VM receives an isolated copy of the `debugger_lib` helper modules. 
 | `q` | `terminate()` the target VM |
 | `h` | Show help |
 
-Statement stepping treats a function call as one statement; instruction stepping can enter the function (see the [VM reference](../../docs/manual/scripting/reference/06-vm.md)).
+Statement stepping treats a function call as one statement; instruction stepping can enter the function (see the [VM reference](../../docs/manual/scripting/reference/09-vm.md)).
 
 The target VM has a work quota of 2,000,000, sufficient for the complete D(D(P)) chain. Long sources show only a window around the current position instead of repeatedly printing the entire debugger source.
 
-The current snapshot API does not expose opcode names or operands, so `i` shows source positions and state after each internal instruction, not disassembly. See the [VM reference](../../docs/manual/scripting/reference/06-vm.md) for the full snapshot fields and limits.
+The current snapshot API does not expose opcode names or operands, so `i` shows source positions and state after each internal instruction, not disassembly. See the [VM reference](../../docs/manual/scripting/reference/09-vm.md) for the full snapshot fields and limits.
 
 ## Files and dependencies
 

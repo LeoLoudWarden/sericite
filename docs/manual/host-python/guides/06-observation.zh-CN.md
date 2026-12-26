@@ -1,6 +1,6 @@
 # 观察 VM 活动
 
-宿主可以观察同一引擎中的 root 和所有后代 VM，包括脚本内部创建的 VM，而不必向脚本授予新能力，也不必逐层连接输出 writer。
+Python 代码可以观察同一引擎中的 root 和所有后代 VM，包括脚本内部创建的 VM，而不必向脚本授予新能力，也不必逐层连接输出 writer。
 
 ## 订阅事件
 
@@ -62,7 +62,7 @@ root.dispose()
 
 ## 按 VM ID 读取快照
 
-观察会话的 `snapshot(vm_id)` 可以读取任意存活 VM 的宿主安全快照，包括没有直接句柄的后代。快照只含安全副本，不含可操作的 VM 句柄。它也可以在 sink 回调中使用：
+观察会话的 `snapshot(vm_id)` 可以读取任意存活 VM 的安全快照，包括没有直接句柄的后代。快照只含安全副本，不含可操作的 VM 句柄。它也可以在 sink 回调中使用：
 
 ```python
 engine = SericiteEngine()
@@ -96,4 +96,4 @@ root.dispose()
 
 显式 `dispose()` 会同步产生销毁事件；Python 垃圾回收产生的销毁通知则延迟投递。需要显式控制投递时点时，调用 `observation.poll()`。待投递 GC 事件最多保留 1024 条；溢出会清空队列并以 `failure="observation event queue overflow"` 故障关闭观察会话。接收条件和后续引擎入口的冲刷规则见[观察参考](../reference/05-observation.zh-CN.md#垃圾回收通知)。
 
-观察 sink 应保持有界、非阻塞，并在用完后关闭。其宿主侧成本不受脚本执行配额托管。
+观察 sink 应保持有界、非阻塞，并在用完后关闭。其 Python 侧成本不受脚本执行配额托管。

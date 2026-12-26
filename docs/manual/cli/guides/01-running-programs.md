@@ -112,6 +112,6 @@ Sending EOF exits the REPL normally.
 ## Next steps
 
 - When source is split across files, read [Running multi-file projects](02-projects.md).
-- When a program needs host functions, initial files, or custom quotas, read [Configuring addons](03-addons.md).
+- When a program needs Python functions, initial files, or custom quotas, read [Configuring addons](03-addons.md).
 - Script syntax and language built-ins are outside the command-line tutorial; see the [scripting quick start](../../scripting/guides/01-quick-start.md).
 - To check the complete options and session behavior, see the [CLI reference](../reference/01-cli.md).

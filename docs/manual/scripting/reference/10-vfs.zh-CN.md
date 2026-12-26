@@ -2,7 +2,7 @@
 
 VFS 是纯文本内存工作区句柄。`VFS()` 创建一个与 VM 分离的工作区，可预先写入文件，再排他移交给某 VM；VM 终态后可取回工作区继续读取。
 
-文件路径、方法参数、返回和文件错误统一见[文件与目录](04-files.zh-CN.md)。
+文件路径、方法参数、返回和文件错误统一见[文件与目录](07-files.zh-CN.md)。
 
 ## 构造
 
@@ -43,7 +43,7 @@ vm.take_fs() -> VFS
 
 返回一个新的分离句柄，原 VM 失去文件访问能力且不再接受 `exec()`。只能从 `done`、`error`、`resource_exhausted` 或 `terminated` 状态的 VM 取出 VFS。
 
-取出失败时所有权不变。取出后可以销毁原 VM，不影响已分离的 VFS。完整目标状态约束见 [`VM.take_fs`](06-vm.zh-CN.md#vmtake_fs)。
+取出失败时所有权不变。取出后可以销毁原 VM，不影响已分离的 VFS。完整目标状态约束见 [`VM.take_fs`](09-vm.zh-CN.md#vmtake_fs)。
 
 ## 文件方法
 
@@ -51,17 +51,17 @@ vm.take_fs() -> VFS
 
 | 方法 | 返回 | 详细契约 |
 |---|---|---|
-| `vfs.read_file(path)` | `str` | [`read_file`](04-files.zh-CN.md#read_file) |
-| `vfs.write_file(path, text)` | `None` | [`write_file`](04-files.zh-CN.md#write_file) |
-| `vfs.delete_file(path)` | `None` | [`delete_file`](04-files.zh-CN.md#delete_file) |
-| `vfs.rename_file(old_path, new_path)` | `None` | [`rename_file`](04-files.zh-CN.md#rename_file) |
-| `vfs.copy_file(source_path, destination_path)` | `None` | [`copy_file`](04-files.zh-CN.md#copy_file) |
-| `vfs.make_dir(path)` | `None` | [`make_dir`](04-files.zh-CN.md#make_dir) |
-| `vfs.delete_dir(path)` | `None` | [`delete_dir`](04-files.zh-CN.md#delete_dir) |
-| `vfs.rename_dir(old_path, new_path)` | `None` | [`rename_dir`](04-files.zh-CN.md#rename_dir) |
-| `vfs.copy_dir(source_path, destination_path)` | `None` | [`copy_dir`](04-files.zh-CN.md#copy_dir) |
-| `vfs.list_dir(path)` | `list` | [`list_dir`](04-files.zh-CN.md#list_dir) |
-| `vfs.path_exists(path)` | `bool` | [`path_exists`](04-files.zh-CN.md#path_exists) |
+| `vfs.read_file(path)` | `str` | [`read_file`](07-files.zh-CN.md#read_file) |
+| `vfs.write_file(path, text)` | `None` | [`write_file`](07-files.zh-CN.md#write_file) |
+| `vfs.delete_file(path)` | `None` | [`delete_file`](07-files.zh-CN.md#delete_file) |
+| `vfs.rename_file(old_path, new_path)` | `None` | [`rename_file`](07-files.zh-CN.md#rename_file) |
+| `vfs.copy_file(source_path, destination_path)` | `None` | [`copy_file`](07-files.zh-CN.md#copy_file) |
+| `vfs.make_dir(path)` | `None` | [`make_dir`](07-files.zh-CN.md#make_dir) |
+| `vfs.delete_dir(path)` | `None` | [`delete_dir`](07-files.zh-CN.md#delete_dir) |
+| `vfs.rename_dir(old_path, new_path)` | `None` | [`rename_dir`](07-files.zh-CN.md#rename_dir) |
+| `vfs.copy_dir(source_path, destination_path)` | `None` | [`copy_dir`](07-files.zh-CN.md#copy_dir) |
+| `vfs.list_dir(path)` | `list` | [`list_dir`](07-files.zh-CN.md#list_dir) |
+| `vfs.path_exists(path)` | `bool` | [`path_exists`](07-files.zh-CN.md#path_exists) |
 
 参数可使用表中名称按关键字传入。参数形状错误报 `type_error`。
 
@@ -96,7 +96,7 @@ True
 
 ## 文件限制与 VFS 容器
 
-VFS 只是容纳文件的普通容器：内容占用内存，操作产生工作量。`max_workspace_*` 是 VM 的文件内建变更策略，不是 VFS 的容量限制；字段与默认值见 [VM 配额](06-vm.zh-CN.md#配额)。下面的分离 VFS 先容纳两个文件，再依附到 `max_workspace_files=1` 的 VM；已有文件仍可读取，新增文件的文件内建则被拒绝：
+VFS 只是容纳文件的普通容器：内容占用内存，操作产生工作量。`max_workspace_*` 是 VM 的文件内建变更策略，不是 VFS 的容量限制；字段与默认值见 [VM 配额](09-vm.zh-CN.md#配额)。下面的分离 VFS 先容纳两个文件，再依附到 `max_workspace_files=1` 的 VM；已有文件仍可读取，新增文件的文件内建则被拒绝：
 
 ```sericite
 workspace = VFS()

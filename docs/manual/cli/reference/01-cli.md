@@ -97,11 +97,13 @@ The configuration file can only prepare the entry program; it cannot take over t
 
 ### Data and trust boundary
 
-> **An addon configuration file has full host privileges. Trust it the same way you trust any Python file you run.**
+> **An addon configuration file has full Python process privileges. Trust it the same way you trust any Python file you run.**
 
-The configuration file and the Python functions it grants can import third-party libraries, read environment variables and the real disk, and access the network. They run outside the Sericite sandbox, and their CPU, memory, blocking, and external side effects are not constrained by engine quotas. Running a file entry means trusting its adjacent `__addon__.py` by default; inspect unfamiliar projects first and use `--no-addon` when the configuration must not execute. Never let a model or Sericite source decide which configuration to load; an external path requires an explicit operator choice through `--addons`.
+The configuration file and the Python functions it grants can import third-party libraries, read environment variables and the real disk, and access the network. They run outside the Sericite sandbox, and their CPU, memory, blocking, and external side effects are not constrained by engine quotas.
 
-Arguments and return values between host and script are deep-copied in both directions; only `None`, booleans, numbers, strings, and lists, dicts, and tuples recursively built from these pure data are allowed. An arbitrary Python object does not enter the script merely because an addon returns it.
+Running a file entry means trusting its adjacent `__addon__.py` by default; inspect unfamiliar projects first and use `--no-addon` when the configuration must not execute. An external path requires an explicit operator choice through `--addons`.
+
+Arguments and return values between Python code and script are deep-copied in both directions; only `None`, booleans, numbers, strings, and lists, dicts, and tuples recursively built from these pure data are allowed. An arbitrary Python object does not enter the script merely because an addon returns it.
 
 The engine guarantees that ungranted capabilities are unreachable, but it does not judge for capability implementers whether an operation is safe. Before executing untrusted code, validate arguments and limit resources for your addons yourself; for genuinely adversarial code, you also need independent operating-system-level isolation.
 
@@ -128,7 +130,7 @@ Text input for the REPL and script `input()` accepts CR, LF, and CRLF as line en
 - `sericite -` first consumes all of stdin as source and only then starts executing, so `input()` in that source cannot continue reading data from the same stdin.
 - REPL commands and script `input()` share stdin. After one command calls `input()`, the next line is first consumed as script data.
 - Every entry-program `print()` writes to stdout immediately and flushes, including unterminated output with `end=""`. The CLI keeps no additional program-output buffer.
-- Only the entry program's output is connected to the host stdout automatically. The child program's output is obtained or forwarded explicitly by the parent program through the VM interface; see the [VM reference](../../scripting/reference/06-vm.md).
+- Only the entry program's output is connected to the process stdout automatically. The child program's output is obtained or forwarded explicitly by the parent program through the VM interface; see the [VM reference](../../scripting/reference/09-vm.md).
 
 A closed downstream stdout pipe means the external consumer has ended: the CLI stops the current execution, discards further output, and exits quietly with 0. This is not a script error, and execution of Sericite `finally` blocks is not guaranteed.
 
@@ -147,7 +149,7 @@ A syntax error found in the entry file during startup has only a single-line dia
 
 In the REPL, each frame maps to the entry that defined its code. When the source cannot be determined, `<sericite>` and `line ?` are shown; code defined in another workspace does not disclose its line and shows `line ?`.
 
-For script exceptions and error kinds, see [errors and exceptions](../../scripting/reference/05-errors.md).
+For script exceptions and error kinds, see [errors and exceptions](../../scripting/reference/08-errors.md).
 
 ## Exit codes
 

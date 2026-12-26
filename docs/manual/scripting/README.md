@@ -1,8 +1,8 @@
 # Scripting Manual
 
-This section collects the manual for the Sericite scripting language, including task-organized guides and an API reference organized by query object.
+This section collects the Sericite scripting manual, including task-organized guides and a reference organized by query object.
 
-When learning the language for the first time, start with the [scripting guide](guides/01-quick-start.md). The guides organize examples and explanations by task; the API reference organizes precise contracts by query object. The two do not replace each other.
+When learning the language for the first time, start with the [scripting guide](guides/01-quick-start.md). The guides organize examples and explanations by task; the reference organizes precise contracts by query object. The two do not replace each other.
 
 ## Guides
 
@@ -16,17 +16,20 @@ When learning the language for the first time, start with the [scripting guide](
 | [Isolated execution spaces](guides/06-vm.md) | Run source as an independent program, provide files, grant capabilities, and control execution |
 | [Safety notes](guides/07-vm-safety.md) | Environment isolation, execution limits, common bad habits |
 
-## API reference
+## Reference
 
 | Page | Contents |
 |---|---|
-| [Language and modules](reference/01-language.md) | Values, operations, assignment, control flow, functions, records/schemas, f-strings, modules, `__addon__` |
-| [General built-ins](reference/02-builtins.md) | `input`, `print`, conversions, rendering, `range`, `record` |
-| [Value type interfaces](reference/03-types.md) | Constructors, associated built-ins, and public value methods of `list`, `tuple`, `dict`, `str` |
-| [Files and directories](reference/04-files.md) | Common path and directory rules, the 11 file and directory interfaces |
-| [Errors and exceptions](reference/05-errors.md) | Catching and raising, exception records, all error kinds, the fixed filter groups |
-| [VM](reference/06-vm.md) | VM construction, states, driving, debugging, snapshots, quotas, and addon granting |
-| [VFS](reference/07-vfs.md) | Detached workspaces, exclusive transfer, and VFS file methods |
+| [Language, functions, and modules](reference/01-language.md) | Values, control flow, functions, Vacuum, f-strings, modules, `__addon__` |
+| [Names and built-in symbols](reference/02-symbols.md) | Identifiers, keywords, constants, static built-in symbols, and qualified calls |
+| [Operations, access, and assignment](reference/03-operators.md) | Operations, calls, dots, assignment, subscripts, slicing, and precedence |
+| [Schemas, records, and contracts](reference/04-contracts.md) | Definition, construction, contracts, structural equality, diagnostic labels, and validation cost |
+| [General built-ins](reference/05-builtins.md) | `input`, `print`, `len`, `repr`, `range` |
+| [Value type interfaces](reference/06-types.md) | Constructors, qualified associated built-ins, and public value methods for each value category |
+| [Files and directories](reference/07-files.md) | Common path and directory rules, the 11 file and directory interfaces |
+| [Errors and exceptions](reference/08-errors.md) | Catching and raising, exception records, all error kinds, the fixed filter groups |
+| [VM](reference/09-vm.md) | VM construction, states, driving, debugging, snapshots, quotas, and addon granting |
+| [VFS](reference/10-vfs.md) | Detached workspaces, exclusive transfer, and VFS file methods |
 
 ## Signature notation
 
@@ -38,8 +41,7 @@ object.method(argument) -> ReturnType
 ```
 
 - The right side of `->` is the return type or return-value category.
-- `any` means any script value, not Python's `typing.Any` object.
-- `A | B` means the return value is one of `A` or `B`; for example, `any | None` means the function may return any value or `None`.
+- `any` means any script value, including `None`, not Python's `typing.Any` object.
 - Optional parameters show their defaults; multiple call forms are listed on separate lines.
 - In the built-ins pages, `*` means the following parameters must be passed by keyword. `*args` and `**kwargs` in user functions are variadic parameters; see [functions](reference/01-language.md#functions).
 - `list`, `dict`, and `tuple` mean the corresponding built-in containers; more specific element types are described in the prose when needed.

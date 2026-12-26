@@ -40,12 +40,13 @@ plugins:
             Home: 首页
             Scripting Manual: 脚本手册
             CLI Manual: 命令行手册
-            Python Host Manual: Python 宿主手册
+            Python Library Manual: Python 库手册
             Scripting overview: 脚本手册概览
             CLI overview: 命令行手册概览
-            Python host overview: Python 宿主手册概览
+            Python library overview: Python 库手册概览
             Guides: 指南
             API reference: API 参考
+            Reference: 参考
             Quick start: 快速开始
             Modules and capability extension: 模块与功能拓展
             Custom record objects: 自定义记录对象
@@ -53,7 +54,10 @@ plugins:
             File system: 文件系统
             Isolated execution spaces: 独立运行空间
             Safety notes: 安全注意事项
-            Language and modules: 语言与模块
+            Language, functions, and modules: 语言、函数与模块
+            Names and built-in symbols: 名字与内建符号
+            Operations, access, and assignment: 运算、访问与赋值
+            Schemas, records, and contracts: schema、record 与契约
             General built-ins: 通用内建
             Value type interfaces: 值类型接口
             Files and directories: 文件与目录
@@ -66,7 +70,7 @@ plugins:
             Input, output, and error diagnostics: 输入、输出与错误诊断
             CLI Reference: 命令行参考
             Execution sessions and virtual IO: 执行会话与虚拟 IO
-            Granting host capabilities: 授予宿主能力
+            Providing Python functions: 提供 Python 函数
             Preparing a workspace: 准备工作区
             Debugging VMs: 调试 VM
             Observing VM activity: 观察 VM 活动
@@ -102,14 +106,17 @@ nav:
           - File system: scripting/guides/05-files.md
           - Isolated execution spaces: scripting/guides/06-vm.md
           - Safety notes: scripting/guides/07-vm-safety.md
-      - API reference:
-          - Language and modules: scripting/reference/01-language.md
-          - General built-ins: scripting/reference/02-builtins.md
-          - Value type interfaces: scripting/reference/03-types.md
-          - Files and directories: scripting/reference/04-files.md
-          - Errors and exceptions: scripting/reference/05-errors.md
-          - VM: scripting/reference/06-vm.md
-          - VFS: scripting/reference/07-vfs.md
+      - Reference:
+          - Language, functions, and modules: scripting/reference/01-language.md
+          - Names and built-in symbols: scripting/reference/02-symbols.md
+          - Operations, access, and assignment: scripting/reference/03-operators.md
+          - Schemas, records, and contracts: scripting/reference/04-contracts.md
+          - General built-ins: scripting/reference/05-builtins.md
+          - Value type interfaces: scripting/reference/06-types.md
+          - Files and directories: scripting/reference/07-files.md
+          - Errors and exceptions: scripting/reference/08-errors.md
+          - VM: scripting/reference/09-vm.md
+          - VFS: scripting/reference/10-vfs.md
   - CLI Manual:
       - CLI overview: cli/README.md
       - Guides:
@@ -119,12 +126,12 @@ nav:
           - Input, output, and error diagnostics: cli/guides/04-io-and-diagnostics.md
       - API reference:
           - CLI Reference: cli/reference/01-cli.md
-  - Python Host Manual:
-      - Python host overview: host-python/README.md
+  - Python Library Manual:
+      - Python library overview: host-python/README.md
       - Guides:
           - Quick start: host-python/guides/01-quick-start.md
           - Execution sessions and virtual IO: host-python/guides/02-sessions-and-io.md
-          - Granting host capabilities: host-python/guides/03-addons.md
+          - Providing Python functions: host-python/guides/03-addons.md
           - Preparing a workspace: host-python/guides/04-workspaces.md
           - Debugging VMs: host-python/guides/05-debugging.md
           - Observing VM activity: host-python/guides/06-observation.md

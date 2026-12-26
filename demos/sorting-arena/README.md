@@ -68,9 +68,9 @@ Sericite has no built-in random number generator. `__addon__.py` wraps Python's 
 
 `nearly sorted` makes 8 extra `random_int` calls to choose the swap positions.
 
-Only root receives `random_int`; entry VMs are created without `addons`, so contestants cannot call it. See the [VM reference](../../docs/manual/scripting/reference/06-vm.md#addon-granting) for why grants do not cross VM layers automatically.
+Only root receives `random_int`; entry VMs are created without `addons`, so contestants cannot call it. See the [VM reference](../../docs/manual/scripting/reference/09-vm.md#addon-granting) for why grants do not cross VM layers automatically.
 
-The main per-case limits are (see `run_case()` in `arena_lib/judge.sericite` for the full set, and the [VM reference](../../docs/manual/scripting/reference/06-vm.md#limits) for field semantics):
+The main per-case limits are (see `run_case()` in `arena_lib/judge.sericite` for the full set, and the [VM reference](../../docs/manual/scripting/reference/09-vm.md#limits) for field semantics):
 
 | Limit | Value | Role in this demo |
 |---|---:|---|

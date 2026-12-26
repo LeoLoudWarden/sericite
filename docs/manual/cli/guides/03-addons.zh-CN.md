@@ -73,7 +73,7 @@ sericite --no-addon project/main.sericite
 sericite --addons ./debug_addons.py project/main.sericite
 ```
 
-`--addons` 与 `--no-addon` 互斥。运行陌生项目前应先检查默认配置；它拥有完整宿主权限。
+`--addons` 与 `--no-addon` 互斥。运行陌生项目前应先检查默认配置；它拥有完整 Python 进程权限。
 
 ## 预置初始文件
 
@@ -98,7 +98,7 @@ print(read_file("/message.txt"))
 print(util.value)
 ```
 
-每个键是虚拟路径，每个值是字符串内容。文件只存在于内存工作区，不会与宿主路径建立持续映射。除了提供 `read_file()` 所需的初始数据，`files` 也可以为 `-c`、stdin 或 REPL 预置可 import 的模块。
+每个键是虚拟路径，每个值是字符串内容。文件只存在于内存工作区，不会与真实磁盘路径建立持续映射。除了提供 `read_file()` 所需的初始数据，`files` 也可以为 `-c`、stdin 或 REPL 预置可 import 的模块。
 
 Python 配置文件可以用 `__file__` 定位并读取自己的资源，再把读到的文本放进 `files`。读取真实文件的是可信 Python，不是 Sericite 脚本；是否允许这种读取以及允许读取哪些内容，由配置作者决定。
 
@@ -122,7 +122,7 @@ def configure():
 
 ## 信任边界
 
-> **addon 配置文件拥有完整宿主权限。像运行任何 Python 文件一样信任它。**
+> **addon 配置文件拥有完整 Python 进程权限。像运行任何 Python 文件一样信任它。**
 
 配置文件及其授予的 Python 函数可以读取环境变量和真实磁盘、访问网络，其资源消耗和外部副作用也不由引擎配额约束。选择运行一个入口即默认信任它旁边的 `__addon__.py`；只授予程序确实需要的函数，并在不希望配置执行时明确使用 `--no-addon`。
 

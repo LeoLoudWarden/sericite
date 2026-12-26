@@ -34,9 +34,9 @@ Here `print()` writes to the VM's own virtual stdout, not automatically to the P
 
 ## Root VMs and the engine
 
-One `SericiteEngine` creates only one root VM; after the root is disposed or collected, no second root can be created on the same engine. Create another engine when you need another independent root. A VM created directly by the host is a root VM; the root or other scripts can also create descendants through the Sericite built-in `VM()`. All levels are executed by the same engine rather than embedding another Python interpreter at each level.
+One `SericiteEngine` creates only one root VM; after the root is disposed or collected, no second root can be created on the same engine. Create another engine when you need another independent root. A VM created directly by Python code is a root VM; the root or other scripts can also create descendants through the Sericite built-in `VM()`. All levels are executed by the same engine rather than embedding another Python interpreter at each level.
 
-`VMHandle` is the host's entry point for controlling that VM and is bound to the engine that created it. While you hold the handle, you can keep executing code, provide input, read snapshots, set breakpoints, or dispose the VM. For creating and driving a VM from inside a script, see [isolated execution spaces](../../scripting/guides/06-vm.md).
+`VMHandle` is the Python caller's entry point for controlling that VM and is bound to the engine that created it. While you hold the handle, you can keep executing code, provide input, read snapshots, set breakpoints, or dispose the VM. For creating and driving a VM from inside a script, see [isolated execution spaces](../../scripting/guides/06-vm.md).
 
 A new VM has, by default:
 
@@ -44,7 +44,7 @@ A new VM has, by default:
 - an empty plain-text in-memory file system;
 - the ability to create its own child VMs.
 
-It does not automatically see Python variables, the real disk, the network, or other objects in the host process. `argv` is the root's initial module variable, an empty list by default; other capabilities must be configured or granted explicitly.
+It does not automatically see Python variables, the real disk, the network, or other objects in the Python process. `argv` is the root's initial module variable, an empty list by default; other capabilities must be configured or granted explicitly.
 
 ## Source and workspace entry
 
@@ -86,5 +86,5 @@ raise_error failed
 ## Next steps
 
 - To deliver code multiple times or handle input waits, read [Execution sessions and virtual IO](02-sessions-and-io.md).
-- To call Python functions, read [Granting host capabilities](03-addons.md).
+- To call Python functions, read [Providing Python functions](03-addons.md).
 - Before executing code that is not fully trusted, read the manual's [safety essentials](../../README.md#safety-essentials) and set [execution limits](../reference/01-engine-and-limits.md#sericitelimits) for the task.

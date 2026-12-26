@@ -112,6 +112,6 @@ sericite -c 'print(argv)' first --flag
 ## 下一步
 
 - 源码拆成多个文件后，阅读[运行多文件项目](02-projects.zh-CN.md)。
-- 程序需要宿主函数、初始文件或自定义配额时，阅读[配置 addon](03-addons.zh-CN.md)。
+- 程序需要 Python 函数、初始文件或自定义配额时，阅读[配置 addon](03-addons.zh-CN.md)。
 - 脚本语法和语言内建不属于命令行教程，见[脚本快速开始](../../scripting/guides/01-quick-start.zh-CN.md)。
 - 需要核对完整参数和会话行为时，查阅[命令行参考](../reference/01-cli.zh-CN.md)。

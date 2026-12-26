@@ -1,6 +1,8 @@
 # 自定义记录对象
 
-Sericite 支持自定义数据结构，使用点号进行成员访问。本章介绍具体使用方法。这涉及到 Sericite 如何对待自定义数据结构：**结构包含契约与数据**，契约属于 **事实约束**，从不存在 **名义类型**。也即**称呼不改变实质**。
+Sericite 支持自定义数据结构，使用点号进行成员访问。
+
+这涉及到 Sericite 如何对待自定义数据结构：**结构包含契约与数据**，契约属于 **事实约束**。Sericite 中从不存在 **名义类型**。也即**称呼不改变实质**。
 
 ## 一个简单记录
 
@@ -15,7 +17,7 @@ print(p.x)                    # 点号读成员
 p.x = 10                      # 点号写成员
 ```
 
-`schema` 直接表明这里声明的是结构契约，`via` 则声明一个普通工厂函数。schema 自身不可调用。这些声明不定义 Python 风格的类。
+`schema` 声明结构契约，`via` 同时声明一个普通工厂函数。schema 自身不可调用。这些声明不定义 Python 风格的类。
 
 ## 记录
 
@@ -23,8 +25,8 @@ p.x = 10                      # 点号写成员
 
 每个 record 对象由两部分构成：
 
-- 结构契约（schema）：声明这个对象包含哪些成员，这些成员必须满足什么样的类型约束。
-- 成员属性（attribute）：可以通过点号访问的数据内容。
+- 结构契约（schema）：声明字段和字段约束；
+- 成员属性：可以通过点号读写的数据。
 
 可以这么理解：`record = schema + dict`。三个转换接口分别明确转换方向：
 
@@ -64,8 +66,9 @@ schema Color via make_color:
 
 schema Label:
     name: str
+    nickname: ?str    # 字符串或 None
     color: Color      # 用另一个 schema 作契约：嵌套约束
-    tag: any          # any：任意值，等价于不写注解
+    tag: any          # any：任意值
 
 schema Bag:
     content           # 不写注解 = any
@@ -74,25 +77,17 @@ schema Bag:
     pair: tuple
     flag: bool
 
-def f(x: Color) -> Color:            # 参数注解与返回注解
+def f(x: Color) -> Color:           # 参数注解与返回注解
     return x
 
 black: Color = make_color(0, 0, 0)  # 带注解的赋值
 ```
 
-### 注解的运行时行为
+**注解是契约的一部分**，Sericite 在运行期会对契约做动态检查。完整规则见[schema、record 与契约](../reference/04-contracts.zh-CN.md)。
 
-**注解是契约的一部分**，不同于 Python，Sericite 在运行期会对契约做动态检查。检查发生在以下时点：
+### 宽度检查
 
-| 时点 | 触发 | 报错前缀 |
-|---|---|---|
-| record 构造 | `make_point(1, 2)` 或 `record(Point, data)` | `field x` |
-| 字段写入 | `p.x = ...` | `field x` |
-| 函数参数 | 调用 `f(...)` | `argument x of f` |
-| 函数返回 | 执行 `return ...` | `return value of f` |
-| 带注解的赋值 | `x: int = ...` | `annotated assignment` |
-
-检查是**宽度**的：实参 record 只要包含期望 schema 的全部字段，且对应字段契约兼容即可通过，多余字段放行。
+实参 record 只要包含期望 schema 的全部字段，且对应字段契约兼容即可通过，多余字段放行：
 
 ```sericite
 schema Point:
@@ -104,7 +99,7 @@ schema Point3D via make_point_3d:
     y: int
     z: int
 
-def show(p: Point) -> int:            # 接受任何宽于 Point 的 record
+def show(p: Point) -> int:
     return p.x
 
 print(show(make_point_3d(1, 2, 3)))   # 1：多出的 z 被放行

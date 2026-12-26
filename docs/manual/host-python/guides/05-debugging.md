@@ -1,6 +1,6 @@
 # Debugging VMs
 
-A Python host can set breakpoints, step through execution, and read snapshots through `VMHandle`, without inserting extra code into the script being debugged.
+Python callers can set breakpoints, step through execution, and read snapshots through `VMHandle`, without inserting extra code into the script being debugged.
 
 ## Pausing at statement entry
 
@@ -76,4 +76,4 @@ vm.dispose()
 
 `dispose()` can be called in any state, and repeated calls are no-ops. A running target stops after the current instruction exits safely, without running the target script's `finally`. After disposal the handle is invalid; operations other than repeated disposal raise `runtime_error`.
 
-A VM that becomes completely unreachable is eventually collected automatically, but the timing is not guaranteed. Use `dispose()` when you need a definite release point. Internal object-graph traversal and destruction by `dispose()` add no work to the script account; other host management operations, including breakpoints and snapshots, are metered according to their own rules, and actual execution remains subject to the target's quotas. See the [VM reference](../reference/02-vm.md#host-management-and-script-metering) for each operation's metering rules.
+A VM that becomes completely unreachable is eventually collected automatically, but the timing is not guaranteed. Use `dispose()` when you need a definite release point. Internal object-graph traversal and destruction by `dispose()` add no work to the script account; other Python management operations, including breakpoints and snapshots, are metered according to their own rules, and actual execution remains subject to the target's quotas. See the [VM reference](../reference/02-vm.md#python-calls-and-script-metering) for each operation's metering rules.

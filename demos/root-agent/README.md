@@ -65,7 +65,7 @@ Default stdout shows only the execution story: one heading per round, compact to
 - Each `run(path)` shows at most its first `MAX_LIVE_LINES` (8) lines; when folding occurs, it ends with a size summary and the last `LIVE_TAIL_LINES` (3) lines.
 - `MODEL` responses, the `FINAL` response, and root result text are always shown in full. Folding applies only to live VM output, where lines longer than `MAX_LIVE_LINE_CHARS` (240) characters are also shortened by default.
 - Append `--verbose` after `agent.sericite` to show full tool arguments/results and disable live-output folding; tool arguments and results use `repr`.
-- Neither display path changes the raw tool results sent back to the model. VM stdout remains buffered because `run()` also returns that text as the tool result; see the [VM reference](../../docs/manual/scripting/reference/06-vm.md) for buffering semantics.
+- Neither display path changes the raw tool results sent back to the model. VM stdout remains buffered because `run()` also returns that text as the tool result; see the [VM reference](../../docs/manual/scripting/reference/09-vm.md) for buffering semantics.
 
 ```bash
 uv run sericite demos/root-agent/agent.sericite --verbose
