@@ -7,6 +7,21 @@
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-26
+
+### Added
+- 新增 `None`、单层 `?T`、`function` 和 `record` 契约；普通及可变参数、返回值、schema 字段和带值注解赋值共用同一检查语义。`?T` 只表示 `None` 或满足 `T`，不提供字段默认值。
+- schema 的可空标记与内层契约参与递归结构相等；nullable schema 的渲染、诊断、跨 VM、通用 Trace 和增量 GC 均覆盖。
+- 返回契约只在检查时把裸返回的 Vacuum 视为 `None` 并保留原结果类别，因此 `-> None` 与 `-> ?int` 可用于 result-else 和函数迭代，`return None` 仍是正常值。
+
+### Changed
+- **破坏性变更**：数字注解从执行期 `contract_error` 收紧为编译期 `syntax_error`；请改用实际需要的契约名。`??T`、`?any`、`?None` 等重复或冗余形式同样在编译期拒绝。
+- **破坏性变更**：`function` 成为契约专用保留名，不能再作为变量、参数、函数或 schema 绑定名；既有绑定可改名为 `func`，字段名 `function` 仍可使用。它只接受函数值，未来可调用的 record 也不因此属于 `function`。
+- 全局内建的直接调用形式、契约原子与保留名角色改由统一静态描述派生，Len/Print 与关联内建的既有专用路径保持不变。
+
+### Fixed
+- 修复 addon import 覆盖已有名字及函数内 global 写入后残留旧诊断标签的问题；导入、global、分支合流与保守匿名化遵守同一标签数据流。
+
 ## [0.29.1] - 2026-12-25
 
 ### Fixed
