@@ -50,6 +50,21 @@
       "name": "matrix_schema_is_not_a_dictionary",
       "source": "schema Point via make_point:\n    x: int\npoint = make_point(1)\nprint(point == {'x': 1})\n",
       "expected": {"state": "done", "stdout": "False\n"}
+    },
+    {
+      "name": "matrix_none_function_record_and_nullable_atom_contracts_succeed",
+      "source": "def none_value(value: None) -> None:\n    return value\ndef accept_function(value: function) -> function:\n    return value\ndef accept_record(value: record) -> record:\n    return value\ndef nullable(value: ?int) -> ?int:\n    return value\nschema Box:\n    x: int\nitem = record(Box, {'x': 1})\nprint((none_value(None), accept_function(accept_record) == accept_record, accept_record(item) == item, nullable(1), nullable(None)))\n",
+      "expected": {"state": "done", "stdout": "(None, True, True, 1, None)\n"}
+    },
+    {
+      "name": "matrix_none_function_record_and_nullable_atom_contracts_fail",
+      "source": "def none_value(value: None):\n    return value\ndef accept_function(value: function):\n    return value\ndef accept_record(value: record):\n    return value\ndef nullable(value: ?int):\n    return value\ntry:\n    none_value(1)\nexcept contract_error as error:\n    print(error.kind)\ntry:\n    accept_function(1)\nexcept contract_error as error:\n    print(error.kind)\ntry:\n    accept_record(None)\nexcept contract_error as error:\n    print(error.kind)\ntry:\n    nullable('bad')\nexcept contract_error as error:\n    print(error.kind)\n",
+      "expected": {"state": "done", "stdout": "contract_error\ncontract_error\ncontract_error\ncontract_error\n"}
+    },
+    {
+      "name": "matrix_nullable_schema_width_and_structural_equality",
+      "source": "schema Inner:\n    value: int\nschema Wide:\n    value: int\n    extra: str\nschema Left:\n    item: ?Inner\nschema Right:\n    item: ?Inner\nschema Required:\n    item: Inner\nschema OtherInner:\n    value: str\nschema Different:\n    item: ?OtherInner\nvalue = record(Left, {'item': record(Wide, {'value': 1, 'extra': 'ok'})})\nprint((value.item.value, Left == Right, Left == Required, Left == Different))\nprint(record(Left, {'item': None}).item)\n",
+      "expected": {"state": "done", "stdout": "(1, True, False, False)\nNone\n"}
     }
   ]
 }

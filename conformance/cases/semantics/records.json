@@ -50,6 +50,11 @@
       "name": "released_wrap_and_unwrap_names_are_plain_functions",
       "source": "def wrap(value):\n    return value + 1\ndef unwrap(value):\n    return value * 2\nprint(wrap(2), unwrap(3))\nwrap = 5\nunwrap = 6\nprint(wrap + unwrap)\n",
       "expected": {"state": "done", "stdout": "3 6\n11\n"}
+    },
+    {
+      "name": "validate_chain_documented_example_bounds_finite_and_cyclic_records",
+      "source": "schema Node via make_node:\n    value: int\n    next: ?record\ndef validate_chain(node, max_nodes):\n    current = node\n    count = 0\n    while current != None:\n        if count >= max_nodes:\n            return False\n        checked: Node = current\n        current = checked.next\n        count += 1\n    return True\nfirst = make_node(1, None)\nsecond = make_node(2, first)\nprint(validate_chain(second, 2))\nprint(validate_chain(second, 1))\nfirst.next = first\nprint(validate_chain(second, 4))\n",
+      "expected": {"state": "done", "stdout": "True\nFalse\nFalse\n"}
     }
   ]
 }

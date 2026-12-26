@@ -28,7 +28,7 @@
     },
     {
       "name": "decorators_apply_from_inner_to_outer",
-      "source": "def tag(text):\n    def decorate(function):\n        def wrapped():\n            return text + function()\n        return wrapped\n    return decorate\n@tag('a')\n@tag('b')\ndef value():\n    return 'x'\nprint(value())\n",
+      "source": "def tag(text):\n    def decorate(func):\n        def wrapped():\n            return text + func()\n        return wrapped\n    return decorate\n@tag('a')\n@tag('b')\ndef value():\n    return 'x'\nprint(value())\n",
       "expected": {"state": "done", "stdout": "abx\n"}
     },
     {
