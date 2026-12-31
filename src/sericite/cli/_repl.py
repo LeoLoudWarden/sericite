@@ -16,7 +16,8 @@ def _repl(root: VMHandle, sources: _SourceCatalog) -> int:
             buffer.clear()
             _write_stderr(_format_error(exc, sources) + "\n")
             continue
-        if not line:
+        at_eof = not line
+        if at_eof and not buffer:
             return 0
         if not buffer and not line.strip():
             continue
@@ -24,7 +25,7 @@ def _repl(root: VMHandle, sources: _SourceCatalog) -> int:
         source_text = "\n".join(buffer)
         source = _CombinedSource([("<stdin>", source_text)])
         try:
-            complete = is_complete(source_text)
+            complete = at_eof or is_complete(source_text)
             if complete:
                 delivery, line_offset = expression_delivery(source_text)
         except SericiteError as exc:

@@ -86,6 +86,30 @@ fn input_analysis_distinguishes_continuation_from_permanent_errors() {
 }
 
 #[test]
+fn dedent_to_top_level_finalizes_compound_input() {
+    for source in [
+        "if True:\n    print('inside')\nprint('after')",
+        "def f():\n    return 1\nf()",
+        "if True:\n    if True:\n        pass\n    pass\npass",
+        "try:\n    pass\nexcept ...:\n    pass\npass",
+    ] {
+        assert_compiles(source);
+        assert_eq!(
+            analyze(source).status,
+            InputStatus::Complete,
+            "source {source:?}"
+        );
+    }
+    for source in [
+        "if True:\n    pass",
+        "if True:\n    if True:\n        pass\n    pass",
+        "try:\n    pass\nexcept ...:\n    pass",
+    ] {
+        assert_continuation(source, InputContinuation::OpenBlock);
+    }
+}
+
+#[test]
 fn try_bodies_and_clause_headers_continue_at_input_end() {
     for source in [
         "try:\n    pass",

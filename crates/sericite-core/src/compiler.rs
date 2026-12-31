@@ -1762,9 +1762,20 @@ impl Kernel {
             Err(error) => Err(error),
             Ok(program) => {
                 let compound = program.compound;
+                let mut indentation = 0_usize;
+                let mut final_indentation = 0;
+                for token in &analysis.tokens {
+                    match token.kind {
+                        TokenKind::Indent => indentation += 1,
+                        TokenKind::Dedent => indentation -= 1,
+                        TokenKind::Newline | TokenKind::End => {}
+                        _ if token.kind.is_parser() => final_indentation = indentation,
+                        _ => {}
+                    }
+                }
                 let route = self.route(&[account])?;
                 program.dispose(&mut self.meter(route))?;
-                if compound && !terminal_blank {
+                if compound && !terminal_blank && final_indentation != 0 {
                     return Ok(InputAnalysis::continuing(InputContinuation::OpenBlock));
                 }
                 Ok(InputAnalysis::complete(expression))
