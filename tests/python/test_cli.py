@@ -445,6 +445,27 @@ class CliTests(unittest.TestCase):
             f"{main_name}:3:9: syntax_error: expected ':' after a block header\n",
         )
 
+    def test_repl_dedent_executes_block_and_following_statement(self):
+        result = self.run_cli(stdin="if True:\n    print('inside')\nprint('after')\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, ">>> ... ... inside\nafter\n>>> ")
+        self.assertEqual(result.stderr, "")
+
+    def test_repl_eof_executes_complete_buffered_block(self):
+        result = self.run_cli(stdin="if True:\n    print('inside')\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, ">>> ... ... inside\n>>> ")
+        self.assertEqual(result.stderr, "")
+
+    def test_repl_eof_reports_incomplete_buffer_and_exits_zero(self):
+        for source in ("if True:\n", "values = (1,\n", "value = '''open\n"):
+            with self.subTest(source=source):
+                result = self.run_cli(stdin=source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("<stdin>:", result.stderr)
+                self.assertIn("syntax_error:", result.stderr)
+                self.assertNotIn("Traceback (most recent call last)", result.stderr)
+
     def test_repl_echoes_expressions_preserves_state_and_recovers(self):
         result = self.run_cli(
             stdin=(

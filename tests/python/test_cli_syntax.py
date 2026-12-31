@@ -73,6 +73,13 @@ class ReplSyntaxTests(unittest.TestCase):
         self.assertFalse(is_complete("schema Point:\n    value: int"))
         self.assertTrue(is_complete("schema Point:\n    value: int\n"))
 
+    def test_dedent_to_top_level_completes_compound_source(self) -> None:
+        self.assertTrue(is_complete("if True:\n    print('inside')\nprint('after')"))
+        self.assertTrue(
+            is_complete("if True:\n    if True:\n        pass\n    pass\npass")
+        )
+        self.assertFalse(is_complete("if True:\n    if True:\n        pass\n    pass"))
+
 
 if __name__ == "__main__":
     unittest.main()
