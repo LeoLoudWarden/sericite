@@ -109,7 +109,7 @@ impl Parser<'_, '_, '_, '_> {
         token.kind == TokenKind::Name && self.text(token) == keyword
     }
 
-    pub(crate) fn associated_native_name(&self) -> Option<&'static str> {
+    pub(crate) fn qualified_native_name(&self) -> Option<&'static str> {
         let qualifier = self.token();
         if qualifier.kind != TokenKind::Name
             || self.peek(1).map(|token| token.kind) != Some(TokenKind::Dot)

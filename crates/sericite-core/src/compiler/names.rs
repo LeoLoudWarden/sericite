@@ -143,6 +143,13 @@ fn builtin_spec(name: &str) -> Option<&'static BuiltinSpec> {
     BUILTINS.iter().find(|spec| spec.name == name)
 }
 
+pub(crate) fn is_type_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "bool" | "int" | "float" | "str" | "list" | "tuple" | "dict" | "record" | "VM" | "VFS"
+    )
+}
+
 pub(crate) fn contract_tag(name: &str) -> Option<ContractTag> {
     builtin_spec(name)?.contract_tag
 }
@@ -177,6 +184,66 @@ pub(crate) struct QualifiedNativeSpec {
 }
 
 pub(crate) const QUALIFIED_NATIVES: &[QualifiedNativeSpec] = &[
+    QualifiedNativeSpec {
+        qualifier: "bool",
+        member: "new",
+        path: "bool.new",
+        function: NativeFunction::Bool,
+    },
+    QualifiedNativeSpec {
+        qualifier: "int",
+        member: "new",
+        path: "int.new",
+        function: NativeFunction::Int,
+    },
+    QualifiedNativeSpec {
+        qualifier: "float",
+        member: "new",
+        path: "float.new",
+        function: NativeFunction::Float,
+    },
+    QualifiedNativeSpec {
+        qualifier: "str",
+        member: "new",
+        path: "str.new",
+        function: NativeFunction::Str,
+    },
+    QualifiedNativeSpec {
+        qualifier: "list",
+        member: "new",
+        path: "list.new",
+        function: NativeFunction::List,
+    },
+    QualifiedNativeSpec {
+        qualifier: "tuple",
+        member: "new",
+        path: "tuple.new",
+        function: NativeFunction::Tuple,
+    },
+    QualifiedNativeSpec {
+        qualifier: "dict",
+        member: "new",
+        path: "dict.new",
+        function: NativeFunction::Dict,
+    },
+    QualifiedNativeSpec {
+        qualifier: "record",
+        member: "new",
+        path: "record.new",
+        function: NativeFunction::Record,
+    },
+    QualifiedNativeSpec {
+        qualifier: "VM",
+        member: "new",
+        path: "VM.new",
+        function: NativeFunction::Vm,
+    },
+    QualifiedNativeSpec {
+        qualifier: "VFS",
+        member: "new",
+        path: "VFS.new",
+        function: NativeFunction::Vfs,
+    },
     QualifiedNativeSpec {
         qualifier: "tuple",
         member: "from_float",
@@ -224,6 +291,9 @@ pub(crate) const NAME_FLAG_CONSTANT: u8 = 8;
 pub(crate) fn name_flag(name: &str) -> u8 {
     if matches!(name, "None" | "True" | "False") {
         return NAME_FLAG_CONSTANT;
+    }
+    if is_type_keyword(name) {
+        return NAME_FLAG_KEYWORD;
     }
     if matches!(
         name,
@@ -347,5 +417,36 @@ mod tests {
         assert!(!target_name_allowed("function"));
         assert!(!target_name_allowed("None"));
         assert!(target_name_allowed("Point"));
+    }
+
+    #[test]
+    fn qualified_paths_are_unique_and_new_aliases_match_direct_calls() {
+        for (index, left) in QUALIFIED_NATIVES.iter().enumerate() {
+            for right in QUALIFIED_NATIVES.iter().skip(index + 1) {
+                assert_ne!(left.path, right.path);
+                assert!((left.qualifier, left.member) != (right.qualifier, right.member));
+            }
+        }
+        for (name, function) in [
+            ("bool", NativeFunction::Bool),
+            ("int", NativeFunction::Int),
+            ("float", NativeFunction::Float),
+            ("str", NativeFunction::Str),
+            ("list", NativeFunction::List),
+            ("tuple", NativeFunction::Tuple),
+            ("dict", NativeFunction::Dict),
+            ("record", NativeFunction::Record),
+            ("VM", NativeFunction::Vm),
+            ("VFS", NativeFunction::Vfs),
+        ] {
+            assert!(is_type_keyword(name));
+            assert_eq!(direct_native_function(name), Some(function));
+            assert_eq!(
+                qualified_native(name, "new").map(|spec| spec.function),
+                Some(function)
+            );
+        }
+        assert!(!is_type_keyword("function"));
+        assert!(!is_type_keyword("schema"));
     }
 }

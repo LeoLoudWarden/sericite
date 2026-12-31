@@ -126,6 +126,26 @@
         {"kind": "token_error", "start": 7, "end": 12, "line": 1}
       ],
       "delimiter_depth": 0
+    },
+    {
+      "name": "qualified_new_uses_type_keyword_role",
+      "source": "value = int.new(\"42\")\n",
+      "tokens": [
+        {"kind": "name", "start": 0, "end": 5, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 5, "end": 6, "line": 1, "synthetic": false},
+        {"kind": "equal", "start": 6, "end": 7, "line": 1, "synthetic": false},
+        {"kind": "whitespace", "start": 7, "end": 8, "line": 1, "synthetic": false},
+        {"kind": "name", "start": 8, "end": 11, "line": 1, "synthetic": false, "role": "keyword"},
+        {"kind": "dot", "start": 11, "end": 12, "line": 1, "synthetic": false},
+        {"kind": "name", "start": 12, "end": 15, "line": 1, "synthetic": false},
+        {"kind": "left_paren", "start": 15, "end": 16, "line": 1, "synthetic": false},
+        {"kind": "string", "start": 16, "end": 20, "line": 1, "synthetic": false},
+        {"kind": "right_paren", "start": 20, "end": 21, "line": 1, "synthetic": false},
+        {"kind": "newline", "start": 21, "end": 22, "line": 1, "synthetic": false},
+        {"kind": "end", "start": 22, "end": 22, "line": 2, "synthetic": true}
+      ],
+      "diagnostics": [],
+      "delimiter_depth": 0
     }
   ]
 }

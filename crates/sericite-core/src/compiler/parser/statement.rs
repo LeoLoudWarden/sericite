@@ -621,7 +621,7 @@ impl Parser<'_, '_, '_, '_> {
 
     fn parse_statement(&mut self, simple_only: bool) -> Result<(StatementKind, u32), Error> {
         if simple_only
-            && self.associated_native_name().is_none()
+            && self.qualified_native_name().is_none()
             && (self.token().kind == TokenKind::At
                 || self.keyword("def")
                 || self.keyword("schema")
@@ -820,7 +820,7 @@ impl Parser<'_, '_, '_, '_> {
             let expression = self.parse_expression_list()?;
             return self.parse_expression_statement(expression);
         }
-        if self.associated_native_name().is_some() {
+        if self.qualified_native_name().is_some() {
             let target = self.parse_expression_list()?;
             return self.parse_expression_statement(target);
         }
