@@ -38,6 +38,17 @@ class SericiteLexerTests(unittest.TestCase):
         self.assertEqual(roles["None"], Token.Keyword.Constant)
         self.assertEqual(roles["# note"], Token.Comment.Single)
 
+    def test_type_and_contract_keywords_match_current_roles(self) -> None:
+        source = "x: int\nr: record\nf: function\n"
+        roles = {
+            value: token
+            for token, value in SericiteLexer().get_tokens(source)
+            if value.strip()
+        }
+        self.assertEqual(roles["int"], Token.Keyword)
+        self.assertEqual(roles["record"], Token.Keyword)
+        self.assertEqual(roles["function"], Token.Name.Builtin)
+
     def test_incomplete_source_has_error_tokens_without_fallback(self) -> None:
         tokens = list(SericiteLexer().get_tokens("value = 1e+\nnext = $\n"))
         self.assertIn(Token.Error, {token for token, _ in tokens})

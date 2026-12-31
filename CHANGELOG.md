@@ -7,6 +7,16 @@
 
 ## [Unreleased]
 
+## [0.31.0] - 2027-01-01
+
+### Added
+- 新增 `bool.new`、`int.new`、`float.new`、`str.new`、`list.new`、`tuple.new`、`dict.new`、`record.new`、`VM.new` 和 `VFS.new`；原 `bool(...)`、`int(...)`、`record(...)`、`VM(...)`、`VFS(...)` 等直接构造写法保留为对应 `.new` 的语法糖，参数、返回和错误行为不变。
+- 限定内建函数使用完整登记路径调用，不占全局名字；既有 `tuple.from_float`、`dict.from_record` 和 `schema.from_record` 保持独立，不由 `.new` 路由。
+
+### Changed
+- `bool`、`int`、`float`、`str`、`list`、`tuple`、`dict`、`record`、`VM` 和 `VFS` 统一为类型关键字，语法分析与高亮同步使用 `keyword` 角色；内建函数在手册中分为全局内建函数与限定内建函数，具体接口统一收录于内建函数参考。
+- **破坏性变更**：上述类型关键字脱离注解或合法调用位置时，由运行期 `name_error` 改为编译期 `syntax_error`；裸类型名和未加括号的 `.new` 路径仍不能作为运行期值。
+
 ## [0.30.0] - 2026-12-26
 
 ### Added

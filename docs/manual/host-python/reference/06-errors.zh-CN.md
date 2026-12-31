@@ -83,8 +83,8 @@ SericiteFrame(function: str, line: int | None)
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `function` | `str` | 安全函数名；跨 VM 的外来代码使用授予名等安全显示名 |
-| `line` | `int \| None` | 源码行号；来自其他 VM 的定义侧代码脱敏为 `None` |
-| `filename` | `str \| None` | 逻辑源码路径；不可用或需要脱敏时为 `None` |
+| `line` | `int 或 None` | 源码行号；来自其他 VM 的定义侧代码脱敏为 `None` |
+| `filename` | `str 或 None` | 逻辑源码路径；不可用或需要脱敏时为 `None` |
 
 这里的 `frames` 是 dict 列表，不是 `SericiteFrame` 元组。它对应快照所属 VM 的安全视图，而 `SericiteError.frames` 对应错误最初捕获到调用栈的 VM。跨 VM 传播不会把另一层的完整执行状态拼接到当前视图中。编译期尚未进入 VM 执行的错误没有运行时调用栈，`frames` 为空列表。
 
