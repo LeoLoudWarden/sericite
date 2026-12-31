@@ -185,10 +185,7 @@ impl VmRunInputsJob {
             meter.sequence(source)?.kind(),
             SequenceKind::List | SequenceKind::Tuple
         ) {
-            return Err(Error::new(
-                ErrorKind::RuntimeError,
-                "VM.run inputs must be a list of strings",
-            ));
+            return Err(Error::type_error("VM.run inputs must be a list of strings"));
         }
         Ok(Self {
             target,
@@ -205,10 +202,7 @@ impl VmRunInputsJob {
             let value = meter.sequence(self.source)?.elements[self.validation_index];
             meter.work(1)?;
             if value.as_string().is_none() {
-                return Err(Error::new(
-                    ErrorKind::RuntimeError,
-                    "VM.run inputs must be a list of strings",
-                ));
+                return Err(Error::type_error("VM.run inputs must be a list of strings"));
             }
             self.validation_index += 1;
             return Ok(false);

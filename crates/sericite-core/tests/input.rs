@@ -228,7 +228,7 @@ fn script_feed_routes_through_multiple_vm_layers() {
 fn feed_input_validates_arguments_and_handle_state() {
     for (call, kind) in [
         ("vm.feed_input()", ErrorKind::TypeError),
-        ("vm.feed_input(1)", ErrorKind::RuntimeError),
+        ("vm.feed_input(1)", ErrorKind::TypeError),
         ("vm.feed_input('a', 'b')", ErrorKind::TypeError),
     ] {
         let source = format!("vm = VM('')\n{call}\n");
