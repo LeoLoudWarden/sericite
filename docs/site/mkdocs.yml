@@ -58,7 +58,7 @@ plugins:
             Names and built-in symbols: 名字与内建符号
             Operations, access, and assignment: 运算、访问与赋值
             Schemas, records, and contracts: schema、record 与契约
-            General built-ins: 通用内建
+            Built-in functions: 内建函数
             Value type interfaces: 值类型接口
             Files and directories: 文件与目录
             Errors and exceptions: 错误与异常
@@ -111,7 +111,7 @@ nav:
           - Names and built-in symbols: scripting/reference/02-symbols.md
           - Operations, access, and assignment: scripting/reference/03-operators.md
           - Schemas, records, and contracts: scripting/reference/04-contracts.md
-          - General built-ins: scripting/reference/05-builtins.md
+          - Built-in functions: scripting/reference/05-builtins.md
           - Value type interfaces: scripting/reference/06-types.md
           - Files and directories: scripting/reference/07-files.md
           - Errors and exceptions: scripting/reference/08-errors.md

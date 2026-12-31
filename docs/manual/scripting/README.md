@@ -21,14 +21,14 @@ When learning the language for the first time, start with the [scripting guide](
 | Page | Contents |
 |---|---|
 | [Language, functions, and modules](reference/01-language.md) | Values, control flow, functions, Vacuum, f-strings, modules, `__addon__` |
-| [Names and built-in symbols](reference/02-symbols.md) | Identifiers, keywords, constants, static built-in symbols, and qualified calls |
+| [Names and built-in symbols](reference/02-symbols.md) | Identifiers, keywords, constants, built-in reserved names, and qualified calls |
 | [Operations, access, and assignment](reference/03-operators.md) | Operations, calls, dots, assignment, subscripts, slicing, and precedence |
-| [Schemas, records, and contracts](reference/04-contracts.md) | Definition, construction, contracts, structural equality, diagnostic labels, and validation cost |
-| [General built-ins](reference/05-builtins.md) | `input`, `print`, `len`, `repr`, `range` |
-| [Value type interfaces](reference/06-types.md) | Constructors, qualified associated built-ins, and public value methods for each value category |
-| [Files and directories](reference/07-files.md) | Common path and directory rules, the 11 file and directory interfaces |
+| [Schemas, records, and contracts](reference/04-contracts.md) | Definition, construction, contracts, structural equality, and diagnostic labels |
+| [Built-in functions](reference/05-builtins.md) | Global and qualified built-in functions |
+| [Value type interfaces](reference/06-types.md) | Public value methods for each value category |
+| [Files and directories](reference/07-files.md) | Common rules for paths, directories, file limits, and error recovery |
 | [Errors and exceptions](reference/08-errors.md) | Catching and raising, exception records, all error kinds, the fixed filter groups |
-| [VM](reference/09-vm.md) | VM construction, states, driving, debugging, snapshots, quotas, and addon granting |
+| [VM](reference/09-vm.md) | VM states, driving, debugging, snapshots, quotas, and addon granting |
 | [VFS](reference/10-vfs.md) | Detached workspaces, exclusive transfer, and VFS file methods |
 
 ## Signature notation

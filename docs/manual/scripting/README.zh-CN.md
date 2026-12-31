@@ -21,14 +21,14 @@
 | 页面 | 内容 |
 |---|---|
 | [语言、函数与模块](reference/01-language.zh-CN.md) | 值、控制流、函数、真空、f-string、模块、`__addon__` |
-| [名字与内建符号](reference/02-symbols.zh-CN.md) | 标识符、关键字、常量、静态内建符号和限定调用 |
+| [名字与内建符号](reference/02-symbols.zh-CN.md) | 标识符、关键字、常量、内建保留名和限定调用 |
 | [运算、访问与赋值](reference/03-operators.zh-CN.md) | 运算、调用、点号、赋值、下标、切片和优先级 |
-| [schema、record 与契约](reference/04-contracts.zh-CN.md) | 定义、构造、契约、结构相等、诊断标签和校验成本 |
-| [通用内建](reference/05-builtins.zh-CN.md) | `input`、`print`、`len`、`repr`、`range` |
-| [值类型接口](reference/06-types.zh-CN.md) | 各值类别的构造器、限定关联内建与公开值方法 |
-| [文件与目录](reference/07-files.zh-CN.md) | 路径和目录共同规则、11 个文件与目录接口 |
+| [schema、record 与契约](reference/04-contracts.zh-CN.md) | 定义、构造、契约、结构相等和诊断标签 |
+| [内建函数](reference/05-builtins.zh-CN.md) | 全局内建函数与限定内建函数 |
+| [值类型接口](reference/06-types.zh-CN.md) | 各值类别的公开值方法 |
+| [文件与目录](reference/07-files.zh-CN.md) | 路径、目录、文件限制和错误恢复的共同规则 |
 | [错误与异常](reference/08-errors.zh-CN.md) | 捕获和抛出、异常 record、全部错误 kind、固定过滤器组 |
-| [VM](reference/09-vm.zh-CN.md) | VM 构造、状态、驱动、调试、快照、配额和 addon 授予 |
+| [VM](reference/09-vm.zh-CN.md) | VM 状态、驱动、调试、快照、配额和 addon 授予 |
 | [VFS](reference/10-vfs.zh-CN.md) | 分离工作区、排他移交和 VFS 文件方法 |
 
 ## 签名记法

@@ -44,17 +44,17 @@ workspace = vm.take_fs()
 
 | 方法 | 返回 | 详细契约 |
 |---|---|---|
-| `read_file(path: str)` | `str` | [`read_file`](../../scripting/reference/07-files.zh-CN.md#read_file) |
-| `write_file(path: str, text: str)` | `None` | [`write_file`](../../scripting/reference/07-files.zh-CN.md#write_file) |
-| `delete_file(path: str)` | `None` | [`delete_file`](../../scripting/reference/07-files.zh-CN.md#delete_file) |
-| `rename_file(old_path: str, new_path: str)` | `None` | [`rename_file`](../../scripting/reference/07-files.zh-CN.md#rename_file) |
-| `copy_file(source_path: str, destination_path: str)` | `None` | [`copy_file`](../../scripting/reference/07-files.zh-CN.md#copy_file) |
-| `make_dir(path: str)` | `None` | [`make_dir`](../../scripting/reference/07-files.zh-CN.md#make_dir) |
-| `delete_dir(path: str)` | `None` | [`delete_dir`](../../scripting/reference/07-files.zh-CN.md#delete_dir) |
-| `rename_dir(old_path: str, new_path: str)` | `None` | [`rename_dir`](../../scripting/reference/07-files.zh-CN.md#rename_dir) |
-| `copy_dir(source_path: str, destination_path: str)` | `None` | [`copy_dir`](../../scripting/reference/07-files.zh-CN.md#copy_dir) |
-| `list_dir(path: str)` | `list[str]` | [`list_dir`](../../scripting/reference/07-files.zh-CN.md#list_dir) |
-| `path_exists(path: str)` | `bool` | [`path_exists`](../../scripting/reference/07-files.zh-CN.md#path_exists) |
+| `read_file(path: str)` | `str` | [`read_file`](../../scripting/reference/05-builtins.zh-CN.md#read_file) |
+| `write_file(path: str, text: str)` | `None` | [`write_file`](../../scripting/reference/05-builtins.zh-CN.md#write_file) |
+| `delete_file(path: str)` | `None` | [`delete_file`](../../scripting/reference/05-builtins.zh-CN.md#delete_file) |
+| `rename_file(old_path: str, new_path: str)` | `None` | [`rename_file`](../../scripting/reference/05-builtins.zh-CN.md#rename_file) |
+| `copy_file(source_path: str, destination_path: str)` | `None` | [`copy_file`](../../scripting/reference/05-builtins.zh-CN.md#copy_file) |
+| `make_dir(path: str)` | `None` | [`make_dir`](../../scripting/reference/05-builtins.zh-CN.md#make_dir) |
+| `delete_dir(path: str)` | `None` | [`delete_dir`](../../scripting/reference/05-builtins.zh-CN.md#delete_dir) |
+| `rename_dir(old_path: str, new_path: str)` | `None` | [`rename_dir`](../../scripting/reference/05-builtins.zh-CN.md#rename_dir) |
+| `copy_dir(source_path: str, destination_path: str)` | `None` | [`copy_dir`](../../scripting/reference/05-builtins.zh-CN.md#copy_dir) |
+| `list_dir(path: str)` | `list[str]` | [`list_dir`](../../scripting/reference/05-builtins.zh-CN.md#list_dir) |
+| `path_exists(path: str)` | `bool` | [`path_exists`](../../scripting/reference/05-builtins.zh-CN.md#path_exists) |
 
 两类句柄的操作对象不同：
 

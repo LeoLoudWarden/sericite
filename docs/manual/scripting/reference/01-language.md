@@ -1,6 +1,6 @@
 # Language, functions, and modules
 
-This document defines the values, control flow, functions, f-strings, modules, and addon entry of Sericite scripts. See [names and built-in symbols](02-symbols.md), [operations, access, and assignment](03-operators.md), [schemas, records, and contracts](04-contracts.md), and [general built-ins](05-builtins.md) with [value type interfaces](06-types.md) for the remaining reference details.
+This document defines the values, control flow, functions, f-strings, modules, and addon entry of Sericite scripts. See [names and built-in symbols](02-symbols.md), [operations, access, and assignment](03-operators.md), [schemas, records, and contracts](04-contracts.md), and [built-in functions](05-builtins.md) with [value type interfaces](06-types.md) for the remaining reference details.
 
 Sericite borrows part of Python's syntax but is not Python; language behavior not documented in this manual cannot therefore be assumed to be available.
 
@@ -24,7 +24,7 @@ Sericite borrows part of Python's syntax but is not Python; language behavior no
 
 A one-element tuple must write a trailing comma: `(1,)`. `(1)` is just a parenthesized integer. Tuple parentheses can be omitted in destructuring and in expressions such as `pair = 1, 2`.
 
-Floats cannot be used directly as dict keys, and the same applies to tuples containing floats. To key by a float's binary representation, use [`tuple.from_float`](06-types.md#tuplefrom_float) to convert it into a hashable tuple of integers.
+Floats cannot be used directly as dict keys, and the same applies to tuples containing floats. To key by a float's binary representation, use [`tuple.from_float`](05-builtins.md#tuplefrom_float) to convert it into a hashable tuple of integers.
 
 Dicts preserve insertion order.
 

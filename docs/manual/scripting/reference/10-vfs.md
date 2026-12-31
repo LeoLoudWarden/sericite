@@ -1,16 +1,8 @@
 # VFS
 
-A VFS is a plain-text in-memory workspace handle. `VFS()` creates a workspace detached from a VM; you can write files into it in advance, hand it exclusively to a VM, and take the workspace back to keep reading after the VM reaches a terminal state.
+A VFS is a plain-text in-memory workspace handle. `VFS()` creates a workspace detached from a VM; you can write files into it in advance, hand it exclusively to a VM, and take the workspace back to keep reading after the VM reaches a terminal state. See [built-in functions](05-builtins.md#vfsnew) for the construction contract.
 
 For file paths, method parameters, returns, and file errors, see [files and directories](07-files.md).
-
-## Construction
-
-```text
-VFS() -> VFS
-```
-
-Creates an empty detached workspace. The root directory `/` always exists. The constructor takes no arguments.
 
 ## Ownership and lifecycle
 
@@ -51,17 +43,17 @@ The following methods can only be called on a detached, unconsumed handle:
 
 | Method | Returns | Detailed contract |
 |---|---|---|
-| `vfs.read_file(path)` | `str` | [`read_file`](07-files.md#read_file) |
-| `vfs.write_file(path, text)` | `None` | [`write_file`](07-files.md#write_file) |
-| `vfs.delete_file(path)` | `None` | [`delete_file`](07-files.md#delete_file) |
-| `vfs.rename_file(old_path, new_path)` | `None` | [`rename_file`](07-files.md#rename_file) |
-| `vfs.copy_file(source_path, destination_path)` | `None` | [`copy_file`](07-files.md#copy_file) |
-| `vfs.make_dir(path)` | `None` | [`make_dir`](07-files.md#make_dir) |
-| `vfs.delete_dir(path)` | `None` | [`delete_dir`](07-files.md#delete_dir) |
-| `vfs.rename_dir(old_path, new_path)` | `None` | [`rename_dir`](07-files.md#rename_dir) |
-| `vfs.copy_dir(source_path, destination_path)` | `None` | [`copy_dir`](07-files.md#copy_dir) |
-| `vfs.list_dir(path)` | `list` | [`list_dir`](07-files.md#list_dir) |
-| `vfs.path_exists(path)` | `bool` | [`path_exists`](07-files.md#path_exists) |
+| `vfs.read_file(path)` | `str` | [`read_file`](05-builtins.md#read_file) |
+| `vfs.write_file(path, text)` | `None` | [`write_file`](05-builtins.md#write_file) |
+| `vfs.delete_file(path)` | `None` | [`delete_file`](05-builtins.md#delete_file) |
+| `vfs.rename_file(old_path, new_path)` | `None` | [`rename_file`](05-builtins.md#rename_file) |
+| `vfs.copy_file(source_path, destination_path)` | `None` | [`copy_file`](05-builtins.md#copy_file) |
+| `vfs.make_dir(path)` | `None` | [`make_dir`](05-builtins.md#make_dir) |
+| `vfs.delete_dir(path)` | `None` | [`delete_dir`](05-builtins.md#delete_dir) |
+| `vfs.rename_dir(old_path, new_path)` | `None` | [`rename_dir`](05-builtins.md#rename_dir) |
+| `vfs.copy_dir(source_path, destination_path)` | `None` | [`copy_dir`](05-builtins.md#copy_dir) |
+| `vfs.list_dir(path)` | `list` | [`list_dir`](05-builtins.md#list_dir) |
+| `vfs.path_exists(path)` | `bool` | [`path_exists`](05-builtins.md#path_exists) |
 
 Arguments can be passed by keyword using the names in the table. A wrong argument shape raises `type_error`.
 

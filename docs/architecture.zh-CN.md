@@ -184,7 +184,7 @@ Python 宿主（`src/sericite/`）主要职责：
 
 ## 4. 脚本接口
 
-脚本可见的内建函数与容器方法以[通用内建](manual/scripting/reference/05-builtins.zh-CN.md)、[值类型接口](manual/scripting/reference/06-types.zh-CN.md)和[文件与目录](manual/scripting/reference/07-files.zh-CN.md)参考为准；VM/VFS 句柄方法与 VM 状态以 [VM](manual/scripting/reference/09-vm.zh-CN.md) 和 [VFS](manual/scripting/reference/10-vfs.zh-CN.md) 参考为准。对这份接口，这些名字的编译器/原生分发白名单有唯一来源（不变量 11）；容器与字符串方法走封闭的原生分发，不暴露任意宿主属性。全局内建的直接调用形式、契约原子和保留名角色由同一份静态 builtin spec 派生。`tuple.from_float`、`dict.from_record`、`schema.from_record` 等关联内建的已登记限定路径共用一份静态描述，供语法解析和 native 查找使用；限定路径不会成为运行期值。
+脚本可见的内建函数以[内建函数](manual/scripting/reference/05-builtins.zh-CN.md)为准，值方法以[值类型接口](manual/scripting/reference/06-types.zh-CN.md)为准，文件路径与目录共同规则以[文件与目录](manual/scripting/reference/07-files.zh-CN.md)为准；VM/VFS 句柄方法与 VM 状态以 [VM](manual/scripting/reference/09-vm.zh-CN.md) 和 [VFS](manual/scripting/reference/10-vfs.zh-CN.md) 参考为准。对这份接口，这些名字的编译器/原生分发白名单有唯一来源（不变量 11）；容器与字符串方法走封闭的原生分发，不暴露任意宿主属性。全局内建、类型关键字的直接糖形式、契约原子和保留名角色由同一份静态 builtin spec 派生。`.new`、`tuple.from_float`、`dict.from_record`、`schema.from_record` 等限定内建函数的已登记路径共用一份静态描述，供语法解析和 native 查找使用；限定路径不会成为运行期值。
 
 错误 kind 与固定的编译期过滤组由 Rust 错误注册表集中定义。编译器接受具体可捕获 kind 与固定组名，把组展开为 handler 表中的实际 kind，并拒绝未知过滤名字与始终不可捕获的 kind；组名不会成为运行期错误 kind。`compile_resource_exhausted` 表示局部编译会话耗尽；`resource_exhausted` 的运行时可捕获性由来源 VM 决定（不变量 10），`file_limit_error` 则是与执行账户耗尽无关的普通可捕获错误。完整 kind 清单与固定组成员见[脚本错误与异常参考](manual/scripting/reference/08-errors.zh-CN.md)。
 
@@ -249,7 +249,7 @@ Python 宿主（`src/sericite/`）主要职责：
 ## 7. 当前实现能力概览
 
 - 内建类型：int、float、str、bool、None、list、dict、tuple；运算符、比较、成员判断、短路逻辑。
-- record 与 schema：`schema` 定义运行期结构契约（字段 + 每字段契约），`via` 添加在定义时捕获 schema、支持尾部字段默认值的普通工厂。record 支持点号成员访问，形状固定；`record` 执行字典到 record 的精确转换，`dict.from_record` 执行反向浅转换，`schema.from_record` 取出 record 持有的 schema。注解作为运行期契约真实执行，支持 `None`、单层 `?T`、`function`、`record` 和 schema 引用；schema 声明名和注解名是仅用于报错文本的编译期标签。
+- record 与 schema：`schema` 定义运行期结构契约（字段 + 每字段契约），`via` 添加在定义时捕获 schema、支持尾部字段默认值的普通工厂。record 支持点号成员访问，形状固定；`record.new`（糖形式 `record(...)`）执行字典到 record 的精确转换，`dict.from_record` 执行反向浅转换，`schema.from_record` 取出 record 持有的 schema。注解作为运行期契约真实执行，支持 `None`、单层 `?T`、`function`、`record` 和 schema 引用；schema 声明名和注解名是仅用于报错文本的编译期标签。
 - 控制流：`if/elif/else`、`while`、`for ... in ...`、`for ... by ...`、`break/continue`、`try/except/else/finally`、`raise`、条件表达式、result-else，以及具有独立作用域的列表/字典推导式。
 - 函数：定义、递归、位置与关键字参数、默认参数、`*args`/`**kwargs`、`*`/`**` 实参展开、`global`/`nonlocal` 声明、装饰器、独立调用帧、按引用捕获的词法闭包；裸返回产生真空，普通调用物化为 `None`，result-else 与函数迭代可显式观察。
 - VM 套 VM：任意层可创建子 VM，子 VM 不感知层深；父 VM 可给子 VM 预置文件、喂输入、设置断点、单步调试（语句级与指令级）、快照、终止。
