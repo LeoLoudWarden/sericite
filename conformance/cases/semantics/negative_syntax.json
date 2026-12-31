@@ -29,6 +29,8 @@
     {"name": "negative_nullable_any_contract_is_rejected", "source": "value: ?any = None\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_nullable_none_contract_is_rejected", "source": "def value() -> ?None:\n    return None\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
     {"name": "negative_numeric_annotation_is_rejected", "source": "def value(item: 123):\n    return item\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
-    {"name": "negative_function_binding_is_rejected", "source": "def function():\n    pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}}
+    {"name": "negative_function_binding_is_rejected", "source": "def function():\n    pass\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_type_keyword_is_not_a_runtime_value", "source": "value = int\n", "expected": {"error_kind": "syntax_error", "stdout": ""}},
+    {"name": "negative_qualified_new_path_is_not_a_runtime_value", "source": "value = record.new\n", "expected": {"error_kind": "syntax_error", "stdout": ""}}
   ]
 }

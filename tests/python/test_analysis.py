@@ -44,16 +44,42 @@ class SyntaxAnalysisTests(unittest.TestCase):
         }
         self.assertEqual(roles, {"keyword", "builtin", "constant"})
 
-    def test_analysis_marks_record_and_function_as_builtins(self) -> None:
+    def test_analysis_marks_record_as_keyword_and_function_as_builtin(self) -> None:
         source = "schema Point:\n    value: int\nrecord(Point, {'value': 1})\ndef accept(value: function):\n    return value\n"
         result = WasmHost().analyze(source)
-        for name in (b"record", b"function"):
+        for name, role in ((b"record", "keyword"), (b"function", "builtin")):
             token = next(
                 token
                 for token in result.tokens
                 if source.encode("utf-8")[token.start : token.end] == name
             )
-            self.assertEqual(token.role, "builtin")
+            self.assertEqual(token.role, role)
+
+    def test_analysis_marks_type_keywords_and_new_members(self) -> None:
+        names = (
+            "bool",
+            "int",
+            "float",
+            "str",
+            "list",
+            "tuple",
+            "dict",
+            "record",
+            "VM",
+            "VFS",
+        )
+        source = "".join(f"{name}.new()\n" for name in names)
+        result = WasmHost().analyze(source)
+        for name in names:
+            token = next(
+                token
+                for token in result.tokens
+                if source.encode("utf-8")[token.start : token.end] == name.encode()
+            )
+            self.assertEqual(token.role, "keyword")
+        for token in result.tokens:
+            if source.encode("utf-8")[token.start : token.end] == b"new":
+                self.assertIsNone(token.role)
 
     def test_analysis_decodes_question_with_an_appended_token_code(self) -> None:
         source = "value: ?int = None\n"

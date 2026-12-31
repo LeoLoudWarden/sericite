@@ -38,6 +38,21 @@
       "expected": {"state": "done", "stdout": "0 0.0 False\n [] () {}\n0 \n"}
     },
     {
+      "name": "native_new_constructors_match_sugar",
+      "source": "print((bool.new() == bool(), int.new('42') == int('42'), float.new('2.5') == float('2.5'), str.new(42) == str(42)))\nprint((list.new('ab') == list('ab'), tuple.new([1]) == tuple([1]), dict.new(a=1) == dict(a=1)))\nschema Point:\n    x: int\nprint(record.new(Point, {'x': 1}) == record(Point, {'x': 1}))\n",
+      "expected": {"state": "done", "stdout": "(True, True, True, True)\n(True, True, True)\nTrue\n"}
+    },
+    {
+      "name": "native_handle_new_constructors",
+      "source": "workspace = VFS.new()\nworkspace.write_file('/main', \"print('handle')\")\nchild = VM.new(entry_file='/main', fs=workspace)\nprint(child.run(), end='')\n",
+      "expected": {"state": "done", "stdout": "handle\n"}
+    },
+    {
+      "name": "native_tuple_new_float_remains_type_error",
+      "source": "tuple.new(1.0)\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
+    },
+    {
       "name": "native_len_expansion_and_direct_fast_path",
       "source": "print(len(*[[1, 2]]), len(*['绢🙂']))\nprint(len(*[], *[[1]]), len(*[[1]], **{}))\nprint(len([1, 2]))\n",
       "expected": {"state": "done", "stdout": "2 2\n1 1\n2\n"}
@@ -53,7 +68,7 @@
       "expected": {"state": "done", "stdout": "{'a': 2, 'b': 1, 'c': 3, 'd': 4}\n{'not-an-identifier': 7}\n"}
     },
     {
-      "name": "associated_native_float_decomposition_expansion",
+      "name": "qualified_native_float_decomposition_expansion",
       "source": "print(tuple.from_float(*[1.0], **{}))\nprint(tuple.from_float(**{'value': -0.0}))\n",
       "expected": {"state": "done", "stdout": "(0, 1023, 0)\n(1, 0, 0)\n"}
     },

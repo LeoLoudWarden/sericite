@@ -53,7 +53,7 @@ fn empty_multiple_and_mixed_expansions_cover_constructors_len_range_and_dict() {
 }
 
 #[test]
-fn associated_native_calls_share_expanded_argument_binding() {
+fn qualified_native_calls_share_expanded_argument_binding() {
     let stdout = execute(
         "print(tuple.from_float(*[1.0], **{}))\nprint(tuple.from_float(**{'value': -0.0}))\nprint(tuple.from_float(*[], value=1.5))\n",
     )
@@ -62,6 +62,98 @@ fn associated_native_calls_share_expanded_argument_binding() {
         stdout,
         "(0, 1023, 0)\n(1, 0, 0)\n(0, 1023, 2251799813685248)\n"
     );
+}
+
+#[test]
+fn new_constructors_match_their_sugar_forms() {
+    let stdout = execute(
+        "schema Point:\n    x: int\nprint((bool.new() == bool(), bool.new(0) == bool(0), bool.new('x') == bool('x')))\nprint((int.new() == int(), int.new(2) == int(2), int.new(2.9) == int(2.9), int.new(True) == int(True), int.new('42') == int('42')))\nprint((float.new() == float(), float.new(2) == float(2), float.new(2.5) == float(2.5), float.new(True) == float(True), float.new('2.5') == float('2.5')))\nprint((str.new() == str(), str.new(42) == str(42), str.new([1, 'a']) == str([1, 'a'])))\nprint((list.new() == list(), list.new([1]) == list([1]), list.new((1, 2)) == list((1, 2)), list.new('ab') == list('ab'), list.new({'a': 1}) == list({'a': 1})))\nprint((tuple.new() == tuple(), tuple.new([1]) == tuple([1]), tuple.new((1, 2)) == tuple((1, 2)), tuple.new('ab') == tuple('ab'), tuple.new({'a': 1}) == tuple({'a': 1})))\nprint((dict.new() == dict(), dict.new({'a': 1}) == dict({'a': 1}), dict.new([('a', 1)]) == dict([('a', 1)]), dict.new((['a', 1],)) == dict((['a', 1],)), dict.new(a=1) == dict(a=1), dict.new({'a': 1}, a=2) == dict({'a': 1}, a=2)))\nprint(record.new(Point, {'x': 1}) == record(Point, {'x': 1}), record.new(Point, {'x': 1}).x)\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "(True, True, True)\n(True, True, True, True, True)\n(True, True, True, True, True)\n(True, True, True)\n(True, True, True, True, True)\n(True, True, True, True, True)\n(True, True, True, True, True, True)\nTrue 1\n"
+    );
+}
+
+#[test]
+fn new_constructors_share_keyword_expanded_and_statement_call_paths() {
+    let stdout = execute(
+        "schema Point:\n    x: int\nprint(int.new(value='42'))\nprint(str.new(**{'value': 42}))\nprint(int.new(*['43'], **{}))\nprint(dict.new(*[{'a': 1}], **{'a': 2}, b=3))\nprint(dict.new(**{'not-an-identifier': 7}))\nprint((record.new(schema=Point, data={'x': 2}).x, record.new(*[Point, {'x': 3}]).x, record.new(**{'schema': Point, 'data': {'x': 4}}).x))\nprint(int.new() else 1)\nint.new(); dict.new(a=1); record.new(Point, {'x': 5})\nprint('done')\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "42\n42\n43\n{'a': 2, 'b': 3}\n{'not-an-identifier': 7}\n(2, 3, 4)\n0\ndone\n"
+    );
+}
+
+#[test]
+fn vm_and_vfs_new_constructors_preserve_handle_behavior() {
+    let stdout = execute(
+        "workspace = VFS.new()\nworkspace.write_file('/main', \"print('entry')\")\nchild = VM.new(entry_file='/main', fs=workspace)\nprint(child.run(), end='')\nsource = \"print('expanded')\"\noptions = {'buffer_output': True}\nother = VM.new(*[source], **options)\nprint(other.run(), end='')\nempty = VFS.new(*[], **{})\nempty.write_file('/answer', '42')\nprint(empty.read_file('/answer'))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "entry\nexpanded\n42\n");
+    for source in ["VM.new()\n", "VFS.new(1)\n"] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TypeError, "source {source:?}");
+    }
+}
+
+#[test]
+fn new_constructor_errors_match_the_existing_contract() {
+    for (source, kind) in [
+        ("int.new(*[1, 2])\n", ErrorKind::TypeError),
+        ("int.new(**{'unknown': 1})\n", ErrorKind::TypeError),
+        ("int.new(value=1, **{'value': 2})\n", ErrorKind::ArityError),
+        ("int.new(*['bad'])\n", ErrorKind::ConversionError),
+        ("tuple.new(1.0)\n", ErrorKind::TypeError),
+        ("tuple(1.0)\n", ErrorKind::TypeError),
+        ("int.from_str('1')\n", ErrorKind::SyntaxError),
+    ] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, kind, "source {source:?}");
+    }
+    for (call, kind) in [
+        ("record.new()", ErrorKind::TypeError),
+        ("record.new(Point, [])", ErrorKind::TypeError),
+        ("record.new(Point, {})", ErrorKind::ContractError),
+        ("record.new(Point, {'x': 'bad'})", ErrorKind::ContractError),
+        ("record.from_dict(Point, {})", ErrorKind::SyntaxError),
+    ] {
+        let source = format!("schema Point:\n    x: int\n{call}\n");
+        let error = execute(&source).unwrap_err();
+        assert_eq!(error.kind, kind, "source {source:?}");
+    }
+    assert_eq!(
+        execute("print(tuple.from_float(1.0))\n").unwrap(),
+        "(0, 1023, 0)\n"
+    );
+    let old_error =
+        execute("schema Point:\n    x: int\nrecord(Point, {'x': 'bad'})\n").unwrap_err();
+    let new_error =
+        execute("schema Point:\n    x: int\nrecord.new(Point, {'x': 'bad'})\n").unwrap_err();
+    assert_eq!(new_error.kind, ErrorKind::ContractError);
+    assert_eq!(new_error.text(), old_error.text());
+}
+
+#[test]
+fn type_keywords_are_rejected_outside_their_registered_positions() {
+    for name in [
+        "bool", "int", "float", "str", "list", "tuple", "dict", "record", "VM", "VFS",
+    ] {
+        for suffix in ["", ".new"] {
+            let source = format!("value = {name}{suffix}\n");
+            let error = execute(&source).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::SyntaxError, "source {source:?}");
+        }
+    }
+    let stdout = execute(
+        "new = 1\ndef identity(new):\n    return new\nschema Box via make_box:\n    new\nbox = make_box(2)\nprint(identity(new=new), box.new, dict.new(new=3))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "1 2 {'new': 3}\n");
 }
 
 #[test]
@@ -334,27 +426,31 @@ fn expanded_native_operands_survive_collection_between_every_step() {
 fn only_expanded_natives_leave_the_fixed_slot_path_and_record_is_anonymous() {
     let mut kernel = Kernel::default();
     let root = kernel.root();
-    let plain = kernel
-        .compile_root(root, "value = int('1')\n", CompileLimits::default())
-        .unwrap();
-    assert!(
-        plain
-            .code
-            .instructions
-            .iter()
-            .any(|instruction| matches!(instruction, Instruction::NativeCall { .. }))
-    );
-    assert!(
-        !plain
-            .code
-            .instructions
-            .iter()
-            .any(|instruction| matches!(instruction, Instruction::ExpandedNativeCall { .. }))
-    );
-    let route = kernel.route(&[root]).unwrap();
-    let mut meter = kernel.meter(route);
-    plain.dispose(&mut meter).unwrap();
-    drop(meter);
+    for source in ["value = int('1')\n", "value = int.new('1')\n"] {
+        let plain = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        assert!(plain.code.instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                Instruction::NativeCall {
+                    function: NativeFunction::Int,
+                    ..
+                }
+            )
+        }));
+        assert!(
+            !plain
+                .code
+                .instructions
+                .iter()
+                .any(|instruction| matches!(instruction, Instruction::ExpandedNativeCall { .. }))
+        );
+        let route = kernel.route(&[root]).unwrap();
+        let mut meter = kernel.meter(route);
+        plain.dispose(&mut meter).unwrap();
+        drop(meter);
+    }
 
     for source in ["value = len(2 * 3)\n", "value = len(2 ** 3)\n"] {
         let direct = kernel
@@ -397,24 +493,25 @@ fn only_expanded_natives_leave_the_fixed_slot_path_and_record_is_anonymous() {
     expanded_len.dispose(&mut meter).unwrap();
     drop(meter);
 
-    let expanded = kernel
-        .compile_root(
-            root,
-            "schema Point:\n    x: int\npoint = record(*[Point, {'x': 1}])\n",
-            CompileLimits::default(),
-        )
-        .unwrap();
-    assert!(expanded.code.instructions.iter().any(|instruction| {
-        matches!(
-            instruction,
-            Instruction::ExpandedNativeCall {
-                function: NativeFunction::Record,
-                diagnostic_label: None,
-                ..
-            }
-        )
-    }));
-    let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
-    expanded.dispose(&mut meter).unwrap();
-    assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    for source in [
+        "schema Point:\n    x: int\npoint = record(*[Point, {'x': 1}])\n",
+        "schema Point:\n    x: int\npoint = record.new(*[Point, {'x': 1}])\n",
+    ] {
+        let expanded = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap();
+        assert!(expanded.code.instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                Instruction::ExpandedNativeCall {
+                    function: NativeFunction::Record,
+                    diagnostic_label: None,
+                    ..
+                }
+            )
+        }));
+        let mut meter = kernel.meter(kernel.route(&[root]).unwrap());
+        expanded.dispose(&mut meter).unwrap();
+        assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
+    }
 }

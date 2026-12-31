@@ -223,7 +223,7 @@ impl Parser<'_, '_, '_, '_> {
 
     fn simple_atom(&mut self) -> Result<Option<Expression>, Error> {
         let token = self.token();
-        if self.associated_native_name().is_some() {
+        if self.qualified_native_name().is_some() {
             return Ok(None);
         }
         if token.kind == TokenKind::Name
@@ -244,7 +244,7 @@ impl Parser<'_, '_, '_, '_> {
                 | "raise" | "as" => {
                     return Err(Error::syntax("expected an expression"));
                 }
-                name if is_contract_only_name(name) => {
+                name if is_contract_only_name(name) || is_type_keyword(name) => {
                     return Err(Error::syntax("expected an expression"));
                 }
                 _ => Expression::Name(self.text(token).to_owned()),
@@ -614,9 +614,9 @@ impl Parser<'_, '_, '_, '_> {
                             self.advance();
                             self.start_call(&mut tasks, CallKind::Print, min_bp)?;
                         }
-                        TokenKind::Name if self.associated_native_name().is_some() => {
-                            let name = self.associated_native_name().ok_or_else(|| {
-                                Error::internal("associated native name is missing")
+                        TokenKind::Name if self.qualified_native_name().is_some() => {
+                            let name = self.qualified_native_name().ok_or_else(|| {
+                                Error::internal("qualified native name is missing")
                             })?;
                             self.advance();
                             self.advance();
