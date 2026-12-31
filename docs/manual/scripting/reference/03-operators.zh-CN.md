@@ -99,7 +99,7 @@ False
 
 只有 record 允许按字段契约写字段；module 和 native 成员不可写。不支持通用 `__getattr__` 或任意属性拦截。
 
-`tuple.from_float(...)`、`dict.from_record(...)`、`schema.from_record(...)` 等关联内建使用完整登记的限定调用路径，不属于这里的普通点号成员求值，见[限定内建调用](02-symbols.zh-CN.md#限定内建调用)。具体成员接口见[值类型接口](06-types.zh-CN.md)。
+`int.new(...)`、`tuple.from_float(...)`、`dict.from_record(...)`、`schema.from_record(...)` 等限定内建函数使用完整登记的限定路径，不属于这里的普通点号成员求值，见[限定内建函数](02-symbols.zh-CN.md#限定内建函数)。`keyword(...)` 构造糖与对应的 `keyword.new(...)` 等价，也不经过普通调用目标求值。具体函数接口见[内建函数](05-builtins.zh-CN.md)，值方法接口见[值类型接口](06-types.zh-CN.md)。
 
 ## 赋值与解构
 

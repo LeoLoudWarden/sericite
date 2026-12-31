@@ -99,7 +99,7 @@ Dot access consistently means reading a public member by name:
 
 Only records allow field writes, subject to field contracts; module and native members are not writable. Generic `__getattr__` and arbitrary attribute interception are not supported.
 
-Associated built-ins such as `tuple.from_float(...)`, `dict.from_record(...)`, and `schema.from_record(...)` use complete registered qualified-call paths and are not ordinary dot member evaluation; see [qualified built-in calls](02-symbols.md#qualified-built-in-calls). See [value type interfaces](06-types.md) for concrete member interfaces.
+Qualified built-in functions such as `int.new(...)`, `tuple.from_float(...)`, `dict.from_record(...)`, and `schema.from_record(...)` use complete registered qualified paths and are not ordinary dot member evaluation; see [qualified built-in functions](02-symbols.md#qualified-built-in-functions). The `keyword(...)` construction sugar is likewise equivalent to the corresponding `keyword.new(...)` and does not evaluate an ordinary call target. See [built-in functions](05-builtins.md) for function interfaces and [value type interfaces](06-types.md) for value methods.
 
 ## Assignment and destructuring
 

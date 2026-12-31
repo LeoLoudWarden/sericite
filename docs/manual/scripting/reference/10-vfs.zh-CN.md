@@ -1,16 +1,8 @@
 # VFS
 
-VFS 是纯文本内存工作区句柄。`VFS()` 创建一个与 VM 分离的工作区，可预先写入文件，再排他移交给某 VM；VM 终态后可取回工作区继续读取。
+VFS 是纯文本内存工作区句柄。`VFS()` 创建一个与 VM 分离的工作区，可预先写入文件，再排他移交给某 VM；VM 终态后可取回工作区继续读取。构造契约见[内建函数](05-builtins.zh-CN.md#vfsnew)。
 
 文件路径、方法参数、返回和文件错误统一见[文件与目录](07-files.zh-CN.md)。
-
-## 构造
-
-```text
-VFS() -> VFS
-```
-
-创建空的分离工作区。根目录 `/` 始终存在。构造不接受参数。
 
 ## 所有权与生命周期
 
@@ -51,17 +43,17 @@ vm.take_fs() -> VFS
 
 | 方法 | 返回 | 详细契约 |
 |---|---|---|
-| `vfs.read_file(path)` | `str` | [`read_file`](07-files.zh-CN.md#read_file) |
-| `vfs.write_file(path, text)` | `None` | [`write_file`](07-files.zh-CN.md#write_file) |
-| `vfs.delete_file(path)` | `None` | [`delete_file`](07-files.zh-CN.md#delete_file) |
-| `vfs.rename_file(old_path, new_path)` | `None` | [`rename_file`](07-files.zh-CN.md#rename_file) |
-| `vfs.copy_file(source_path, destination_path)` | `None` | [`copy_file`](07-files.zh-CN.md#copy_file) |
-| `vfs.make_dir(path)` | `None` | [`make_dir`](07-files.zh-CN.md#make_dir) |
-| `vfs.delete_dir(path)` | `None` | [`delete_dir`](07-files.zh-CN.md#delete_dir) |
-| `vfs.rename_dir(old_path, new_path)` | `None` | [`rename_dir`](07-files.zh-CN.md#rename_dir) |
-| `vfs.copy_dir(source_path, destination_path)` | `None` | [`copy_dir`](07-files.zh-CN.md#copy_dir) |
-| `vfs.list_dir(path)` | `list` | [`list_dir`](07-files.zh-CN.md#list_dir) |
-| `vfs.path_exists(path)` | `bool` | [`path_exists`](07-files.zh-CN.md#path_exists) |
+| `vfs.read_file(path)` | `str` | [`read_file`](05-builtins.zh-CN.md#read_file) |
+| `vfs.write_file(path, text)` | `None` | [`write_file`](05-builtins.zh-CN.md#write_file) |
+| `vfs.delete_file(path)` | `None` | [`delete_file`](05-builtins.zh-CN.md#delete_file) |
+| `vfs.rename_file(old_path, new_path)` | `None` | [`rename_file`](05-builtins.zh-CN.md#rename_file) |
+| `vfs.copy_file(source_path, destination_path)` | `None` | [`copy_file`](05-builtins.zh-CN.md#copy_file) |
+| `vfs.make_dir(path)` | `None` | [`make_dir`](05-builtins.zh-CN.md#make_dir) |
+| `vfs.delete_dir(path)` | `None` | [`delete_dir`](05-builtins.zh-CN.md#delete_dir) |
+| `vfs.rename_dir(old_path, new_path)` | `None` | [`rename_dir`](05-builtins.zh-CN.md#rename_dir) |
+| `vfs.copy_dir(source_path, destination_path)` | `None` | [`copy_dir`](05-builtins.zh-CN.md#copy_dir) |
+| `vfs.list_dir(path)` | `list` | [`list_dir`](05-builtins.zh-CN.md#list_dir) |
+| `vfs.path_exists(path)` | `bool` | [`path_exists`](05-builtins.zh-CN.md#path_exists) |
 
 参数可使用表中名称按关键字传入。参数形状错误报 `type_error`。
 

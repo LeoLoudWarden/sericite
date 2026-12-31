@@ -1,6 +1,6 @@
 # Schemas, records, and contracts
 
-This is the authoritative reference for schemas, records, contract checking, structural equality, and diagnostic labels. See [names and built-in symbols](02-symbols.md) for name roles, [operations, access, and assignment](03-operators.md) for dots and calls, and [value type interfaces](06-types.md) for concrete conversion interfaces.
+This is the authoritative reference for schemas, records, contract checking, structural equality, and diagnostic labels. See [names and built-in symbols](02-symbols.md) for name roles, [operations, access, and assignment](03-operators.md) for dots and calls, and [built-in functions](05-builtins.md) for concrete conversion interfaces.
 
 ## Definition and construction
 
@@ -73,9 +73,22 @@ Available contracts:
 - another schema name: forms a nested structural contract;
 - `?T`: accepts `None` or a value satisfying `T`. `T` can be a built-in atom other than `any` or `None`, or a schema name, including `function` and `record`.
 
-Only one nullable layer is allowed. Repeated or redundant forms such as `??int`, `?any`, and `?None` raise `syntax_error`, as do numeric annotations. There are no `|` unions, arbitrary predicates, or recursive schemas.
+For example:
 
-`?T` does not provide a factory default; a field can be omitted only through the existing trailing-default rule of a `via` factory.
+```sericite
+schema A:
+    i: int
+    m: ?int
+
+def f(x: int, y: ?bool):
+    pass
+```
+
+The field `m` accepts `int` or `None`, and the parameter `y` accepts `bool` or `None`.
+
+Only one nullable layer is allowed. Repeated or redundant forms such as `??int`, `?any`, and `?None` raise `syntax_error`, as do numeric annotations. `A | B` unions and recursive schemas are not supported.
+
+`?T` only broadens the accepted values; it does not make a parameter or field optional. Function parameters follow the ordinary binding rules, and a `via` factory field can be omitted only through the existing trailing-default rule.
 
 Omitting an annotation on a function parameter or return value performs no contract check, while omitting one on a schema field is equivalent to `any`. `None`, an omitted annotation, `any`, and Vacuum in a call-result channel are distinct concepts.
 
@@ -94,6 +107,8 @@ A schema name in a contract is resolved and saved when the enclosing `def` or `s
 The check is a width check: when the expected contract is a schema, the actual record must contain every expected field. Only the actual values of those same-named fields are checked; extra fields are allowed and do not participate. A dict is not implicitly converted into a record.
 
 A return contract treats a bare return as `None` only for the check and preserves Vacuum afterward. Bare returns are therefore allowed by `-> None` and `-> ?int`, but rejected with `contract_error` by `-> int`; `return None` always produces a normal value. Ordinary calls still materialize Vacuum as `None`, while result-else and function iteration can observe it; see [Vacuum and result-else](01-language.md#vacuum-and-result-else).
+
+Contracts inspect data at runtime, and nested schemas require their fields to be checked layer by layer, so annotations are not cost-free static markers. Sericite deliberately limits how contracts can be composed: a general `A | B` may hide several branches of structural validation behind one annotation, while a recursive schema may hide arbitrarily deep expansion, making the work difficult to see from the code. `?T` adds only a fixed `None` check rather than general branch matching, covering the common value-or-None case while leaving the checking rules for `T` unchanged. More complex validation should be written as explicit code.
 
 ## Structural equality and diagnostic labels
 
@@ -115,39 +130,8 @@ The receiving expression for `p` provides no label, so attribute errors use the 
 
 Labels are used only in error text: they do not enter values or participate in equality or contract checks. Closures can continue to use lexically visible labels. Writes through global/import and similar bindings clear or propagate labels, and control flow falls back to the anonymous structure when it cannot determine a single label. Values do not carry defining-side labels across VMs; diagnostics for foreign code use structural descriptions or granted names.
 
-## Validation cost and explicit boundaries
-
-Contracts are explicit, restricted runtime validators with real accounting, not theorem provers or general-purpose computation. Nested validation expands the data actually required and incurs corresponding costs. Parameters, return values, fields, and annotated assignments each perform their own checks.
-
-Passing once is not a permanent static guarantee. Later writes to a record still obey the field contracts of its original schema. Arbitrarily deep or complex business validation belongs in ordinary functions, where loops, branches, and costs are explicit in code.
-
-Sericite doesn't provide branch matching for a general `A | B`. `?T` covers only the common None-or-T case: its extra None branch has constant cost, while `T` itself can still incur nested checking costs.
-
-This function explicitly checks the current node on each iteration and uses `max_nodes` to bound the work. Even a cyclic record chain returns `False` normally at the limit:
-
-```sericite
-schema Node via make_node:
-    value: int
-    next: ?record
-
-def validate_chain(node, max_nodes):
-    current = node
-    count = 0
-    while current != None:
-        if count >= max_nodes:
-            return False
-        checked: Node = current
-        current = checked.next
-        count += 1
-    return True
-```
-
-`next: ?record` requires only that the next item is a record or `None`; it does not claim that the whole linked list satisfies `Node`.
-
-`checked: Node = current` checks the current node's `value: int` and `next: ?record`. The loop explicitly decides whether to inspect the next item, so chain depth and validation cost are not hidden inside contract syntax.
-
 ## Conversion interfaces
 
-- [`record(schema, data)`](06-types.md#record): exact dict-to-record conversion;
-- [`dict.from_record(record)`](06-types.md#dictfrom_record): shallow field-dict extraction;
-- [`schema.from_record(record)`](06-types.md#schemafrom_record): retrieve the schema currently held by a record.
+- [`record.new(schema, data)`](05-builtins.md#recordnew): exact dict-to-record conversion, also available through the sugar form `record(schema, data)`;
+- [`dict.from_record(record)`](05-builtins.md#dictfrom_record): shallow field-dict extraction;
+- [`schema.from_record(record)`](05-builtins.md#schemafrom_record): retrieve the schema currently held by a record.

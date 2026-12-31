@@ -1,6 +1,6 @@
 # schema、record 与契约
 
-本文是 schema、record、契约检查、结构相等和诊断标签的权威参考。名字角色见[名字与内建符号](02-symbols.zh-CN.md)，点号与调用见[运算、访问与赋值](03-operators.zh-CN.md)，具体转换接口见[值类型接口](06-types.zh-CN.md)。
+本文是 schema、record、契约检查、结构相等和诊断标签的权威参考。名字角色见[名字与内建符号](02-symbols.zh-CN.md)，点号与调用见[运算、访问与赋值](03-operators.zh-CN.md)，具体转换接口见[内建函数](05-builtins.zh-CN.md)。
 
 ## 定义与构造
 
@@ -73,9 +73,22 @@ point = record(Point, {"x": 1, "y": 2})
 - 另一个 schema 名字：形成嵌套结构契约；
 - `?T`：接受 `None` 或满足 `T` 的值。`T` 可以是除 `any`、`None` 外的内建原子或 schema 名字，包括 `function` 和 `record`。
 
-`?T` 只允许一层。`??int`、`?any`、`?None` 等重复或冗余形式报 `syntax_error`；数字注解也报 `syntax_error`。不提供 `|` 联合、任意 predicate 或递归 schema。
+例如：
 
-`?T` 不提供工厂默认值，字段是否可省略仍只由 `via` 工厂的尾部默认值决定。
+```sericite
+schema A:
+    i: int
+    m: ?int
+
+def f(x: int, y: ?bool):
+    pass
+```
+
+字段 `m` 接受 `int` 或 `None`，参数 `y` 接受 `bool` 或 `None`。
+
+`?T` 只允许一层。`??int`、`?any`、`?None` 等重复或冗余形式报 `syntax_error`；数字注解也报 `syntax_error`。不支持 `A | B` 联合写法或递归 schema。
+
+`?T` 只放宽可接受的值，不表示参数或字段可以省略。函数参数仍按普通参数规则绑定；`via` 工厂的字段是否可省略，仍只由尾部默认值决定。
 
 函数参数和返回值省略注解时不执行契约检查，schema 字段省略注解时等同于 `any`。`None`、省略注解、`any` 和调用结果通道中的真空是不同概念。
 
@@ -94,6 +107,8 @@ point = record(Point, {"x": 1, "y": 2})
 检查是宽度的：当期望契约是 schema 时，实际 record 必须包含全部期望字段；只检查这些同名字段的实际值是否满足契约，多余字段允许存在且不参与检查。字典不会隐式转换成 record。
 
 返回契约遇到裸返回时，只在检查环节按 `None` 判断，检查后仍保留 Vacuum。因此 `-> None` 和 `-> ?int` 允许裸返回，`-> int` 的裸返回报 `contract_error`；`return None` 始终产生正常值。普通调用仍把 Vacuum 物化为 `None`，result-else 和函数迭代仍能观察它，见[真空与 result-else](01-language.zh-CN.md#真空与-result-else)。
+
+契约在运行期实际检查数据，嵌套 schema 也会逐层检查字段，因此注解并非没有执行成本的静态标记。Sericite 有意限制契约的组合能力：一般 `A | B` 可能把多个分支的结构校验藏在同一注解后，递归 schema 则可能隐藏任意深度的展开，使检查过程和工作量难以从代码看出。`?T` 只增加一次确定的 `None` 判断，不引入一般的分支匹配，同时覆盖常见的“值或空”需求；`T` 自身的检查规则不变。更复杂的校验应写成显式代码。
 
 ## 结构相等与诊断标签
 
@@ -115,39 +130,8 @@ q: Coord = make_coord(2)
 
 标签只用于错误文本，不进入值，不参与相等或契约判断。闭包可以继续使用词法可见的标签；global/import 等写入会清理或传播标签，控制流无法确定同一标签时退回匿名结构。跨 VM 的值不携带定义方标签，外来代码的诊断使用结构描述或授予名。
 
-## 校验成本与显式边界
-
-契约是显式、受限并实际计费的运行期 validator，不是定理证明器或通用计算。嵌套校验会展开实际要求的数据并产生成本。多个参数、返回值、字段和注解赋值位置会分别检查。
-
-一次通过不是永久的静态保证。record 的后续写入仍受它原有 schema 的字段契约约束。任意深度或复杂业务校验应写成普通函数，让循环、分支和费用由代码显式表达。
-
-Sericite 不提供通用 `A | B` 的分支匹配。`?T` 只覆盖常用的 None-or-T 用法：额外的 None 分支是常量成本，但 `T` 自身仍可能有嵌套成本。
-
-下面的函数在每次循环中显式检查当前节点，并用 `max_nodes` 限制工作量；循环引用形成的 record 链也会在达到上限时正常返回 `False`：
-
-```sericite
-schema Node via make_node:
-    value: int
-    next: ?record
-
-def validate_chain(node, max_nodes):
-    current = node
-    count = 0
-    while current != None:
-        if count >= max_nodes:
-            return False
-        checked: Node = current
-        current = checked.next
-        count += 1
-    return True
-```
-
-`next: ?record` 只要求下一项是 record 或 `None`，不宣称整条链表都满足 `Node`。
-
-`checked: Node = current` 检查当前节点的 `value: int` 和 `next: ?record`；是否继续检查下一项由循环显式决定。这样，链表深度和校验费用不会隐藏在契约语法中。
-
 ## 转换接口
 
-- [`record(schema, data)`](06-types.zh-CN.md#record)：字典到 record 的精确转换；
-- [`dict.from_record(record)`](06-types.zh-CN.md#dictfrom_record)：浅字段字典提取；
-- [`schema.from_record(record)`](06-types.zh-CN.md#schemafrom_record)：取得 record 当前持有的 schema。
+- [`record.new(schema, data)`](05-builtins.zh-CN.md#recordnew)：字典到 record 的精确转换，也可使用糖形式 `record(schema, data)`；
+- [`dict.from_record(record)`](05-builtins.zh-CN.md#dictfrom_record)：浅字段字典提取；
+- [`schema.from_record(record)`](05-builtins.zh-CN.md#schemafrom_record)：取得 record 当前持有的 schema。

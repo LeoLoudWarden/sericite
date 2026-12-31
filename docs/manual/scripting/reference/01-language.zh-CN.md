@@ -1,6 +1,6 @@
 # 语言、函数与模块
 
-本文定义 Sericite 脚本的值、控制流、函数、f-string、模块与 addon 入口，供需要核对语法和运行语义时使用。名字与静态符号见[名字与内建符号](02-symbols.zh-CN.md)，运算、调用和赋值见[运算、访问与赋值](03-operators.zh-CN.md)，record/schema 见[schema、record 与契约](04-contracts.zh-CN.md)，通用内建和值方法见[通用内建](05-builtins.zh-CN.md)与[值类型接口](06-types.zh-CN.md)。
+本文定义 Sericite 脚本的值、控制流、函数、f-string、模块与 addon 入口，供需要核对语法和运行语义时使用。名字与静态符号见[名字与内建符号](02-symbols.zh-CN.md)，运算、调用和赋值见[运算、访问与赋值](03-operators.zh-CN.md)，record/schema 见[schema、record 与契约](04-contracts.zh-CN.md)，内建函数和值方法见[内建函数](05-builtins.zh-CN.md)与[值类型接口](06-types.zh-CN.md)。
 
 Sericite 借用 Python 的一部分语法，但不是 Python，本手册没有列出的语言行为不能因此推定为可用。
 
@@ -24,7 +24,7 @@ Sericite 借用 Python 的一部分语法，但不是 Python，本手册没有�
 
 单元素元组必须写尾逗号：`(1,)`。`(1)` 只是带括号的整数。元组括号在解构和 `pair = 1, 2` 这类表达式中可以省略。
 
-float 不能直接作为字典键，tuple 中含有 float 时也一样。需要按浮点的二进制表示作键时，使用 [`tuple.from_float`](06-types.zh-CN.md#tuplefrom_float) 把它转换成可哈希的整数 tuple。
+float 不能直接作为字典键，tuple 中含有 float 时也一样。需要按浮点的二进制表示作键时，使用 [`tuple.from_float`](05-builtins.zh-CN.md#tuplefrom_float) 把它转换成可哈希的整数 tuple。
 
 字典保留插入顺序。
 

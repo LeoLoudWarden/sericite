@@ -1,6 +1,6 @@
 # 名字与内建符号
 
-本文区分普通运行期绑定、语法关键字、常量、静态内建符号和上下文连接词。同一拼写可以具有几种受限角色，但共享拼写不意味着存在 Python 式 type object，也不意味着这个名字本身是函数值。
+本文区分普通运行期绑定、语法关键字、类型关键字、常量、内建保留名和上下文连接词。同一拼写可以具有几种受限角色，但共享拼写不意味着存在 Python 式 type object，也不意味着这个名字本身是函数值。
 
 ## 标识符与普通绑定
 
@@ -25,44 +25,51 @@ try except finally raise as import from
 
 常量为 `None`、`True`、`False`。常量不能重新绑定。
 
-### 内建保留名
+### 类型关键字
 
-除上述常量外，下列内建保留名不能重新绑定，也不能由导入直接覆盖：
+```text
+bool int float str list tuple dict record VM VFS
+```
 
-| 分组 | 名字 |
-|---|---|
-| 契约专用 | `any`、`function` |
-| 通用直接调用 | `input`、`print`、`len`、`repr`、`range` |
-| 标量与容器 | `int`、`float`、`str`、`bool`、`list`、`tuple`、`dict` |
-| record / 句柄 | `record`、`VM`、`VFS` |
-| 文件与目录 | `read_file`、`write_file`、`delete_file`、`rename_file`、`copy_file`、`make_dir`、`delete_dir`、`rename_dir`、`copy_dir`、`list_dir`、`path_exists` |
+类型关键字不能重新绑定，也不能由导入直接覆盖。它们不是 type object 或函数值。`bool`、`int`、`float`、`str`、`list`、`tuple`、`dict` 和 `record` 可用于契约注解；所有类型关键字都通过 `.new` 构造，并可组成其他已登记的限定内建函数路径。
 
-`any` 和 `function` 只在注解位承担契约角色；`function` 没有直接调用形式。
+`keyword(...)` 是 `keyword.new(...)` 的语法糖。例如 `int("42")` 等价于 `int.new("42")`，`record(Point, data)` 等价于 `record.new(Point, data)`，`VM(source)` 等价于 `VM.new(source)`。糖形式不表示类型关键字自身是可调用值。
 
-`int`、`list`、`dict` 等是内建保留名和静态内建符号，不是 type object，也不是函数值。`int()` 是语言识别的直接内建调用形式，不表示 `int` 自身是 `function`。内建符号不能保存为普通变量后间接调用；需要可传递的函数值时，应显式写普通函数：
+需要可传递的函数值时，应显式写普通函数：
 
 ```sericite
 def to_int(value):
-    return int(value)
+    return int.new(value)
 ```
 
-此时 `to_int` 是普通函数值，`int` 仍只在直接调用位置起作用。
+此时 `to_int` 是普通函数值，`int` 仍只在规定的语法位置起作用。
+
+### 全局内建保留名
+
+下列全局内建函数名不能重新绑定，也不能由导入直接覆盖：
+
+| 分组 | 名字 |
+|---|---|
+| 通用 | `input`、`print`、`len`、`repr`、`range` |
+| 文件与目录 | `read_file`、`write_file`、`delete_file`、`rename_file`、`copy_file`、`make_dir`、`delete_dir`、`rename_dir`、`copy_dir`、`list_dir`、`path_exists` |
+
+全局内建函数占用上表中的全局名字，只能使用规定的直接调用形式，不能保存为普通变量后间接调用。具体接口见[内建函数](05-builtins.zh-CN.md#全局内建函数)。
+
+`any` 和 `function` 也是不可重绑定的契约专用保留名，只在注解位承担契约角色；`function` 没有直接调用形式。
 
 ## 同一拼写的受限角色
 
 - `None` 既是常量值，也是只接受该值的契约。
-- `record` 既是直接转换调用 `record(schema, data)`，也是接受任意 record 的契约。
+- `record` 既是接受任意 record 的契约，也用于 `record.new(...)` 及其糖形式 `record(...)`。
 - `function` 仅是契约，没有对应的内建函数值。
-- `schema` 是声明关键字，也可作为限定内建调用的限定名；普通变量则可以持有 `schema` 声明产生的值。
+- `schema` 是声明关键字，也可作为限定内建函数的限定名；普通变量则可以持有 `schema` 声明产生的值。
 - `Point` 等普通绑定没有固定角色，其实际值由程序绑定决定。
 
-接口与精确调用规则见[值类型接口](06-types.zh-CN.md)。
+## 限定内建函数
 
-## 限定内建调用
+限定内建函数不占全局名字，只能使用完整登记的路径直接调用，例如 `int.new(...)`、`tuple.from_float(...)`、`dict.from_record(...)` 和 `schema.from_record(...)`。限定名是已登记的关键字，不要求它表示类型；以后其他关键字也可以登记自己的限定内建函数。
 
-`tuple.from_float(...)`、`dict.from_record(...)` 和 `schema.from_record(...)` 是完整登记的限定内建调用。它们不是先求值左操作数、再进行普通点号成员读取；路径本身不是值，也不能取出后间接调用。
-
-它们与普通点号成员访问的区别见[调用与成员访问](03-operators.zh-CN.md#调用与成员访问)，具体接口见[值类型接口](06-types.zh-CN.md)。
+这些路径不是先求值左操作数、再进行普通点号成员读取。路径本身不是值，也不能取出后间接调用。它们与普通点号成员访问的区别见[调用与成员访问](03-operators.zh-CN.md#调用与成员访问)，具体接口见[内建函数](05-builtins.zh-CN.md#限定内建函数)。
 
 ## `__addon__`
 
