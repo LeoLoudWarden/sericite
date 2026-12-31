@@ -23,7 +23,7 @@
     },
     {
       "name": "run_invalid_batch_is_rejected_without_queueing_prefix",
-      "source": "vm = VM('value = input()\\nprint(value)')\nfor inputs in [['ok', 1], ('also', None)]:\n    try:\n        vm.run(inputs)\n    except runtime_error:\n        print('invalid')\nvm.feed_input('after')\nprint(vm.run(), end='')\n",
+      "source": "vm = VM('value = input()\\nprint(value)')\nfor inputs in [['ok', 1], ('also', None)]:\n    try:\n        vm.run(inputs)\n    except type_error:\n        print('invalid')\nvm.feed_input('after')\nprint(vm.run(), end='')\n",
       "expected": {"state": "done", "stdout": "invalid\ninvalid\nafter\n"}
     },
     {

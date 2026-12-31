@@ -2484,7 +2484,7 @@ impl NativeCallJob {
                 .ok_or_else(|| Error::type_error("native method requires a VM handle"))?;
             let source = Self::argument(arguments, registers, 0)?
                 .as_string()
-                .ok_or_else(|| Error::new(ErrorKind::RuntimeError, "VM input must be a string"))?;
+                .ok_or_else(|| Error::type_error("VM input must be a string"))?;
             return Ok(Self {
                 phase: NativePhase::FeedVmInput(FeedInputJob::new(target, source, meter)?),
                 finished: false,
@@ -2544,10 +2544,7 @@ impl NativeCallJob {
                             .as_sequence()
                             .map(|(handle, _)| handle)
                             .ok_or_else(|| {
-                                Error::new(
-                                    ErrorKind::RuntimeError,
-                                    "VM.run inputs must be a list of strings",
-                                )
+                                Error::type_error("VM.run inputs must be a list of strings")
                             })?;
                     NativePhase::RunVmInputs(VmRunInputsJob::new(target, source, meter)?)
                 }

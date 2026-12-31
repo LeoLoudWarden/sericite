@@ -144,18 +144,21 @@ fn run_empty_batch_uses_existing_queue_and_batch_resumes_waiting_target() {
 }
 
 #[test]
-fn invalid_batch_is_rejected_atomically_before_any_line_is_queued() {
+fn invalid_input_types_are_catchable_and_batches_are_rejected_atomically() {
     let stdout = execute(
-        "vm = VM('value = input()\\nprint(value)')\nfor inputs in [['ok', 1], ('also', None)]:\n    try:\n        vm.run(inputs)\n    except runtime_error:\n        print('invalid')\nvm.feed_input('after')\nprint(vm.run(), end='')\n",
+        "vm = VM('value = input()\\nprint(value)')\nfor inputs in ['not-a-list', ['ok', 1], ('also', None)]:\n    try:\n        vm.run(inputs)\n    except type_error as error:\n        print(error.kind, error.message)\ntry:\n    vm.feed_input(3)\nexcept type_error as error:\n    print(error.kind, error.message)\nvm.feed_input('after')\nprint(vm.run(), end='')\n",
     )
     .unwrap();
-    assert_eq!(stdout, "invalid\ninvalid\nafter\n");
+    assert_eq!(
+        stdout,
+        "type_error VM.run inputs must be a list of strings\ntype_error VM.run inputs must be a list of strings\ntype_error VM.run inputs must be a list of strings\ntype_error VM input must be a string\nafter\n"
+    );
     let error = execute("vm = VM('')\nvm.run(1)\n").unwrap_err();
-    assert_eq!(error.kind, ErrorKind::RuntimeError);
+    assert_eq!(error.kind, ErrorKind::TypeError);
     let error = execute("vm = VM('')\nvm.dispose()\nvm.run([])\n").unwrap_err();
     assert_eq!(error.kind, ErrorKind::RuntimeError);
     let error = execute("vm = VM('')\nvm.dispose()\nvm.run([1])\n").unwrap_err();
-    assert_eq!(error.kind, ErrorKind::RuntimeError);
+    assert_eq!(error.kind, ErrorKind::TypeError);
 }
 
 #[test]
