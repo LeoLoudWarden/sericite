@@ -18,7 +18,7 @@ dependencies = [
 sericite = "sericite_docs.lexer:SericiteLexer"
 
 [tool.uv.sources]
-sericite = { path = "../.." }
+sericite = { path = "../..", editable = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sericite_docs"]

@@ -83,8 +83,8 @@ Frame lines and names follow the same cross-VM redaction rules as script excepti
 | Field | Type | Meaning |
 |---|---|---|
 | `function` | `str` | The safe function name; foreign code across VMs uses a safe display name such as the granted name |
-| `line` | `int \| None` | The source line number; defining-side code from another VM is redacted to `None` |
-| `filename` | `str \| None` | The logical source path; `None` when unavailable or redacted |
+| `line` | `int or None` | The source line number; defining-side code from another VM is redacted to `None` |
+| `filename` | `str or None` | The logical source path; `None` when unavailable or redacted |
 
 Here `frames` is a list of dicts, not a `SericiteFrame` tuple. It is the safe view of the VM owning the snapshot, while `SericiteError.frames` belongs to the VM where the error's call stack was first captured. Cross-VM propagation does not splice another layer's complete execution state into the current view. A compile-time error that never entered VM execution has no runtime call stack, and `frames` is an empty list.
 
