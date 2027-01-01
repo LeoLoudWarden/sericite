@@ -562,7 +562,7 @@ impl FunctionCallJob {
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
-        Self::new_inner(Some(target), None, spec, program, context, meter)
+        Self::new_inner(Some(target), None, &[], spec, program, context, meter)
     }
 
     pub(crate) fn new_native(
@@ -572,12 +572,13 @@ impl FunctionCallJob {
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
-        Self::new_inner(None, Some(function), spec, program, context, meter)
+        Self::new_inner(None, Some(function), &[], spec, program, context, meter)
     }
 
     fn new_inner(
         target: Option<Value>,
         native_function: Option<NativeFunction>,
+        leading_positionals: &[Value],
         spec: FunctionCallSpec,
         program: &CompiledProgram,
         context: &ProgramContext<'_>,
@@ -593,6 +594,9 @@ impl FunctionCallJob {
             depth,
         } = spec;
         meter.work(1)?;
+        let argument_len = operands_len
+            .checked_add(leading_positionals.len())
+            .ok_or_else(|| Error::internal("call argument count overflow"))?;
         let callable = match (target, native_function) {
             (Some(Value::Function(target)), None) => {
                 let function = meter.function(target)?;
@@ -672,14 +676,20 @@ impl FunctionCallJob {
         };
         let mut created = Vec::new();
         created
-            .try_reserve_exact(operands_len + 4)
+            .try_reserve_exact(argument_len + 4)
             .map_err(|_| Error::internal("call ownership allocation failed"))?;
-        let arguments = ArgumentPack::new(operands_start, operands_len, argument_home, meter)?;
-        let table_capacity = operands_len
+        let arguments = ArgumentPack::new(
+            operands_start,
+            operands_len,
+            leading_positionals,
+            argument_home,
+            meter,
+        )?;
+        let table_capacity = argument_len
             .checked_mul(2)
             .and_then(|value| value.checked_next_power_of_two())
             .unwrap_or(1);
-        let keywords = match meter.allocate_dict(operands_len, table_capacity) {
+        let keywords = match meter.allocate_dict(argument_len, table_capacity) {
             Ok(handle) => handle,
             Err(error) => {
                 arguments.abort(meter)?;
@@ -687,7 +697,7 @@ impl FunctionCallJob {
             }
         };
         let kwargs = if has_kwargs {
-            match meter.allocate_dict(operands_len, table_capacity) {
+            match meter.allocate_dict(argument_len, table_capacity) {
                 Ok(handle) => Some(handle),
                 Err(error) => {
                     arguments.abort(meter)?;
@@ -796,8 +806,15 @@ impl FunctionCallJob {
         context: &ProgramContext<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
-        let mut job = Self::new(Value::Function(target), spec, program, context, meter)?;
-        job.arguments.push_leading(Value::String(text));
+        let mut job = Self::new_inner(
+            Some(Value::Function(target)),
+            None,
+            &[Value::String(text)],
+            spec,
+            program,
+            context,
+            meter,
+        )?;
         job.host_io = host_io;
         Ok(job)
     }

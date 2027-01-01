@@ -8,6 +8,7 @@ use crate::arithmetic::{
 };
 use crate::compare::CompareJob;
 use crate::compiler::CompiledProgram;
+use crate::conversion::truthy;
 use crate::debug::DebugPosition;
 use crate::deep::{ContainsJob, DeepCompareJob};
 use crate::diagnostic::{DiagnosticView, contract_violation};
@@ -31,7 +32,7 @@ use crate::iteration::NextJob;
 use crate::job::{Job, Progress};
 use crate::metered::{CreatedBatch, CreatedObjects, MeteredVec};
 use crate::module::{ModuleEnvironment, ModuleLoadState};
-use crate::native::{NativeCallJob, VmRunJob};
+use crate::native::{NativeCallJob, VmRunJob, allocate_length};
 use crate::output::{PrintCallJob, VirtualStdout};
 use crate::program::{ProgramContext, ProgramId, ProgramStore, resolve_program};
 use crate::record::{AttributeJob, ContractCheckJob, SchemaBuildJob, resolve_contract};
@@ -1960,7 +1961,7 @@ impl RegisterVm {
             continuation,
             diagnostic_label: None,
             operands_start: 0,
-            operands_len: 1,
+            operands_len: 0,
             depth: self.frame_depth + 1,
         };
         let call = match FunctionCallJob::new_output_writer(
@@ -2126,26 +2127,6 @@ impl RegisterVm {
         code.native_arguments
             .get(start as usize..end as usize)
             .ok_or_else(|| Error::internal("native argument range is out of bounds"))
-    }
-
-    fn truthy(value: Value, meter: &Meter<'_>) -> Result<bool, Error> {
-        match value {
-            Value::None => Ok(false),
-            Value::Bool(value) => Ok(value),
-            Value::BigInt(handle) => Ok(!meter.bigint(handle)?.is_zero()),
-            Value::Float(bits) => Ok(!crate::float::is_zero(bits)),
-            Value::String(handle) => Ok(!meter.string(handle)?.is_empty()),
-            Value::List(handle) | Value::Tuple(handle) => {
-                Ok(!meter.sequence(handle)?.elements.is_empty())
-            }
-            Value::Dict(handle) => Ok(!meter.dict(handle)?.is_empty()),
-            Value::Function(_)
-            | Value::Schema(_)
-            | Value::Record(_)
-            | Value::Module(_)
-            | Value::Vm(_)
-            | Value::Vfs(_) => Ok(true),
-        }
     }
 
     fn frame_statement_line(
@@ -4135,37 +4116,14 @@ impl RegisterVm {
             Instruction::Not { dst, src } => {
                 meter.work(1)?;
                 let value = self.operand(src)?;
-                let truthy = Self::truthy(value, meter)?;
+                let truthy = truthy(value, meter)?;
                 write_register!(dst, Value::Bool(!truthy));
                 self.pc += 1;
                 self.instructions_retired += 1;
             }
             Instruction::Len { dst, src } => {
                 meter.work(1)?;
-                let length = match self.operand(src)? {
-                    Value::String(handle) => meter.string(handle)?.len(),
-                    Value::List(handle) | Value::Tuple(handle) => {
-                        meter.sequence(handle)?.elements.len() as u64
-                    }
-                    Value::Dict(handle) => meter.dict(handle)?.len() as u64,
-                    _ => return Err(Error::type_error("len requires a string or container")),
-                };
-                let output = meter.allocate_bigint(2)?;
-                let initialized = (|| {
-                    let bigint = meter.bigint_mut(output)?;
-                    if length != 0 {
-                        bigint.limbs.push(length as u32);
-                        if length > u64::from(u32::MAX) {
-                            bigint.limbs.push((length >> 32) as u32);
-                        }
-                    }
-                    let bits = bigint.bit_length();
-                    meter.check_integer_bits(bits)
-                })();
-                if let Err(error) = initialized {
-                    meter.release(output)?;
-                    return Err(error);
-                }
+                let output = allocate_length(self.operand(src)?, meter)?;
                 write_register!(dst, Value::BigInt(output));
                 own_handle(&mut self.owned, output, meter)?;
                 self.pc += 1;
@@ -4232,7 +4190,7 @@ impl RegisterVm {
             }
             Instruction::JumpIfFalse { src, target } => {
                 meter.work(1)?;
-                let truthy = Self::truthy(self.operand(src)?, meter)?;
+                let truthy = truthy(self.operand(src)?, meter)?;
                 let target = if truthy { self.pc + 1 } else { target as usize };
                 if target >= code.instructions.len() {
                     return Err(Error::internal("jump target is out of bounds"));
@@ -4242,7 +4200,7 @@ impl RegisterVm {
             }
             Instruction::JumpIfTrue { src, target } => {
                 meter.work(1)?;
-                let truthy = Self::truthy(self.operand(src)?, meter)?;
+                let truthy = truthy(self.operand(src)?, meter)?;
                 let target = if truthy { target as usize } else { self.pc + 1 };
                 if target >= code.instructions.len() {
                     return Err(Error::internal("jump target is out of bounds"));

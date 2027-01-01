@@ -1064,6 +1064,32 @@ fn trace_addons(addons: &MeteredVec<(Handle, Value)>, visitor: &mut dyn FnMut(Ha
     }
 }
 
+pub(crate) fn allocate_length(value: Value, meter: &mut Meter<'_>) -> Result<Handle, Error> {
+    let length = match value {
+        Value::String(handle) => meter.string(handle)?.len(),
+        Value::List(handle) | Value::Tuple(handle) => meter.sequence(handle)?.elements.len() as u64,
+        Value::Dict(handle) => meter.dict(handle)?.len() as u64,
+        _ => return Err(Error::type_error("len requires a string or container")),
+    };
+    let output = meter.allocate_bigint(2)?;
+    let initialized = (|| {
+        let bigint = meter.bigint_mut(output)?;
+        if length != 0 {
+            bigint.limbs.push(length as u32);
+            if length > u64::from(u32::MAX) {
+                bigint.limbs.push((length >> 32) as u32);
+            }
+        }
+        let bits = bigint.bit_length();
+        meter.check_integer_bits(bits)
+    })();
+    if let Err(error) = initialized {
+        meter.release(output)?;
+        return Err(error);
+    }
+    Ok(output)
+}
+
 #[derive(Debug)]
 pub struct NativeCallJob {
     phase: NativePhase,
@@ -2008,30 +2034,7 @@ impl NativeCallJob {
                     return Err(Error::type_error("len requires one argument"));
                 }
                 meter.work(1)?;
-                let length = match Self::argument(arguments, registers, 0)? {
-                    Value::String(handle) => meter.string(handle)?.len(),
-                    Value::List(handle) | Value::Tuple(handle) => {
-                        meter.sequence(handle)?.elements.len() as u64
-                    }
-                    Value::Dict(handle) => meter.dict(handle)?.len() as u64,
-                    _ => return Err(Error::type_error("len requires a string or container")),
-                };
-                let output = meter.allocate_bigint(2)?;
-                let initialized = (|| {
-                    let bigint = meter.bigint_mut(output)?;
-                    if length != 0 {
-                        bigint.limbs.push(length as u32);
-                        if length > u64::from(u32::MAX) {
-                            bigint.limbs.push((length >> 32) as u32);
-                        }
-                    }
-                    let bits = bigint.bit_length();
-                    meter.check_integer_bits(bits)
-                })();
-                if let Err(error) = initialized {
-                    meter.release(output)?;
-                    return Err(error);
-                }
+                let output = allocate_length(Self::argument(arguments, registers, 0)?, meter)?;
                 Ok(Self {
                     phase: NativePhase::Ready(ReturnPayload::Value(Value::BigInt(output))),
                     finished: false,
@@ -2242,36 +2245,7 @@ impl NativeCallJob {
                     NativeFunction::Bool => ConversionKind::Bool,
                     NativeFunction::List => ConversionKind::List,
                     NativeFunction::Tuple => ConversionKind::Tuple,
-                    NativeFunction::Dict | NativeFunction::Range => {
-                        return Err(Error::internal("native conversion target is invalid"));
-                    }
-                    NativeFunction::Str
-                    | NativeFunction::Repr
-                    | NativeFunction::Ascii
-                    | NativeFunction::Format => {
-                        return Err(Error::internal("native conversion source is invalid"));
-                    }
-                    NativeFunction::Input
-                    | NativeFunction::Len
-                    | NativeFunction::TupleFromFloat
-                    | NativeFunction::Vm
-                    | NativeFunction::Vfs
-                    | NativeFunction::ReadFile
-                    | NativeFunction::PathExists
-                    | NativeFunction::WriteFile
-                    | NativeFunction::DeleteFile
-                    | NativeFunction::MakeDir
-                    | NativeFunction::ListDir
-                    | NativeFunction::RenameFile
-                    | NativeFunction::CopyFile
-                    | NativeFunction::DeleteDir
-                    | NativeFunction::RenameDir
-                    | NativeFunction::CopyDir
-                    | NativeFunction::Record
-                    | NativeFunction::DictFromRecord
-                    | NativeFunction::SchemaFromRecord => {
-                        return Err(Error::internal("native conversion name is invalid"));
-                    }
+                    _ => return Err(Error::internal("native conversion target is invalid")),
                 };
                 Ok(Self {
                     phase: NativePhase::Conversion(Box::new(ConversionJob::new(
