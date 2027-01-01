@@ -240,3 +240,101 @@ fn compile_session_initialization_failure_retires_the_new_account() {
     assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
     assert_eq!(kernel.account(root).unwrap().live_descendants(), 0);
 }
+
+#[test]
+fn nested_compile_entry_points_enforce_target_literal_limits() {
+    let cases = [
+        (
+            "vm = VM('value = 256', max_integer_bits=8)\n",
+            ResourceKind::IntegerBits,
+        ),
+        (
+            "vm = VM(\"value = '12345678901'\", max_text_codepoints=10)\n",
+            ResourceKind::TextCodepoints,
+        ),
+        (
+            "fs = VFS()\nfs.write_file('/main', 'value = 256')\nvm = VM(entry_file='/main', fs=fs, max_integer_bits=8)\n",
+            ResourceKind::IntegerBits,
+        ),
+        (
+            "fs = VFS()\nfs.write_file('/main', \"value = '12345678901'\")\nvm = VM(entry_file='/main', fs=fs, max_text_codepoints=10)\n",
+            ResourceKind::TextCodepoints,
+        ),
+        (
+            "vm = VM('value = 0', max_integer_bits=8)\nvm.exec('value = 256')\n",
+            ResourceKind::IntegerBits,
+        ),
+        (
+            "vm = VM('value = 0', max_text_codepoints=10)\nvm.exec(\"value = '12345678901'\")\n",
+            ResourceKind::TextCodepoints,
+        ),
+        (
+            "fs = VFS()\nfs.write_file('/main', 'import bad')\nfs.write_file('/bad.sericite', 'value = 256')\nvm = VM(entry_file='/main', fs=fs, max_integer_bits=8)\nvm.run()\n",
+            ResourceKind::IntegerBits,
+        ),
+    ];
+    for (source, resource) in cases {
+        let error = execute(source).unwrap_err();
+        assert_eq!(
+            error.kind,
+            ErrorKind::CompileResourceExhausted,
+            "source {source:?}"
+        );
+        assert_eq!(error.resource, Some(resource), "source {source:?}");
+        assert_eq!(error.account, None, "source {source:?}");
+    }
+}
+
+#[test]
+fn nested_literal_limits_accept_the_boundary_and_preserve_failed_operation_state() {
+    let stdout = execute(
+        "vm = VM(\"\"\"value = 255\ntext = '1234567890'\nprint(value)\nprint(text)\"\"\", max_integer_bits=8, max_text_codepoints=10)\nprint(vm.run(), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "255\n1234567890\n");
+
+    let stdout = execute(
+        "fs = VFS()\nfs.write_file('/main', 'value = 256')\ntry:\n    vm = VM(entry_file='/main', fs=fs, max_integer_bits=8)\nexcept compile_resource_exhausted:\n    print(fs.read_file('/main'))\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "value = 256\n");
+
+    let stdout = execute(
+        "vm = VM('value = 7', max_integer_bits=8)\nvm.run()\ntry:\n    vm.exec('value = 256')\nexcept compile_resource_exhausted:\n    pass\nprint(vm.exec('print(value)'), end='')\n",
+    )
+    .unwrap();
+    assert_eq!(stdout, "7\n");
+}
+
+#[test]
+fn foreign_caller_cannot_compile_a_child_literal_above_the_requested_target_limit() {
+    let error = execute(
+        "def make_child():\n    return VM('value = 256', max_integer_bits=8)\nvm = VM('', addons={'make_child': make_child})\nvm.exec(\"\"\"from __addon__ import make_child\nmake_child()\"\"\")\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::CompileResourceExhausted);
+    assert_eq!(error.resource, Some(ResourceKind::IntegerBits));
+    assert_eq!(error.account, None);
+}
+
+#[test]
+fn root_literal_limits_keep_the_existing_target_policy() {
+    let mut kernel = Kernel::new(ResourceLimits {
+        max_integer_bits: 8,
+        max_text_codepoints: 10,
+        ..ResourceLimits::default()
+    });
+    let root = kernel.root();
+    for (source, resource) in [
+        ("value = 256\n", ResourceKind::IntegerBits),
+        ("value = '12345678901'\n", ResourceKind::TextCodepoints),
+    ] {
+        let error = kernel
+            .compile_root(root, source, CompileLimits::default())
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::CompileResourceExhausted);
+        assert_eq!(error.resource, Some(resource));
+        assert_eq!(error.account, None);
+        assert_eq!(kernel.account(root).unwrap().live_heap_bytes(), 0);
+    }
+}

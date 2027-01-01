@@ -1391,11 +1391,23 @@ impl<'a> Meter<'a> {
     }
 
     pub fn check_integer_bits(&self, bits: u32) -> Result<(), Error> {
-        self.ledger.check_integer_bits(&self.route, bits)
+        self.check_integer_bits_for(&self.route, bits)
+    }
+
+    pub fn check_integer_bits_for(&self, route: &AccountRoute, bits: u32) -> Result<(), Error> {
+        self.ledger.check_integer_bits(route, bits)
     }
 
     pub fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error> {
-        self.ledger.check_text_codepoints(&self.route, codepoints)
+        self.check_text_codepoints_for(&self.route, codepoints)
+    }
+
+    pub fn check_text_codepoints_for(
+        &self,
+        route: &AccountRoute,
+        codepoints: u64,
+    ) -> Result<(), Error> {
+        self.ledger.check_text_codepoints(route, codepoints)
     }
 
     pub fn check_sequence_length(&self, length: u64) -> Result<(), Error> {
