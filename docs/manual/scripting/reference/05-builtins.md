@@ -60,6 +60,35 @@ Returns a representation suitable for a single-line diagnostic. Top-level string
 
 `str("a\n")` contains an actual newline, while `repr("a\n")` returns a single-line text like `'a\\n'`. Rendering work and results are both subject to resource quotas.
 
+### `type`
+
+```text
+type(value) -> str
+```
+
+Returns the name of the argument's runtime value category. The result is always one of the following strings.
+
+| Value category | Returned string |
+|---|---|
+| `None` | `"None"` |
+| `bool` | `"bool"` |
+| `int` | `"int"` |
+| `float` | `"float"` |
+| `str` | `"str"` |
+| `list` | `"list"` |
+| `tuple` | `"tuple"` |
+| `dict` | `"dict"` |
+| `function` | `"function"` |
+| `schema` | `"schema"` |
+| `record` | `"record"` |
+| `module` | `"module"` |
+| `VM` | `"VM"` |
+| `VFS` | `"VFS"` |
+
+`function` covers ordinary functions, schema factories, addons, and native/bound native function values. `schema` and `record` identify only runtime value categories; they do not return local diagnostic labels such as `Point`. Use `schema.from_record` and structural equality to inspect a record's structure.
+
+Type keywords such as `int` and `list` are not values, so `type(int)` raises `syntax_error` at compile time. Like other global built-ins, `type` itself cannot be extracted as a function value. A parameter count other than one raises `type_error`.
+
 ### `range`
 
 ```text

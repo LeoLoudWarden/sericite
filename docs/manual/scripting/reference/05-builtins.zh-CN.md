@@ -60,6 +60,35 @@ repr(value) -> str
 
 `str("a\n")` 会包含实际换行，而 `repr("a\n")` 返回形如 `'a\\n'` 的单行文本。渲染工作和结果都受资源配额约束。
 
+### `type`
+
+```text
+type(value) -> str
+```
+
+返回参数所属运行时值类别的名称，结果只可能为下表中的字符串。
+
+| 值类别 | 返回字符串 |
+|---|---|
+| `None` | `"None"` |
+| `bool` | `"bool"` |
+| `int` | `"int"` |
+| `float` | `"float"` |
+| `str` | `"str"` |
+| `list` | `"list"` |
+| `tuple` | `"tuple"` |
+| `dict` | `"dict"` |
+| `function` | `"function"` |
+| `schema` | `"schema"` |
+| `record` | `"record"` |
+| `module` | `"module"` |
+| `VM` | `"VM"` |
+| `VFS` | `"VFS"` |
+
+`function` 包括普通函数、schema 工厂、addon 和 native/bound native 函数值。`schema` 与 `record` 只表示运行时值类别，不返回 `Point` 等本层诊断标签；需要判断 record 的结构时，使用 `schema.from_record` 和结构相等。
+
+`int`、`list` 等类型关键字不是值，因此 `type(int)` 在编译期报 `syntax_error`。`type` 与其他全局内建一样，也不能取出作为函数值。参数数量不是 1 个时报 `type_error`。
+
 ### `range`
 
 ```text

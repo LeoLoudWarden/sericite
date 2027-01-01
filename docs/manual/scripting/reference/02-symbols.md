@@ -50,7 +50,7 @@ The following global built-in function names cannot be rebound or directly overr
 
 | Group | Names |
 |---|---|
-| General | `input`, `print`, `len`, `repr`, `range` |
+| General | `input`, `print`, `len`, `repr`, `type`, `range` |
 | Files and directories | `read_file`, `write_file`, `delete_file`, `rename_file`, `copy_file`, `make_dir`, `delete_dir`, `rename_dir`, `copy_dir`, `list_dir`, `path_exists` |
 
 Global built-in functions occupy the global names listed above. They can only be called through the prescribed direct forms and cannot be saved into ordinary variables for indirect calls. See [built-in functions](05-builtins.md#global-built-in-functions) for the concrete interfaces.

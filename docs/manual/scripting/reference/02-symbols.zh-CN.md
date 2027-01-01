@@ -50,7 +50,7 @@ def to_int(value):
 
 | 分组 | 名字 |
 |---|---|
-| 通用 | `input`、`print`、`len`、`repr`、`range` |
+| 通用 | `input`、`print`、`len`、`repr`、`type`、`range` |
 | 文件与目录 | `read_file`、`write_file`、`delete_file`、`rename_file`、`copy_file`、`make_dir`、`delete_dir`、`rename_dir`、`copy_dir`、`list_dir`、`path_exists` |
 
 全局内建函数占用上表中的全局名字，只能使用规定的直接调用形式，不能保存为普通变量后间接调用。具体接口见[内建函数](05-builtins.zh-CN.md#全局内建函数)。
