@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+## [0.32.0] - 2027-01-01
+
+### Added
+- 新增 `type(value)`，以字符串返回 `None`、`bool`、`int`、`float`、`str`、`list`、`tuple`、`dict`、`function`、`schema`、`record`、`module`、`VM` 和 `VFS` 这 14 种运行时值类别；支持普通、关键字及 `*`/`**` 展开调用。
+
+### Changed
+- 统一运行时值类别名称、类型关键字角色、真值、长度计算和前插参数计数的实现来源；conversion 分派不再依赖其他 native 操作的负向名单。
+
 ## [0.31.1] - 2027-01-01
 
 ### Fixed

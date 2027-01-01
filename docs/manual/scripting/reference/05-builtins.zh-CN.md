@@ -87,7 +87,7 @@ type(value) -> str
 
 `function` 包括普通函数、schema 工厂、addon 和 native/bound native 函数值。`schema` 与 `record` 只表示运行时值类别，不返回 `Point` 等本层诊断标签；需要判断 record 的结构时，使用 `schema.from_record` 和结构相等。
 
-`int`、`list` 等类型关键字不是值，因此 `type(int)` 在编译期报 `syntax_error`。`type` 与其他全局内建一样，也不能取出作为函数值。参数数量不是 1 个时报 `type_error`。
+`int`、`list` 等类型关键字不是值，因此 `type(int)` 在编译期报 `syntax_error`。参数数量不是 1 个时报 `type_error`。
 
 ### `range`
 
