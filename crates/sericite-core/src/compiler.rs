@@ -321,6 +321,10 @@ impl<'a> CompileSession<'a> {
         Ok(copied)
     }
 
+    fn value_route(&self) -> &AccountRoute {
+        self.persistent_route.as_ref().unwrap_or(&self.meter.route)
+    }
+
     fn with_persistent<T>(
         &mut self,
         operation: impl FnOnce(&mut Meter<'_>) -> Result<T, Error>,
@@ -419,7 +423,7 @@ impl PrimitiveContext for CompileSession<'_> {
     }
 
     fn check_integer_bits(&self, bits: u32) -> Result<(), Error> {
-        self.meter.check_integer_bits(bits)
+        self.meter.check_integer_bits_for(self.value_route(), bits)
     }
 
     fn check_integer_power_bits(&self, base_bits: u32, exponent: &BigInt) -> Result<(), Error> {
@@ -427,7 +431,8 @@ impl PrimitiveContext for CompileSession<'_> {
     }
 
     fn check_text_codepoints(&self, codepoints: u64) -> Result<(), Error> {
-        self.meter.check_text_codepoints(codepoints)
+        self.meter
+            .check_text_codepoints_for(self.value_route(), codepoints)
     }
 
     fn check_sequence_length(&self, length: u64) -> Result<(), Error> {
