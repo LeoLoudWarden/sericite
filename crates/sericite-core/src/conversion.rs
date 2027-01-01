@@ -204,6 +204,26 @@ pub struct ConversionJob {
     finished: bool,
 }
 
+pub(crate) fn truthy(value: Value, meter: &Meter<'_>) -> Result<bool, Error> {
+    match value {
+        Value::None => Ok(false),
+        Value::Bool(value) => Ok(value),
+        Value::BigInt(handle) => Ok(!meter.bigint(handle)?.is_zero()),
+        Value::Float(bits) => Ok(!is_zero(bits)),
+        Value::String(handle) => Ok(!meter.string(handle)?.is_empty()),
+        Value::List(handle) | Value::Tuple(handle) => {
+            Ok(!meter.sequence(handle)?.elements.is_empty())
+        }
+        Value::Dict(handle) => Ok(!meter.dict(handle)?.is_empty()),
+        Value::Function(_)
+        | Value::Schema(_)
+        | Value::Record(_)
+        | Value::Module(_)
+        | Value::Vm(_)
+        | Value::Vfs(_) => Ok(true),
+    }
+}
+
 impl ConversionJob {
     pub fn new(
         kind: ConversionKind,
@@ -224,23 +244,7 @@ impl ConversionJob {
             }
             ConversionKind::Bool => ConversionPhase::Ready(Value::Bool(match value {
                 None => false,
-                Some(Value::None) => false,
-                Some(Value::Bool(value)) => value,
-                Some(Value::BigInt(handle)) => !meter.bigint(handle)?.is_zero(),
-                Some(Value::Float(bits)) => !is_zero(bits),
-                Some(Value::String(handle)) => !meter.string(handle)?.is_empty(),
-                Some(Value::List(handle) | Value::Tuple(handle)) => {
-                    !meter.sequence(handle)?.elements.is_empty()
-                }
-                Some(Value::Dict(handle)) => !meter.dict(handle)?.is_empty(),
-                Some(
-                    Value::Function(_)
-                    | Value::Schema(_)
-                    | Value::Record(_)
-                    | Value::Module(_)
-                    | Value::Vm(_)
-                    | Value::Vfs(_),
-                ) => true,
+                Some(value) => truthy(value, meter)?,
             })),
             ConversionKind::Int => match value {
                 None => ConversionPhase::Ready(Value::BigInt(meter.allocate_bigint(0)?)),

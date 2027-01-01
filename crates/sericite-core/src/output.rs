@@ -1323,7 +1323,7 @@ impl PrintCallJob {
         capture_output: bool,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
-        let arguments = ArgumentPack::new(operands_start, operands_len as usize, None, meter)?;
+        let arguments = ArgumentPack::new(operands_start, operands_len as usize, &[], None, meter)?;
         let capture = if capture_output {
             match TextRenderSink::new(meter) {
                 Ok(sink) => Some(sink),

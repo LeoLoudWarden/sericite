@@ -13,6 +13,7 @@ struct BuiltinSpec {
     name: &'static str,
     direct_call: DirectCallKind,
     contract_tag: Option<ContractTag>,
+    type_keyword: bool,
 }
 
 const fn builtin(
@@ -24,6 +25,20 @@ const fn builtin(
         name,
         direct_call,
         contract_tag,
+        type_keyword: false,
+    }
+}
+
+const fn type_builtin(
+    name: &'static str,
+    direct_call: DirectCallKind,
+    contract_tag: Option<ContractTag>,
+) -> BuiltinSpec {
+    BuiltinSpec {
+        name,
+        direct_call,
+        contract_tag,
+        type_keyword: true,
     }
 }
 
@@ -35,7 +50,7 @@ const BUILTINS: &[BuiltinSpec] = &[
         DirectCallKind::None,
         Some(ContractTag::Function),
     ),
-    builtin(
+    type_builtin(
         "record",
         DirectCallKind::Native(NativeFunction::Record),
         Some(ContractTag::Record),
@@ -96,47 +111,47 @@ const BUILTINS: &[BuiltinSpec] = &[
         DirectCallKind::Native(NativeFunction::CopyDir),
         None,
     ),
-    builtin(
+    type_builtin(
         "int",
         DirectCallKind::Native(NativeFunction::Int),
         Some(ContractTag::Int),
     ),
-    builtin(
+    type_builtin(
         "float",
         DirectCallKind::Native(NativeFunction::Float),
         Some(ContractTag::Float),
     ),
-    builtin(
+    type_builtin(
         "bool",
         DirectCallKind::Native(NativeFunction::Bool),
         Some(ContractTag::Bool),
     ),
-    builtin(
+    type_builtin(
         "str",
         DirectCallKind::Native(NativeFunction::Str),
         Some(ContractTag::Str),
     ),
     builtin("repr", DirectCallKind::Native(NativeFunction::Repr), None),
     builtin("range", DirectCallKind::Native(NativeFunction::Range), None),
-    builtin(
+    type_builtin(
         "list",
         DirectCallKind::Native(NativeFunction::List),
         Some(ContractTag::List),
     ),
-    builtin(
+    type_builtin(
         "tuple",
         DirectCallKind::Native(NativeFunction::Tuple),
         Some(ContractTag::Tuple),
     ),
-    builtin(
+    type_builtin(
         "dict",
         DirectCallKind::Native(NativeFunction::Dict),
         Some(ContractTag::Dict),
     ),
     builtin("len", DirectCallKind::Len, None),
     builtin("print", DirectCallKind::Print, None),
-    builtin("VM", DirectCallKind::Native(NativeFunction::Vm), None),
-    builtin("VFS", DirectCallKind::Native(NativeFunction::Vfs), None),
+    type_builtin("VM", DirectCallKind::Native(NativeFunction::Vm), None),
+    type_builtin("VFS", DirectCallKind::Native(NativeFunction::Vfs), None),
 ];
 
 fn builtin_spec(name: &str) -> Option<&'static BuiltinSpec> {
@@ -144,10 +159,7 @@ fn builtin_spec(name: &str) -> Option<&'static BuiltinSpec> {
 }
 
 pub(crate) fn is_type_keyword(name: &str) -> bool {
-    matches!(
-        name,
-        "bool" | "int" | "float" | "str" | "list" | "tuple" | "dict" | "record" | "VM" | "VFS"
-    )
+    builtin_spec(name).is_some_and(|spec| spec.type_keyword)
 }
 
 pub(crate) fn contract_tag(name: &str) -> Option<ContractTag> {

@@ -87,6 +87,25 @@ pub enum ReturnPayload {
 }
 
 impl Value {
+    pub(crate) const fn type_name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Bool(_) => "bool",
+            Self::BigInt(_) => "int",
+            Self::Float(_) => "float",
+            Self::String(_) => "str",
+            Self::List(_) => "list",
+            Self::Tuple(_) => "tuple",
+            Self::Dict(_) => "dict",
+            Self::Function(_) => "function",
+            Self::Schema(_) => "schema",
+            Self::Record(_) => "record",
+            Self::Module(_) => "module",
+            Self::Vm(_) => "VM",
+            Self::Vfs(_) => "VFS",
+        }
+    }
+
     pub const fn as_handle(self) -> Option<Handle> {
         match self {
             Self::BigInt(handle)

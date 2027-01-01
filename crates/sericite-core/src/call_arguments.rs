@@ -34,9 +34,13 @@ impl ArgumentPack {
     pub(crate) fn new(
         operands_start: u32,
         operands_len: usize,
+        leading_positionals: &[Value],
         argument_home: Option<HomeReference>,
         meter: &mut Meter<'_>,
     ) -> Result<Self, Error> {
+        let operands_len = operands_len
+            .checked_add(leading_positionals.len())
+            .ok_or_else(|| Error::internal("call argument count overflow"))?;
         let positionals = meter.allocate_sequence(SequenceKind::List, operands_len)?;
         let mut created = Vec::new();
         if created.try_reserve_exact(operands_len + 4).is_err() {
@@ -48,7 +52,7 @@ impl ArgumentPack {
             positionals,
             operands_start,
             operands_len,
-            leading_positionals: Vec::new(),
+            leading_positionals: leading_positionals.to_vec(),
             argument_home,
             argument_index: 0,
             expansion: None,
@@ -56,10 +60,6 @@ impl ArgumentPack {
             mapping_index: 0,
             created,
         })
-    }
-
-    pub(crate) fn push_leading(&mut self, value: Value) {
-        self.leading_positionals.push(value);
     }
 
     fn operand(

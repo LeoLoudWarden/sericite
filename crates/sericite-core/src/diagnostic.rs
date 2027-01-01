@@ -116,25 +116,6 @@ pub(crate) fn record_text(
     render_schema_shape(schema, label, true, meter)
 }
 
-pub(crate) fn value_type(value: Value) -> &'static str {
-    match value {
-        Value::None => "None",
-        Value::Bool(_) => "bool",
-        Value::BigInt(_) => "int",
-        Value::Float(_) => "float",
-        Value::String(_) => "str",
-        Value::List(_) => "list",
-        Value::Tuple(_) => "tuple",
-        Value::Dict(_) => "dict",
-        Value::Function(_) => "function",
-        Value::Schema(_) => "schema",
-        Value::Record(_) => "record",
-        Value::Module(_) => "module",
-        Value::Vm(_) => "VM",
-        Value::Vfs(_) => "VFS",
-    }
-}
-
 pub(crate) fn string_text(handle: Handle, meter: &mut Meter<'_>) -> Result<String, Error> {
     let mut output = String::new();
     let bytes = meter.string(handle)?.as_bytes().to_vec();
@@ -152,7 +133,7 @@ pub(crate) fn contract_violation(
     let expected = contract_text(contract, label, meter)?;
     Ok(Error::contract_diagnostic(format!(
         "{location}: expected {expected}, got {}",
-        value_type(actual)
+        actual.type_name()
     )))
 }
 
