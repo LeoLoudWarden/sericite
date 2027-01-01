@@ -212,3 +212,17 @@ fn for_by_host_call_resumes_and_none_is_an_element() {
     assert_eq!(session.view().unwrap().stdout, b"None\n");
     assert_eq!(session.dispose().unwrap().live_heap_bytes, 0);
 }
+
+#[test]
+fn host_addon_type_is_function() {
+    let mut session = HostSession::new(
+        "from __addon__ import double\nprint(type(double))\n",
+        ResourceLimits::default(),
+        CompileLimits::default(),
+        true,
+    )
+    .unwrap();
+    session.install_host_addon("double", 7).unwrap();
+    session.resume().unwrap();
+    assert_eq!(session.view().unwrap().stdout, b"function\n");
+}

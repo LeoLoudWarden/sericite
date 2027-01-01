@@ -81,6 +81,16 @@ class SyntaxAnalysisTests(unittest.TestCase):
             if source.encode("utf-8")[token.start : token.end] == b"new":
                 self.assertIsNone(token.role)
 
+    def test_analysis_marks_type_query_as_builtin(self) -> None:
+        source = "print(type(1))\n"
+        result = WasmHost().analyze(source)
+        token = next(
+            token
+            for token in result.tokens
+            if source.encode("utf-8")[token.start : token.end] == b"type"
+        )
+        self.assertEqual(token.role, "builtin")
+
     def test_analysis_decodes_question_with_an_appended_token_code(self) -> None:
         source = "value: ?int = None\n"
         result = WasmHost().analyze(source)

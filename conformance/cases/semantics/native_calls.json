@@ -106,6 +106,26 @@
       "name": "native_len_keyword_form_remains_syntax_error",
       "source": "len(value=[1, 2])\n",
       "expected": {"error_kind": "syntax_error", "stdout": ""}
+    },
+    {
+      "name": "native_type_reports_all_runtime_value_categories",
+      "source": "write_file('/util.sericite', 'value = 42')\nimport util\nschema Point via make_point:\n    x: int\npoint = make_point(1)\ndef empty():\n    return\nchild = VM('')\nworkspace = VFS()\nprint(type(None), type(True), type(1), type(1.0), type('text'))\nprint(type([]), type(()), type({}))\nprint(type(empty), type(make_point), type([].append))\nprint(type(Point), type(point), type(util), type(child), type(workspace))\nprint(type(empty()), type(range(1)))\n",
+      "expected": {"state": "done", "stdout": "None bool int float str\nlist tuple dict\nfunction function function\nschema record module VM VFS\nNone list\n"}
+    },
+    {
+      "name": "native_type_accepts_keyword_and_expanded_arguments",
+      "source": "print(type(*[1]), type(**{'value': True}), type(value='keyword'))\n",
+      "expected": {"state": "done", "stdout": "int bool str\n"}
+    },
+    {
+      "name": "native_type_rejects_type_keyword_as_value",
+      "source": "type(int)\n",
+      "expected": {"error_kind": "syntax_error", "stdout": ""}
+    },
+    {
+      "name": "native_type_rejects_missing_expanded_argument",
+      "source": "type(*[])\n",
+      "expected": {"state": "error", "stdout": "", "error_kind": "type_error"}
     }
   ]
 }

@@ -2042,6 +2042,30 @@ impl NativeCallJob {
                     workspace_override: None,
                 })
             }
+            NativeFunction::Type => {
+                if arguments.len() != 1 {
+                    return Err(Error::type_error("type requires one argument"));
+                }
+                meter.work(1)?;
+                let name = Self::argument(arguments, registers, 0)?.type_name();
+                let output = meter.allocate_string(name.len())?;
+                let initialized = (|| {
+                    for &byte in name.as_bytes() {
+                        meter.write_render_byte(output, byte)?;
+                    }
+                    Ok::<(), Error>(())
+                })();
+                if let Err(error) = initialized {
+                    meter.release(output)?;
+                    return Err(error);
+                }
+                Ok(Self {
+                    phase: NativePhase::Ready(ReturnPayload::Value(Value::String(output))),
+                    finished: false,
+                    waiting_input: false,
+                    workspace_override: None,
+                })
+            }
             NativeFunction::Str | NativeFunction::Repr | NativeFunction::Ascii => {
                 if function == NativeFunction::Str && arguments.is_empty() {
                     let output = meter.allocate_string(0)?;
