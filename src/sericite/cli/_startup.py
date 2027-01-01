@@ -1,5 +1,6 @@
 import argparse
 import runpy
+from collections.abc import Callable
 from pathlib import Path
 
 from .._limits import SericiteLimits
@@ -65,7 +66,7 @@ def _resolve_addons_path(
     return str(candidate)
 
 
-def _load_addons(path: str) -> dict:
+def _load_addons(path: str, validate_name: Callable[[str], bool]) -> dict:
     try:
         namespace = runpy.run_path(path)
     except Exception as exc:
@@ -87,14 +88,15 @@ def _load_addons(path: str) -> dict:
     if unknown:
         raise _CliError(f"unknown addons key(s): {sorted(map(repr, unknown))!r}")
     addons = config.get("addons")
-    if addons is not None and (
-        not isinstance(addons, dict)
-        or not all(
+    if addons is not None:
+        if not isinstance(addons, dict) or not all(
             isinstance(name, str) and callable(callback)
             for name, callback in addons.items()
-        )
-    ):
-        raise _CliError("addons must be a dict of callables")
+        ):
+            raise _CliError("addons must be a dict of callables")
+        for name in addons:
+            if not validate_name(name):
+                raise _CliError(f"addons '{path}': invalid addon name {name!r}")
     limits = config.get("limits")
     if limits is not None and not isinstance(limits, SericiteLimits):
         raise _CliError("addons limits must be a SericiteLimits")
