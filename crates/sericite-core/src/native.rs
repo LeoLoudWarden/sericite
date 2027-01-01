@@ -1057,6 +1057,10 @@ enum NativePhase {
     },
 }
 
+pub(crate) fn is_valid_addon_name(name: &str) -> bool {
+    !name.starts_with("__") && is_identifier_text(name.as_bytes())
+}
+
 fn trace_addons(addons: &MeteredVec<(Handle, Value)>, visitor: &mut dyn FnMut(Handle)) {
     for (name, value) in addons.iter() {
         name.trace_handles(visitor);
@@ -1621,7 +1625,7 @@ impl NativeCallJob {
                     .as_string()
                     .ok_or_else(|| Error::type_error("VM addon names must be strings"))?;
                 let bytes = &meter.string(name_handle)?.bytes;
-                let valid = !bytes.starts_with(b"__") && is_identifier_text(bytes);
+                let valid = std::str::from_utf8(bytes).is_ok_and(is_valid_addon_name);
                 if !valid {
                     return Err(Error::type_error("invalid VM addon name"));
                 }

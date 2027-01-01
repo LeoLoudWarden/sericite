@@ -113,6 +113,14 @@ fn input_bytes(input_len: u32) -> Result<&'static [u8], Error> {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sericite_addon_name_valid(input_len: u32) -> u32 {
+    match input_bytes(input_len) {
+        Ok(name) => std::str::from_utf8(name).is_ok_and(crate::native::is_valid_addon_name) as u32,
+        Err(_) => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sericite_output_ptr() -> *const u8 {
     unsafe { (&*std::ptr::addr_of!(OUTPUT)).as_ptr() }
 }

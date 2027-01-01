@@ -48,6 +48,7 @@ def _main(argv: Sequence[str] | None) -> int:
         source_name = items[0]
         script_argv = items
 
+    engine = SericiteEngine()
     try:
         source = _load_source(args, source_name, interactive=interactive)
         project_files = (
@@ -61,7 +62,11 @@ def _main(argv: Sequence[str] | None) -> int:
             else {}
         )
         addons_path = _resolve_addons_path(args, source_name)
-        config = _load_addons(addons_path) if addons_path else {}
+        config = (
+            _load_addons(addons_path, engine._module.create_host().is_valid_addon_name)
+            if addons_path
+            else {}
+        )
     except (_CliError, _ProjectError) as exc:
         _write_stderr(f"sericite: {exc}\n")
         return 1
@@ -69,7 +74,6 @@ def _main(argv: Sequence[str] | None) -> int:
     files = dict(project_files)
     files.update(config.get("files") or {})
     sources = _SourceCatalog()
-    engine = SericiteEngine()
     try:
         root = engine.create_root(
             source.text,

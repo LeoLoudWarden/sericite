@@ -12,7 +12,6 @@ use crate::module::ModuleMetadata;
 use crate::observation::{HostEvent, HostEventData, StateReason};
 use crate::program::ProgramId;
 use crate::snapshot::{ErrorSnapshot, SnapshotInput, SnapshotState};
-use crate::unicode_identifiers::is_identifier_text;
 use crate::value::{SequenceKind, Value};
 use crate::vfs::directory::{ListDirJob, MakeDirJob};
 use crate::vfs::mutation::{WorkspaceMutationJob, WorkspaceMutationKind};
@@ -615,7 +614,7 @@ impl HostSession {
     }
 
     pub fn install_host_addon(&mut self, name: &str, callback_id: u64) -> Result<(), Error> {
-        if name.starts_with("__") || !is_identifier_text(name.as_bytes()) {
+        if !crate::native::is_valid_addon_name(name) {
             return Err(Error::type_error("invalid host addon name"));
         }
         let account = self.account;

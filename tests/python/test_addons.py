@@ -4,6 +4,7 @@ import struct
 import unittest
 
 from sericite import SericiteEngine, SericiteError, SericiteLimits
+from sericite._wasm.host import WasmHost
 
 
 class PythonAddonTests(unittest.TestCase):
@@ -461,6 +462,27 @@ print(consumer.run(), end="")
             )
         with self.assertRaises(SericiteError):
             SericiteEngine().create_root("print(1)\n", addons={"value": 42})
+
+
+class AddonNameValidationTests(unittest.TestCase):
+    def test_internal_validator_uses_the_core_identifier_rules(self) -> None:
+        host = WasmHost()
+        cases = (
+            ("valid", True),
+            ("_private", True),
+            ("加倍", True),
+            ("á", True),
+            ("bad-name", False),
+            ("__hidden", False),
+            ("不是 名字", False),
+            ("🙂", False),
+            ("́", False),
+            ("", False),
+            ("\ud800", False),
+        )
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(host.is_valid_addon_name(name), expected)
 
 
 if __name__ == "__main__":

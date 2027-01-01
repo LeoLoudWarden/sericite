@@ -620,6 +620,40 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, ">>> >>> 42\n>>> ")
 
+    def test_invalid_addon_name_reports_configuration_before_entry_compilation(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:
+            directory = Path(tmp)
+            self.write(
+                directory,
+                "__addon__.py",
+                "def configure():\n    return {'addons': {'bad-name': lambda: None}}\n",
+            )
+            main = self.write(directory, "main.sericite", "if True print(1)\n")
+            result = self.run_cli(main)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr,
+            f"sericite: addons '{directory / '__addon__.py'}': invalid addon name 'bad-name'\n",
+        )
+        self.assertNotIn("expected ':'", result.stderr)
+
+    def test_unicode_addon_name_is_accepted(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:
+            directory = Path(tmp)
+            self.write(
+                directory,
+                "__addon__.py",
+                "def configure():\n    return {'addons': {'加倍': lambda value: value * 2}}\n",
+            )
+            main = self.write(
+                directory,
+                "main.sericite",
+                "from __addon__ import 加倍\nprint(加倍(21))\n",
+            )
+            result = self.run_cli(main)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "42\n")
+
 
 if __name__ == "__main__":
     unittest.main()

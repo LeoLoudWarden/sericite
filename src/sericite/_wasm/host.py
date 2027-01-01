@@ -163,6 +163,7 @@ class WasmHost:
                     "sericite_analysis_abi_version",
                     "sericite_analyze",
                     "sericite_analyze_input",
+                    "sericite_addon_name_valid",
                     "sericite_input_resize",
                 }
                 and not name.startswith(_RESPONSE_READ_PREFIXES)
@@ -196,6 +197,19 @@ class WasmHost:
         input_pointer = self.exports["sericite_input_resize"](self.store, len(encoded))
         self.memory.write(self.store, encoded, input_pointer)
         return len(encoded)
+
+    def is_valid_addon_name(self, name: str) -> bool:
+        if not isinstance(name, str):
+            raise TypeError("addon name must be a string")
+        try:
+            input_length = self._write_input(
+                name, message="addon name cannot be encoded as UTF-8"
+            )
+        except SericiteError as error:
+            if error.kind != "conversion_error":
+                raise
+            return False
+        return bool(self.exports["sericite_addon_name_valid"](self.store, input_length))
 
     def _write_workspace_request(
         self,
