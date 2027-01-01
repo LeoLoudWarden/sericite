@@ -132,6 +132,7 @@ const BUILTINS: &[BuiltinSpec] = &[
         Some(ContractTag::Str),
     ),
     builtin("repr", DirectCallKind::Native(NativeFunction::Repr), None),
+    builtin("type", DirectCallKind::Native(NativeFunction::Type), None),
     builtin("range", DirectCallKind::Native(NativeFunction::Range), None),
     type_builtin(
         "list",
@@ -418,8 +419,10 @@ mod tests {
             Some(NativeFunction::Record)
         );
         assert_eq!(direct_native_function("len"), Some(NativeFunction::Len));
+        assert_eq!(direct_native_function("type"), Some(NativeFunction::Type));
         assert_eq!(direct_native_function("print"), None);
         assert!(has_direct_call("len"));
+        assert!(has_direct_call("type"));
         assert!(has_direct_call("print"));
         assert!(!has_direct_call("any"));
         assert!(!has_direct_call("function"));
@@ -427,6 +430,8 @@ mod tests {
         assert!(is_contract_only_name("function"));
         assert!(!is_contract_only_name("record"));
         assert!(!target_name_allowed("function"));
+        assert!(!target_name_allowed("type"));
+        assert!(!is_type_keyword("type"));
         assert!(!target_name_allowed("None"));
         assert!(target_name_allowed("Point"));
     }

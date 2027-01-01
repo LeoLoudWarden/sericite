@@ -515,3 +515,74 @@ fn only_expanded_natives_leave_the_fixed_slot_path_and_record_is_anonymous() {
         assert_eq!(meter.live_heap_bytes(root).unwrap(), 0);
     }
 }
+
+#[test]
+fn type_reports_every_runtime_value_category_and_call_form() {
+    let stdout = execute(
+        r#"write_file('/util.sericite', 'value = 42\n')
+import util
+schema Point via make_point:
+    x: int
+point = make_point(1)
+def empty():
+    return
+child = VM("from __addon__ import empty\nprint(type(empty))", addons={'empty': empty})
+print(type(None), type(True), type(1), type(1.0), type('text'))
+print(type([]), type(()), type({}))
+print(type(empty), type(make_point), type([].append))
+print(type(Point), type(point), type(util), type(child), type(VFS()))
+print(type(empty()), type(range(1)))
+print(type(*[1]), type(**{'value': True}), type(value='keyword'))
+print(child.run(), end='')
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        stdout,
+        "None bool int float str\nlist tuple dict\nfunction function function\nschema record module VM VFS\nNone list\nint bool str\nfunction\n"
+    );
+}
+
+#[test]
+fn type_rejects_name_misuse_and_invalid_argument_counts() {
+    for source in ["value = type\n", "type(type)\n"] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NameError, "source {source:?}");
+    }
+    for source in [
+        "type(int)\n",
+        "type = 1\n",
+        "def type():\n    pass\n",
+        "from __addon__ import type\n",
+    ] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::SyntaxError, "source {source:?}");
+    }
+    for source in [
+        "type()\n",
+        "type(1, 2)\n",
+        "type(*[])\n",
+        "type(*[1, 2])\n",
+        "type(**{})\n",
+        "type(**{'unknown': 1})\n",
+    ] {
+        let error = execute(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TypeError, "source {source:?}");
+    }
+}
+
+#[test]
+fn type_result_obeys_the_text_quota() {
+    let mut session = HostSession::new(
+        "type(1)\n",
+        ResourceLimits {
+            max_text_codepoints: 0,
+            ..ResourceLimits::default()
+        },
+        CompileLimits::default(),
+        true,
+    )
+    .unwrap();
+    let error = session.resume().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+}

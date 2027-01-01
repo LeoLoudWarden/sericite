@@ -23,6 +23,7 @@ pub(crate) fn native_function_signature(
         | NativeFunction::Bool
         | NativeFunction::Str
         | NativeFunction::Repr
+        | NativeFunction::Type
         | NativeFunction::Ascii
         | NativeFunction::List
         | NativeFunction::Tuple => &["value"],
