@@ -654,6 +654,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "42\n")
 
+    def test_addon_files_override_vfs_entry_but_not_current_execution(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as tmp:
+            directory = Path(tmp)
+            self.write(
+                directory,
+                "__addon__.py",
+                "def configure():\n    return {'files': {'/main.sericite': \"print('addon entry')\\n\"}}\n",
+            )
+            main = self.write(
+                directory,
+                "main.sericite",
+                "print('disk entry')\nprint(read_file('/main.sericite'), end='')\n",
+            )
+            result = self.run_cli(main)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "disk entry\nprint('addon entry')\n")
+
 
 if __name__ == "__main__":
     unittest.main()

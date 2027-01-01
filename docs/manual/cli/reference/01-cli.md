@@ -64,6 +64,8 @@ For module resolution and import semantics, see [modules and packages](../../scr
 
 The file entry writes the project snapshot first, then the addon `files`. When both contain the same virtual path, the configured content overrides the project snapshot.
 
+This replacement affects the VFS file, not the source text executed for the current invocation. The file entry's source is read from disk before the project snapshot and addon configuration are processed. Even if the configuration replaces `/main.sericite`, the current invocation still executes the previously read text. The replaced file affects subsequent `read_file()` calls and actual imports, as well as VMs created later through `entry_file`.
+
 ## Addon configuration
 
 By default, the CLI discovers a trusted Python configuration file named `__addon__.py`. File entries look in the entry file's directory, while `-c`, stdin, and the REPL look in the current working directory. Discovery never searches parent directories or imports a same-named Python module. An absent default means no configuration; a present default that fails to load or validate fails startup.
@@ -87,7 +89,7 @@ The startup order is fixed:
 ```text
 Read source and build the project snapshot
 → Run the Python configuration file and configure()
-→ Create the entry VM, write project and configured files, read/compile the entry source
+→ Create the entry VM, write project and configured files, compile the previously read entry source
 → Run the Sericite program
 ```
 
